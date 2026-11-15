@@ -164,6 +164,12 @@ public enum LiveTVRegionMetadata {
         return countryAliases[key] ?? key
     }
 
+    /// The country `value` names, or `nil` when it is not a known country code, alias or name.
+    public static func knownCountry(_ value: String) -> String? { countryAliases[normalized(value)] }
+
+    /// The language `value` names, or `nil` when it is not a known language code or name.
+    public static func knownLanguage(_ value: String) -> String? { languageAliases[normalized(value)] }
+
     public static func language(_ value: String) -> String {
         let key = normalized(value)
         return languageAliases[key] ?? key
