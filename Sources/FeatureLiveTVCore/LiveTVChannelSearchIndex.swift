@@ -14,11 +14,14 @@ public struct LiveTVChannelSearchIndex: Sendable {
         public let name: String
         public let category: String
         public let guideID: String?
+        /// The provider marks the entry as adult content.
+        public let isAdult: Bool
 
-        public init(name: String, category: String, guideID: String? = nil) {
+        public init(name: String, category: String, guideID: String? = nil, isAdult: Bool = false) {
             self.name = name
             self.category = category
             self.guideID = guideID
+            self.isAdult = isAdult
         }
     }
 
@@ -37,6 +40,8 @@ public struct LiveTVChannelSearchIndex: Sendable {
     /// The number of indexed channels.
     public let count: Int
     private let tags: [Tag: [UInt32]]
+    /// Every channel that is not adult content.
+    private let notAdult: Bits
     /// Sorted, for prefix lookup.
     private let words: [String]
     private let wordPostings: [[UInt32]]
@@ -76,11 +81,16 @@ public struct LiveTVChannelSearchIndex: Sendable {
                 postings[word, default: []].append(position)
                 if labels.kind != .event { channelUses[word, default: 0] += 1 }
             }
-            for tag in LiveTVChannelTagVocabulary.tags(labels: labels, category: category?.labels, words: words) {
+            for tag in LiveTVChannelTagVocabulary.tags(
+                labels: labels, category: category?.labels, words: words, isAdult: entry.isAdult
+            ) {
                 tags[tag, default: []].append(position)
             }
         }
         self.tags = tags
+        var notAdult = Bits(ones: count)
+        notAdult.remove(tags[LiveTVChannelTagVocabulary.adult] ?? [])
+        self.notAdult = notAdult
         words = postings.keys.sorted()
         wordPostings = words.map { postings[$0] ?? [] }
         tagWords = tags.keys.flatMap { tag in
@@ -100,8 +110,11 @@ public struct LiveTVChannelSearchIndex: Sendable {
     ///
     /// A term matches a channel when one of its words begins with it, or when it
     /// is a word for one of the channel's tags (`cartoon` finds a kids' channel).
-    public func matches(text: String = "", tags selected: [Tag] = []) -> [Int] {
-        bits(terms: Self.terms(text), tags: selected).positions
+    ///
+    /// Adult channels are left out of every answer unless `includingAdult` is
+    /// set, so no word or tag can bring one up by accident.
+    public func matches(text: String = "", tags selected: [Tag] = [], includingAdult: Bool = false) -> [Int] {
+        bits(terms: Self.terms(text), tags: selected, includingAdult: includingAdult).positions
     }
 
     /// The tags worth offering next, most used first.
@@ -110,10 +123,12 @@ public struct LiveTVChannelSearchIndex: Sendable {
     /// words that begin with it are offered, each counted within the channels
     /// the other terms and the selected tags already leave. Text ending in a
     /// space, or no text, offers the most used tags of the known kinds.
-    public func suggestions(text: String = "", tags selected: [Tag] = [], limit: Int = 12) -> [Suggestion] {
+    public func suggestions(
+        text: String = "", tags selected: [Tag] = [], includingAdult: Bool = false, limit: Int = 12
+    ) -> [Suggestion] {
         var terms = Self.terms(text)
         let typing = text.last.map { !$0.isWhitespace } == true ? terms.popLast() ?? "" : ""
-        let current = bits(terms: terms, tags: selected)
+        let current = bits(terms: terms, tags: selected, includingAdult: includingAdult)
         let total = current.count
         var counts: [Tag: Int] = [:]
         // `ki` offers kids, not movies for `KINO`.
@@ -157,8 +172,8 @@ public struct LiveTVChannelSearchIndex: Sendable {
 
     // MARK: Query
 
-    private func bits(terms: [String], tags selected: [Tag]) -> Bits {
-        var result = Bits(ones: count)
+    private func bits(terms: [String], tags selected: [Tag], includingAdult: Bool) -> Bits {
+        var result = includingAdult ? Bits(ones: count) : notAdult
         for tag in selected {
             result.formIntersection(Bits(count: count, positions: tag.facet == .word
                 ? postings(ofWord: tag.value.uppercased()) : tags[tag] ?? []))
@@ -198,7 +213,7 @@ public struct LiveTVChannelSearchIndex: Sendable {
 }
 
 /// A fixed-size set of channel positions.
-private struct Bits {
+private struct Bits: Sendable {
     private var words: [UInt64]
 
     init(count: Int) { words = Array(repeating: 0, count: (count + 63) / 64) }
@@ -215,6 +230,10 @@ private struct Bits {
 
     mutating func insert(_ positions: [UInt32]) {
         for position in positions { words[Int(position >> 6)] |= 1 << UInt64(position & 63) }
+    }
+
+    mutating func remove(_ positions: [UInt32]) {
+        for position in positions { words[Int(position >> 6)] &= ~(1 << UInt64(position & 63)) }
     }
 
     mutating func formIntersection(_ other: Bits) {

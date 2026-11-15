@@ -38,7 +38,8 @@ enum LiveTVChannelTagVocabulary {
 
     /// The tags `labels` and the entry's `words` support. Words are as ``LiveTVChannelSearchIndex/terms(_:)`` makes them.
     static func tags(
-        labels: LiveTVChannelLabels, category: LiveTVCategoryLabels?, words: some Sequence<String>
+        labels: LiveTVChannelLabels, category: LiveTVCategoryLabels?, words: some Sequence<String>,
+        isAdult: Bool = false
     ) -> Set<Tag> {
         var tags = Set<Tag>()
         switch labels.kind {
@@ -62,11 +63,20 @@ enum LiveTVChannelTagVocabulary {
         for word in words {
             if let found = byWord[word] { tags.formUnion(found) }
         }
+        // The provider's own flag decides; the words only cover providers that set none.
+        if isAdult { tags.insert(adult) }
+        if tags.contains(adult) {
+            // Whatever else its name says, an adult entry is never offered as children's or family viewing.
+            tags.remove(Tag(.genre, "kids"))
+            tags.remove(Tag(.genre, "family"))
+        }
         return tags
     }
 
     /// The words that mean `tag`, for matching what a viewer types.
     static func aliases(of tag: Tag) -> [String] { aliasesByTag[tag] ?? [] }
+
+    static let adult = Tag(.genre, "adult")
 
     private static let genre: [(String, [String])] = [
         ("kids", ["KIDS", "KID", "CARTOON", "CARTOONS", "JUNIOR", "NICKELODEON", "NICK", "BOOMERANG", "CBEEBIES", "CBBC",
@@ -86,8 +96,10 @@ enum LiveTVChannelTagVocabulary {
         ("travel", ["TRAVEL"]),
         ("lifestyle", ["LIFESTYLE", "HOME", "GARDEN"]),
         ("religion", ["RELIGION", "RELIGIOUS", "ISLAM", "ISLAMIC", "QURAN", "CHRISTIAN", "GOSPEL"]),
+        ("family", ["FAMILY", "FAMILIE", "FAMILIA", "FAMILLE", "FAMIGLIA"]),
         ("shopping", ["SHOPPING", "QVC"]),
-        ("adult", ["ADULT", "XXX"]),
+        // Not `ADULT` or `SEX`: in a lineup those are mostly Adult Swim and series titles.
+        ("adult", ["XXX", "18+", "PORN", "EROTIC", "BRAZZERS", "HUSTLER", "DORCEL", "PLAYBOY", "PENTHOUSE"]),
         ("sport", ["SPORT", "SPORTS", "SPORTSNET", "EUROSPORT", "ESPN", "ESPN+", "BEIN", "DAZN", "TSN", "DEPORTES",
                    "DESPORTO", "SPOR"])
     ]

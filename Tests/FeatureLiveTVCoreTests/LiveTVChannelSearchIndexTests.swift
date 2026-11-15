@@ -88,6 +88,33 @@ final class LiveTVChannelSearchIndexTests: XCTestCase {
         XCTAssertEqual(tags(index.suggestions(text: "be")), [])
     }
 
+    func testAdultChannelsAreNeverKidsOrFamilyAndStayOutUnlessAskedFor() {
+        let adult = LiveTVChannelTagVocabulary.adult
+        let index = Index(entries: [
+            .init(name: "US: Disney Junior", category: "US| KIDS"),                         // 0
+            .init(name: "US: HBO Family HD", category: "US| MOVIES"),                       // 1
+            .init(name: "US: Cartoon Network & Adult Swim", category: "US| ENTERTAINMENT"), // 2
+            .init(name: "US: Sex and the City 4K", category: "US| 24/7"),                   // 3
+            .init(name: "XX: Kids Next Door", category: "XX| LATE", isAdult: true),         // 4
+            .init(name: "XX: Family Fun", category: "XX| XXX"),                             // 5
+            .init(name: "XX: Hustler TV", category: "XX| LATE")                             // 6
+        ])
+        XCTAssertEqual(index.matches(tags: [Tag(.genre, "kids")]), [0, 2])
+        XCTAssertEqual(index.matches(tags: [Tag(.genre, "family")]), [1])
+        XCTAssertEqual(index.matches(text: "kids"), [0, 2])
+        XCTAssertEqual(index.matches(), [0, 1, 2, 3])
+        XCTAssertEqual(index.matches(text: "hustler"), [])
+        XCTAssertEqual(index.matches(tags: [adult]), [])
+        XCTAssertFalse(index.suggestions(limit: 100).contains { $0.tag == adult })
+
+        XCTAssertEqual(index.matches(tags: [adult], includingAdult: true), [4, 5, 6])
+        XCTAssertEqual(index.matches(includingAdult: true), Array(0..<7))
+        // Asking for adult channels still never makes one a kids' or family channel.
+        XCTAssertEqual(index.matches(tags: [Tag(.genre, "kids")], includingAdult: true), [0, 2])
+        XCTAssertEqual(index.matches(tags: [Tag(.genre, "family")], includingAdult: true), [1])
+        XCTAssertEqual(index.matches(text: "kids", includingAdult: true), [0, 2, 4])
+    }
+
     func testALargeLineupAnswersEachKeystrokeQuickly() {
         let genres = ["KIDS", "SPORTS", "NEWS", "MOVIES", "DOCUMENTARY", "MUSIC"]
         let entries = (0..<60_000).map {
