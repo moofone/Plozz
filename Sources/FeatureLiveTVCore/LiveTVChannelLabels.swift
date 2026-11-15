@@ -8,7 +8,7 @@ import Foundation
 /// ambiguous. They perform no I/O and change no identity, visibility or playback choice.
 public struct LiveTVChannelLabels: Equatable, Sendable {
     /// Bumped whenever a rule changes, so derived caches can be recomputed.
-    public static let ruleSetVersion = 1
+    public static let ruleSetVersion = 2
 
     public enum Kind: String, Sendable {
         /// An ordinary scheduled station.
@@ -22,11 +22,22 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
         case divider
     }
 
+    /// What an event slot's own name says about its event.
+    public enum EventStatus: String, Sendable {
+        /// The slot carries no event: a placeholder, or a slot label with no title.
+        case empty
+        case ended
+        case upcoming
+        case live
+    }
+
     public enum Genre: String, CaseIterable, Sendable {
         case sport, news, kids, movies, documentary, music, entertainment
     }
 
     public let kind: Kind
+    /// Set only for an event slot whose name states it.
+    public let eventStatus: EventStatus?
     /// A `LiveTVRegionMetadata` country code, when the entry names exactly one country.
     public let country: String?
     public let genre: Genre?
@@ -51,10 +62,10 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
             kind = .channel
         }
 
-        let guideCountry = Self.guideCountry(guideID)
+        eventStatus = kind == .event ? Self.eventStatus(name.raw) : nil
+
         country = providerCountry.flatMap { LiveTVRegionMetadata.knownCountry($0) }
-            ?? Self.country(name, guideCountry: guideCountry)
-            ?? category.flatMap { Self.country($0, guideCountry: guideCountry) }
+            ?? Self.country(name: name, category: category, guideID: guideID)
 
         genre = Self.genre(nameWords) ?? Self.genre(categoryWords)
         isUltraHD = Self.claimsUltraHD(name) || (category.map(Self.claimsUltraHD) ?? false)
@@ -62,17 +73,45 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
 
     // MARK: Kind
 
-    private static let eventStatuses: Set<String> = ["NEXT", "ENDED", "END"]
+    private static let eventStatuses: [String: EventStatus] = [
+        "NEXT": .upcoming, "ENDED": .ended, "END": .ended, "LIVE": .live, "LIVE NOW": .live, "NOW": .live
+    ]
     private static let eventCategoryWords: Set<String> = ["PPV", "EVENT", "EVENTS"]
 
     /// `NEXT | NHL DALLAS - FLORIDA | Mon 16 Nov 02:05`: a status, then delimited fields.
     private static func isEventSlot(_ raw: String) -> Bool {
         guard let delimiter = raw.firstIndex(where: { "|│┃".contains($0) }) else { return false }
         let status = raw[..<delimiter].trimmingCharacters(in: .whitespaces)
-        return eventStatuses.contains(LiveTVGuideMatcher.compatibilityFolded(status).uppercased())
+        return eventStatuses[LiveTVGuideMatcher.compatibilityFolded(status).uppercased()] != nil
+    }
+
+    /// The status an event slot's name states, or `nil` when it states none.
+    ///
+    /// A slot is empty when it says so (`NO EVENT STREAMING`), when nothing but
+    /// bracketed labels follows its first delimiter (`US (MiLB 002) | (2098-12-31 08:00:01)`),
+    /// or when its title side of a colon is blank (`:Milb 02`, `UFC 09:`).
+    private static func eventStatus(_ raw: String) -> EventStatus? {
+        let text = LiveTVGuideMatcher.compatibilityFolded(raw).uppercased().trimmingCharacters(in: .whitespaces)
+        if text.contains("NO EVENT") || text.hasPrefix(":") || text.hasSuffix(":") { return .empty }
+        guard let delimiter = text.firstIndex(where: { "|│┃".contains($0) }) else { return nil }
+        var depth = 0
+        let titled = text[text.index(after: delimiter)...].contains { character in
+            if "([".contains(character) { depth += 1 } else if ")]".contains(character) { depth = max(0, depth - 1) }
+            return depth == 0 && (character.isLetter || character.isNumber)
+        }
+        let status = eventStatuses[text[..<delimiter].trimmingCharacters(in: .whitespaces)]
+        return titled ? status : .empty
     }
 
     // MARK: Country
+
+    /// The one country the name, then the category, supports.
+    static func country(
+        name: LiveTVChannelNameInterpretation, category: LiveTVChannelNameInterpretation?, guideID: String?
+    ) -> String? {
+        let guideCountry = guideCountry(guideID)
+        return country(name, guideCountry: guideCountry) ?? category.flatMap { country($0, guideCountry: guideCountry) }
+    }
 
     /// The one country a name's prefix supports.
     ///
@@ -102,12 +141,19 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
         return LiveTVRegionMetadata.knownCountry(String(label))
     }
 
-    private static func homeCountry(ofLanguage language: String) -> String? {
-        // `de-Latn-DE`; a language without a likely region has no home country.
-        let parts = Locale.Language(identifier: language).maximalIdentifier.split(separator: "-")
-        guard parts.count == 3 else { return nil }
-        return LiveTVRegionMetadata.knownCountry(String(parts[2]))
-    }
+    private static func homeCountry(ofLanguage language: String) -> String? { homeCountries[language] }
+
+    /// Each two-letter language's likely country, as in `de-Latn-DE`. A language
+    /// without a likely region has none.
+    private static let homeCountries: [String: String] = {
+        var result: [String: String] = [:]
+        for language in Locale.LanguageCode.isoLanguageCodes {
+            guard let code = language.identifier(.alpha2) else { continue }
+            let parts = Locale.Language(identifier: code).maximalIdentifier.split(separator: "-")
+            if parts.count == 3, let country = LiveTVRegionMetadata.knownCountry(String(parts[2])) { result[code] = country }
+        }
+        return result
+    }()
 
     // MARK: Ultra HD
 
@@ -155,6 +201,12 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
     /// anything but letters, digits and the marks station names use (`24/7`, `ESPN+`).
     private static func words(_ raw: String) -> Set<String> {
         let folded = LiveTVGuideMatcher.compatibilityFolded(raw).uppercased()
-        return Set(folded.split { !($0.isLetter || $0.isNumber || "/+&".contains($0)) }.map(String.init))
+        return Set(folded.split { character in
+            // ASCII is decided without a Unicode property lookup.
+            if let ascii = character.asciiValue {
+                return !((0x30...0x39).contains(ascii) || (0x41...0x5A).contains(ascii) || "/+&".utf8.contains(ascii))
+            }
+            return !(character.isLetter || character.isNumber)
+        }.map(String.init))
     }
 }
