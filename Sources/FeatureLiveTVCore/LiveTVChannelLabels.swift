@@ -57,11 +57,20 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
     /// The entry claims Ultra HD and nothing lower. `8K` is a provider marketing label and is ignored.
     public let isUltraHD: Bool
 
-    public init(name: String, category: String? = nil, guideID: String? = nil, providerCountry: String? = nil) {
-        self.init(name: name, category: category.map(Category.init), guideID: guideID, providerCountry: providerCountry)
+    public init(
+        name: String, category: String? = nil, guideID: String? = nil, providerCountry: String? = nil,
+        geography: LiveTVLineupGeography = .none
+    ) {
+        self.init(
+            name: name, category: category.map(Category.init), guideID: guideID,
+            providerCountry: providerCountry, geography: geography
+        )
     }
 
-    public init(name rawName: String, category context: Category?, guideID: String? = nil, providerCountry: String? = nil) {
+    public init(
+        name rawName: String, category context: Category?, guideID: String? = nil, providerCountry: String? = nil,
+        geography: LiveTVLineupGeography = .none
+    ) {
         let name = LiveTVChannelNameInterpretation(rawName)
         self.name = name
         let category = context?.interpretation
@@ -83,7 +92,7 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
         eventStatus = kind == .event ? Self.eventStatus(name.raw) : nil
 
         country = providerCountry.flatMap { LiveTVRegionMetadata.knownCountry($0) }
-            ?? Self.country(name: name, category: category, guideID: guideID)
+            ?? Self.country(name: name, category: category, guideID: guideID, geography: geography)
 
         genre = Self.genre(nameWords) ?? Self.genre(categoryWords)
         isUltraHD = Self.claimsUltraHD(name) || (category.map(Self.claimsUltraHD) ?? false)
@@ -126,24 +135,30 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
 
     /// The one country the name, then the category, supports.
     static func country(
-        name: LiveTVChannelNameInterpretation, category: LiveTVChannelNameInterpretation?, guideID: String?
+        name: LiveTVChannelNameInterpretation, category: LiveTVChannelNameInterpretation?, guideID: String?,
+        geography: LiveTVLineupGeography = .none
     ) -> String? {
         let guideCountry = guideCountry(guideID)
-        return country(name, guideCountry: guideCountry) ?? category.flatMap { country($0, guideCountry: guideCountry) }
+        return country(name, guideCountry: guideCountry, geography: geography)
+            ?? category.flatMap { country($0, guideCountry: guideCountry, geography: geography) }
     }
 
     /// The one country a name's prefix supports.
     ///
     /// A code shared by a country and a language counts as the country only when
-    /// the language is that country's own (`DE`, `FR`) or the guide identity names
-    /// the same country (`CA` with `tsn1.ca`). `AR` alone stays unresolved.
-    private static func country(_ name: LiveTVChannelNameInterpretation, guideCountry: String?) -> String? {
+    /// the guide identity names the same country (`CA` with `tsn1.ca`), the
+    /// lineup's other channels show it does, or the language is that country's
+    /// own (`DE`, `FR`). `AR` alone stays unresolved.
+    private static func country(
+        _ name: LiveTVChannelNameInterpretation, guideCountry: String?, geography: LiveTVLineupGeography
+    ) -> String? {
         for annotation in name.annotations {
             switch annotation.kind {
             case .countryHint(let country):
                 return country
             case .ambiguousGeography(let country, let language):
-                if guideCountry == country || homeCountry(ofLanguage: language) == country { return country }
+                if guideCountry == country { return country }
+                if case .country(let country) = geography.meaning(country: country, language: language) { return country }
                 return nil
             default:
                 continue
@@ -153,14 +168,14 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
     }
 
     /// The country in a guide identity's final label, as in `bbcone.uk`.
-    private static func guideCountry(_ guideID: String?) -> String? {
+    static func guideCountry(_ guideID: String?) -> String? {
         guard let guideID, let dot = guideID.lastIndex(of: ".") else { return nil }
         let label = guideID[guideID.index(after: dot)...]
         guard label.count == 2, label.allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }
         return LiveTVRegionMetadata.knownCountry(String(label))
     }
 
-    private static func homeCountry(ofLanguage language: String) -> String? { homeCountries[language] }
+    static func homeCountry(ofLanguage language: String) -> String? { homeCountries[language] }
 
     /// Each two-letter language's likely country, as in `de-Latn-DE`. A language
     /// without a likely region has none.
