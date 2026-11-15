@@ -1148,16 +1148,21 @@ public final class LiveTVPrototypeModel {
         channels = suppliedChannels ?? []
         #endif
         let channelOverrides = channelOverrides
-        if cleanChannelNames || !channelOverrides.isEmpty {
+        // Artwork a provider repeats across unrelated channels is not shown as their logo.
+        let sharedLogos = LiveTVSharedChannelLogos.nonIdentifying(in: channels)
+        if cleanChannelNames || !channelOverrides.isEmpty || !sharedLogos.isEmpty {
             channels = channels.map { channel in
                 let value = channelOverrides[channel.id]
                 let name = value?.name ?? (cleanChannelNames && channel.source == .iptv
                     ? IPTVChannelName.cleaned(channel.name) : channel.name)
-                guard value != nil || name != channel.name else { return channel }
+                let logoURL = channel.logoURL.flatMap {
+                    channel.source == .iptv && sharedLogos.contains($0) ? nil : $0
+                }
+                guard value != nil || name != channel.name || logoURL != channel.logoURL else { return channel }
                 return LiveTVPrototypeChannel(
                     id: channel.id, number: channel.number, name: name,
                     category: value?.category ?? channel.category, symbol: channel.symbol, accent: channel.accent,
-                    source: channel.source, tagline: channel.tagline, logoURL: channel.logoURL,
+                    source: channel.source, tagline: channel.tagline, logoURL: logoURL,
                     streamURL: channel.streamURL, logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
                     guideID: channel.guideID, guideName: channel.guideName, httpHeaders: channel.httpHeaders,
                     playlistSourceID: channel.playlistSourceID, language: value?.language ?? channel.language,
