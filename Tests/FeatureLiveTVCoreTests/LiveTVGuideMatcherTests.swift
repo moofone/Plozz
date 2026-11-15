@@ -20,6 +20,48 @@ final class LiveTVGuideMatcherTests: XCTestCase {
         XCTAssertEqual(result["Movies!.us2"]?.map(\.id), ["two"])
     }
 
+    func testDisplayNamesFoldPresentationOnlyLetterforms() {
+        let matcher = LiveTVGuideMatcher()
+        XCTAssertEqual(matcher.normalizedDisplayName("NOW TV SPORT ᵁᴴᴰ ³⁸⁴⁰ᴾ"), "now tv sport uhd 3840p")
+        XCTAssertEqual(matcher.normalizedDisplayName("NOW TV ENTERTAINMENT ᴴᴰ/ᴿᴬᵂ"), "now tv entertainment hd/raw")
+        XCTAssertEqual(matcher.normalizedDisplayName("PARAMOUNT+ ᴿᴬᵂ ⁶⁰ᶠᵖˢ"), "paramount+ raw 60fps")
+        XCTAssertEqual(matcher.normalizedDisplayName("CABO VERDE ᵛᴵᴾ"), "cabo verde vip")
+        XCTAssertEqual(matcher.normalizedDisplayName("ꜱᴋʏ ɴᴇᴡꜱ ʀᴀᴡ"), "sky news raw")
+        XCTAssertEqual(matcher.normalizedDisplayName("ＢＢＣ　Ｏｎｅ"), "bbc one")
+        XCTAssertEqual(matcher.normalizedDisplayName("Comedy Central (ᴴᴰ)"), "comedy central")
+        // Letters from other scripts are not small capitals and must survive.
+        XCTAssertEqual(matcher.normalizedDisplayName("Қазақстан ғ"), "қазақстан ғ")
+    }
+
+    func testSuperscriptQualityTagsMatchTheirPlainGuideNames() {
+        let channels = [
+            channel(id: "sport", name: "NOW TV Sport ᵁᴴᴰ", guideID: "NowTVSportUHD.uk@SD"),
+            channel(id: "news", name: "ꜱᴋʏ ɴᴇᴡꜱ", guideID: "SkyNews.uk@SD"),
+        ]
+        let result = LiveTVGuideMatcher().match(
+            channels: channels,
+            guideChannels: [
+                "Now.TV.Sport.UHD.uk": ["NOW TV Sport UHD"],
+                "Sky.News.uk": ["Sky News"],
+            ]
+        )
+        XCTAssertEqual(result["Now.TV.Sport.UHD.uk"]?.map(\.id), ["sport"])
+        XCTAssertEqual(result["Sky.News.uk"]?.map(\.id), ["news"])
+    }
+
+    func testSuperscriptTimeShiftsMatchOnlyTheirOwnFeed() {
+        let channels = [
+            channel(id: "main", name: "Film4", guideID: "Film4.uk@SD"),
+            channel(id: "plus", name: "Film4 ⁺¹", guideID: "Film4plus1.uk@SD"),
+        ]
+        let result = LiveTVGuideMatcher().match(
+            channels: channels,
+            guideChannels: ["Film4.uk": ["Film4"], "Film4.plus1.uk": ["Film4 +1"]]
+        )
+        XCTAssertEqual(result["Film4.uk"]?.map(\.id), ["main"])
+        XCTAssertEqual(result["Film4.plus1.uk"]?.map(\.id), ["plus"])
+    }
+
     func testRejectsAmbiguousNamesDifferentRegionsAffiliatesAndTimeShifts() {
         let channels = [
             channel(id: "a", name: "Comet", guideID: "Comet.us@SD"),

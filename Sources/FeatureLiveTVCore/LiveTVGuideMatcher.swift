@@ -172,7 +172,7 @@ public struct LiveTVGuideMatcher: Sendable {
     }
 
     public func normalizedDisplayName(_ input: String) -> String {
-        let folded = input.precomposedStringWithCanonicalMapping
+        let folded = Self.compatibilityFolded(input)
             .folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(
@@ -235,8 +235,8 @@ public struct LiveTVGuideMatcher: Sendable {
            feedQualifiers(in: playlistID) != feedQualifiers(in: guideID) {
             return false
         }
-        let playlist = feedQualifiers(in: "\(playlistID ?? "") \(playlistName)")
-        let guide = feedQualifiers(in: "\(guideID) \(guideName)")
+        let playlist = feedQualifiers(in: "\(playlistID ?? "") \(Self.compatibilityFolded(playlistName))")
+        let guide = feedQualifiers(in: "\(guideID) \(Self.compatibilityFolded(guideName))")
         return playlist == guide
     }
 
@@ -261,8 +261,8 @@ public struct LiveTVGuideMatcher: Sendable {
         guideID: String,
         guideName: String
     ) -> Bool {
-        let playlist = affiliateCallSign(in: "\(playlistID ?? "") \(playlistName)")
-        let guide = affiliateCallSign(in: "\(guideID) \(guideName)")
+        let playlist = affiliateCallSign(in: "\(playlistID ?? "") \(Self.compatibilityFolded(playlistName))")
+        let guide = affiliateCallSign(in: "\(guideID) \(Self.compatibilityFolded(guideName))")
         switch (playlist, guide) {
         case (nil, nil):
             return true
@@ -285,6 +285,28 @@ public struct LiveTVGuideMatcher: Sendable {
         else { return nil }
         return String(upper[range])
     }
+
+    /// Providers decorate names with presentation-only letterforms such as
+    /// `ᵁᴴᴰ ³⁸⁴⁰ᴾ` or small capitals (`ʀᴀᴡ`). Unicode compatibility mapping (NFKC)
+    /// folds superscripts, fullwidth forms and ligatures; Latin small capitals have
+    /// no compatibility decomposition, so they are mapped explicitly. Letters of
+    /// other scripts (for example Cyrillic `ғ`) are deliberately left untouched.
+    static func compatibilityFolded(_ input: String) -> String {
+        let mapped = String(String.UnicodeScalarView(
+            input.precomposedStringWithCompatibilityMapping.unicodeScalars.map {
+                latinSmallCapitals[$0.value].map { Unicode.Scalar($0) } ?? $0
+            }
+        ))
+        return mapped.precomposedStringWithCompatibilityMapping
+    }
+
+    private static let latinSmallCapitals: [UInt32: UInt8] = [
+        0x1D00: 0x41, 0x0299: 0x42, 0x1D04: 0x43, 0x1D05: 0x44, 0x1D07: 0x45,
+        0xA730: 0x46, 0x0262: 0x47, 0x029C: 0x48, 0x026A: 0x49, 0x1D0A: 0x4A,
+        0x1D0B: 0x4B, 0x029F: 0x4C, 0x1D0D: 0x4D, 0x0274: 0x4E, 0x1D0F: 0x4F,
+        0x1D18: 0x50, 0xA7AF: 0x51, 0x0280: 0x52, 0xA731: 0x53, 0x1D1B: 0x54,
+        0x1D1C: 0x55, 0x1D20: 0x56, 0x1D21: 0x57, 0x028F: 0x59, 0x1D22: 0x5A,
+    ]
 }
 
 /// Opt-in, versioned aliases for one verified playlist/guide pair. Generic user
