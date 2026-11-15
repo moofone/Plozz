@@ -10,7 +10,7 @@ import Foundation
 /// changes no identity, visibility or playback choice.
 public struct LiveTVChannelNameInterpretation: Equatable, Sendable {
     /// Bumped whenever a rule changes, so derived caches can be recomputed.
-    public static let ruleSetVersion = 1
+    public static let ruleSetVersion = 2
 
     public enum Kind: Equatable, Sendable {
         /// Matched repeated wrappers such as `## … ##`; not proof of a divider row.
@@ -62,6 +62,19 @@ public struct LiveTVChannelNameInterpretation: Equatable, Sendable {
         annotations = parser.annotations.sorted { $0.range.lowerBound < $1.range.lowerBound }
         isDividerCandidate = parser.isDividerCandidate
         displayName = Self.display(raw, removing: annotations.filter(\.isRemovedFromDisplay).map(\.range))
+    }
+
+    /// ``displayName`` without a prefix that names a country or a language. The
+    /// prefix is geography either way, and the channel's category still carries it.
+    public var nameWithoutGeography: String {
+        var removed = annotations.filter(\.isRemovedFromDisplay).map(\.range)
+        for annotation in annotations {
+            guard case .ambiguousGeography = annotation.kind else { continue }
+            let rest = raw[annotation.range.upperBound...].drop { $0.isWhitespace }
+            guard let delimiter = rest.first, "|│┃:".contains(delimiter) else { continue }
+            removed.append(annotation.range.lowerBound..<raw.index(after: rest.startIndex))
+        }
+        return Self.display(raw, removing: removed.sorted { $0.lowerBound < $1.lowerBound })
     }
 
     /// Cuts `removed` from `raw`, closing only the gaps the cuts open.
@@ -212,7 +225,18 @@ private struct Parser {
                 continue
             }
             let parts = form.split(separator: "/", omittingEmptySubsequences: false).map { Self.claims(String($0)) }
-            guard !parts.isEmpty, !parts.contains(where: { $0 == nil }) else { break }
+            guard !parts.isEmpty, !parts.contains(where: { $0 == nil }) else {
+                // A lone symbol (`◉`, `☼`) or a superscript word (`ⱽᴵᴾ`) the provider hung on the name.
+                if raw[range].count == 1, let mark = raw[range].first, !mark.isASCII, Self.isWrapperMark(mark) {
+                    add(.decoration, range)
+                } else if Self.isSuperscriptWord(raw[range]) {
+                    add(.feedLabel(form), range)
+                } else {
+                    break
+                }
+                index -= 1
+                continue
+            }
             let kinds = parts.flatMap { $0 ?? [] }
             // One unsupported part keeps the whole token visible: `HD/3840P`.
             if kinds.contains(.unresolved) {
@@ -222,6 +246,14 @@ private struct Parser {
             }
             index -= 1
         }
+    }
+
+    /// Modifier letters only, optionally in superscript brackets: `ⱽᴵᴾ`, `⁽ᴮᴷ⁾`.
+    /// Superscript digits are excluded, so a timeshift (`⁺¹`) stays part of the name.
+    private static func isSuperscriptWord(_ token: Substring) -> Bool {
+        let scalars = token.unicodeScalars
+        return scalars.contains { $0.properties.generalCategory == .modifierLetter }
+            && scalars.allSatisfy { $0.properties.generalCategory == .modifierLetter || $0 == "\u{207D}" || $0 == "\u{207E}" }
     }
 
     /// The token as compared: compatibility-folded, upper case, without one pair of brackets.

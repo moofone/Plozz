@@ -292,6 +292,8 @@ public struct LiveTVGuideMatcher: Sendable {
     /// no compatibility decomposition, so they are mapped explicitly. Letters of
     /// other scripts (for example Cyrillic `ғ`) are deliberately left untouched.
     static func compatibilityFolded(_ input: String) -> String {
+        // ASCII has no compatibility mapping.
+        if input.utf8.allSatisfy({ $0 < 0x80 }) { return input }
         let mapped = String(String.UnicodeScalarView(
             input.precomposedStringWithCompatibilityMapping.unicodeScalars.map {
                 latinSmallCapitals[$0.value].map { Unicode.Scalar($0) } ?? $0

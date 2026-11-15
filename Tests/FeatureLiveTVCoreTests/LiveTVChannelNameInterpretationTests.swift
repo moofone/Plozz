@@ -17,7 +17,7 @@ final class LiveTVChannelNameInterpretationTests: XCTestCase {
             ("## NOW TV ENTERTAINMENT ᴴᴰ/ᴿᴬᵂ ##", "NOW TV ENTERTAINMENT"),
             ("## PARAMOUNT+ ORIGINAL ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##", "PARAMOUNT+ ORIGINAL"),
             ("AFR| CANAL+ VIP HD/4K", "CANAL+ VIP"),
-            ("4K| RELAX ᵁᴴᴰ ³⁸⁴⁰ᴾ ☼", "RELAX ᵁᴴᴰ ³⁸⁴⁰ᴾ ☼"),
+            ("4K| RELAX ᵁᴴᴰ ³⁸⁴⁰ᴾ ☼", "RELAX ³⁸⁴⁰ᴾ"),
             ("Film4 ⁺¹", "Film4 ⁺¹"),
             ("HBO East HD", "HBO East"),
             ("##### SPORTS #####", "SPORTS"),
@@ -55,7 +55,7 @@ final class LiveTVChannelNameInterpretationTests: XCTestCase {
             "Sky Sports +1", "Channel 4", "BBC Two", "Қазақстан ғ", "AR: ببساطة 1", "MBC مصر", "VIP GOLD",
             "TV: HOT 8", "FM: Radio 1", "PRIME: 20/20", "Flo (FLSP) 4: 2025 FloMarching Radio",
             "US (ESPN+ 462) | Soccer", "- NO EVENT STREAMING - | 8K EXCLUSIVE", "NBC 6 (WDSU) NEW ORLEANS (H)",
-            "★ Star", "#1 Hits", "* Movies", "🇬🇧 News 🇬🇧", "Relax ☼", ""
+            "★ Star", "#1 Hits", "* Movies", "🇬🇧 News 🇬🇧", ""
         ] {
             XCTAssertEqual(Name(raw).displayName, raw, raw)
             XCTAssertFalse(Name(raw).isDividerCandidate, raw)
@@ -155,5 +155,38 @@ final class LiveTVChannelNameInterpretationTests: XCTestCase {
         XCTAssertEqual(Name(long).annotations, [])
         let many = "UK| " + (0..<80).map { "W\($0)" }.joined(separator: " ") + " HD"
         XCTAssertEqual(Name(many).displayName, String(many.dropFirst(4)), "The prefix is read; the long run is not.")
+    }
+
+    func testTrailingSymbolsAndSuperscriptWordsAreProviderLabels() {
+        let cases: [(String, String)] = [
+            ("UK: BBC 1 HD ◉", "BBC 1"),
+            ("GR: NATIONAL GEOGRAPHIC ᵁᴴᴰ ◉", "NATIONAL GEOGRAPHIC"),
+            ("NO: REX ⱽᴵᴾ", "NO: REX"),
+            ("NL: ZIGGO SPORT 2 ᵁᴸᵀᴿᴬ ᴿᴬᵂ", "NL: ZIGGO SPORT 2"),
+            ("CA: TSN 1 ⁽ᴮᴷ⁾ ᴿᴬᵂ", "CA: TSN 1"),
+            // A timeshift, an emoji and small capitals are part of the name.
+            ("Film4 ⁺¹", "Film4 ⁺¹"),
+            ("beIN SP⚽RTS 9 ⚽", "beIN SP⚽RTS 9 ⚽"),
+            ("ꜱᴋʏ ɴᴇᴡꜱ", "ꜱᴋʏ ɴᴇᴡꜱ"),
+            ("ᴴᴰ", "ᴴᴰ"),
+            ("Sky ◉ News", "Sky ◉ News")
+        ]
+        for (raw, display) in cases {
+            XCTAssertEqual(Name(raw).displayName, display, raw)
+        }
+    }
+
+    func testNameWithoutGeographyAlsoDropsAPrefixThatCouldBeACountryOrALanguage() {
+        let cases: [(String, String)] = [
+            ("FR: LIGUE1+ 1 ⱽᴵᴾ ᴴᴰ", "LIGUE1+ 1"),
+            ("AR| MBC 1 HD", "MBC 1"),
+            ("UK| BBC ONE", "BBC ONE"),
+            ("GOLD: FILM BOX PLUS", "GOLD: FILM BOX PLUS"),
+            ("TV: Shopping", "TV: Shopping"),
+            ("AR MBC 1", "AR MBC 1")
+        ]
+        for (raw, name) in cases {
+            XCTAssertEqual(Name(raw).nameWithoutGeography, name, raw)
+        }
     }
 }
