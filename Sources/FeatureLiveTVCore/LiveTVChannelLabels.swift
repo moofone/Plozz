@@ -35,6 +35,19 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
         case sport, news, kids, movies, documentary, music, entertainment
     }
 
+    /// A category's reading, made once and shared by every channel in it.
+    public struct Category: Sendable {
+        let interpretation: LiveTVChannelNameInterpretation
+        let words: Set<String>
+
+        public init(_ name: String) {
+            interpretation = LiveTVChannelNameInterpretation(name)
+            words = LiveTVChannelLabels.words(name)
+        }
+    }
+
+    /// The channel's name as read for these labels.
+    public let name: LiveTVChannelNameInterpretation
     public let kind: Kind
     /// Set only for an event slot whose name states it.
     public let eventStatus: EventStatus?
@@ -45,10 +58,15 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
     public let isUltraHD: Bool
 
     public init(name: String, category: String? = nil, guideID: String? = nil, providerCountry: String? = nil) {
-        let name = LiveTVChannelNameInterpretation(name)
-        let category = category.map(LiveTVChannelNameInterpretation.init)
+        self.init(name: name, category: category.map(Category.init), guideID: guideID, providerCountry: providerCountry)
+    }
+
+    public init(name rawName: String, category context: Category?, guideID: String? = nil, providerCountry: String? = nil) {
+        let name = LiveTVChannelNameInterpretation(rawName)
+        self.name = name
+        let category = context?.interpretation
         let nameWords = Self.words(name.raw)
-        let categoryWords = category.map { Self.words($0.raw) } ?? []
+        let categoryWords = context?.words ?? []
 
         if name.isDividerCandidate {
             kind = .divider
@@ -80,7 +98,8 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
 
     /// `NEXT | NHL DALLAS - FLORIDA | Mon 16 Nov 02:05`: a status, then delimited fields.
     private static func isEventSlot(_ raw: String) -> Bool {
-        guard let delimiter = raw.firstIndex(where: { "|│┃".contains($0) }) else { return false }
+        guard let delimiter = raw.unicodeScalars.firstIndex(where: { $0 == "|" || $0 == "│" || $0 == "┃" })
+        else { return false }
         let status = raw[..<delimiter].trimmingCharacters(in: .whitespaces)
         return eventStatuses[LiveTVGuideMatcher.compatibilityFolded(status).uppercased()] != nil
     }
@@ -192,14 +211,21 @@ public struct LiveTVChannelLabels: Equatable, Sendable {
 
     /// The first genre a whole word names. Words are never matched in part.
     private static func genre(_ words: Set<String>) -> Genre? {
-        genreWords.first { !$0.1.isDisjoint(with: words) }?.0
+        words.compactMap { genreRanks[$0] }.min().map { genreWords[$0].0 }
     }
+
+    /// Each genre word's place in ``genreWords``; an earlier genre wins.
+    private static let genreRanks: [String: Int] = {
+        var result: [String: Int] = [:]
+        for (rank, entry) in genreWords.enumerated() { for word in entry.1 { result[word] = rank } }
+        return result
+    }()
 
     // MARK: Words
 
     /// The name's words as compared: compatibility-folded, upper case, split at
     /// anything but letters, digits and the marks station names use (`24/7`, `ESPN+`).
-    private static func words(_ raw: String) -> Set<String> {
+    fileprivate static func words(_ raw: String) -> Set<String> {
         let folded = LiveTVGuideMatcher.compatibilityFolded(raw).uppercased()
         return Set(folded.split { character in
             // ASCII is decided without a Unicode property lookup.

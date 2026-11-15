@@ -129,9 +129,12 @@ final class LiveTVChannelLabelsTests: XCTestCase {
 
     func testUninterpretableNamesAreOrdinaryChannelsWithoutLabels() {
         for name in ["", "   ", String(repeating: "A", count: 600), "| | |", "####"] {
-            XCTAssertEqual(
-                Labels(name: name), Labels(name: "Plain Station"), name
-            )
+            let labels = Labels(name: name)
+            XCTAssertEqual(labels.kind, .channel, name)
+            XCTAssertNil(labels.eventStatus, name)
+            XCTAssertNil(labels.country, name)
+            XCTAssertNil(labels.genre, name)
+            XCTAssertFalse(labels.isUltraHD, name)
         }
     }
 }
