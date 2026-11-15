@@ -312,6 +312,46 @@ final class ChannelLogoArtworkTests: XCTestCase {
         XCTAssertEqual(Array(pixels[background..<(background + 4)]), [255, 255, 255, 255])
     }
 
+    func testAlternateLogoIsUsedOnlyWhenTheChannelsOwnArtworkIsMissingOrFails() async throws {
+        let own = try XCTUnwrap(URL(string: "https://example.invalid/own.png"))
+        let library = try XCTUnwrap(URL(string: "https://example.invalid/library.png"))
+        let asked = AlternateRequests()
+        let alternate: @Sendable () async -> URL? = {
+            asked.increment()
+            return library
+        }
+        func artwork(primary: URL?, loads: Set<URL>, alternate: (@Sendable () async -> URL?)?) async -> URL? {
+            await ChannelLogoArtwork.firstArtwork(primary: primary, alternate: alternate) { loads.contains($0) ? $0 : nil }
+        }
+
+        var result = await artwork(primary: own, loads: [own, library], alternate: alternate)
+        XCTAssertEqual(result, own)
+        XCTAssertEqual(asked.value, 0, "A channel with working artwork never consults the library.")
+
+        result = await artwork(primary: own, loads: [library], alternate: alternate)
+        XCTAssertEqual(result, library, "Own artwork failed to load.")
+        result = await artwork(primary: nil, loads: [library], alternate: alternate)
+        XCTAssertEqual(result, library, "No artwork of its own.")
+        XCTAssertEqual(asked.value, 2)
+
+        result = await artwork(primary: nil, loads: [], alternate: alternate)
+        XCTAssertNil(result, "Neither loads: the name plate remains.")
+        result = await artwork(primary: own, loads: [], alternate: { own })
+        XCTAssertNil(result, "The same failed address is not fetched twice.")
+        result = await artwork(primary: nil, loads: [library], alternate: nil)
+        XCTAssertNil(result)
+        result = await artwork(primary: nil, loads: [library], alternate: { nil })
+        XCTAssertNil(result)
+
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await artwork(primary: nil, loads: [library], alternate: alternate)
+        }
+        let afterCancellation = await cancelled.value
+        XCTAssertNil(afterCancellation)
+        XCTAssertEqual(asked.value, 3, "A cancelled row asks nothing.")
+    }
+
     func testMissingArtworkKeepsTheSameFrameForLongChannelNames() {
         for size in [CGSize(width: 200, height: 128), CGSize(width: 112, height: 72)] {
             let logo = ChannelLogoArtwork(
@@ -425,3 +465,10 @@ final class ChannelLogoArtworkTests: XCTestCase {
     }
 }
 #endif
+
+private final class AlternateRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
+}

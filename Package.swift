@@ -500,7 +500,8 @@ let package = Package(
         ),
         .target(
             name: "FeatureLiveTVCore",
-            dependencies: ["CoreModels", "CoreNetworking"]
+            dependencies: ["CoreModels", "CoreNetworking"],
+            resources: [.copy("Resources/ChannelLogoLibrary.bin")]
         ),
         .target(
             name: "FeatureLiveTV",

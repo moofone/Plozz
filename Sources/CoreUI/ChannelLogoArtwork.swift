@@ -12,6 +12,7 @@ public struct ChannelLogoArtwork: View {
     private let artworkInset: CGFloat
     private let plozzChannelID: String?
     private let plozzChannelMood: LibraryChannelArtworkMood?
+    private let alternateLogo: (@Sendable () async -> URL?)?
     @State private var loaded: LoadedLogo?
     /// Steers the plate: light themes default to light backing, dark to dark.
     @Environment(\.themePalette) private var palette
@@ -23,7 +24,8 @@ public struct ChannelLogoArtwork: View {
         cornerRadius: CGFloat,
         artworkInset: CGFloat? = nil,
         plozzChannelID: String? = nil,
-        plozzChannelMood: LibraryChannelArtworkMood? = nil
+        plozzChannelMood: LibraryChannelArtworkMood? = nil,
+        alternateLogo: (@Sendable () async -> URL?)? = nil
     ) {
         self.name = name
         self.logoURL = logoURL
@@ -32,15 +34,34 @@ public struct ChannelLogoArtwork: View {
         self.artworkInset = artworkInset ?? size.height * 20 / 128
         self.plozzChannelID = plozzChannelID
         self.plozzChannelMood = plozzChannelMood
+        self.alternateLogo = alternateLogo
     }
 
+    /// What the loaded artwork was loaded for. A reused row must not show the previous channel's logo.
+    private var request: Request { Request(name: name, logoURL: logoURL) }
+
+    private struct Request: Hashable {
+        let name: String
+        let logoURL: URL?
+        var memoKey: NSString { "\(name)\u{1F}\(logoURL?.absoluteString ?? "")" as NSString }
+    }
+
+    /// The alternate each recent channel resolved to, so a recycled row does not ask again.
+    private static let alternates: NSCache<NSString, NSURL> = {
+        let cache = NSCache<NSString, NSURL>()
+        cache.countLimit = 2_000
+        return cache
+    }()
+
     private var current: LoadedLogo? {
-        if let loaded, loaded.url == logoURL { return loaded }
-        guard let logoURL,
-              let cached = HeroLogoMemo.value(for: HeroLogoMemo.key(for: [.remote(logoURL)])) else {
-            return nil
+        if let loaded, loaded.request == request { return loaded }
+        // A warmed logo, the channel's own or its remembered alternate, draws on the first frame.
+        for url in [logoURL, Self.alternates.object(forKey: request.memoKey) as URL?] {
+            if let url, let cached = HeroLogoMemo.value(for: HeroLogoMemo.key(for: [.remote(url)])) {
+                return LoadedLogo(request: request, processed: cached)
+            }
         }
-        return LoadedLogo(url: logoURL, processed: cached)
+        return nil
     }
 
     public var body: some View {
@@ -60,29 +81,48 @@ public struct ChannelLogoArtwork: View {
                 )
             }
         }
-        .task(id: logoURL) {
-            guard let logoURL else {
-                loaded = nil
-                return
+        .task(id: request) {
+            let request = request
+            let processed = await Self.firstArtwork(primary: request.logoURL, alternate: alternateLogo) { url in
+                let processed = await Self.processedLogo(url)
+                if processed != nil, url != request.logoURL {
+                    Self.alternates.setObject(url as NSURL, forKey: request.memoKey)
+                }
+                return processed
             }
-            let prepared = await HeroLogoPipeline.shared.preparedLogo(for: .remote(logoURL))
             guard !Task.isCancelled else { return }
-            loaded = prepared.map {
-                let processed = HeroLogoAnalysis.analyze($0, backgroundSample: nil)
-                HeroLogoMemo.store(processed, for: HeroLogoMemo.key(for: [.remote(logoURL)]))
-                return LoadedLogo(url: logoURL, processed: processed)
-            }
+            loaded = processed.map { LoadedLogo(request: request, processed: $0) }
         }
         .accessibilityHidden(true)
     }
 
+    /// The channel's own artwork, else its alternate. The alternate is resolved
+    /// only when the channel has no artwork or it cannot be loaded, and never
+    /// after cancellation.
+    static func firstArtwork<Artwork>(
+        primary: URL?,
+        alternate: (@Sendable () async -> URL?)?,
+        load: (URL) async -> Artwork?
+    ) async -> Artwork? {
+        if let primary, let artwork = await load(primary) { return artwork }
+        guard !Task.isCancelled, let url = await alternate?(), url != primary, !Task.isCancelled else { return nil }
+        return await load(url)
+    }
+
+    private static func processedLogo(_ url: URL) async -> ProcessedLogo? {
+        guard let prepared = await HeroLogoPipeline.shared.preparedLogo(for: .remote(url)) else { return nil }
+        let processed = HeroLogoAnalysis.analyze(prepared, backgroundSample: nil)
+        HeroLogoMemo.store(processed, for: HeroLogoMemo.key(for: [.remote(url)]))
+        return processed
+    }
+
     private struct LoadedLogo {
-        let url: URL
+        let request: Request
         let image: UIImage
         let tone: ResolvedLogoTone?
 
-        init(url: URL, processed: ProcessedLogo) {
-            self.url = url
+        init(request: Request, processed: ProcessedLogo) {
+            self.request = request
             image = processed.image
             tone = processed.tone
         }

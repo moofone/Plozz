@@ -244,7 +244,12 @@ struct PrototypeStationMark: View {
             name: channel.name, logoURL: channel.logoURL, size: dimensions,
             cornerRadius: cornerRadius, artworkInset: artworkInset,
             plozzChannelID: channel.source == .plozz ? channel.id : nil,
-            plozzChannelMood: channel.plozzChannelMood
+            plozzChannelMood: channel.plozzChannelMood,
+            alternateLogo: channel.source == .iptv ? { [channel] in
+                await LiveTVChannelLogoLibrary.shared.logoURL(
+                    guideID: channel.guideID, name: channel.name, country: channel.countries.first
+                )
+            } : nil
         )
     }
 }
