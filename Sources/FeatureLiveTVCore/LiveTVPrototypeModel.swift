@@ -1200,8 +1200,10 @@ public final class LiveTVPrototypeModel {
         let sort = sort
         let channels = channels
 
+        let debugPrefixes = LiveTVDebugCountryPrefixFilter.prefixes
         func isEligible(_ channel: LiveTVPrototypeChannel) -> Bool {
-            !hiddenChannelIDs.contains(channel.id)
+            LiveTVDebugCountryPrefixFilter.matches(channel, prefixes: debugPrefixes)
+                && !hiddenChannelIDs.contains(channel.id)
                 && (source == nil || channel.source == source)
                 && (language == nil || channel.languages.contains(where: { Self.normalized($0) == language }))
                 && (country == nil || channel.countries.contains(where: { Self.normalized($0) == country }))

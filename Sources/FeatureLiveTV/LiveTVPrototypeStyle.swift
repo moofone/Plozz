@@ -230,6 +230,8 @@ struct PrototypeStationMark: View {
     var size: CGFloat = PrototypeLayout.stationSize
     var plateSize: CGSize? = nil
     var cornerRadius: CGFloat = PrototypeLayout.logoRadius
+    /// The guide's channel column draws the provider logo straight on the row.
+    var usesBareLogo = false
 
     private var dimensions: CGSize {
         plateSize ?? CGSize(width: size * 1.75, height: size)
@@ -244,7 +246,9 @@ struct PrototypeStationMark: View {
             name: channel.name, logoURL: channel.logoURL, size: dimensions,
             cornerRadius: cornerRadius, artworkInset: artworkInset,
             plozzChannelID: channel.source == .plozz ? channel.id : nil,
-            plozzChannelMood: channel.plozzChannelMood
+            plozzChannelMood: channel.plozzChannelMood,
+            style: usesBareLogo ? .bare() : .plate,
+            logoNeedsDarkBackground: channel.logoNeedsDarkBackground
         )
     }
 }
