@@ -3,6 +3,17 @@ import CoreModels
 import SwiftUI
 import UIKit
 
+/// How a channel logo is presented.
+public enum ChannelLogoStyle: Equatable, Sendable {
+    /// The logo on its themed backing plate: Home, playback and multiview.
+    case plate
+    /// The provider's logo in its own colours straight on the row, with no plate,
+    /// sized to fill the guide cell like the Live TV guide design. A dark logo is
+    /// drawn as a white silhouette. `qualityBadge` (such as "4K") sits beside the
+    /// logo's top-right corner.
+    case bare(qualityBadge: String? = nil)
+}
+
 /// One cached logo and backing treatment for channel guides and live playback.
 public struct ChannelLogoArtwork: View {
     private let name: String
@@ -12,6 +23,8 @@ public struct ChannelLogoArtwork: View {
     private let artworkInset: CGFloat
     private let plozzChannelID: String?
     private let plozzChannelMood: LibraryChannelArtworkMood?
+    private let style: ChannelLogoStyle
+    private let logoNeedsDarkBackground: Bool
     @State private var loaded: LoadedLogo?
     /// Steers the plate: light themes default to light backing, dark to dark.
     @Environment(\.themePalette) private var palette
@@ -23,7 +36,9 @@ public struct ChannelLogoArtwork: View {
         cornerRadius: CGFloat,
         artworkInset: CGFloat? = nil,
         plozzChannelID: String? = nil,
-        plozzChannelMood: LibraryChannelArtworkMood? = nil
+        plozzChannelMood: LibraryChannelArtworkMood? = nil,
+        style: ChannelLogoStyle = .plate,
+        logoNeedsDarkBackground: Bool = false
     ) {
         self.name = name
         self.logoURL = logoURL
@@ -32,6 +47,8 @@ public struct ChannelLogoArtwork: View {
         self.artworkInset = artworkInset ?? size.height * 20 / 128
         self.plozzChannelID = plozzChannelID
         self.plozzChannelMood = plozzChannelMood
+        self.style = style
+        self.logoNeedsDarkBackground = logoNeedsDarkBackground
     }
 
     private var current: LoadedLogo? {
@@ -44,6 +61,18 @@ public struct ChannelLogoArtwork: View {
     }
 
     public var body: some View {
+        if case let .bare(qualityBadge) = style, let logoURL, plozzChannelID == nil {
+            BareChannelLogo(
+                name: name, logoURL: logoURL, size: size, cornerRadius: cornerRadius,
+                artworkInset: artworkInset, qualityBadge: qualityBadge,
+                providerRequestsDarkBackground: logoNeedsDarkBackground
+            )
+        } else {
+            plateBody
+        }
+    }
+
+    private var plateBody: some View {
         Group {
             if plozzChannelID != nil, logoURL == nil {
                 PlozzChannelWordmark(
@@ -86,6 +115,112 @@ public struct ChannelLogoArtwork: View {
             image = processed.image
             tone = processed.tone
         }
+    }
+}
+
+/// The provider logo, trimmed and fitted like the guide design, with no plate.
+/// Until the logo loads the cell stays empty; if it cannot load, the ordinary
+/// name fallback is shown.
+private struct BareChannelLogo: View {
+    let name: String
+    let logoURL: URL
+    let size: CGSize
+    let cornerRadius: CGFloat
+    let artworkInset: CGFloat
+    let qualityBadge: String?
+    let providerRequestsDarkBackground: Bool
+    @State private var loaded: Loaded?
+    @State private var failedURL: URL?
+    @Environment(\.themePalette) private var palette
+
+    private struct Loaded {
+        let url: URL
+        let prepared: ChannelLogoExtraction.Prepared
+    }
+
+    private var current: ChannelLogoExtraction.Prepared? {
+        if let loaded, loaded.url == logoURL { return loaded.prepared }
+        return ChannelLogoExtractionLoader.cached(
+            url: logoURL, providerRequestsDarkBackground: providerRequestsDarkBackground
+        )
+    }
+
+    var body: some View {
+        Group {
+            if let prepared = current {
+                let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: size)
+                let logoSize = geometry.logoSize(aspect: prepared.aspect, hasBadge: qualityBadge != nil)
+                logo(prepared, size: logoSize)
+                    .overlay(alignment: .topLeading) {
+                        if let qualityBadge {
+                            QualityCornerBadge(text: qualityBadge, fontSize: geometry.badgeFontSize)
+                                .offset(x: logoSize.width)
+                        }
+                    }
+                    .frame(width: size.width, height: size.height)
+            } else if failedURL == logoURL {
+                ChannelLogoPlateContent(
+                    name: name, image: nil,
+                    plate: ChannelLogoPlate(tone: nil, prefersLight: palette.isLight),
+                    size: size, cornerRadius: cornerRadius, artworkInset: artworkInset
+                )
+            } else {
+                Color.clear.frame(width: size.width, height: size.height)
+            }
+        }
+        .task(id: logoURL) {
+            let prepared = await ChannelLogoExtractionLoader.shared.prepared(
+                url: logoURL, providerRequestsDarkBackground: providerRequestsDarkBackground
+            )
+            guard !Task.isCancelled else { return }
+            if let prepared {
+                loaded = Loaded(url: logoURL, prepared: prepared)
+                failedURL = nil
+            } else {
+                failedURL = logoURL
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func logo(_ prepared: ChannelLogoExtraction.Prepared, size: CGSize) -> some View {
+        if prepared.isDark {
+            Image(uiImage: prepared.image)
+                .renderingMode(.template)
+                .resizable()
+                .frame(width: size.width, height: size.height)
+                .foregroundStyle(.white.opacity(0.9))
+        } else {
+            Image(uiImage: prepared.image)
+                .renderingMode(.original)
+                .resizable()
+                .frame(width: size.width, height: size.height)
+        }
+    }
+}
+
+/// Bold white text with a soft dark halo, lifted by 44% of its height so it rides
+/// the logo's top-right corner without covering the logo.
+private struct QualityCornerBadge: View {
+    let text: String
+    let fontSize: CGFloat
+
+    var body: some View {
+        let height = fontSize * 1.34
+        Text(verbatim: text)
+            .font(.system(size: fontSize, weight: .bold))
+            .tracking(fontSize * 0.03)
+            .foregroundStyle(.white)
+            .padding(.horizontal, fontSize * 0.2)
+            .frame(height: height)
+            .fixedSize()
+            .shadow(color: .black.opacity(0.95), radius: 1)
+            .shadow(color: .black.opacity(0.85), radius: 2)
+            .shadow(color: .black.opacity(0.7), radius: 4)
+            .shadow(color: .black.opacity(0.45), radius: 9)
+            .offset(y: -height * 0.44)
+            .allowsHitTesting(false)
     }
 }
 
