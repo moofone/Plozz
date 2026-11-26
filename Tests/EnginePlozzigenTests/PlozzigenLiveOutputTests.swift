@@ -102,6 +102,24 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         XCTAssertNil(try PlozzigenVideoEngine().liveLoadOptions(httpHeaders: [:]).liveEdgeCushionSeconds)
     }
 
+    func testLiveLoadOptionsOptIntoAetherFastJoinForSingleChannelLiveOnly() throws {
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1/opaque.ts"))
+        var options = PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:], url: url)
+        XCTAssertTrue(options.liveFastJoin)
+        XCTAssertEqual(options.liveJoinProfile, .fastZap)
+
+        PlozzigenVideoEngine.applyLiveOutputPolicy(LiveChannelOutputPolicy(), to: &options)
+        XCTAssertTrue(options.liveFastJoin, "the single-channel player keeps the fast join")
+
+        PlozzigenVideoEngine.applyLiveOutputPolicy(
+            LiveChannelOutputPolicy(isAudible: false, suppressesDisplayMatching: true), to: &options)
+        XCTAssertFalse(options.liveFastJoin, "a multiview tile keeps today's join")
+    }
+
+    func testOnDemandLoadOptionsDoNotUseAetherFastJoin() {
+        XCTAssertFalse(PlozzigenVideoEngine.onDemandLoadOptions().liveFastJoin)
+    }
+
     func testLiveLoadOptionsSoftwareDecodeHintDisablesNativeRemoteHLS() throws {
         let playlist = try XCTUnwrap(URL(string: "http://127.0.0.1/opaque.m3u8"))
         let automatic = PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:], url: playlist)

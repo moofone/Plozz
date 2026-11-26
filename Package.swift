@@ -836,7 +836,7 @@ let package = Package(
                 "CoreNetworking",
                 "MediaTransportCore",
                 "FeaturePlayback",
-                .product(name: "AetherEngine", package: "AetherEngine"),
+                .product(name: "AetherEngine", package: "fast-join"),
                 "Libass",
                 .target(name: "DiscNavigation", condition: .when(platforms: [.iOS, .tvOS])),
             ]
@@ -1260,7 +1260,7 @@ let package = Package(
                 "MediaTransportWebDAV",
                 "TestSupportNetworking",
                 "TestSupportPerformance",
-                .product(name: "AetherEngine", package: "AetherEngine"),
+                .product(name: "AetherEngine", package: "fast-join"),
             ],
             resources: [.copy("Fixtures")]
         ),

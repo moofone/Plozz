@@ -1221,6 +1221,9 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         )
         options.foldsDolbyVisionFEL = false
         options.dolbyVisionHandling = .profile7MELOnly
+        // EXPERIMENT (live-aether-fastjoin): Aether's opt-in faster join. Live TV only: the on-demand
+        // builder never sets it, and applyLiveOutputPolicy clears it for a multiview tile.
+        options.liveFastJoin = true
         if decodeHint == .software {
             // AVPlayer decodes the bypass itself, so a decode-path preference only acts on a session
             // the engine demuxes (AE#461): leave the bypass and decode with libavcodec.
@@ -1236,6 +1239,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         #endif
         options.suppressDisplayCriteria = policy.suppressesDisplayMatching
         options.matchContentEnabled = !policy.suppressesDisplayMatching
+        // A multiview tile (display matching suppressed) keeps today's join.
+        if policy.suppressesDisplayMatching { options.liveFastJoin = false }
     }
 
     private nonisolated static func configureOnDemandAudioSession(
