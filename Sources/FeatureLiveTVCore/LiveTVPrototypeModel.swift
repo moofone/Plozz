@@ -1810,3 +1810,40 @@ public struct LiveTVCatalogActivation: Sendable {
         preloads && !hasAppeared
     }
 }
+
+/// Pure policy governing when Live TV may pre-warm provider HTTP/auth connections
+/// and which server accounts are eligible.
+public enum LiveTVConnectionWarmupPolicy {
+    public static func shouldWarm(
+        activation: LiveTVCatalogActivation,
+        allowsPlayback: Bool,
+        isBackground: Bool,
+        hasLoadedSources: Bool,
+        sourceApplicationFailed: Bool
+    ) -> Bool {
+        activation.loadsCatalog && activation.isAuthorized
+            && allowsPlayback && !isBackground
+            && hasLoadedSources && !sourceApplicationFailed
+    }
+
+    public static func eligibleAccountIDs(
+        choices: [LiveTVServerChoice],
+        configuration: LiveTVSourcesConfiguration,
+        suppressedAccountIDs: Set<String>?
+    ) -> [String] {
+        let serversByAccount = Dictionary(
+            configuration.servers.map { ($0.accountID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var seen = Set<String>()
+        return choices.map(\.id).filter { accountID in
+            guard seen.insert(accountID).inserted else { return false }
+            if let server = serversByAccount[accountID] {
+                guard server.isEnabled else { return false }
+                return suppressedAccountIDs?.contains(accountID) != true
+            }
+            guard let suppressedAccountIDs else { return false }
+            return !suppressedAccountIDs.contains(accountID)
+        }
+    }
+}

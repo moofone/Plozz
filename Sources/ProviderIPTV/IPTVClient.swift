@@ -8,7 +8,7 @@ actor IPTVClient: ApplicationStorageParticipant {
     private static let playlistCatalogScope = "playlist-v5"
     private var cachedLineup: (stamp: LiveLineupStamp, entries: [IPTVLineupEntry])?
     private var cachedGuideLineup: SavedGuideLineup?
-    let credential: IPTVCredential
+    nonisolated let credential: IPTVCredential
     private let http: IPTVHTTP
     private let artworkSecrets: [String]
     let catalog: IPTVCatalog
@@ -21,7 +21,11 @@ actor IPTVClient: ApplicationStorageParticipant {
     private let storageLifecycle: ApplicationStorageLifecycle
     private var guideDiscoveryResult: Result<Void, Error>?
     private var authenticatedAt: Date?
+    private var xtreamAuthTask: Task<Void, Never>?
+    private var xtreamAuthID: UUID?
+    private var xtreamAuthWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var backgroundAuthTask: Task<Void, Never>?
+    private var backgroundAuthID: UUID?
     private var backgroundAuthRetryAfter: Date?
     private var liveExtension = "ts"
     private var cachedGuide: (url: URL, data: Data, expires: Date)?
@@ -104,8 +108,10 @@ actor IPTVClient: ApplicationStorageParticipant {
     func prepareForSuspension() {
         guard !storageLifecycle.isActive else { return }
         refresh?.cancel()
+        backgroundAuthID = nil
         backgroundAuthTask?.cancel()
         backgroundAuthTask = nil
+        cancelXtreamAuthentication()
         cancelRefreshAdmissions()
         didReclaimJournal = false
         cachedLineup = nil
@@ -149,7 +155,38 @@ actor IPTVClient: ApplicationStorageParticipant {
             }
             return
         }
+        try Task.checkCancellation()
+        guard !isClosed else { throw CancellationError() }
+        if xtreamAuthTask == nil {
+            startXtreamAuthentication()
+        }
+        try await waitForXtreamAuthentication()
+    }
+
+    private func startXtreamAuthentication() {
+        let id = UUID()
+        xtreamAuthID = id
+        xtreamAuthTask = Task {
+            let result: Result<Void, Error>
+            do {
+                try await self.performXtreamAuthentication(id: id)
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            guard self.xtreamAuthID == id else { return }
+            self.xtreamAuthID = nil
+            self.xtreamAuthTask = nil
+            let waiters = self.xtreamAuthWaiters.values
+            self.xtreamAuthWaiters.removeAll()
+            for waiter in waiters { waiter.resume(with: result) }
+        }
+    }
+
+    private func performXtreamAuthentication(id: UUID) async throws {
         let response = try await object(url: endpoint())
+        try Task.checkCancellation()
+        guard !isClosed, xtreamAuthID == id else { throw CancellationError() }
         let user = response.object("user_info")
         guard user.integer("auth") == 1 else { throw IPTVError.authentication }
         if let status = user.text("status"), status.lowercased() != "active" { throw IPTVError.expired }
@@ -160,6 +197,37 @@ actor IPTVClient: ApplicationStorageParticipant {
         liveExtension = formats.contains("m3u8") ? "m3u8" : "ts"
         authenticatedAt = Date()
         backgroundAuthRetryAfter = nil
+    }
+
+    private func waitForXtreamAuthentication() async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                xtreamAuthWaiters[id] = continuation
+            }
+            try Task.checkCancellation()
+        } onCancel: {
+            Task { await self.cancelXtreamAuthWaiter(id) }
+        }
+    }
+
+    private func cancelXtreamAuthWaiter(_ id: UUID) {
+        xtreamAuthWaiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
+        if xtreamAuthWaiters.isEmpty {
+            xtreamAuthID = nil
+            xtreamAuthTask?.cancel()
+            xtreamAuthTask = nil
+        }
+    }
+
+    private func cancelXtreamAuthentication() {
+        xtreamAuthID = nil
+        xtreamAuthTask?.cancel()
+        xtreamAuthTask = nil
+        let waiters = xtreamAuthWaiters.values
+        xtreamAuthWaiters.removeAll()
+        for waiter in waiters { waiter.resume(throwing: CancellationError()) }
     }
 
     func ensureCatalog(_ library: String, force: Bool = false) async throws {
@@ -948,13 +1016,20 @@ actor IPTVClient: ApplicationStorageParticipant {
         if let retryAfter = backgroundAuthRetryAfter, retryAfter > Date() { return }
         // Refresh Xtream account status in the background so live channel zaps do not stall on
         // player_api.php, while revoking stale auth if credentials or subscription expired.
+        let id = UUID()
+        backgroundAuthID = id
         backgroundAuthTask = Task {
-            await self.runBackgroundAuthentication()
+            await self.runBackgroundAuthentication(id: id)
         }
     }
 
-    private func runBackgroundAuthentication() async {
-        defer { backgroundAuthTask = nil }
+    private func runBackgroundAuthentication(id: UUID) async {
+        defer {
+            if backgroundAuthID == id {
+                backgroundAuthID = nil
+                backgroundAuthTask = nil
+            }
+        }
         do {
             try await authenticate()
         } catch is CancellationError {
@@ -1350,8 +1425,10 @@ actor IPTVClient: ApplicationStorageParticipant {
     func cancel() {
         isClosed = true
         refresh?.cancel()
+        backgroundAuthID = nil
         backgroundAuthTask?.cancel()
         backgroundAuthTask = nil
+        cancelXtreamAuthentication()
         cancelRefreshAdmissions()
         clearGuideCache()
         guideRefreshes.removeAll()

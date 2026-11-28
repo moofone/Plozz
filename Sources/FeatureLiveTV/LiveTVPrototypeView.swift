@@ -1034,8 +1034,15 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             await reloadCatalog()
         }
         .task(id: LiveTVConnectionWarmupKey(
-            active: isActive, preloads: preloadsCatalog, authorization: serverAuthorizationID,
-            accounts: serverChoices.map(\.id)
+            loadsCatalog: catalogActivation.loadsCatalog,
+            allowsPlayback: allowsPlayback,
+            isBackground: scenePhase == .background,
+            sourcesLoaded: sources?.hasLoaded ?? true,
+            sourceApplicationFailed: sourceApplicationFailed,
+            authorization: serverAuthorizationID,
+            accounts: serverChoices.map(\.id),
+            enabledServerAccountIDs: (sources?.configuration ?? imports.configuration).servers
+                .filter(\.isEnabled).map(\.accountID)
         )) {
             await warmServerConnections()
         }
@@ -1061,18 +1068,32 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private struct LiveTVConnectionWarmupKey: Equatable {
-        let active: Bool
-        let preloads: Bool
+        let loadsCatalog: Bool
+        let allowsPlayback: Bool
+        let isBackground: Bool
+        let sourcesLoaded: Bool
+        let sourceApplicationFailed: Bool
         let authorization: String
         let accounts: [String]
+        let enabledServerAccountIDs: [String]
     }
 
     private func warmServerConnections() async {
-        guard (isActive || preloadsCatalog), isProfileAuthorized(), !serverChoices.isEmpty else { return }
-        let disabledAccountIDs = Set(imports.configuration.servers.filter { !$0.isEnabled }.map(\.accountID))
-        let providers = serverChoices
-            .filter { !disabledAccountIDs.contains($0.id) }
-            .compactMap { serverProviderResolver($0.id)?.provider }
+        guard LiveTVConnectionWarmupPolicy.shouldWarm(
+            activation: catalogActivation,
+            allowsPlayback: allowsPlayback,
+            isBackground: scenePhase == .background,
+            hasLoadedSources: sources?.hasLoaded ?? true,
+            sourceApplicationFailed: sourceApplicationFailed
+        ), !serverChoices.isEmpty else { return }
+        let suppressedAccountIDs = try? enrollmentSuppression.suppressedAccountIDs()
+        let configuration = sources?.configuration ?? imports.configuration
+        let accountIDs = LiveTVConnectionWarmupPolicy.eligibleAccountIDs(
+            choices: serverChoices,
+            configuration: configuration,
+            suppressedAccountIDs: suppressedAccountIDs
+        )
+        let providers = accountIDs.compactMap { playbackResolvers.provider(for: $0)?.provider }
         guard !providers.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
             for provider in providers {
