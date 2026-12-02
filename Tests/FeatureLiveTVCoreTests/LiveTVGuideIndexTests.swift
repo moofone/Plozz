@@ -85,6 +85,125 @@ final class LiveTVGuideIndexTests: XCTestCase {
               permitsPersistence: metadata.permitsPersistence, cacheMetadata: metadata)
     }
 
+    func testSavedListingsAreReadWithoutADownloadAndOnlyWhileTheyMayBeReused() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let clock = Mutex(now)
+        let index = LiveTVGuideIndex(
+            cache: fixture.cache, clock: { clock.withLock { $0 } }, updateInterval: { 3_600 }
+        )
+        let channels = [channel("a")]
+        let nothingSaved = try await index.storedPrograms(from: url, catalog: channels, channels: channels, range: range)
+        XCTAssertNil(nothingSaved)
+        let saved = httpDocument(try httpMetadata())
+        _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { saved }
+
+        let stored = try await index.storedPrograms(from: url, catalog: channels, channels: channels, range: range)
+        XCTAssertEqual(stored?.map(\.title), ["Bulletin"])
+        let otherLineup = [channel("b", guideID: "sport", name: "Sport")]
+        let mismatched = try await index.storedPrograms(
+            from: url, catalog: otherLineup, channels: otherLineup, range: range
+        )
+        XCTAssertNil(mismatched, "Listings indexed for another lineup cannot answer for this one")
+
+        clock.withLock { $0 = now.addingTimeInterval(3_601) }
+        let overdue = try await index.storedPrograms(from: url, catalog: channels, channels: channels, range: range)
+        XCTAssertNil(overdue, "Past the chosen interval the caller must ask the server")
+
+        clock.withLock { $0 = now }
+        await index.invalidate()
+        let invalidated = try await index.storedPrograms(from: url, catalog: channels, channels: channels, range: range)
+        XCTAssertNil(invalidated, "A requested refresh is not answered from the saved copy")
+    }
+
+    func testChosenUpdateIntervalDecidesWhenASavedGuideIsCheckedAgain() async throws {
+        // (chosen interval, response headers, age that is still reused, age that is checked again)
+        let cases: [(TimeInterval?, [String: String], TimeInterval, TimeInterval)] = [
+            (3_600, ["ETag": "\"v1\""], 3_599, 3_601),
+            // A day-long interval outlasts the built-in twelve-hour lifetime…
+            (86_400, ["ETag": "\"v1\""], 13 * 3_600, 86_401),
+            // …but never a lifetime the server stated.
+            (86_400, ["ETag": "\"v1\"", "Cache-Control": "max-age=3600"], 3_599, 3_601),
+            // Off keeps the response's own lifetime.
+            (nil, ["ETag": "\"v1\""], 12 * 3_600 - 1, 12 * 3_600 + 1)
+        ]
+        for (interval, headers, reusedAge, checkedAge) in cases {
+            let fixture = try CacheFixture()
+            defer { fixture.removeOwnedFiles() }
+            let clock = Mutex(now)
+            let index = LiveTVGuideIndex(
+                cache: fixture.cache, clock: { clock.withLock { $0 } }, updateInterval: { interval }
+            )
+            let channels = [channel("a")]
+            let original = try httpMetadata(headers: headers)
+            let saved = httpDocument(original)
+            _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { saved }
+            clock.withLock { $0 = now.addingTimeInterval(reusedAge) }
+            _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { _ in
+                XCTFail("A guide younger than the limit is reused (interval \(String(describing: interval)))")
+                throw URLError(.badServerResponse)
+            }
+            let checked = now.addingTimeInterval(checkedAge)
+            clock.withLock { $0 = checked }
+            let unchanged = try httpMetadata(headers: headers, status: 304, previous: original, at: checked)
+            let attempts = Mutex(0)
+            _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { _ in
+                attempts.withLock { $0 += 1 }
+                return .notModified(unchanged)
+            }
+            XCTAssertEqual(attempts.withLock { $0 }, 1, "interval \(String(describing: interval))")
+        }
+    }
+
+    func testAutomaticUpdateOnlyTouchesAGuideThatIsSavedAndDue() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let clock = Mutex(now)
+        let interval = Mutex<TimeInterval?>(3_600)
+        let index = LiveTVGuideIndex(
+            cache: fixture.cache, clock: { clock.withLock { $0 } }, updateInterval: { interval.withLock { $0 } }
+        )
+        let channels = [channel("a")]
+        let url = url
+        let neverSaved = try await index.updateSaved(from: url, catalog: { channels }) { _ in
+            XCTFail("A guide is never downloaded for the first time in the background")
+            throw URLError(.badServerResponse)
+        }
+        XCTAssertNil(neverSaved)
+
+        let original = try httpMetadata()
+        let saved = httpDocument(original)
+        _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { saved }
+        let notDue = try await index.updateSaved(from: url, catalog: {
+            XCTFail("A guide that is not due is not even compared with the lineup")
+            return channels
+        }) { _ in
+            XCTFail("A guide that is not due is left alone")
+            throw URLError(.badServerResponse)
+        }
+        XCTAssertEqual(notDue, original.checkedAt.addingTimeInterval(3_600))
+
+        interval.withLock { $0 = nil }
+        clock.withLock { $0 = now.addingTimeInterval(7_200) }
+        let off = try await index.updateSaved(from: url, catalog: { channels }) { _ in
+            XCTFail("Automatic updates are off")
+            throw URLError(.badServerResponse)
+        }
+        XCTAssertNil(off)
+
+        interval.withLock { $0 = 3_600 }
+        let checked = now.addingTimeInterval(7_200)
+        let unchanged = try httpMetadata(status: 304, previous: original, at: checked)
+        let attempts = Mutex(0)
+        let due = try await index.updateSaved(from: url, catalog: { channels }) { previous in
+            XCTAssertEqual(previous, original)
+            attempts.withLock { $0 += 1 }
+            return .notModified(unchanged)
+        }
+        XCTAssertEqual(attempts.withLock { $0 }, 1)
+        XCTAssertEqual(due, checked.addingTimeInterval(3_600))
+    }
+
     func testTemporarilyEmptyFeedRetriesOnDemandAcrossRestorationAndRevalidation() async throws {
         for status in [200, 304] {
             for lifetime: TimeInterval in [30, 60] {
@@ -601,6 +720,60 @@ final class LiveTVGuideIndexTests: XCTestCase {
             _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range, download: { initial })
             XCTFail("Closed index must reject work.")
         } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
+    func testRenamingOrAddingChannelsWithoutAGuideIDKeepsTheSavedGuide() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let index = LiveTVGuideIndex(cache: fixture.cache)
+        func event(_ id: String, _ name: String) -> LiveTVPrototypeChannel {
+            LiveTVPrototypeChannel(
+                id: id, number: 0, name: name, category: "Live TV", symbol: "tv",
+                accent: 0, source: .iptv, tagline: "", guideID: nil
+            )
+        }
+        let download = DownloadCounter(response(document()))
+        let morning = [channel("a"), event("e1", "NEXT | Final | 19:45")]
+        _ = try await index.programs(from: url, catalog: morning, channels: morning, range: range, download: { await download.get() })
+        let evening = [channel("a"), event("e1", "NO EVENT STREAMING"), event("e2", "LIVE | Replay")]
+        let rows = try await index.programs(from: url, catalog: evening, channels: evening, range: range, download: { await download.get() })
+        XCTAssertEqual(rows.map(\.channelID), ["a"])
+        var count = await download.count
+        XCTAssertEqual(count, 1, "Event channels cannot have listings, so they must not force a download")
+
+        let renamed = [channel("a", name: "News HD")] + evening.dropFirst()
+        _ = try await index.programs(from: url, catalog: renamed, channels: renamed, range: range, download: { await download.get() })
+        count = await download.count
+        XCTAssertEqual(count, 2, "A change to a channel that has a guide ID still rebuilds")
+    }
+
+    func testAccountGuideFindsListingsFiledUnderAnotherSpellingOfTheGuideIDOnce() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let index = LiveTVGuideIndex(cache: fixture.cache)
+        func show(_ station: String, _ title: String) -> String {
+            "<programme channel=\"\(station)\" start=\"19700101000140 +0000\" stop=\"19700101000820 +0000\"><title>\(title)</title></programme>"
+        }
+        // "Alibi.uk" is declared twice with listings under one spelling only; "bbc1.uk" has
+        // listings under both.
+        let xml = Data(("<tv><channel id=\"Alibi.uk\"><display-name>Alibi</display-name></channel>"
+            + "<channel id=\"alibi.uk\"><display-name>Alibi</display-name></channel>"
+            + "<channel id=\"BBC1.uk\"><display-name>BBC One</display-name></channel>"
+            + "<channel id=\"bbc1.uk\"><display-name>BBC One</display-name></channel>"
+            + show("alibi.uk", "Drama") + show("BBC1.uk", "Own") + show("bbc1.uk", "Other") + "</tv>").utf8)
+        let lineup = [
+            channel("hd", guideID: "Alibi.uk", name: "UK: ALIBI HD"),
+            channel("4k", guideID: "Alibi.uk", name: "UK: ALIBI 4K"),
+            channel("one", guideID: "BBC1.uk", name: "UK: BBC ONE")
+        ]
+        let trusted = try await index.programs(
+            from: url, catalog: lineup, channels: lineup, range: range, trustsGuideIDs: true
+        ) { _ in .document(self.response(xml)) }
+        XCTAssertEqual(
+            trusted.map { $0.channelID + "=" + $0.title }.sorted(), ["4k=Drama", "hd=Drama", "one=Own"]
+        )
+        let strict = try await index.storedPrograms(from: url, catalog: lineup, channels: lineup, range: range)
+        XCTAssertEqual(strict?.map(\.channelID), ["one"], "Other guides keep the stricter rule")
     }
 
     func testProjectionAndRetentionChangesRebuildInsteadOfReturningFalseEmptyCoverage() async throws {

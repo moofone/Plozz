@@ -97,6 +97,9 @@ struct PlozziOSLiveTVDestination: View {
             playbackUnavailableReason: effectiveNetworkBlock?.playbackMessage,
             restoreDestination: restoreDestination,
             catalogCache: cache,
+            lastSeenStore: LiveTVLastSeenStore(
+                profileID: profileID, secureStore: LiveTVSourceStorage.catalogSecrets()
+            ),
             sourceLoader: LiveTVCatalogStorage.loader(profileID: profileID, namespace: preferencesNamespace),
             importModel: importModel,
             profileID: profileID,

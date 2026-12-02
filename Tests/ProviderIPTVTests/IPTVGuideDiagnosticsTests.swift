@@ -105,7 +105,8 @@ final class IPTVGuideDiagnosticsTests: XCTestCase {
         _ = try await load(provider)
         let cached = report(since: second)
         XCTAssertTrue(cached.contains("stage=parse outcome=succeeded requests=0 http=unknown response=unknown bytes=5 cached=true rows=1"))
-        XCTAssertEqual(IPTVFixture.state.requests.count, 3)
+        // The channel's empty native answer is remembered, so only the first load asks for it.
+        XCTAssertEqual(IPTVFixture.state.requests.count, 2)
         XCTAssertFalse(cached.contains("Private program"))
         await provider.teardown()
     }
@@ -278,7 +279,7 @@ final class IPTVGuideDiagnosticsTests: XCTestCase {
                 .queryItems?.first { $0.name == "action" }?.value
             let body: String
             if action == nil { body = #"{"user_info":{"auth":1,"status":"Active"}}"# }
-            else if action == "get_live_streams" { body = #"[{"stream_id":10,"name":"Private channel"}]"# }
+            else if action == "get_live_streams" { body = #"[{"stream_id":10,"name":"Private channel","epg_channel_id":"private-guide-id"}]"# }
             else { body = "[]" }
             return (200, ["Content-Type": "application/json"], Data(body.utf8))
         }

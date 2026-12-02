@@ -78,6 +78,9 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         let preferredLanguage: String?
     }
 
+    private var openedGuide: (binding: String?, payload: Data, document: GuideDocument)?
+    private var openedSpellings: [String: [String]]?
+
     private struct GuideDocument: Codable {
         let guide: LiveTVGuideImport?
         let settings: GuideSettings?
@@ -724,7 +727,16 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
               let row = try db.rows(
                 "SELECT payload FROM documents WHERE kind='guide' AND source=?", [.text(sourceID)]
               ).first else { return nil }
-        return try open(row.blob(0), as: GuideDocument.self, binding: binding)
+        // Every guide lookup reads this document. Unsealing and decoding thousands of
+        // stations costs far more than the lookup, so an unchanged payload is decoded once.
+        let payload = try row.blob(0)
+        if let openedGuide, openedGuide.binding == binding, openedGuide.payload == payload {
+            return openedGuide.document
+        }
+        let document = try open(payload, as: GuideDocument.self, binding: binding)
+        openedGuide = (binding, payload, document)
+        openedSpellings = nil
+        return document
     }
 
     func revalidateGuideIndex(
@@ -745,7 +757,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
 
     func indexedAccountPrograms(
         sourceID: String, sourceURL: URL, generation: UUID,
-        channels: [LiveTVPrototypeChannel], range: DateInterval
+        channels: [LiveTVPrototypeChannel], range: DateInterval, trustsGuideIDs: Bool = false
     ) throws -> [LiveTVPrototypeProgram] {
         guard channels.count <= 2_000, range.duration > 0, range.duration <= 172_800 else {
             throw LiveTVCacheError.invalidRange
@@ -757,13 +769,33 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
                   state.contains(range), let guide = document.guide else {
                 throw LiveTVGuideIndexError.generationChanged
             }
-            let matches = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: sourceURL))
-                .match(channels: channels, guideChannels: guide.guideChannels)
+            if trustsGuideIDs, openedSpellings == nil {
+                openedSpellings = LiveTVGuideMatcher.spellings(of: guide.guideChannels)
+            }
+            let matches = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: sourceURL)).match(
+                channels: channels, guideChannels: guide.guideChannels, trustsGuideIDs: trustsGuideIDs,
+                spellings: trustsGuideIDs ? openedSpellings : nil
+            )
             let binding = try sourceBinding(kind: "guide", sourceID: sourceID, url: sourceURL)
             var result: [LiveTVPrototypeProgram] = []
             var textBytes = 0
-            for guideID in matches.keys.sorted() {
+            // With trusted IDs a channel may be offered several spellings of its station.
+            // Its own spelling is read first, and a later one is used only if no earlier
+            // one had listings, so the same programme is never returned twice.
+            let stations = matches.keys.sorted()
+            var reads: [(guideID: String, channels: [LiveTVPrototypeChannel])] = []
+            if trustsGuideIDs {
+                reads = stations.map { id in (id, (matches[id] ?? []).filter { $0.guideID == id }) }
+                    + stations.map { id in (id, (matches[id] ?? []).filter { $0.guideID != id }) }
+            } else {
+                reads = stations.map { ($0, matches[$0] ?? []) }
+            }
+            var served = Set<String>()
+            for (guideID, channels) in reads {
                 try Task.checkCancellation()
+                let readers = channels.filter { !served.contains($0.id) }
+                if readers.isEmpty { continue }
+                var found = false
                 var offset = 0
                 while true {
                     let rows = try db.rows(
@@ -773,7 +805,8 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
                     )
                     for row in rows {
                         let program = try open(row.blob(0), as: LiveTVPrototypeProgram.self, binding: binding)
-                        for channel in matches[guideID] ?? [] {
+                        found = true
+                        for channel in readers {
                             textBytes += program.title.utf8.count + program.subtitle.utf8.count
                                 + (program.details?.retainedTextBytes ?? 0)
                             guard result.count < LiveTVXMLTVParser.maximumRetainedPrograms,
@@ -793,6 +826,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
                     if rows.count < 512 { break }
                     offset += rows.count
                 }
+                if found, trustsGuideIDs { served.formUnion(readers.map(\.id)) }
             }
             return result.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
         }

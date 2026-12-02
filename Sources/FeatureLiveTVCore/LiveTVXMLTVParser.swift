@@ -174,9 +174,11 @@ public struct LiveTVXMLTVParser: Sendable {
             // Matching depends on the requested batch. Retain potential stations,
             // then apply the unchanged matcher to that exact batch at query time.
             let ids = Set(channels.compactMap(\.guideID))
+            let foldedIDs = Set(ids.map(LiveTVGuideMatcher.foldedGuideID))
             let names = Set(channels.map { matcher.normalizedDisplayName($0.guideName ?? $0.name) })
             channelsByGuideID = [:]
             for (id, stationNames) in guideChannels where ids.contains(id)
+                || foldedIDs.contains(LiveTVGuideMatcher.foldedGuideID(id))
                 || stationNames.contains(where: { names.contains(matcher.normalizedDisplayName($0)) }) {
                 channelsByGuideID[id] = [LiveTVPrototypeChannel(
                     id: id, number: 0, name: stationNames.first ?? id, category: "Live TV",

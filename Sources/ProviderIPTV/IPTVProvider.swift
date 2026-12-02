@@ -278,6 +278,28 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         await client.invalidateGuideCache()
     }
 
+    public func updateSavedLiveTVGuide() async throws -> Date? {
+        guard let guideIndex else { return nil }
+        var next: Date?
+        // The lineup first, so the guide is matched against current channels.
+        if let interval = guideIndex.updateInterval {
+            next = try await client.refreshSavedLiveLineup(olderThan: interval)
+        }
+        for url in try await client.savedGuideURLs() {
+            try Task.checkCancellation()
+            let due = try await guideIndex.updateSaved(
+                url: url,
+                catalog: { [client] in
+                    guard let channels = try await client.savedGuideChannels() else { throw AppError.notFound }
+                    return channels
+                },
+                download: { [client] previous in try await client.guideResponse(from: url, previous: previous) }
+            )
+            if let due { next = min(next ?? due, due) }
+        }
+        return next
+    }
+
     public func completeLiveTVGuideDiscovery() async throws -> Bool? {
         try await client.completeGuideDiscovery()
     }
@@ -323,13 +345,38 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     ) async throws -> [ServerLiveTVProgramme] {
         let credential = await client.credential
         if credential.mode == .xtream, credential.explicitGuideURLs.isEmpty {
+            // Listings already on the device come first: they cost the subscriber nothing.
+            // Only channels the saved guide does not cover are asked for one by one.
+            let stored: [ServerLiveTVProgramme]?
+            do {
+                stored = try await storedGuide(channelIDs: channelIDs, from: from, to: to, diagnostics: diagnostics)
+            } catch {
+                // The saved guide is a shortcut; when it cannot be read, ask as before.
+                try Task.checkCancellation()
+                PlozzLog.networking.info("IPTV_GUIDE saved guide was not readable")
+                stored = nil
+            }
+            // A saved guide that answered is the provider's whole guide: a channel it lacks
+            // has no listings to ask for one by one.
+            if let stored { return stored }
             var result: [ServerLiveTVProgramme] = []
             var fallbackIDs: [String] = []
             var endpointUnavailable = false
             for id in channelIDs {
                 try Task.checkCancellation()
+                // Listings are filed under a guide ID; a channel without one has none.
+                if try await client.guideID(for: id) == nil {
+                    diagnostics.fallback(.empty)
+                    fallbackIDs.append(id)
+                    continue
+                }
                 if endpointUnavailable {
                     diagnostics.fallback(.unavailable)
+                    fallbackIDs.append(id)
+                    continue
+                }
+                if await client.hasEmptyGuideAnswer(id) {
+                    diagnostics.fallback(.empty)
                     fallbackIDs.append(id)
                     continue
                 }
@@ -347,6 +394,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                     }
                     if programmes.isEmpty {
                         diagnostics.fallback(.empty)
+                        await client.rememberEmptyGuideAnswer(id)
                         fallbackIDs.append(id)
                     }
                     else { result += programmes }
@@ -375,6 +423,35 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             return result
         }
         return try await xmlTVGuide(channelIDs: channelIDs, from: from, to: to, diagnostics: diagnostics)
+    }
+
+    /// Answers from the saved guide alone. Nil unless every guide address can answer without
+    /// the network, so a nil result leaves the usual request order untouched.
+    private func storedGuide(
+        channelIDs: [String], from: Date, to: Date, diagnostics: IPTVGuideDiagnostics
+    ) async throws -> [ServerLiveTVProgramme]? {
+        guard let guideIndex, !channelIDs.isEmpty else { return nil }
+        let urls = try await client.savedGuideURLs()
+        guard !urls.isEmpty, let lineup = try await client.savedGuideLineup(),
+              channelIDs.allSatisfy(lineup.known.contains) else { return nil }
+        // A channel without a guide ID has no listings, saved or otherwise.
+        let channels = channelIDs.compactMap { lineup.guided[$0] }
+        if channels.isEmpty { return [] }
+        var result: [ServerLiveTVProgramme] = []
+        var covered = Set<String>()
+        for url in urls {
+            try Task.checkCancellation()
+            let request = IPTVGuideDiagnostics.Request()
+            guard let programmes = try await guideIndex.storedProgrammes(
+                url: url, channels: channels.filter { !covered.contains($0.id) },
+                from: from, to: to, trustsGuideIDs: usesPerChannelLiveTVGuide,
+                catalogRevision: lineup.revision, catalog: { Array(lineup.guided.values) }
+            ) else { return nil }
+            diagnostics.record(request, endpoint: .xmltv, rows: programmes.count)
+            result += programmes
+            covered.formUnion(programmes.map(\.channelID))
+        }
+        return result
     }
 
     private func xmlTVGuide(
@@ -492,7 +569,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 if let guideIndex, let catalog {
                     return try await guideIndex.programmes(
                         url: url, channels: channels, from: from, to: to,
-                        catalog: { catalog },
+                        trustsGuideIDs: usesPerChannelLiveTVGuide, catalog: { catalog },
                         download: { [client] previous in
                             let response = try await client.guideResponse(from: url, previous: previous)
                             request.parsing()
