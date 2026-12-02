@@ -9,14 +9,34 @@ import UIKit
 final class PrototypeGuideScrollController {
     fileprivate weak var collection: UICollectionView?
     fileprivate var indices: [LiveTVGuideRowID: Int] = [:]
+    /// Programmatic scroll requests made through this controller; opening or restoring a position must make none.
+    private(set) var scrollCommandCount = 0
+    /// The same count across every list, for a caller that cannot reach this list's controller.
+    private(set) static var totalScrollCommandCount = 0
+
+    /// Whether any part of the row is on screen now. It reads layout geometry only and does not lay the list out.
+    func isVisible(_ row: LiveTVGuideRowID) -> Bool {
+        guard let collection, let index = indices[row],
+              let frame = collection.collectionViewLayout.layoutAttributesForItem(
+                at: IndexPath(item: index, section: 0))?.frame else { return false }
+        return frame.intersects(collection.bounds)
+    }
 
     func scrollTo(_ row: LiveTVGuideRowID, anchor: UnitPoint) {
         guard let collection, let index = indices[row] else { return }
+        scrollCommandCount += 1
+        Self.totalScrollCommandCount += 1
         collection.layoutIfNeeded()
         collection.scrollToItem(
             at: IndexPath(item: index, section: 0),
             at: anchor == .top ? .top : .centeredVertically, animated: false)
     }
+}
+
+/// Where the list is first drawn: the row whose top the viewport started inside, and how far below that row's top it sat.
+struct PrototypeGuideListViewport: Equatable {
+    let row: LiveTVGuideRowID
+    let relativeOffset: CGFloat
 }
 
 /// Guide rows have explicit heights. Compute only the requested frames instead
@@ -107,6 +127,11 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
         + PrototypeLayout.smallGap + PrototypeLayout.sectionLabelGap
     let scrollController: PrototypeGuideScrollController
     let scrolled: (LiveTVGuideRowID?, CGFloat) -> Void
+    /// The first visible row and the viewport's offset into it, reported as the list scrolls.
+    var viewportChanged: ((LiveTVGuideRowID, CGFloat) -> Void)?
+    /// The position the list is laid out at from its first frame. While it is set, replacing the rows keeps the
+    /// first visible row where it is, so a fuller lineup does not move what is on screen.
+    var initialViewport: PrototypeGuideListViewport?
     let revision: (LiveTVGuideRowID) -> Revision
     var horizontalNavigation: () -> Void = {}
     var leadingExit: (() -> Void)?
@@ -190,7 +215,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
         controller.collectionView.delegate = nil
         controller.collectionView.dataSource = nil
-        controller.parentView?.scrollController.collection = nil
+        if let scroll = controller.parentView?.scrollController, scroll.collection === controller.collectionView {
+            scroll.collection = nil
+        }
         controller.parentView = nil
         controller.swiftUIEnvironment = nil
         for child in controller.children {
@@ -206,8 +233,11 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
         var ownsHorizontalNavigationInput: Bool { parentView?.leadingExit != nil }
         private var rowIDs: [LiveTVGuideRowID] = []
         private var sectionStarts: [Int] = []
+        private var indices: [LiveTVGuideRowID: Int] = [:]
         private var scrollReportScheduled = false
         private var isRequestingLeadingExit = false
+        private var hasPlacedInitialViewport = false
+        private var holdsAnchorOnReplacement = false
         private let guideLayout: PrototypeGuideCollectionLayout
 
         init() {
@@ -218,8 +248,21 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+        private lazy var positionedCollection = PositionedCollectionView(frame: .zero, collectionViewLayout: guideLayout)
+
+        override func loadView() {
+            collectionView = positionedCollection
+            view = positionedCollection
+        }
+
         override func viewDidLoad() {
             super.viewDidLoad()
+            collectionView.dataSource = self
+            collectionView.delegate = self
+            positionedCollection.attached = { [weak self] in self?.attachScrollController() }
+            #if DEBUG
+            positionedCollection.didLayout = { [weak self] in self?.observeViewport() }
+            #endif
             view.backgroundColor = .clear
             collectionView.backgroundColor = .clear
             collectionView.showsVerticalScrollIndicator = false
@@ -255,25 +298,83 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
             parentView = parent
             if parent.leadingExit == nil { isRequestingLeadingExit = false }
             swiftUIEnvironment = environment
-            parent.scrollController.collection = collectionView
-            if rowIDs != parent.rows {
+            let rowsChanged = guideOpenTraced("list.rowsCompare", { rowIDs != parent.rows })
+            let heldAnchor = rowsChanged && holdsAnchorOnReplacement ? currentViewport() : nil
+            if rowsChanged {
                 rowIDs = parent.rows
-                sectionStarts = rowIDs.indices.filter {
-                    $0 > 0 && rowIDs[$0].section != rowIDs[$0 - 1].section
+                sectionStarts = guideOpenTraced("list.sectionStarts") {
+                    rowIDs.indices.filter { $0 > 0 && rowIDs[$0].section != rowIDs[$0 - 1].section }
                 }
-                parent.scrollController.indices = Dictionary(uniqueKeysWithValues: rowIDs.enumerated().map { ($0.element, $0.offset) })
-                collectionView.reloadData()
+                indices = guideOpenTraced("list.indices") {
+                    Dictionary(uniqueKeysWithValues: rowIDs.enumerated().map { ($0.element, $0.offset) })
+                }
+            }
+            attachScrollController()
+            guideLayout.update(
+                rowCount: rowIDs.count, rowHeight: parent.rowHeight,
+                sectionHeight: parent.sectionHeight, sectionStarts: sectionStarts
+            )
+            if rowsChanged {
+                placeViewport(initial: parent.initialViewport, held: heldAnchor)
+                guideOpenTraced("list.reloadData") { collectionView.reloadData() }
             } else {
                 for case let cell as Cell in collectionView.visibleCells {
                     guard let path = collectionView.indexPath(for: cell), rowIDs.indices.contains(path.item) else { continue }
                     configure(cell, row: rowIDs[path.item])
                 }
             }
-            guideLayout.update(
-                rowCount: rowIDs.count, rowHeight: parent.rowHeight,
-                sectionHeight: parent.sectionHeight, sectionStarts: sectionStarts
-            )
+            holdsAnchorOnReplacement = parent.initialViewport != nil
             reportScroll()
+        }
+
+        private func attachScrollController() {
+            guard collectionView.window != nil, let scroll = parentView?.scrollController else { return }
+            scroll.collection = collectionView
+            scroll.indices = indices
+        }
+
+        #if DEBUG
+        private func observeViewport() {
+            guard collectionView.window != nil, !collectionView.isHidden,
+                  let observer = swiftUIEnvironment?.liveTVGuideViewportObserver else { return }
+            let cells = collectionView.visibleCells.compactMap { cell -> LiveTVGuideViewportObserver.HostedCell? in
+                guard let id = (cell as? Cell)?.rowState?.id else { return nil }
+                return .init(channelID: id.channelID, cell: cell)
+            }
+            observer.didLayout(collectionView, rowIDs.count, cells)
+        }
+        #endif
+
+        private func currentViewport() -> PrototypeGuideListViewport? {
+            if let placement = positionedCollection.pendingPlacement, rowIDs.indices.contains(placement.index) {
+                return .init(row: rowIDs[placement.index], relativeOffset: placement.relativeOffset)
+            }
+            return anchor(atOffset: collectionView.contentOffset.y)
+        }
+
+        /// The row at the top edge of the viewport and the distance below that row's top, from layout geometry alone.
+        private func anchor(atOffset offset: CGFloat) -> PrototypeGuideListViewport? {
+            guard !rowIDs.isEmpty else { return nil }
+            let probe = CGRect(x: 0, y: max(offset, PrototypeLayout.smallGap), width: 1, height: 1)
+            guard let first = guideLayout.layoutAttributesForElements(in: probe)?.first,
+                  rowIDs.indices.contains(first.indexPath.item) else { return nil }
+            return .init(row: rowIDs[first.indexPath.item], relativeOffset: offset - first.frame.minY)
+        }
+
+        /// Resolve the anchor against this projection, but install its geometry in the native layout pass.
+        private func placeViewport(
+            initial: PrototypeGuideListViewport?, held: PrototypeGuideListViewport?
+        ) {
+            let target: PrototypeGuideListViewport?
+            if !hasPlacedInitialViewport, !rowIDs.isEmpty {
+                hasPlacedInitialViewport = true
+                target = initial
+            } else {
+                target = held
+            }
+            positionedCollection.pendingPlacement = target.flatMap { target in
+                indices[target.row].map { ($0, target.relativeOffset) }
+            }
         }
 
         override func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { rowIDs.count }
@@ -371,11 +472,49 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.scrollReportScheduled = false
-                guard let parentView = self.parentView else { return }
+                guard let parentView = self.parentView,
+                      parentView.scrollController.collection === self.collectionView, self.collectionView.window != nil,
+                      self.positionedCollection.pendingPlacement == nil else { return }
                 let first = self.collectionView.indexPathsForVisibleItems.map(\.item).min()
                 let row = first.flatMap { self.rowIDs.indices.contains($0) ? self.rowIDs[$0] : nil }
                 parentView.scrolled(row, self.collectionView.contentOffset.y + self.collectionView.adjustedContentInset.top)
+                if let anchor = self.anchor(atOffset: self.collectionView.contentOffset.y) {
+                    parentView.viewportChanged?(anchor.row, anchor.relativeOffset)
+                }
             }
+        }
+    }
+
+    private final class PositionedCollectionView: UICollectionView {
+        var pendingPlacement: (index: Int, relativeOffset: CGFloat)?
+        var attached: (() -> Void)?
+        #if DEBUG
+        var didLayout: (() -> Void)?
+        #endif
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { attached?() }
+        }
+
+        override func layoutSubviews() {
+            if let placement = pendingPlacement, !bounds.isEmpty {
+                pendingPlacement = nil
+                // SwiftUI resizes the represented view before layout. UIScrollView clamps against
+                // its old (initially zero) content size during that resize. Install the new extent
+                // and origin together, before UICollectionView asks for visible cells.
+                let layout = collectionViewLayout
+                if let frame = layout.layoutAttributesForItem(at: IndexPath(item: placement.index, section: 0))?.frame {
+                    let size = layout.collectionViewContentSize
+                    contentSize = size
+                    let top = min(max(0, frame.minY + placement.relativeOffset), max(0, size.height - bounds.height))
+                    if contentOffset.y != top { contentOffset.y = top }
+                }
+            }
+            super.layoutSubviews()
+            #if DEBUG
+            didLayout?()
+            #endif
         }
     }
 
