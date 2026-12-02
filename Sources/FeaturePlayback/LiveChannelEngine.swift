@@ -78,6 +78,14 @@ public struct LiveChannelEngineSnapshot: Equatable, Sendable {
     }
 }
 
+/// Which decoder family the next live load should use.
+public enum LiveChannelDecodeHint: Equatable, Sendable {
+    /// The engine's own route choice.
+    case automatic
+    /// The engine's software decoder, for a stream the native decoder rejects frame by frame.
+    case software
+}
+
 /// Process-wide audio and display ownership for independently retained live players.
 public struct LiveChannelOutputPolicy: Equatable, Sendable {
     public var isAudible: Bool
@@ -104,13 +112,23 @@ public protocol LiveChannelEngine: VideoEngine {
     var onLiveOutputReadinessChanged: (@MainActor () -> Void)? { get set }
     /// The cushion applied to this load; the host allows that time in addition to its startup deadline.
     var liveStartupBuffer: LivePlaybackBuffer { get }
+    /// The cushion in seconds applied to this load, including an adaptive Automatic step.
+    var liveStartupCushionSeconds: TimeInterval? { get }
     var livePlaybackFailureDiagnostic: PlaybackFailureDiagnostic? { get }
+    /// What the loopback relay has seen of the provider during this load, typed failure or not.
+    var liveDeliveryEvidence: PlaybackDeliveryEvidence? { get }
     /// The engine will publish its terminal failure after a bounded diagnostic read.
     var isCapturingLiveFailureDiagnostic: Bool { get }
     var onLiveSourceReset: (@MainActor () -> Void)? { get set }
     /// A scheduled media boundary resets tracks/cues, not the channel or decoder owner.
     var onProgrammeChanged: (@MainActor () -> Void)? { get set }
     var supportsConcurrentPlayback: Bool { get }
+    /// The four-character name of the video codec once the engine has a video track, else nil.
+    var liveVideoCodecName: String? { get }
+    /// Whether `.software` is a route this engine can take for a live stream.
+    var supportsLiveSoftwareDecode: Bool { get }
+    /// Applies to the next `loadChannel`/`loadLive`; the host resets it to `.automatic` for a new channel.
+    var liveDecodeHint: LiveChannelDecodeHint { get set }
     var recoverableProgrammeIssue: LibraryChannelError? { get }
     var currentLibraryItem: LibraryChannelItem? { get }
     func configureLiveOutput(_ policy: LiveChannelOutputPolicy)
@@ -130,9 +148,17 @@ public extension LiveChannelEngine {
         set {}
     }
     var liveStartupBuffer: LivePlaybackBuffer { .automatic }
+    var liveStartupCushionSeconds: TimeInterval? { liveStartupBuffer.seconds }
     var livePlaybackFailureDiagnostic: PlaybackFailureDiagnostic? { nil }
+    var liveDeliveryEvidence: PlaybackDeliveryEvidence? { nil }
     var isCapturingLiveFailureDiagnostic: Bool { false }
     var supportsConcurrentPlayback: Bool { false }
+    var liveVideoCodecName: String? { nil }
+    var supportsLiveSoftwareDecode: Bool { false }
+    var liveDecodeHint: LiveChannelDecodeHint {
+        get { .automatic }
+        set {}
+    }
     var recoverableProgrammeIssue: LibraryChannelError? { nil }
     var currentLibraryItem: LibraryChannelItem? { nil }
     var onProgrammeChanged: (@MainActor () -> Void)? {

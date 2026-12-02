@@ -199,6 +199,7 @@ actor IPTVPlaybackProxy {
             diagnosticStage = .body
             var prefix = Data()
             while prefix.count < 16, let chunk = try await stream.nextChunk() {
+                if prefix.isEmpty { evidence.firstByte() }
                 prefix.append(chunk)
                 receivedBytes += chunk.count
                 try Task.checkCancellation()
@@ -583,6 +584,7 @@ actor IPTVPlaybackProxy {
                 } else {
                     prefix = Data()
                     while prefix.count < 16, let chunk = try await stream.nextChunk() {
+                        if prefix.isEmpty { activeEvidence.firstByte() }
                         prefix.append(chunk)
                         receivedBytes += chunk.count
                     }
@@ -974,6 +976,15 @@ actor IPTVPlaybackProxy {
             }
         }
 
+        /// Marks the first upstream body byte once; later calls keep the original time.
+        func firstByte() {
+            update {
+                guard $0.firstByteMilliseconds == nil else { return }
+                $0.firstByteMilliseconds = min(86_400_000, max(0, Int(
+                    (ProcessInfo.processInfo.systemUptime - started) * 1_000
+                )))
+            }
+        }
         func received(_ count: Int) { update { $0.receivedBytes = min(9_007_199_254_740_991, count) } }
         func playlist(_ value: PlaybackDeliveryEvidence.Playlist) { update { $0.playlist = value } }
         func finish(outcome: PlaybackDeliveryEvidence.Outcome, receivedBytes: Int, networkCode: Int? = nil) {

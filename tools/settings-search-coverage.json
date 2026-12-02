@@ -3278,6 +3278,13 @@
       "reason": "Navigation to an existing editor; its controls are independently discovered.",
       "covered_by": []
     },
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuidePreferences|body|Button|\"Sync Now\"": {
+      "reason": "Immediate validation of the saved guide next to its indexed interval; not a separate preference.",
+      "covered_by": [
+        "live-guide-update"
+      ],
+      "count": 1
+    },
     "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuidePreferences|body|Picker|\"Refresh while open\"": {
       "count": 1,
       "reason": "The contextual interval Picker edits the indexed Refresh while open row; live-guide-update owns search reveal and selection.",

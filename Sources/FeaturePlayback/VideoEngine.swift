@@ -324,6 +324,10 @@ public protocol VideoEngine: AnyObject {
     /// instead of stretching them across the full window.
     var videoAspectRatio: Double? { get }
 
+    /// The height in pixels of the video actually being decoded now (the adaptive variant in use), or `nil` before one is.
+    /// Live TV records this to label a channel by what it really plays, not by what its name claims.
+    var decodedVideoHeight: Int? { get }
+
     // MARK: Tracks
 
     /// Selectable audio tracks for the active stream.
@@ -434,6 +438,9 @@ public protocol VideoEngine: AnyObject {
 }
 
 public extension VideoEngine {
+    /// Default: the independently probed height, when the engine has one.
+    var decodedVideoHeight: Int? { probedSourceFacts?.videoHeight.flatMap { $0 > 0 ? Int($0) : nil } }
+
     var canChangeDolbyVisionFELConversion: Bool { false }
     var canChangeVideoUpscaling: Bool { false }
     func setVideoUpscaling(_ selection: VideoUpscaling) async throws {
