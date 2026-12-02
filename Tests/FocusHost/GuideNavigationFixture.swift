@@ -7,7 +7,7 @@ import UIKit
 @testable import FeatureLiveTV
 
 struct GuideNavigationFixture: View {
-    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    static let now = Date(timeIntervalSince1970: 1_800_000_000)
     // 2027-01-15 22:13 UTC, with a 22:00 guide window start.
     private static let newsStart = Date(timeIntervalSince1970: 1_800_050_400)
     private static let newsNow = newsStart.addingTimeInterval(13 * 60)
@@ -18,7 +18,7 @@ struct GuideNavigationFixture: View {
     private let showsLoopRun: Bool
     private let showsUpToNow: Bool
     private let showsHorizontalRoute: Bool
-    @FocusState private var headingFocused: Bool
+    @FocusState private var headingFocused: LiveTVMenuRowItem?
     @State private var plateRequest: PrototypeGuidePlateRequest?
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.plozzPinnedSidebarInteraction) private var sidebar
@@ -110,7 +110,7 @@ struct GuideNavigationFixture: View {
                 focusRestored: { _ in restoring = false },
                 tune: { _ in }, details: { _ in }, openControls: {}, openSources: {},
                 openGuideTime: {}, openToolbar: {}, isLoading: false, loadFailed: false, reload: {},
-                leadingExit: showsHorizontalRoute ? { headingFocused = true } : nil,
+                leadingExit: showsHorizontalRoute ? { headingFocused = .heading } : nil,
                 plateRequest: showsHorizontalRoute ? $plateRequest : nil
             )
         }
@@ -148,7 +148,7 @@ struct GuideNavigationFixture: View {
         return model
     }
 
-    private static func makeModel(
+    static func makeModel(
         showsLongProgramme: Bool, showsLoopRun: Bool, benchmarksPagingDuration: Bool
     ) -> LiveTVPrototypeModel {
         let loopRows = 2...15 // More contiguous loops than fit in the viewport.

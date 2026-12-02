@@ -14,9 +14,9 @@ final class ChannelLogoRegionLabelTests: XCTestCase {
         }
     }
 
-    func testLabelIsAQuarterOfTheRowHeightAtThe1080AndThe4KRows() {
-        XCTAssertEqual(layout(aspect: 2.6, cell: CGSize(width: 252, height: 74)).fontSize, 17.76, accuracy: 0.05)
-        XCTAssertEqual(layout(aspect: 2.6, cell: CGSize(width: 252, height: 82)).fontSize, 19.68, accuracy: 0.05)
+    func testLabelIsTwentyEightPercentOfTheRowHeightAtThe1080AndThe4KRows() {
+        XCTAssertEqual(layout(aspect: 2.6, cell: CGSize(width: 252, height: 74)).fontSize, 20.72, accuracy: 0.05)
+        XCTAssertEqual(layout(aspect: 2.6, cell: CGSize(width: 252, height: 82)).fontSize, 22.96, accuracy: 0.05)
     }
 
     func testGapOnInkAndTheBlockIsCentredOnInkWithinHalfAPixel() {

@@ -45,7 +45,12 @@ enum PrototypeLayout {
     /// The narrowest programme cell the tvOS guide draws; a shorter slot is absorbed by a neighbour.
     static let minimumCellWidth: CGFloat = 64
     static var programRadius: CGFloat { rowRadius - programInset }
+    #if os(tvOS)
+    /// The guide's soft horizontal edges, shared by the rows and the ruler.
+    static let horizontalFade = PrototypeGuideEdgeFade.rampWidth
+    #else
     static let horizontalFade = PlozzTheme.Spacing.large
+    #endif
     static let verticalFade = PlozzTheme.Spacing.xLarge
     static let minimumGuideOpacity = 0.05
     static let guideInset = PlozzTheme.Metrics.Radius.inset

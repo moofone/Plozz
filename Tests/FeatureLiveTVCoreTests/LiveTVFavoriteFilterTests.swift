@@ -314,3 +314,46 @@ private struct FailingStore: LiveTVFavoriteFilterStoring {
     func load() throws -> [LiveTVFavoriteFilter] { [] }
     func save(_ filters: [LiveTVFavoriteFilter]) throws { throw LiveTVFavoriteFilterStoreError.encodingFailed }
 }
+
+@MainActor
+final class LiveTVMyChannelsCountTests: XCTestCase {
+    private final class PreferencesStore: LiveTVPreferencesStoring, @unchecked Sendable {
+        var value = LiveTVPreferences(favoriteIDs: [], recentChannelIDs: [])
+        func load() throws -> LiveTVPreferences { value }
+        func save(_ preferences: LiveTVPreferences) throws { value = preferences }
+    }
+
+    private func channel(_ id: String, _ name: String, _ groups: [String]) -> LiveTVPrototypeChannel {
+        .init(id: id, number: Int(id) ?? 1, name: name, category: groups[0], symbol: "tv", accent: 0,
+              source: .iptv, tagline: "", groups: groups)
+    }
+
+    /// Owner bug: with "Canada News" selected the list read "My Channels 22". My Channels is the whole lineup (unhidden, no events).
+    func testMyChannelsLineupCountIgnoresFilterCategoryAndSearch() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "LiveTVMyChannelsCountTests.\(UUID().uuidString)"))
+        let store = LiveTVFavoriteFilterStore(defaults: defaults)
+        try store.save([LiveTVFavoriteFilter(id: "ca-news", tagIDs: ["canada", "news"], name: "Canada News")])
+        let channels = [
+            channel("1", "CA EN: CTV HD", ["CA| NEWS EN"]), channel("2", "CA EN: CBC HD", ["CA| NEWS EN"]),
+            channel("3", "US EN: CNN 4K", ["US| NEWS ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), channel("4", "CA EN: TSN 4K", ["CA| SPORT"]),
+            channel("5", "CA FR: AHC", ["CA| DOCUMENTARY FR"]),
+            channel("6", "#### SPORTSNET ####", ["CA| SPORT"]),
+            channel("7", "TSN+ 01 | Leafs vs. Bruins (\(LiveTVEventStamp.upcoming().stamp))", ["CA| TSN+ PPV"])
+        ]
+        let model = LiveTVPrototypeModel(channels: channels, preferencesStore: PreferencesStore(), favoriteFilterStore: store)
+        XCTAssertEqual(model.myChannelsLineupCount, 5, "markers and events are not My Channels")
+        XCTAssertTrue(model.selectFavoriteFilter("ca-news"))
+        XCTAssertEqual(model.visibleChannels.count, 2, "the filter narrows the guide")
+        XCTAssertEqual(model.myChannelsLineupCount, 5, "but not My Channels")
+        model.query = "CNN"
+        XCTAssertEqual(model.myChannelsLineupCount, 5)
+        model.query = ""
+        XCTAssertTrue(model.selectFavoriteFilter(nil))
+        model.category = "CA| SPORT"
+        XCTAssertEqual(model.myChannelsLineupCount, 5)
+        model.category = nil
+        let hidden = try XCTUnwrap(model.channel(id: "4"))
+        XCTAssertTrue(model.hideChannel(hidden))
+        XCTAssertEqual(model.myChannelsLineupCount, 4, "hidden channels leave the lineup")
+    }
+}
