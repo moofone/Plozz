@@ -279,6 +279,8 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     var initialViewport: PrototypeGuideListViewport?
     let revision: (LiveTVGuideRowID) -> Revision
     var leadingExit: (() -> Void)?
+    /// Up from the first row (G4): the menu row's heading. Without it Up is left to the focus engine.
+    var topExit: (() -> Void)?
     var focusNow: ((LiveTVGuideRowID) -> Void)?
     var isAtNowBoundary: ((LiveTVGuideRowID, CGFloat) -> Bool)?
     var focusChannel: ((LiveTVGuideRowID) -> Void)?
@@ -329,6 +331,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         let id: LiveTVGuideRowID
         var content: Content
         var environment: RowEnvironment
+        /// False once the row is hosted by another cell: this host then draws nothing, so it declares none of the row's focus
+        /// targets and a focus request can only resolve to the one cell that shows the row.
+        var isLive = true
 
         init(id: LiveTVGuideRowID, content: Content, environment: RowEnvironment) {
             self.id = id
@@ -340,8 +345,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     struct HostedRow<Content: View>: View {
         let state: RowState<Content>
 
-        var body: some View {
+        @ViewBuilder var body: some View {
             // Don't copy another hosting controller's private focus/scroll environment.
+            if state.isLive { hosted }
+        }
+
+        private var hosted: some View {
             state.content.id(state.id)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .environment(\.themePalette, state.environment.palette)
@@ -389,6 +398,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         var swiftUIEnvironment: EnvironmentValues?
         // The category handoff completes on release, after the rail's passive edge check.
         var ownsHorizontalNavigationInput: Bool { parentView?.leadingExit != nil }
+        private var hasPendingTopExit = false
         private var rowIDs: [LiveTVGuideRowID] = []
         private var sectionStarts: [Int] = []
         private var indices: [LiveTVGuideRowID: Int] = [:]
@@ -405,6 +415,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         private var horizontalReportScheduled = false
         private var ignoreHorizontalReports = false
         private var lastVerticalReport: (LiveTVGuideRowID?, CGFloat)?
+        /// The one cell hosting each row's content. A reload can dequeue a row into a different cell while the cell that hosted
+        /// it waits, hidden, in the reuse pool; that cell must stop declaring the row's focus targets.
+        private var rowHosts: [LiveTVGuideRowID: Cell] = [:]
 
         init() {
             let layout = PrototypeGuideCollectionLayout()
@@ -552,6 +565,29 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             reconcileHorizontalGeometry()
             reportScroll()
         }
+
+        #if DEBUG
+        /// For tests: how many cells host each row's content live (stationary, scrolling), reuse-pool cells included.
+        var liveHostCounts: (stationary: [LiveTVGuideRowID: Int], scrolling: [LiveTVGuideRowID: Int]) {
+            var stationary: [LiveTVGuideRowID: Int] = [:], scrolling: [LiveTVGuideRowID: Int] = [:]
+            for case let cell as Cell in collectionView.subviews {
+                if let state = cell.stationaryState, state.isLive { stationary[state.id, default: 0] += 1 }
+                if let state = cell.scrollingState, state.isLive, !cell.scrollingClip.isHidden { scrolling[state.id, default: 0] += 1 }
+            }
+            return (stationary, scrolling)
+        }
+
+        /// For tests: every cell in the collection (reuse pool included) with the row it hosts and whether it hosts it live.
+        var hostedRows: [(cell: ObjectIdentifier, row: LiveTVGuideRowID, isLive: Bool)] {
+            collectionView.subviews.compactMap { view in
+                guard let cell = view as? Cell, let state = cell.stationaryState else { return nil }
+                return (ObjectIdentifier(cell), state.id, state.isLive)
+            }
+        }
+
+        /// For tests: how many times a cell gave up a row because another cell took it.
+        private(set) var releasedHostCount = 0
+        #endif
 
         private func attachScrollController() {
             guard collectionView.window != nil, let scroll = parentView?.scrollController else { return }
@@ -715,6 +751,22 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             #if DEBUG
             GuideNavigationProfileHook.verticalRoute?("proposal heading=\(context.focusHeading.rawValue) handler=\(parentView?.focusAdjacentCurrent != nil) row=\(rowIndex(of: context.previouslyFocusedItem).map(String.init) ?? "nil")")
             #endif
+            // Up from the first row is the heading, whatever the x position: native focus would pick the menu-row button above.
+            if context.focusHeading == .up, parentView?.topExit != nil,
+               let epoch = DetailTransitionNavigation.navigationInputEpoch(in: collectionView),
+               let previous = context.previouslyFocusedItem, previous === focusedItem,
+               rowIndex(of: previous) == 0 {
+                guard !hasPendingTopExit else { return true }
+                hasPendingTopExit = true
+                DispatchQueue.main.async { [weak self, weak previous] in
+                    guard let self else { return }
+                    hasPendingTopExit = false
+                    guard let previous, focusedItem === previous, rowIndex(of: previous) == 0,
+                          DetailTransitionNavigation.navigationInputEpoch(in: collectionView) == epoch else { return }
+                    parentView?.topExit?()
+                }
+                return true
+            }
             // On the channel column, Up/Down stays there: native focus moves to the plate above or below. Only a
             // programme goes on to the adjacent row's current programme.
             guard !isLeadingColumnFocused else { return false }
@@ -830,6 +882,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
 
         private func configure(_ cell: Cell, row: LiveTVGuideRowID) {
             guard let parentView, let swiftUIEnvironment else { return }
+            claim(row, for: cell)
             let revision = parentView.revision(row)
             let environment = RowEnvironment(swiftUIEnvironment)
             if cell.stationaryState?.id != row || cell.revision != revision {
@@ -852,6 +905,28 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             }
         }
 
+        /// Makes `cell` the row's only host: another cell still hosting the row (from before a reload or a scroll) is released
+        /// now, before anything can ask for focus on the row.
+        private func claim(_ row: LiveTVGuideRowID, for cell: Cell) {
+            if let previous = cell.stationaryState?.id, previous != row, rowHosts[previous] === cell {
+                rowHosts[previous] = nil
+            }
+            if let other = rowHosts[row], other !== cell, other.stationaryState?.id == row {
+                #if DEBUG
+                releasedHostCount += 1
+                #endif
+                other.stationaryState?.isLive = false
+                other.scrollingState?.isLive = false
+                // Rebind if this cell is given the row again.
+                other.revision = nil
+                for host in other.hosts {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                }
+            }
+            rowHosts[row] = cell
+        }
+
         private func bind<Content: View>(
             _ host: UIHostingController<HostedRow<Content>>?, to state: inout RowState<Content>?,
             in container: UIView, row: LiveTVGuideRowID, content: Content, environment: RowEnvironment
@@ -859,6 +934,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             if let host, let state, state.id == row {
                 state.content = content
                 state.environment = environment
+                state.isLive = true
                 return host
             }
             let next = RowState(id: row, content: content, environment: environment)

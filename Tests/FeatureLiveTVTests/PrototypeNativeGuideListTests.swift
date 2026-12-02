@@ -278,6 +278,92 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         XCTAssertLessThan(controller.children.count, 100, "Offscreen hosts must leave the controller hierarchy")
     }
 
+    /// A row's content declares its focus targets (the plate, the programmes). When a new lineup reloads the list, a row can be
+    /// dequeued into a different cell while the cell that hosted it waits, hidden, in the reuse pool. If that cell still hosted
+    /// the row, a focus request for the row could resolve to the hidden copy and be lost: Down from the heading after a filter.
+    func testEachRowIsHostedLiveByOneCellWhateverTheLineupDoes() {
+        let rows = (0..<24).map { LiveTVGuideRowID(channelID: "row-\($0)") }
+        let scroll = PrototypeGuideScrollController()
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 720))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        let collection = controller.collectionView!
+        var moves = 0
+        func check(_ lineup: [LiveTVGuideRowID], _ step: String) {
+            let live = controller.hostedRows.filter(\.isLive)
+            for (row, count) in Dictionary(live.map { ($0.row, 1) }, uniquingKeysWith: +) where count > 1 {
+                XCTFail("\(step): \(row.channelID) is hosted live by \(count) cells")
+            }
+            for (row, count) in controller.liveHostCounts.scrolling where count > 1 {
+                XCTFail("\(step): \(row.channelID)'s programmes are hosted live by \(count) cells")
+            }
+            for (index, row) in lineup.enumerated() {
+                guard let cell = collection.cellForItem(at: IndexPath(item: index, section: 0)) else { continue }
+                XCTAssertEqual(live.filter { $0.row == row }.map(\.cell), [ObjectIdentifier(cell)],
+                               "\(step): \(row.channelID) on screen is hosted live by its own cell only")
+            }
+        }
+        func show(_ lineup: [LiveTVGuideRowID], _ step: String) {
+            let before = Dictionary(controller.hostedRows.map { ($0.row, $0.cell) }, uniquingKeysWith: { first, _ in first })
+            controller.update(list(rows: lineup, scroll: scroll) { Text($0.channelID) }, environment: EnvironmentValues())
+            controller.view.layoutIfNeeded()
+            let cells = Set(controller.hostedRows.map(\.cell))
+            for (index, row) in lineup.enumerated() {
+                guard let cell = collection.cellForItem(at: IndexPath(item: index, section: 0)),
+                      let old = before[row], old != ObjectIdentifier(cell), cells.contains(old) else { continue }
+                moves += 1
+            }
+            check(lineup, step)
+        }
+        show(rows, "the full lineup")
+        show([rows[0]], "a filter that keeps only the first row")
+        show(rows, "the filter cleared")
+        show([rows[3]], "a filter that keeps only the fourth row")
+        show(rows, "the filter cleared again")
+        show([rows[5], rows[0]], "a filter that keeps two rows in a new order")
+        show(Array(rows.reversed()), "the lineup reversed")
+        show(rows, "the full lineup again")
+        for row in [rows[23], rows[0], rows[12], rows[0]] {
+            scroll.scrollTo(row, anchor: .top)
+            controller.view.layoutIfNeeded()
+            check(rows, "scrolled to \(row.channelID)")
+        }
+        XCTAssertGreaterThan(moves, 0, "harness: some row was dequeued into a different cell while its old cell survived")
+    }
+
+    /// How often a row returns in a cell other than the one still hosting it, over a 100-row scroll down and back one row at a
+    /// time (a held Down, then a held Up). Each such return releases the old host.
+    func testAHundredRowScrollReleasesFewHosts() {
+        let rows = (0..<5_000).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+        let scroll = PrototypeGuideScrollController()
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 720))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        controller.update(list(rows: rows, scroll: scroll) { Text($0.channelID) }, environment: EnvironmentValues())
+        controller.view.layoutIfNeeded()
+        let path = Array(0...100) + Array((0..<100).reversed())
+        for index in path {
+            scroll.scrollTo(rows[index], anchor: .top)
+            controller.view.layoutIfNeeded()
+            let live = controller.hostedRows.filter(\.isLive)
+            XCTAssertEqual(Set(live.map(\.row)).count, live.count, "row \(index): every row is hosted live once")
+        }
+        // Recorded where the result bundle keeps it (the activity name), for the performance report.
+        XCTContext.runActivity(named: "100-row scroll down and back: \(path.count) steps, released \(controller.releasedHostCount) hosts") { _ in }
+    }
+
     func testPresentationEnvironmentIgnoresPrivateFocusChangesButTracksVisiblePreferences() {
         var environment = EnvironmentValues()
         let baseline = Guide.RowEnvironment(environment)

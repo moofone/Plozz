@@ -1,11 +1,13 @@
 #if os(tvOS)
 import CoreUI
+import FeatureLiveTVCore
 import SwiftUI
 
-/// The quick menu that opens over the heading: one list on one sheet of glass (the mockup's native `listPanel`). My Channels and
-/// the favourite filters are the large rows, each with its count right after the name; "Edit Favourite Filters" follows (or
-/// "New Favourite Filter" while there are none), then a divider and the round tools with the guide's last update beside them.
-/// The ticked row opens exactly over the heading, so the heading itself is not drawn. Only the entries supplied are drawn.
+/// The filter list that opens over the heading: one list on one sheet of glass (the mockup's native `listPanel`). My Channels and
+/// the favourite filters are the large rows, each with its count right after the name; a divider, then New Favourite Filter and
+/// Search. The ticked row opens exactly over the heading, so the heading itself is not drawn. Only the entries supplied are drawn.
+/// Hold Select on a row asks the host for that row's options (`onHold`); in move mode (`movingID`) only that row takes focus, Up and
+/// Down move it (`onMoveRow`) and Select, Hold, Left and Back end the mode (`onEndMove`). Left otherwise closes the list like Back.
 struct LiveTVGlassQuickMenu: View {
     let entries: [LiveTVGlassQuickMenuEntry]
     let headingWidth: CGFloat
@@ -16,10 +18,24 @@ struct LiveTVGlassQuickMenu: View {
     /// The entry that takes focus when the menu opens; the ticked one (else the first) when nil.
     var initialFocusID: String?
     let onSelect: (String) -> Void
-    /// Menu button / Back: the host closes the menu and refocuses the heading.
+    /// Hold Select on a row (L6). The Select that ends the hold is not delivered to `onSelect`.
+    var onHold: ((String) -> Void)?
+    /// The row in move mode (M1/M2), if any.
+    var movingID: String?
+    var onMoveRow: ((LiveTVFavoriteFilterState.Direction) -> Void)?
+    var onEndMove: (() -> Void)?
+    /// Menu button / Back / Left: the host closes the menu and refocuses the heading.
     let onClose: () -> Void
 
+    /// Held Select, in seconds (the guide's hold).
+    private static let holdDuration = 0.45
+    private static let holdConsumedLifetime: Duration = .seconds(1)
+
     @FocusState private var focusedID: String?
+    @State private var lastFocusedID: String?
+    @State private var holdConsumed = false
+    /// A host that disables the list (its options are open) gets focus back on the row when it enables it again.
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let layout = LiveTVGlassQuickMenuLayout(entries: entries, headingWidth: headingWidth, caption: caption)
@@ -39,13 +55,20 @@ struct LiveTVGlassQuickMenu: View {
             }
             ForEach(layout.entries) { entry in
                 if let frame = layout.frames[entry.id] {
-                    Button { onSelect(entry.id) } label: {
-                        LiveTVGlassQuickMenuLabel(entry: entry)
+                    Button { select(entry.id) } label: {
+                        LiveTVGlassQuickMenuLabel(entry: entry, isMoving: entry.id == movingID)
                     }
                     .buttonStyle(LiveTVGlassButtonStyle())
                     .focusEffectDisabled()
                     .focused($focusedID, equals: entry.id)
+                    .disabled(movingID != nil && entry.id != movingID)
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: Self.holdDuration).onEnded { _ in hold(entry.id) },
+                        including: onHold == nil && movingID == nil ? .subviews : .all)
                     .accessibilityLabel(entry.title)
+                    .accessibilityAddTraits(entry.isSelected ? .isSelected : [])
+                    .accessibilityValue(entry.id == movingID ? Text("Moving") : Text(verbatim: ""))
+                    .accessibilityIdentifier("live-tv-filter-row-\(entry.id)")
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.minX, y: frame.minY)
                 }
@@ -58,8 +81,49 @@ struct LiveTVGlassQuickMenu: View {
         .liveTVGlassSurface(cornerRadius: LiveTVGlassQuickMenuLayout.cornerRadius)
         .animation(.easeOut(duration: 0.2), value: scroll)
         .focusSection()
-        .onExitCommand { TVBackConsumption.closePanel("quickMenu") { onClose() } }
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: if movingID != nil { onEndMove?() } else { onClose() }
+            case .up: if movingID != nil { onMoveRow?(.up) }
+            case .down: if movingID != nil { onMoveRow?(.down) }
+            default: break
+            }
+        }
+        .onExitCommand {
+            TVBackConsumption.closePanel("quickMenu") { if movingID != nil { onEndMove?() } else { onClose() } }
+        }
         .onAppear { focusedID = initialFocusID ?? layout.initialFocusID }
+        .onChange(of: focusedID) { _, id in
+            if let id { lastFocusedID = id }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            guard enabled else { return }
+            let exists = { (id: String?) in id.flatMap { id in entries.contains { $0.id == id } ? id : nil } }
+            focusedID = exists(initialFocusID) ?? exists(lastFocusedID) ?? layout.initialFocusID
+        }
+    }
+
+    private func select(_ id: String) {
+        guard !holdConsumed else { return }
+        if movingID != nil { onEndMove?() } else { onSelect(id) }
+    }
+
+    private func hold(_ id: String) {
+        if movingID != nil {
+            consumeHold()
+            onEndMove?()
+        } else if let onHold {
+            consumeHold()
+            onHold(id)
+        }
+    }
+
+    private func consumeHold() {
+        holdConsumed = true
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.holdConsumedLifetime)
+            holdConsumed = false
+        }
     }
 
     /// Fades the bottom 80 pt only when the list overflows.
@@ -96,7 +160,10 @@ struct LiveTVGlassQuickMenu: View {
 
 private struct LiveTVGlassQuickMenuLabel: View {
     let entry: LiveTVGlassQuickMenuEntry
+    var isMoving = false
     @Environment(\.isFocused) private var isFocused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var wiggles = false
 
     private static let largeFontSize: CGFloat = 31
     private static let rowFontSize: CGFloat = 28
@@ -107,9 +174,24 @@ private struct LiveTVGlassQuickMenuLabel: View {
             if entry.kind == .tool { toolBody } else { rowBody }
         }
         .animation(.easeOut(duration: 0.15), value: isFocused)
+        .overlay { movingOutline }
+        // Move mode (M1): the row wiggles; with Reduce Motion it keeps still inside a static outline instead.
+        .rotationEffect(.degrees(isMoving && !reduceMotion ? (wiggles ? 0.9 : -0.9) : 0))
+        .animation(isMoving && !reduceMotion ? .easeInOut(duration: 0.12).repeatForever(autoreverses: true) : .default, value: wiggles)
+        .onChange(of: isMoving, initial: true) { _, moving in wiggles = moving }
+    }
+
+    @ViewBuilder
+    private var movingOutline: some View {
+        if isMoving {
+            RoundedRectangle(cornerRadius: (fontSize * 0.6).rounded(), style: .continuous)
+                .strokeBorder(Color.white.opacity(reduceMotion ? 0.95 : 0.6), lineWidth: reduceMotion ? 4 : 2)
+        }
     }
 
     private var isLarge: Bool { entry.kind != .facet }
+    /// New Favourite Filter and Search lead with their glyph (the plus, the magnifier); the filters lead with their name.
+    private var leadsWithGlyph: Bool { entry.kind == .newFilter || entry.kind == .search }
     private var fontSize: CGFloat { isLarge ? Self.largeFontSize : Self.rowFontSize }
     /// Ink on the focused row's white fill, and the softer ink for counts and chevrons.
     private var ink: Color { isFocused ? LiveTVGlassInk.menuFocusedInk : .white }
@@ -125,7 +207,7 @@ private struct LiveTVGlassQuickMenuLabel: View {
 
     private var rowBody: some View {
         HStack(spacing: 16) {
-            if !isLarge, let glyph = entry.glyph {
+            if !isLarge || leadsWithGlyph, let glyph = entry.glyph {
                 // The icon leads, as bright as the words (dark on the focused row), a touch larger.
                 LiveTVGlassQuickMenuGlyphView(glyph: glyph, size: (Self.rowFontSize * 1.14).rounded())
                     .foregroundStyle(ink)
@@ -166,7 +248,7 @@ private struct LiveTVGlassQuickMenuLabel: View {
                 .foregroundStyle(isFocused ? LiveTVGlassInk.focusedCheck : LiveTVGlassInk.selectedCheck)
         } else if entry.kind == .facet {
             LiveTVGlassQuickMenuMark(kind: .chevron, size: 21).foregroundStyle(accessoryInk)
-        } else if let glyph = entry.glyph {
+        } else if !leadsWithGlyph, let glyph = entry.glyph {
             LiveTVGlassQuickMenuGlyphView(glyph: glyph, size: 25).foregroundStyle(isFocused ? Color.black.opacity(0.55) : .white)
         }
     }

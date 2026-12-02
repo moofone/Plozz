@@ -123,13 +123,15 @@ struct LiveTVGlassListMetrics: Equatable {
 enum LiveTVGlassQuickMenuKind: Equatable {
     /// Saved favorite filter row (large).
     case favoriteFilter
-    /// "New Favorite Filter": a large row with a trailing plus, offered only while there are no favorite filters.
+    /// "New Favourite Filter": a large row with a leading plus, after the filters.
     case newFilter
+    /// "Search": a large row with a leading magnifier, the last row.
+    case search
     /// "My Channels": the first row, as large as a favourite filter.
     case myChannels
     /// "Edit Favorite Filters": a regular row, the pencil leading and a chevron trailing.
     case facet
-    /// Round tool button in the tools row (Search, Multiview, Set Up My Channels).
+    /// Round tool button in the tools row. The Live TV list no longer supplies any (Search is a row); kept for the hosted renders.
     case tool
 }
 
@@ -211,12 +213,6 @@ enum LiveTVGlassTextMeasure {
 /// My Channels and the favourite filters in large rows, "Edit Favourite Filters" (or "New Favourite Filter" when there are none),
 /// a divider, and the round tools with the guide's last update beside them.
 struct LiveTVGlassQuickMenuLayout: Equatable {
-    /// Where focus lands when the menu is shown again after the page it opened (Set Up My Channels, Favourite Filters, the new-filter
-    /// picker) closes: on the row that opened it. Nil for entries that do not open a page.
-    static func returnFocusID(afterOpeningEntry id: String) -> String? {
-        ["manage", "editFilters", "newFilter"].contains(id) ? id : nil
-    }
-
     static let minWidth: CGFloat = 520
     static let padding: CGFloat = 14
     static let cornerRadius: CGFloat = 45
@@ -261,7 +257,7 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
             order.append(entry)
             y += height
         }
-        let hasFavorites = supplied.contains { $0.kind == .favoriteFilter }
+        let actions = supplied.filter { $0.kind == .newFilter || $0.kind == .search }
         let tools = supplied.filter { $0.kind == .tool }
 
         let captionWidth = ([caption].compactMap { $0 }.map { LiveTVGlassTextMeasure.width($0, size: Self.captionFontSize, bold: false) }
@@ -272,17 +268,18 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
 
         for entry in supplied where entry.kind == .myChannels { row(entry, height: Self.largeRowHeight, width: inner) }
         for entry in supplied where entry.kind == .favoriteFilter { row(entry, height: Self.largeRowHeight, width: inner) }
-        if !hasFavorites {
-            for entry in supplied where entry.kind == .newFilter { row(entry, height: Self.largeRowHeight, width: inner) }
-        }
         for entry in supplied where entry.kind == .facet { row(entry, height: Self.rowHeight, width: inner) }
 
         var captionFrame: CGRect?
         var dividerFrame: CGRect?
-        if !tools.isEmpty {
+        // One hairline between the filters and what follows them: New Favourite Filter and Search (large rows), then any tools.
+        if !actions.isEmpty || !tools.isEmpty {
             dividerFrame = CGRect(
                 x: pad + Self.rowInset, y: y + (Self.dividerHeight / 2).rounded(), width: inner - 2 * Self.rowInset, height: 1)
             y += Self.dividerHeight
+        }
+        for entry in actions { row(entry, height: Self.largeRowHeight, width: inner) }
+        if !tools.isEmpty {
             // Each glyph sits on the leading-icon column above it: the first exactly under those icons.
             let iconColumn = (Self.toolFontSize * 1.2).rounded()
             let firstX = pad + Self.rowInset + (iconColumn / 2 - Self.toolSize / 2).rounded()
@@ -334,8 +331,8 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
         #if os(tvOS)
         let size = PrototypeGlassHero.buttonFontSize
         return (2 * PrototypeGlassHeading.horizontalPadding + LiveTVGlassTextMeasure.width(title, size: size, weight: .semibold) + 10
-            + LiveTVGlassTextMeasure.width(count, size: size, weight: .semibold) + PrototypeGlassHeading.chevronGap
-            + PrototypeGlassHeading.chevronSize).rounded(.up)
+            + LiveTVGlassTextMeasure.width(count, size: size * PrototypeGlassHeading.countScale, weight: .medium)
+            + PrototypeGlassHeading.chevronGap + PrototypeGlassHeading.chevronSize).rounded(.up)
         #else
         (2 * 22 + LiveTVGlassTextMeasure.width(title, size: 28, bold: true) + 10
             + LiveTVGlassTextMeasure.width(count, size: 22, bold: false) + 4 + 21).rounded(.up)

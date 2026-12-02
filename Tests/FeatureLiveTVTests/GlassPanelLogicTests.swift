@@ -124,12 +124,38 @@ final class GlassPanelLogicTests: XCTestCase {
         XCTAssertGreaterThan(long.width, 520)
     }
 
-    func testNewFilterIsALargeRowOnlyWithoutFavoriteFilters() {
-        let without = LiveTVGlassQuickMenuLayout(entries: [entry("all", .myChannels), entry("new", .newFilter)], headingWidth: 0)
+    /// New Favourite Filter and Search are large rows after the filters, under one hairline; they are there with or without filters.
+    func testNewFilterAndSearchAreLargeRowsAfterTheFilters() {
+        let without = LiveTVGlassQuickMenuLayout(
+            entries: [entry("all", .myChannels), entry("new", .newFilter), entry("search", .search)], headingWidth: 0)
         XCTAssertEqual(without.frames["new"]?.height, 70)
-        XCTAssertEqual(without.frames["new"]?.minY, 84)
-        let with = LiveTVGlassQuickMenuLayout(entries: [entry("f", .favoriteFilter), entry("new", .newFilter)], headingWidth: 0)
-        XCTAssertNil(with.frames["new"], "with favourites the menu offers Edit Favourite Filters instead")
+        XCTAssertEqual(without.frames["search"]?.height, 70)
+        XCTAssertEqual(without.frames["new"]?.minY, 84 + 25, "My Channels, then the hairline's band")
+        XCTAssertEqual(without.frames["search"]?.minY, 84 + 25 + 70)
+        XCTAssertEqual(without.dividerFrame?.height, 1)
+        let with = LiveTVGlassQuickMenuLayout(
+            entries: [entry("f1", .favoriteFilter), entry("f2", .favoriteFilter), entry("new", .newFilter), entry("search", .search)],
+            headingWidth: 0)
+        XCTAssertEqual(with.entries.map(\.id), ["f1", "f2", "new", "search"])
+        XCTAssertEqual(with.frames["new"]?.minY, 14 + 70 + 70 + 25)
+        XCTAssertLessThan(with.frames["f2"]?.maxY ?? .infinity, with.dividerFrame?.minY ?? 0)
+        XCTAssertGreaterThan(with.frames["new"]?.minY ?? 0, with.dividerFrame?.maxY ?? .infinity)
+    }
+
+    func testFiftyFiltersScrollAndKeepTheFocusedRowVisible() {
+        let filters = (0..<50).map { entry("f\($0)", .favoriteFilter) }
+        let layout = LiveTVGlassQuickMenuLayout(
+            entries: [entry("all", .myChannels)] + filters + [entry("new", .newFilter), entry("search", .search)], headingWidth: 0)
+        let height = layout.height(available: 800)
+        XCTAssertEqual(height, 800, "taller than the screen leaves: the sheet stops at the room it has")
+        XCTAssertEqual(layout.scrollOffset(focusedID: "all", height: height), 0)
+        for id in ["f0", "f25", "f49", "new", "search"] {
+            let frame = layout.frames[id]!
+            let offset = layout.scrollOffset(focusedID: id, height: height)
+            XCTAssertGreaterThanOrEqual(frame.minY - offset, 0, id)
+            XCTAssertLessThanOrEqual(frame.maxY - offset, height - LiveTVGlassQuickMenuLayout.padding, "\(id) is clear of the bottom")
+        }
+        XCTAssertEqual(layout.scrollOffset(focusedID: "search", height: height), layout.contentHeight - height, "the last row scrolls to the end")
     }
 
     func testUnsuppliedEntriesAreNotDrawn() {

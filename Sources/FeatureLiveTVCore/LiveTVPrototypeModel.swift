@@ -365,6 +365,10 @@ public struct LiveTVBrowseCategory: Identifiable, Equatable, Sendable {
 @MainActor
 @Observable
 public final class LiveTVPrototypeModel {
+    /// The guide's reminders: UI state for this session only (never persisted, never scheduled). Its own observable facet, so the
+    /// model's tracked state does not grow with it.
+    public let reminders = LiveTVReminderSession()
+
     public var favoriteMultiviews: [LiveTVMultiviewFavorite] { preferences.favoriteMultiviews }
 
     @discardableResult

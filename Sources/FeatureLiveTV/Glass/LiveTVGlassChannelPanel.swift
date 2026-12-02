@@ -44,7 +44,14 @@ struct LiveTVGlassChannelPanelContent: Equatable {
     var sourceNames: [String] = []
     var now: Now?
     var isFavorite: Bool
-    /// "Watch", or "Resume" when this channel is playing.
+    /// The channel can have its logo changed (I4): "Change Logo" is offered in the panel.
+    var canChangeLogo = false
+    /// Set when the programme the panel headlines starts later: Select on it is a reminder (I1), and Watch Live follows it.
+    var reminder: Reminder?
+    struct Reminder: Equatable {
+        var isSet: Bool
+    }
+    /// "Watch", "Resume" when this channel is playing, or "Watch Live" for a programme that starts later.
     var watchTitle: String
     /// False for an idle event slot, which has nothing to play.
     var canWatch = true
@@ -54,7 +61,7 @@ struct LiveTVGlassChannelPanelContent: Equatable {
 /// The right channel panel: header, Now, actions, Upcoming.
 struct LiveTVGlassChannelPanel: View {
     enum Control: Hashable {
-        case watch, multiview, favorite
+        case remind, watch, multiview, favorite, changeLogo
         case upcoming(String)
     }
 
@@ -63,6 +70,10 @@ struct LiveTVGlassChannelPanel: View {
     let onWatch: () -> Void
     let onMultiview: () -> Void
     let onToggleFavorite: () -> Void
+    /// "Change Logo" (I4): the existing change-logo sheet. Nil when the channel's logo cannot be changed.
+    var onChangeLogo: (() -> Void)?
+    /// Select on the reminder button (I1, a programme that starts later).
+    var onRemind: (() -> Void)?
     /// Select on an upcoming row (nil rows are still focusable for navigation).
     var onSelectUpcoming: ((String) -> Void)?
     let onClose: () -> Void
@@ -71,6 +82,10 @@ struct LiveTVGlassChannelPanel: View {
     @Environment(\.liveTVGlassLayout) private var glass
 
     private var contentWidth: CGFloat { LiveTVGlassChannelPanelLayout.contentWidth(glass) }
+
+    /// The reminder button leads when the headlined programme starts later (I1: Select there is a reminder); otherwise Watch does.
+    private var showsReminder: Bool { content.reminder != nil && onRemind != nil }
+    private var firstControl: Control { showsReminder ? .remind : .watch }
 
     var body: some View {
         let room = LiveTVGlassChannelPanelLayout.upcomingRoom(
@@ -95,16 +110,18 @@ struct LiveTVGlassChannelPanel: View {
         .frame(width: LiveTVGlassChannelPanelLayout.unitWidth(glass), alignment: .topLeading)
         .liveTVGlassSurface(cornerRadius: LiveTVGlassChannelPanelLayout.cornerRadius)
         .focusSection()
-        .defaultFocus($focused, .watch)
+        .defaultFocus($focused, firstControl)
         .onExitCommand { TVBackConsumption.closePanel("channelPanel") { onClose() } }
         .onMoveCommand { direction in
             guard direction == .left else { return }
             switch focused {
-            case .watch, .upcoming: onClose()
+            case .upcoming: onClose()
+            // Left from the panel's first button (Remind Me for a later programme, else Watch) closes it; between buttons it walks.
+            case firstControl: onClose()
             default: break
             }
         }
-        .onAppear { focused = .watch }
+        .onAppear { focused = firstControl }
     }
 
     /// The mockup's header: the logo (left-aligned, 4K at its corner) with `number  name` under it; a channel with no logo shows its
@@ -215,16 +232,29 @@ struct LiveTVGlassChannelPanel: View {
 
     private var actions: some View {
         HStack(spacing: 16) {
+            if let reminder = content.reminder, let onRemind {
+                Button(action: onRemind) {
+                    LiveTVGlassActionLabel(kind: .reminder(isSet: reminder.isSet))
+                }
+                .focused($focused, equals: .remind)
+                .accessibilityLabel(reminder.isSet ? String(localized: "Reminder Set") : String(localized: "Remind Me"))
+                .accessibilityIdentifier("live-tv-panel-remind")
+            }
             Button(action: onWatch) {
                 LiveTVGlassActionLabel(kind: .pill(content.watchTitle))
             }
             .disabled(!content.canWatch)
             .focused($focused, equals: .watch)
-            Button(action: onMultiview) {
-                LiveTVGlassActionLabel(kind: .icon(.multiview))
+            .accessibilityIdentifier("live-tv-panel-watch")
+            // A programme that starts later cannot be added to a Multiview (as in the hero), and the row has room for the reminder.
+            if content.reminder == nil {
+                Button(action: onMultiview) {
+                    LiveTVGlassActionLabel(kind: .icon(.multiview))
+                }
+                .focused($focused, equals: .multiview)
+                .accessibilityLabel(String(localized: "Add to Multiview"))
+                .accessibilityIdentifier("live-tv-panel-multiview")
             }
-            .focused($focused, equals: .multiview)
-            .accessibilityLabel(String(localized: "Add to Multiview"))
             Button(action: onToggleFavorite) {
                 LiveTVGlassActionLabel(kind: .icon(.star, filled: content.isFavorite))
             }
@@ -232,6 +262,15 @@ struct LiveTVGlassChannelPanel: View {
             .accessibilityLabel(content.isFavorite
                 ? String(localized: "Remove from Favorites")
                 : String(localized: "Add to Favorites"))
+            .accessibilityIdentifier("live-tv-panel-favourite")
+            if let onChangeLogo {
+                Button(action: onChangeLogo) {
+                    LiveTVGlassActionLabel(kind: .symbol("photo"))
+                }
+                .focused($focused, equals: .changeLogo)
+                .accessibilityLabel(String(localized: "Change Logo"))
+                .accessibilityIdentifier("live-tv-info-change-logo")
+            }
         }
         .buttonStyle(LiveTVGlassButtonStyle())
         .focusEffectDisabled()
@@ -271,7 +310,7 @@ struct LiveTVGlassChannelPanel: View {
 /// The mockup's `.abtn`: Watch is a white pill with dark ink at rest and focused; the round buttons are dark glass at rest and turn white
 /// when focused. Glyphs are the mockup's own, at its 1.7 stroke.
 private struct LiveTVGlassActionLabel: View {
-    enum Kind { case pill(String), icon(LiveTVGlassQuickMenuGlyph, filled: Bool = false) }
+    enum Kind { case pill(String), reminder(isSet: Bool), icon(LiveTVGlassQuickMenuGlyph, filled: Bool = false), symbol(String) }
     let kind: Kind
     @Environment(\.isFocused) private var isFocused
 
@@ -289,7 +328,7 @@ private struct LiveTVGlassActionLabel: View {
         switch kind {
         case .pill:
             Capsule().fill(Color.white)
-        case .icon:
+        case .icon, .symbol, .reminder:
             if isFocused {
                 Capsule().fill(Color.white)
             } else {
@@ -311,8 +350,18 @@ private struct LiveTVGlassActionLabel: View {
             .foregroundStyle(Color.black)
             .padding(.leading, 24)
             .padding(.trailing, 30)
+        case let .reminder(isSet):
+            Image(systemName: isSet ? "bell.fill" : "bell")
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(isFocused ? Color.black : Color.white)
+                .frame(width: 60)
         case let .icon(glyph, filled):
             self.glyph(glyph, size: 26, filled: filled)
+                .foregroundStyle(isFocused ? Color.black : Color.white)
+                .frame(width: 60)
+        case let .symbol(name):
+            Image(systemName: name)
+                .font(.system(size: 26, weight: .regular))
                 .foregroundStyle(isFocused ? Color.black : Color.white)
                 .frame(width: 60)
         }
