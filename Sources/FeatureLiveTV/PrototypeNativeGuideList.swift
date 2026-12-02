@@ -837,22 +837,6 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             (collectionView as? GuideCollectionView)?.moveTimeline(toX: target, animated: moves)
         }
 
-        /// tvOS reports focus-driven scrolling here before animating it. Aiming that one system animation at a row edge
-        /// lands the list whole, so the settle after it has nothing left to correct (a second movement read as judder).
-        override func scrollViewWillEndDragging(
-            _ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>
-        ) {
-            let y = scrollView.contentOffset.y
-            let target = targetContentOffset.pointee.y
-            guard abs(target - y) > 0.5, positionedCollection.pendingPlacement == nil,
-                  let stop = guideLayout.verticalStop(for: target, height: scrollView.bounds.height, movingDown: target > y)
-            else { return }
-            #if DEBUG
-            GuideNavigationProfileHook.verticalRoute?("focusScroll from=\(Int(y)) proposed=\(Int(target)) stop=\(Int(stop))")
-            #endif
-            targetContentOffset.pointee.y = stop
-        }
-
         override func scrollViewDidScroll(_ scrollView: UIScrollView) {
             updateEdgeFade(animated: true)
             reportScroll()
