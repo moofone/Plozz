@@ -57,10 +57,39 @@ final class GuideVerticalNavigationRemoteTests: XCTestCase {
         assertSelected("Later 0.21", in: app)
     }
 
-    private func launchGuide() -> XCUIApplication {
+    func testRightPastTheGuideEdgeMovesTheTimeline() throws {
+        let app = launchGuide(extraArguments: ["--guide-right-edge-fixture"])
+        defer { app.terminate() }
+        let offset = app.staticTexts["guide-offset-probe"]
+        XCTAssertTrue(offset.waitForExistence(timeout: 5))
+        let initial = try XCTUnwrap(Int(offset.label))
+
+        for title in ["Future 0.1", "Future 0.2", "Future 0.3", "Later 0.1"] {
+            XCUIRemote.shared.press(.right)
+            assertSelected(title, in: app)
+        }
+        let firstPage = try assertTimelineMoved(after: initial, probe: offset)
+
+        for hour in 2...7 {
+            XCUIRemote.shared.press(.right)
+            assertSelected("Later 0.\(hour)", in: app)
+        }
+        _ = try assertTimelineMoved(after: firstPage, probe: offset)
+    }
+
+    @discardableResult
+    private func assertTimelineMoved(after before: Int, probe: XCUIElement,
+                                     file: StaticString = #filePath, line: UInt = #line) throws -> Int {
+        let changed = NSPredicate { _, _ in Int(probe.label).map { $0 > before + 1 } == true }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: nil)], timeout: 5)
+        XCTAssertEqual(result, .completed, "Right selected the programme without moving the guide", file: file, line: line)
+        return try XCTUnwrap(Int(probe.label), file: file, line: line)
+    }
+
+    private func launchGuide(extraArguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
-        app.launchArguments = ["--guide-navigation-fixture"]
+        app.launchArguments = ["--guide-navigation-fixture"] + extraArguments
         app.launch()
         assertSelected("Current 0", in: app)
         return app

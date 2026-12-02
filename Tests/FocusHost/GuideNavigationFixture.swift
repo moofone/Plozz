@@ -6,6 +6,7 @@ import SwiftUI
 
 struct GuideNavigationFixture: View {
     private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let probesTimeline = ProcessInfo.processInfo.arguments.contains("--guide-right-edge-fixture")
     @State private var model = makeModel()
     @State private var imports = LiveTVPrototypeImportModel()
     @State private var selectedID: String? = "channel-0"
@@ -27,6 +28,10 @@ struct GuideNavigationFixture: View {
                 Spacer()
                 Text(focusedProgram?.title ?? selectedID ?? "No focus")
                     .accessibilityIdentifier("guide-focus-probe")
+                if probesTimeline {
+                    Text(verbatim: String(Int(timelineOffset.rounded())))
+                        .accessibilityIdentifier("guide-offset-probe")
+                }
             }
             .focusSection()
             PrototypeBrowser(
@@ -42,7 +47,7 @@ struct GuideNavigationFixture: View {
                 openGuideTime: {}, openToolbar: {}, isLoading: false, loadFailed: false, reload: {}
             )
         }
-        .frame(width: 1_680, height: 840)
+        .frame(width: probesTimeline ? nil : 1_680, height: 840)
         .environment(\.themePalette, .dark)
         .environment(\.colorScheme, .dark)
     }
