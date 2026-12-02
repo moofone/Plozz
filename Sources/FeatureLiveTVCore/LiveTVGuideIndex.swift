@@ -178,6 +178,8 @@ public actor LiveTVGuideIndex {
         guard !closed, !invalidating else { throw CancellationError() }
         // An explicit refresh must reach the provider before saved rows are trusted again.
         guard !requiresValidation || validated[url] == epoch else { return nil }
+        // DEBUG station dump owed: the saved guide must not answer before the XMLTV has been read once.
+        guard !LiveTVGuideSnapshotWriter.stationDumpOwed() else { return nil }
         let requestEpoch = epoch
         let sourceID = Self.sourceID(url)
         let now = clock()
@@ -229,6 +231,12 @@ public actor LiveTVGuideIndex {
         )
         return try await cache.guideIndexState(sourceID: sourceID, sourceURL: url)?
             .updateDue(interval: interval)
+    }
+
+    /// The debug snapshot's guide half for the saved guide at `url` (`LiveTVGuideSnapshot`); nil when none is saved.
+    public func snapshotRecords(from url: URL, range: DateInterval) async throws -> [LiveTVGuideSnapshot.GuideRecord]? {
+        guard !closed else { return nil }
+        return try await cache.guideSnapshotRecords(sourceID: Self.sourceID(url), sourceURL: url, range: range)
     }
 
     public func invalidate() async {
@@ -344,7 +352,8 @@ public actor LiveTVGuideIndex {
         let sourceID = sourceID(url)
         let saved = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url)
         var eligible = saved.flatMap { $0.projection == projection && $0.contains(range) ? $0 : nil }
-        if !force, let eligible, eligible.isReusable(at: now, updateInterval: updateInterval) {
+        let dumpOwed = LiveTVGuideSnapshotWriter.stationDumpOwed()
+        if !force, !dumpOwed, let eligible, eligible.isReusable(at: now, updateInterval: updateInterval) {
             PlozzLog.networking.info("IPTV_INDEX outcome=reused")
             return .indexed(eligible)
         }
@@ -353,7 +362,7 @@ public actor LiveTVGuideIndex {
         PlozzLog.networking.info("IPTV_INDEX outcome=download reason=\(reason)")
         // Only validate a representation that can answer this exact projection
         // and window. A 304 cannot supply stations/intervals we never indexed.
-        let previous = eligible?.cacheMetadata.flatMap { $0.hasValidator ? $0 : nil }
+        let previous = dumpOwed ? nil : eligible?.cacheMetadata.flatMap { $0.hasValidator ? $0 : nil }
         var downloaded = try await download(previous)
         if case .notModified(let metadata) = downloaded {
             guard var validated = eligible, let previous, metadata.responseURL == previous.responseURL else {
@@ -397,7 +406,7 @@ public actor LiveTVGuideIndex {
             hasher.update(data: response.data.subdata(in: offset..<min(response.data.count, offset + 65_536)))
         }
         let digest = LiveTVIdentityDigest.hex(hasher.finalize())
-        if var eligible, eligible.digest == digest {
+        if !dumpOwed, var eligible, eligible.digest == digest {
             eligible.expiresAt = response.expiresAt
             eligible.cacheMetadata = response.cacheMetadata
             try await cache.revalidateGuideIndex(sourceID: sourceID, sourceURL: url, state: eligible)
@@ -423,10 +432,13 @@ public actor LiveTVGuideIndex {
         LiveTVIdentityDigest.hex(SHA256.hash(data: Data(url.absoluteString.utf8)))
     }
 
+    /// The saved projection names the matcher's rules (`LiveTVGuideStationIndex.rulesFingerprint`): the stations a saved guide
+    /// retains are the ones those rules pick for the lineup, so a rules change re-indexes it once. Each guide address has its own
+    /// saved index that retains by the lineup alone, so adding or removing another guide never makes this one stale.
     private static func projection(_ catalog: [LiveTVPrototypeChannel], language: String?) throws -> String {
         var hasher = SHA256()
         hasher.update(data: try JSONEncoder().encode([
-            "account-xmltv-stations-v2", String(LiveTVXMLTVParser.cacheVersion), language
+            "account-xmltv-stations-v3", String(LiveTVXMLTVParser.cacheVersion), LiveTVGuideStationIndex.rulesFingerprint, language
         ]))
         // Only a channel with a guide ID can be given listings. Leaving the others out keeps
         // a saved guide usable when a provider renames its event channels through the day.
