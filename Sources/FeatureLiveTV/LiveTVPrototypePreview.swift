@@ -54,6 +54,12 @@ struct PrototypePreviewLayout {
         return CGSize(width: (height * 16 / 9).rounded(), height: height.rounded())
     }
 
+    #if os(tvOS)
+    /// Where the guide's ruler starts on the 1080p canvas: the hero block's bottom
+    /// (330) plus 28.
+    static let guideScreenTop: CGFloat = 358
+    #endif
+
     var heroAlignment: Alignment {
         #if os(tvOS)
         .topLeading
@@ -182,9 +188,16 @@ struct PrototypePreviewLayout {
         #if os(tvOS)
         let videoLeading = bounds.minX
         let videoWidth = bounds.width
+        // Browsing: the guide's top lands on `guideScreenTop`, whatever the safe area did
+        // to the content frame, so the hero is whatever height reaches it.
+        // The cap only matters on a canvas smaller than any Apple TV, where the guide must keep its room.
+        let hero = min(
+            max(0, Self.guideScreenTop - PrototypeLayout.sectionGap - (contentFrame.minY - bounds.minY)),
+            contentFrame.height * 0.45
+        )
         heroHeight = isSearching
             ? min(browsingHeroHeight, largeText ? 230 : (compact ? 140 : 180))
-            : browsingHeroHeight
+            : hero
         #else
         let categoryWidth = Self.categorySidebarWidth(contentFrame.size)
         let videoLeading = categoryWidth > 0
@@ -466,10 +479,38 @@ struct PrototypePreviewHero: View {
     let watch: () -> Void
     var watchTitle: LocalizedStringResource?
     var isLoading = false
+    #if os(tvOS)
+    var glass: PrototypeGlassHeroInputs?
+    #endif
     @Environment(\.themePalette) private var palette
     @Environment(\.locale) private var locale
 
     var body: some View {
+        Group {
+            #if os(tvOS)
+            if isLoading {
+                PrototypePreviewHeroSkeleton(layout: layout)
+            } else if let glass {
+                PrototypeGlassHero(
+                    channel: channel, program: program, layout: layout, inputs: glass,
+                    watch: watch, watchTitle: watchTitle)
+            } else {
+                legacyBody
+            }
+            #else
+            legacyBody
+            #endif
+        }
+        .frame(width: layout.heroWidth, height: layout.heroHeight, alignment: layout.heroAlignment)
+        #if !os(tvOS)
+        .clipped()
+        #endif
+        #if DEBUG
+        .modifier(PrototypeHeroLayoutObservation(phase: isLoading ? "loading" : "content"))
+        #endif
+    }
+
+    @ViewBuilder private var legacyBody: some View {
         Group {
             if isLoading {
                 PrototypePreviewHeroSkeleton(layout: layout)
@@ -506,11 +547,6 @@ struct PrototypePreviewHero: View {
                 .frame(width: layout.metadataWidth, alignment: .leading)
             }
         }
-        .frame(width: layout.heroWidth, height: layout.heroHeight, alignment: layout.heroAlignment)
-        .clipped()
-        #if DEBUG
-        .modifier(PrototypeHeroLayoutObservation(phase: isLoading ? "loading" : "content"))
-        #endif
     }
 
     /// The TV's info bar squeezed into a phone's landscape strip: art, then

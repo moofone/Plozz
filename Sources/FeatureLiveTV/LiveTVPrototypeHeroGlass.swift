@@ -1,0 +1,259 @@
+#if os(tvOS)
+import CoreUI
+import FeatureLiveTVCore
+import SwiftUI
+
+/// What the glass hero and its heading need from the screen: plain values and
+/// closures, so the hero stays a view and the screen keeps the state.
+struct PrototypeGlassHeroInputs {
+    /// "All Channels", or the category/filters in effect.
+    var headingTitle: String
+    /// The visible channel count, already short-formatted.
+    var headingCount: String
+    var isHeadingOpen: Bool
+    var openHeading: () -> Void
+    var isPlaying: Bool
+    var isFavorite: Bool
+    var toggleFavorite: () -> Void
+    /// Nil hides Multiview (nothing to add to, or already choosing channels).
+    var multiview: (() -> Void)?
+    var info: () -> Void
+}
+
+/// The tvOS hero: text and buttons only, on the right half, with the guide's
+/// heading on the left of the same line. Nothing connects until Watch.
+struct PrototypeGlassHero: View {
+    let channel: LiveTVPrototypeChannel?
+    let program: LiveTVPrototypeProgram?
+    let layout: PrototypePreviewLayout
+    let inputs: PrototypeGlassHeroInputs
+    let watch: () -> Void
+    var watchTitle: LocalizedStringResource?
+    @Environment(\.locale) private var locale
+
+    static let columnWidth: CGFloat = 680
+    static let buttonHeight: CGFloat = 60
+    /// The mockup's hero block ends 28 pt above the guide; the browse layout adds 24.
+    static let bottomInset: CGFloat = 28 - PrototypeLayout.sectionGap
+    /// The heading's capsule hangs below the button line so its letters sit on it.
+    static let headingDrop: CGFloat = 19.5
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            PrototypeGlassHeading(inputs: inputs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, layout.glassHeadingLeadingInset)
+                .offset(y: Self.headingDrop)
+            column
+                .frame(width: Self.columnWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, layout.glassHeroTrailingInset)
+        }
+        .padding(.bottom, Self.bottomInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    }
+
+    private var column: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let program {
+                Text(verbatim: program.title)
+                    .font(.system(size: 52, weight: .bold))
+                    .tracking(-0.022 * 52)
+                    .lineLimit(1)
+                if let meta = meta(for: program) {
+                    Text(verbatim: meta)
+                        .font(.system(size: 25))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .lineLimit(1)
+                        .padding(.top, 12)
+                }
+                if let summary = program.playerInfo.summary {
+                    Text(verbatim: summary)
+                        .font(.system(size: 25))
+                        .lineSpacing(25 * 0.3)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(2)
+                        .padding(.top, 12)
+                }
+            } else if channel != nil {
+                Text("No guide information")
+                    .font(.system(size: 25))
+                    .foregroundStyle(.white.opacity(0.88))
+            }
+            buttons
+                .padding(.top, 26)
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.45), radius: 10, y: 1)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// "8:00 – 8:30 PM · Season 2, Episode 4", leaving out whatever the guide lacks.
+    private func meta(for program: LiveTVPrototypeProgram) -> String? {
+        let range = "\(program.start.formatted(.dateTime.hour().minute().locale(locale))) – \(program.end.formatted(.dateTime.hour().minute().locale(locale)))"
+        let parts = [range, program.subtitle].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var buttons: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            HStack(spacing: 16) {
+                if channel != nil {
+                    watchButton(now: context.date)
+                    if let multiview = inputs.multiview {
+                        PrototypeGlassIconButton(
+                            symbol: "rectangle.split.2x2", label: "Add to Multiview", action: multiview)
+                    }
+                    PrototypeGlassIconButton(
+                        symbol: inputs.isFavorite ? "star.fill" : "star",
+                        label: inputs.isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                        action: inputs.toggleFavorite)
+                    PrototypeGlassIconButton(symbol: "info.circle", label: "Channel Details", action: inputs.info)
+                }
+            }
+            .frame(height: Self.buttonHeight)
+        }
+    }
+
+    private func watchButton(now: Date) -> some View {
+        let isOnNow = program.map { $0.start <= now && now < $0.end } ?? false
+        let isFuture = program.map { $0.start > now } ?? false
+        let left = isOnNow ? program.flatMap {
+            LiveTVGlassFormatting.leftShort(remaining: $0.end.timeIntervalSince(now))
+        } : nil
+        return Button(action: watch) {
+            HStack(spacing: 10) {
+                Image(systemName: watchTitle == nil ? "play.fill" : "rectangle.split.2x2")
+                    .font(.system(size: 24, weight: .semibold))
+                if let watchTitle {
+                    Text(watchTitle)
+                } else if !isFuture {
+                    Text(inputs.isPlaying ? "Resume" : "Watch")
+                    if let left {
+                        Text(left).opacity(0.62)
+                    }
+                }
+            }
+            .font(.system(size: 27, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, isFuture && watchTitle == nil ? 20 : 28)
+            .frame(minWidth: Self.buttonHeight, minHeight: Self.buttonHeight)
+        }
+        .buttonStyle(PrototypeGlassHeroButtonStyle(isWatch: true))
+        .accessibilityLabel(Text(watchTitle ?? (inputs.isPlaying ? "Resume" : "Watch")))
+        .accessibilityIdentifier("live-tv-info-watch")
+    }
+}
+
+/// One 60 pt control. Glass at rest; focus turns it into a white capsule with
+/// black ink. Watch is white at rest too, so the primary action reads first.
+struct PrototypeGlassHeroButtonStyle: ButtonStyle {
+    var isWatch = false
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.plozzReduceTransparency) private var reduceTransparency
+
+    func makeBody(configuration: Configuration) -> some View {
+        let solid = isWatch || isFocused
+        configuration.label
+            .foregroundStyle(solid ? Color.black : Color.white)
+            .background { PrototypeGlassPillBackground(isSolid: solid, reduceTransparency: reduceTransparency) }
+            .scaleEffect(isFocused ? 1.07 : (configuration.isPressed ? 0.97 : 1))
+            .animation(.easeOut(duration: 0.18), value: isFocused)
+    }
+}
+
+private struct PrototypeGlassPillBackground: View {
+    let isSolid: Bool
+    let reduceTransparency: Bool
+
+    @ViewBuilder var body: some View {
+        if isSolid {
+            Capsule().fill(Color.white)
+        } else if reduceTransparency {
+            Capsule().fill(Color.white.opacity(0.22))
+        } else if #available(tvOS 26.0, *) {
+            Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
+        } else {
+            Capsule().fill(.ultraThinMaterial)
+        }
+    }
+}
+
+private struct PrototypeGlassIconButton: View {
+    let symbol: String
+    let label: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 26, weight: .semibold))
+                .frame(width: PrototypeGlassHero.buttonHeight, height: PrototypeGlassHero.buttonHeight)
+        }
+        .buttonStyle(PrototypeGlassHeroButtonStyle())
+        .accessibilityLabel(Text(label))
+    }
+}
+
+/// The guide's heading: the name in bold, the channel count and a grey chevron.
+/// Text only at rest; focus turns it into a white capsule whose padding reaches
+/// left so the name lines up with the channel numbers below.
+struct PrototypeGlassHeading: View {
+    let inputs: PrototypeGlassHeroInputs
+
+    var body: some View {
+        Button(action: inputs.openHeading) {
+            HStack(spacing: 10) {
+                Text(verbatim: inputs.headingTitle)
+                    .font(.system(size: 28, weight: .bold))
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(verbatim: inputs.headingCount)
+                        .font(.system(size: 22, weight: .medium))
+                        .monospacedDigit()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 21, weight: .semibold))
+                        .rotationEffect(.degrees(inputs.isHeadingOpen ? 90 : 0))
+                }
+                .opacity(0.55)
+            }
+            .padding(.horizontal, 22)
+            .frame(height: PrototypeGlassHero.buttonHeight)
+        }
+        .buttonStyle(PrototypeGlassHeadingStyle())
+        .accessibilityLabel(Text(verbatim: "\(inputs.headingTitle), \(inputs.headingCount)"))
+        .accessibilityIdentifier("live-tv-heading")
+    }
+}
+
+private struct PrototypeGlassHeadingStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isFocused ? Color.black : Color.white)
+            .background { if isFocused { Capsule().fill(Color.white) } }
+            .shadow(color: .black.opacity(isFocused ? 0 : 0.45), radius: 10, y: 1)
+            .scaleEffect(isFocused ? 1.07 : 1)
+            .animation(.easeOut(duration: 0.18), value: isFocused)
+    }
+}
+
+extension PrototypePreviewLayout {
+    /// Screen x of the heading capsule's edge: the name lines up with the plate numbers at 152.
+    static let glassHeadingScreenX: CGFloat = 130
+    /// The hero's right edge on the 1080p canvas.
+    static let glassHeroScreenMaxXInset: CGFloat = 80
+
+    /// Padding that puts the heading capsule at `glassHeadingScreenX` on screen;
+    /// negative when the content frame starts to its right.
+    var glassHeadingLeadingInset: CGFloat {
+        Self.glassHeadingScreenX - (contentFrame.minX - bounds.minX)
+    }
+
+    /// Padding that pulls the hero column's right edge in to 80 pt from the screen edge.
+    var glassHeroTrailingInset: CGFloat {
+        max(0, contentFrame.maxX - (bounds.maxX - Self.glassHeroScreenMaxXInset))
+    }
+}
+#endif

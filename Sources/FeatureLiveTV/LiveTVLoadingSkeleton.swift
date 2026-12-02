@@ -12,12 +12,22 @@ public struct LiveTVLoadingSkeleton: View {
 
     public init() {}
 
+    /// The glass screen has no category sidebar on tvOS.
+    private static var hidesSidebar: Bool {
+        #if os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     public var body: some View {
         GeometryReader { geometry in
             let layout = PrototypePreviewLayout(
                 size: geometry.size, safeAreaInsets: geometry.safeAreaInsets,
                 navigationInset: navigationInset, topNavigationInsets: topNavigationInsets,
-                largeText: typeSize.isAccessibilitySize
+                largeText: typeSize.isAccessibilitySize,
+                hidesSidebar: Self.hidesSidebar
             )
             ZStack {
                 AppBackground(palette: palette)
@@ -58,6 +68,19 @@ struct PrototypePreviewHeroSkeleton: View {
 
     var body: some View {
         Group {
+            #if os(tvOS)
+            // The glass hero has no artwork: a title, a meta line, a synopsis and the buttons.
+            VStack(alignment: .leading, spacing: 12) {
+                PrototypeSkeletonText(font: .system(size: 52, weight: .bold), fraction: 0.6)
+                PrototypeSkeletonText(font: .system(size: 25), fraction: 0.45)
+                PrototypeSkeletonText(font: .system(size: 25), fraction: 0.9)
+                Color.clear.frame(height: 60 + 14)
+            }
+            .frame(width: PrototypeGlassHero.columnWidth)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(.trailing, layout.glassHeroTrailingInset)
+            .padding(.bottom, PrototypeGlassHero.bottomInset)
+            #else
             if layout.compact {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: PrototypeLayout.gap) {
@@ -97,6 +120,7 @@ struct PrototypePreviewHeroSkeleton: View {
                     #endif
                 }
             }
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .clipped()

@@ -733,7 +733,14 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
     }
 
     func testWideGuideReservesSpaceForPinnedControlsWithoutShrinkingVideo() {
-        for size in [CGSize(width: 1_920, height: 1_080), CGSize(width: 1_024, height: 768)] {
+        #if os(tvOS)
+        // The glass hero is as tall as it takes to put the guide at y 358, so a canvas
+        // smaller than an Apple TV's has no room for the sidebar.
+        let sizes = [CGSize(width: 1_920, height: 1_080)]
+        #else
+        let sizes = [CGSize(width: 1_920, height: 1_080), CGSize(width: 1_024, height: 768)]
+        #endif
+        for size in sizes {
             let layout = PrototypePreviewLayout(size: size)
             XCTAssertGreaterThan(layout.sidebarWidth, 0)
             XCTAssertEqual(
