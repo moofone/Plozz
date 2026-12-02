@@ -8,12 +8,20 @@ enum PrototypeLayout {
     static let smallGap = PlozzTheme.Spacing.xSmall
     static let radius = PlozzTheme.Metrics.cornerRadius
     static let sectionGap = PlozzTheme.Spacing.large
+    #if os(tvOS)
+    /// Liquid Glass guide: programmes sit 12 pt apart.
+    static let cellGap: CGFloat = 12
+    #else
     static let cellGap = PlozzTheme.Spacing.xSmall
+    #endif
     // On touch the grid is one even mesh: rows, the logo column and programmes
     // all sit a programme-gap apart. The TV keeps wider row and column gaps.
     #if os(iOS)
     static let rowGap = cellGap
     static let columnGap = cellGap
+    #elseif os(tvOS)
+    static let rowGap: CGFloat = 10
+    static let columnGap = PlozzTheme.Spacing.small
     #else
     static let rowGap = PlozzTheme.Spacing.medium
     static let columnGap = PlozzTheme.Spacing.small
@@ -26,6 +34,8 @@ enum PrototypeLayout {
     static var rowRadius: CGFloat {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone ? 14 : logoRadius + rowInset
+        #elseif os(tvOS)
+        24
         #else
         logoRadius + rowInset
         #endif
@@ -46,7 +56,7 @@ enum PrototypeLayout {
     static let inset = PlozzTheme.Spacing.xLarge
     static let stationSize: CGFloat = 96
     static let controlHeight: CGFloat = 56
-    static let guideFontSize: CGFloat = 26
+    static let guideFontSize: CGFloat = 27
     static let sectionFontSize: CGFloat = 22
     #else
     static let inset = PlozzTheme.Spacing.medium
@@ -55,8 +65,23 @@ enum PrototypeLayout {
     static let guideFontSize: CGFloat = 16
     static let sectionFontSize: CGFloat = 14
     #endif
+    #if os(tvOS)
+    // The Liquid Glass guide: 82 pt rows and a 252 pt channel plate.
+    static let rowHeight: CGFloat = 82
+    static let stationColumnWidth: CGFloat = 252
+    /// The plate's channel-number column, its leading inset, and the ruler label metrics.
+    static let plateNumberWidth: CGFloat = 52
+    static let plateLeadingInset: CGFloat = 8
+    static let plateLogoTrailingInset: CGFloat = 30
+    static let cellInset: CGFloat = 24
+    static let rulerFontSize: CGFloat = 22
+    static let rulerLabelInset: CGFloat = 6
+    #else
     static let rowHeight = stationSize + rowInset * 2
     static let stationColumnWidth = stationSize * 1.75 + rowInset * 2
+    /// Programme text inset inside a cell.
+    static let cellInset = rowInset
+    #endif
     static var guideShape: UnevenRoundedRectangle {
         #if os(tvOS)
         let bottom: CGFloat = 0
@@ -88,10 +113,17 @@ enum PrototypeLayout {
     static let rulerGap: CGFloat = 4
     #else
     static let sectionLabelHeight: CGFloat = 44
-    static let rulerHeight: CGFloat = 44
     static let sectionLabelGap: CGFloat = rowGap
     static let toolbarGuideGap: CGFloat = sectionGap
+    #if os(tvOS)
+    // The ruler is 52 pt tall and the first row starts 14 pt under it: the
+    // list's own 12 pt lead-in plus this 2 pt gap.
+    static let rulerHeight: CGFloat = 52
+    static let rulerGap: CGFloat = 2
+    #else
+    static let rulerHeight: CGFloat = 44
     static let rulerGap: CGFloat = gap
+    #endif
     #endif
     static let compactStationWidth: CGFloat = 88
     static let compactRowHeight: CGFloat = 64
@@ -232,6 +264,8 @@ struct PrototypeStationMark: View {
     var cornerRadius: CGFloat = PrototypeLayout.logoRadius
     /// The guide's channel column draws the provider logo straight on the row.
     var usesBareLogo = false
+    /// A provider quality mark such as "4K"; nil until a source supplies one.
+    var qualityBadge: String? = nil
 
     private var dimensions: CGSize {
         plateSize ?? CGSize(width: size * 1.75, height: size)
@@ -247,7 +281,7 @@ struct PrototypeStationMark: View {
             cornerRadius: cornerRadius, artworkInset: artworkInset,
             plozzChannelID: channel.source == .plozz ? channel.id : nil,
             plozzChannelMood: channel.plozzChannelMood,
-            style: usesBareLogo ? .bare() : .plate,
+            style: usesBareLogo ? .bare(qualityBadge: qualityBadge) : .plate,
             logoNeedsDarkBackground: channel.logoNeedsDarkBackground
         )
     }
@@ -373,12 +407,22 @@ struct PrototypeGuideSurface: View {
     @Environment(\.themePalette) private var palette
     @Environment(\.gradientBackgroundsEnabled) private var gradientEnabled
 
+    /// The tvOS guide sits flat on the app background; only the accessibility
+    /// fallback below gets a surface.
+    private static var isFlat: Bool {
+        #if os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         Group {
             if reduceTransparency || contrast == .increased {
                 Color.clear.plozzSurface(.raised, cornerRadius: 0)
                     .clipShape(PrototypeLayout.guideShape)
-            } else if gradientEnabled {
+            } else if gradientEnabled || Self.isFlat {
                 Color.clear
             } else {
                 PrototypeLayout.guideShape

@@ -121,7 +121,7 @@ public struct ChannelLogoArtwork: View {
 /// The provider logo, trimmed and fitted like the guide design, with no plate.
 /// Until the logo loads the cell stays empty; if it cannot load, the ordinary
 /// name fallback is shown.
-private struct BareChannelLogo: View {
+struct BareChannelLogo: View {
     let name: String
     let logoURL: URL
     let size: CGSize
@@ -149,7 +149,11 @@ private struct BareChannelLogo: View {
         Group {
             if let prepared = current {
                 let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: size)
-                let logoSize = geometry.logoSize(aspect: prepared.aspect, hasBadge: qualityBadge != nil)
+                // The drawn image's own pixel aspect, not the reported trim aspect:
+                // they differ when the trim crop failed and the original was kept.
+                let logoSize = geometry.logoSize(
+                    aspect: Self.drawnAspect(of: prepared.image, fallback: prepared.aspect),
+                    hasBadge: qualityBadge != nil)
                 logo(prepared, size: logoSize)
                     .overlay(alignment: .topLeading) {
                         if let qualityBadge {
@@ -183,18 +187,25 @@ private struct BareChannelLogo: View {
         .accessibilityHidden(true)
     }
 
+    static func drawnAspect(of image: UIImage, fallback: Double) -> Double {
+        guard image.size.width > 0, image.size.height > 0 else { return fallback }
+        return Double(image.size.width / image.size.height)
+    }
+
     @ViewBuilder
     private func logo(_ prepared: ChannelLogoExtraction.Prepared, size: CGSize) -> some View {
         if prepared.isDark {
             Image(uiImage: prepared.image)
                 .renderingMode(.template)
                 .resizable()
+                .scaledToFit()
                 .frame(width: size.width, height: size.height)
                 .foregroundStyle(.white.opacity(0.9))
         } else {
             Image(uiImage: prepared.image)
                 .renderingMode(.original)
                 .resizable()
+                .scaledToFit()
                 .frame(width: size.width, height: size.height)
         }
     }
