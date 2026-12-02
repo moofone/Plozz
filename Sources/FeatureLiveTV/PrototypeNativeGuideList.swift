@@ -279,6 +279,8 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     var initialViewport: PrototypeGuideListViewport?
     let revision: (LiveTVGuideRowID) -> Revision
     var leadingExit: (() -> Void)?
+    /// Up from the first row (G4): the menu row's heading. Without it Up is left to the focus engine.
+    var topExit: (() -> Void)?
     var focusNow: ((LiveTVGuideRowID) -> Void)?
     var isAtNowBoundary: ((LiveTVGuideRowID, CGFloat) -> Bool)?
     var focusChannel: ((LiveTVGuideRowID) -> Void)?
@@ -389,6 +391,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         var swiftUIEnvironment: EnvironmentValues?
         // The category handoff completes on release, after the rail's passive edge check.
         var ownsHorizontalNavigationInput: Bool { parentView?.leadingExit != nil }
+        private var hasPendingTopExit = false
         private var rowIDs: [LiveTVGuideRowID] = []
         private var sectionStarts: [Int] = []
         private var indices: [LiveTVGuideRowID: Int] = [:]
@@ -715,6 +718,22 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             #if DEBUG
             GuideNavigationProfileHook.verticalRoute?("proposal heading=\(context.focusHeading.rawValue) handler=\(parentView?.focusAdjacentCurrent != nil) row=\(rowIndex(of: context.previouslyFocusedItem).map(String.init) ?? "nil")")
             #endif
+            // Up from the first row is the heading, whatever the x position: native focus would pick the menu-row button above.
+            if context.focusHeading == .up, parentView?.topExit != nil,
+               let epoch = DetailTransitionNavigation.navigationInputEpoch(in: collectionView),
+               let previous = context.previouslyFocusedItem, previous === focusedItem,
+               rowIndex(of: previous) == 0 {
+                guard !hasPendingTopExit else { return true }
+                hasPendingTopExit = true
+                DispatchQueue.main.async { [weak self, weak previous] in
+                    guard let self else { return }
+                    hasPendingTopExit = false
+                    guard let previous, focusedItem === previous, rowIndex(of: previous) == 0,
+                          DetailTransitionNavigation.navigationInputEpoch(in: collectionView) == epoch else { return }
+                    parentView?.topExit?()
+                }
+                return true
+            }
             // On the channel column, Up/Down stays there: native focus moves to the plate above or below. Only a
             // programme goes on to the adjacent row's current programme.
             guard !isLeadingColumnFocused else { return false }

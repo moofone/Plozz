@@ -2604,3 +2604,65 @@ extension LiveTVMultiviewRemoteTests {
         _ = try checkpoint()
     }
 }
+
+extension LiveTVMultiviewRemoteTests {
+    /// The production `LiveTVPrototypeView` wiring (not the fixture's) for the Phase A remote map rows G4, R1, R2, R3, R4, R5, R6, R7,
+    /// G8 and G10: Up from the guide's first row enters the heading, Right crosses from the heading to Watch and on to Info, Back and Down return to the
+    /// guide, Left opens the sidebar, and Play/Pause is the Watch action.
+    @MainActor
+    func testLiveRootMenuRowEntryWalkBackAndPlayPauseUseTheProductionWiring() {
+        continueAfterFailure = false
+        let app = fixtureApplication()
+        app.launchArguments = ["--live-root-fixture", "--visual-focus-fixture", "--live-root-pinned-guide"]
+        app.launch()
+        defer { app.terminate() }
+
+        let heading = app.buttons["live-tv-heading"]
+        let first = app.buttons["live-tv-channel-channels-1"]
+        let watch = app.buttons["live-tv-info-watch"]
+        let sidebar = app.buttons["navigation-rail-liveTV"]
+        XCTAssertTrue(first.waitForExistence(timeout: 15), app.debugDescription)
+        select(first, in: app, activate: false)
+        assertNativeFocus(first, in: app)
+
+        func press(_ button: XCUIRemote.Button, expecting target: XCUIElement, _ note: String) {
+            XCUIRemote.shared.press(button)
+            assertNativeFocus(target, in: app)
+            print("LIVE_TV_PRODUCTION_NAV \(note) -> \(target.identifier)")
+        }
+        press(.up, expecting: heading, "G4 Up from the first row enters the heading")
+        press(.up, expecting: heading, "R5 Up on the heading stays")
+        // R3/R2: Right crosses to Watch, then walks the hero buttons (Multiview, Favourite, Info) to Info, where it stays.
+        let info = app.buttons["live-tv-menu-info"]
+        press(.right, expecting: watch, "R3 Right from the heading crosses to Watch")
+        press(.up, expecting: watch, "R5 Up on Watch stays")
+        var steps = 0
+        while !info.hasFocus, steps < 4 {
+            XCUIRemote.shared.press(.right)
+            steps += 1
+            Thread.sleep(forTimeInterval: 0.65)
+            XCTAssertTrue(focusedElement(in: app).identifier.hasPrefix("live-tv-menu-"), "R2 \(nativeFocus(in: app))")
+        }
+        assertNativeFocus(info, in: app)
+        press(.right, expecting: info, "R2 Right on Info stays")
+        press(.up, expecting: info, "R5 Up on Info stays")
+        press(.left, expecting: app.buttons["live-tv-menu-favourite"], "R2 Left from Info")
+        while !watch.hasFocus, steps < 8 {
+            XCUIRemote.shared.press(.left)
+            steps += 1
+            Thread.sleep(forTimeInterval: 0.65)
+        }
+        assertNativeFocus(watch, in: app)
+        press(.left, expecting: heading, "R3 Left from Watch is the heading")
+        press(.right, expecting: watch, "R3")
+        press(.menu, expecting: first, "R6 Back from Watch returns to the guide, not the sidebar")
+        press(.up, expecting: heading, "G4")
+        press(.down, expecting: first, "R4 Down returns to the plate focus came from")
+        press(.left, expecting: heading, "G2 Left from a plate goes to the heading")
+        press(.left, expecting: sidebar, "R1 Left from the heading opens the sidebar")
+        press(.right, expecting: heading, "Right from the sidebar returns to the heading")
+        XCUIRemote.shared.press(.playPause)
+        assertMetrics("Engines 1 loads 1 stops 0 audible 1", in: app)
+        print("LIVE_TV_PRODUCTION_NAV R7 Play/Pause on the heading watched the channel")
+    }
+}

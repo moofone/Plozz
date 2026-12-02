@@ -44,6 +44,8 @@ struct LiveTVGlassChannelPanelContent: Equatable {
     var sourceNames: [String] = []
     var now: Now?
     var isFavorite: Bool
+    /// The channel can have its logo changed (I4): "Change Logo" is offered in the panel.
+    var canChangeLogo = false
     /// "Watch", or "Resume" when this channel is playing.
     var watchTitle: String
     /// False for an idle event slot, which has nothing to play.
@@ -54,7 +56,7 @@ struct LiveTVGlassChannelPanelContent: Equatable {
 /// The right channel panel: header, Now, actions, Upcoming.
 struct LiveTVGlassChannelPanel: View {
     enum Control: Hashable {
-        case watch, multiview, favorite
+        case watch, multiview, favorite, changeLogo
         case upcoming(String)
     }
 
@@ -63,6 +65,8 @@ struct LiveTVGlassChannelPanel: View {
     let onWatch: () -> Void
     let onMultiview: () -> Void
     let onToggleFavorite: () -> Void
+    /// "Change Logo" (I4): the existing change-logo sheet. Nil when the channel's logo cannot be changed.
+    var onChangeLogo: (() -> Void)?
     /// Select on an upcoming row (nil rows are still focusable for navigation).
     var onSelectUpcoming: ((String) -> Void)?
     let onClose: () -> Void
@@ -220,11 +224,13 @@ struct LiveTVGlassChannelPanel: View {
             }
             .disabled(!content.canWatch)
             .focused($focused, equals: .watch)
+            .accessibilityIdentifier("live-tv-panel-watch")
             Button(action: onMultiview) {
                 LiveTVGlassActionLabel(kind: .icon(.multiview))
             }
             .focused($focused, equals: .multiview)
             .accessibilityLabel(String(localized: "Add to Multiview"))
+            .accessibilityIdentifier("live-tv-panel-multiview")
             Button(action: onToggleFavorite) {
                 LiveTVGlassActionLabel(kind: .icon(.star, filled: content.isFavorite))
             }
@@ -232,6 +238,15 @@ struct LiveTVGlassChannelPanel: View {
             .accessibilityLabel(content.isFavorite
                 ? String(localized: "Remove from Favorites")
                 : String(localized: "Add to Favorites"))
+            .accessibilityIdentifier("live-tv-panel-favourite")
+            if let onChangeLogo {
+                Button(action: onChangeLogo) {
+                    LiveTVGlassActionLabel(kind: .symbol("photo"))
+                }
+                .focused($focused, equals: .changeLogo)
+                .accessibilityLabel(String(localized: "Change Logo"))
+                .accessibilityIdentifier("live-tv-info-change-logo")
+            }
         }
         .buttonStyle(LiveTVGlassButtonStyle())
         .focusEffectDisabled()
@@ -271,7 +286,7 @@ struct LiveTVGlassChannelPanel: View {
 /// The mockup's `.abtn`: Watch is a white pill with dark ink at rest and focused; the round buttons are dark glass at rest and turn white
 /// when focused. Glyphs are the mockup's own, at its 1.7 stroke.
 private struct LiveTVGlassActionLabel: View {
-    enum Kind { case pill(String), icon(LiveTVGlassQuickMenuGlyph, filled: Bool = false) }
+    enum Kind { case pill(String), icon(LiveTVGlassQuickMenuGlyph, filled: Bool = false), symbol(String) }
     let kind: Kind
     @Environment(\.isFocused) private var isFocused
 
@@ -289,7 +304,7 @@ private struct LiveTVGlassActionLabel: View {
         switch kind {
         case .pill:
             Capsule().fill(Color.white)
-        case .icon:
+        case .icon, .symbol:
             if isFocused {
                 Capsule().fill(Color.white)
             } else {
@@ -313,6 +328,11 @@ private struct LiveTVGlassActionLabel: View {
             .padding(.trailing, 30)
         case let .icon(glyph, filled):
             self.glyph(glyph, size: 26, filled: filled)
+                .foregroundStyle(isFocused ? Color.black : Color.white)
+                .frame(width: 60)
+        case let .symbol(name):
+            Image(systemName: name)
+                .font(.system(size: 26, weight: .regular))
                 .foregroundStyle(isFocused ? Color.black : Color.white)
                 .frame(width: 60)
         }

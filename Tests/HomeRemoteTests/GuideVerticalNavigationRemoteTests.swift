@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class GuideVerticalNavigationRemoteTests: XCTestCase {
-    func testHorizontalRouteReversesEveryBoundaryAndHeadingDownUsesFirstVisiblePlate() {
+    func testHorizontalRouteReversesEveryBoundaryAndHeadingDownReturnsToTheLastPlate() {
         let app = launchGuide(showsHorizontalRoute: true)
         defer { app.terminate() }
         continueAfterFailure = true
@@ -22,6 +22,12 @@ final class GuideVerticalNavigationRemoteTests: XCTestCase {
             if let press {
                 XCUIRemote.shared.press(press)
                 Thread.sleep(forTimeInterval: 0.65)
+            } else {
+                // At launch the heading holds focus until the guide has loaded and restores focus to its first plate.
+                let deadline = Date().addingTimeInterval(10)
+                while Date() < deadline, (focused.exists ? focused.identifier : focusedButtonAncestor(in: app.debugDescription)) != expected {
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
             }
             // Plate styles sometimes expose focus on an AX child, not on the Button itself.
             let focusedID = focused.exists ? focused.identifier : focusedButtonAncestor(in: app.debugDescription)
@@ -54,14 +60,17 @@ final class GuideVerticalNavigationRemoteTests: XCTestCase {
         step(.left, heading)
         step(.left, sidebar)
         step(.right, heading)
-        step(.right, plate)
+        // This fixture's heading has no menu row beside it (that is `LiveTVRemoteNavigationRemoteTests`), so Right stays, and
+        // Down (R4) returns to the plate focus came from.
+        step(.right, heading)
+        step(.down, plate)
         step(.right, now)
         step(.right, "live-tv-programme-future-1-0")
         step(.left, now)
         step(.left, plate)
         step(.left, heading)
-        step(.down, "live-tv-channel-channels-0")
-        step(.right, "live-tv-programme-current-0")
+        step(.down, plate)
+        step(.right, now)
     }
 
     private func focusedButtonAncestor(in hierarchy: String) -> String? {

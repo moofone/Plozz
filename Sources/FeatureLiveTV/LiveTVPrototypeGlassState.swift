@@ -6,7 +6,12 @@ import SwiftUI
 enum LiveTVPrototypeGlassPresentation: Equatable {
     case none
     case rail
+    /// The filter list (remote map LIST): My Channels, the favourite filters, New Favourite Filter, Search.
     case quickMenu
+    /// Hold Select on a list row: that row's options beside it (OPTIONS). `rowID` is the list entry's identifier.
+    case filterOptions(rowID: String)
+    /// Move mode (MOVE): the row at `rowID` wiggles and Up/Down swap it with its neighbour.
+    case filterMove(rowID: String)
     /// The Favourite Filters page opened from the tray's "Edit Favourite Filters".
     case favouriteFilters
     /// The tag picker: `editing` is the saved filter's identifier, or `nil` for a new one. Back, Save and Delete return to
@@ -33,7 +38,7 @@ enum LiveTVPrototypeGlassPresentation: Equatable {
         switch self {
         // The quick menu and the Favourite Filters page leave the guide as it is: the mockup draws no wash behind them, and
         // only the menu's own glass blurs what is under it.
-        case .none, .context, .quickMenu, .favouriteFilters: .none
+        case .none, .context, .quickMenu, .filterOptions, .filterMove, .favouriteFilters: .none
         case .rail, .rightPanel, .tagPicker, .lineup: .recede
         }
     }
@@ -51,7 +56,8 @@ enum LiveTVPrototypeGlassPresentation: Equatable {
         switch self {
         case .favouriteFilters: .quickMenu
         case let .tagPicker(_, origin): origin == .tray ? .quickMenu : .favouriteFilters
-        case .lineup: .quickMenu
+        // O2 and M2: the options and move mode give back to the list (the host keeps focus on the same row).
+        case .lineup, .filterOptions, .filterMove: .quickMenu
         case .none, .rail, .quickMenu, .rightPanel, .context: .none
         }
     }
@@ -60,14 +66,22 @@ enum LiveTVPrototypeGlassPresentation: Equatable {
     var handlesBack: Bool {
         switch self {
         case .none, .rail: false
-        case .quickMenu, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: true
+        case .quickMenu, .filterOptions, .filterMove, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: true
+        }
+    }
+
+    /// Whether the filter list is on screen (it stays drawn under its options and move mode).
+    var showsFilterList: Bool {
+        switch self {
+        case .quickMenu, .filterOptions, .filterMove: true
+        default: false
         }
     }
 
     var focusReturn: FocusReturn? {
         switch self {
         case .none, .rail: nil
-        case .quickMenu, .favouriteFilters, .tagPicker, .lineup: .heading
+        case .quickMenu, .filterOptions, .filterMove, .favouriteFilters, .tagPicker, .lineup: .heading
         case let .rightPanel(channelID): .plate(channelID: channelID)
         case let .context(channelID, programID): .cell(channelID: channelID, programID: programID)
         }
@@ -88,6 +102,10 @@ enum LiveTVPrototypeGlassEvent: Equatable {
     case openTagPicker(editing: String?)
     /// The tray's "Set Up My Channels": the tray gives way to the set-up page.
     case openLineup
+    /// Hold Select on a list row (remote map L6): its options open beside it.
+    case openFilterOptions(rowID: String)
+    /// "Move" in the options (O1): the list's row enters move mode.
+    case beginFilterMove
     /// Back / Menu.
     case back
     /// An entry or button of the presentation closed it.
@@ -126,15 +144,22 @@ extension LiveTVPrototypeGlassPresentation {
             switch self {
             case .none: return canPresent ? .quickMenu : nil
             case .quickMenu: return closed
-            case .rail, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: return nil
+            case .rail, .filterOptions, .filterMove, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: return nil
             }
         case .openLineup:
+            // From the list's own page (the tray) or the options of My Channels (O1 Set Up My Channels).
+            if case .filterOptions = self { return .lineup }
             return self == .quickMenu ? .lineup : nil
+        case let .openFilterOptions(rowID):
+            return self == .quickMenu ? .filterOptions(rowID: rowID) : nil
+        case .beginFilterMove:
+            if case let .filterOptions(rowID) = self { return .filterMove(rowID: rowID) }
+            return nil
         case .openFavouriteFilters:
             return self == .quickMenu ? .favouriteFilters : nil
         case let .openTagPicker(editing):
             switch self {
-            case .quickMenu: return .tagPicker(editing: editing, origin: .tray)
+            case .quickMenu, .filterOptions: return .tagPicker(editing: editing, origin: .tray)
             case .favouriteFilters: return .tagPicker(editing: editing, origin: .filtersPage)
             default: return nil
             }
@@ -160,7 +185,7 @@ extension LiveTVPrototypeGlassPresentation {
         case .openRightPanel, .openContext, .toggleQuickMenu:
             if self != .none { return self == .rail ? "rail-open" : "another-presentation-open" }
             return canPresent ? "invalid-in-state" : "cannot-present"
-        case .back, .openLineup, .openFavouriteFilters, .openTagPicker:
+        case .back, .openLineup, .openFavouriteFilters, .openTagPicker, .openFilterOptions, .beginFilterMove:
             return "invalid-in-state"
         }
     }
@@ -169,7 +194,7 @@ extension LiveTVPrototypeGlassPresentation {
     /// playing picture the screen is the picture and the popup only; idle browsing keeps the guide behind its popups.
     func showsGuideChrome(isPlaying: Bool) -> Bool {
         switch self {
-        case .quickMenu, .context, .rightPanel: !isPlaying
+        case .quickMenu, .filterOptions, .filterMove, .context, .rightPanel: !isPlaying
         case .none, .rail, .favouriteFilters, .tagPicker, .lineup: true
         }
     }
@@ -181,7 +206,7 @@ extension LiveTVPrototypeGlassPresentation {
     var trapsFocus: Bool {
         switch self {
         case .none, .rail: false
-        case .quickMenu, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: true
+        case .quickMenu, .filterOptions, .filterMove, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: true
         }
     }
 }

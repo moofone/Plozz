@@ -1,6 +1,7 @@
 import CoreModels
 import CoreUI
 import CoreVideo
+import FeatureLiveTVCore
 import FeaturePlayback
 import SwiftUI
 import UIKit
@@ -348,6 +349,17 @@ private struct MultiviewGuideFixture: View {
 
 private enum LiveTVRootFixtureStorage {
     static let testsInstantGuideEscape = ProcessInfo.processInfo.arguments.contains("--instant-guide-escape-fixture")
+    /// `--live-root-filters`: a profile namespace made for this launch, with four favourite filters already in it (the three below and the
+    /// Debug seed "Canada News"), so the filter list's order, options and move mode start from the same list every time.
+    static let filterNamespace: String? = {
+        guard ProcessInfo.processInfo.arguments.contains("--live-root-filters") else { return nil }
+        let namespace = "live-root-filters-\(UUID().uuidString)"
+        let sports = [LiveTVFilterTagCatalog.tagID("Sports")]
+        try? LiveTVFavoriteFilterStore(namespace: namespace).save(["Alpha", "Bravo", "Charlie"].map {
+            LiveTVFavoriteFilter(id: "fixture-\($0.lowercased())", tagIDs: sports, name: $0)
+        })
+        return namespace
+    }()
     static let preferences: LiveTVPreferencesStore = {
         let suite = "com.thatcube.Plozz.MultiviewGuideFixture"
         let defaults = UserDefaults(suiteName: suite)!
@@ -431,7 +443,7 @@ struct LiveTVRootFixture: View {
             onExpandedChange: { hidesNavigation = $0 },
             importModel: imports,
             profileID: profiles.activeProfileID,
-            preferencesNamespace: profiles.activeNamespace,
+            preferencesNamespace: LiveTVRootFixtureStorage.filterNamespace ?? profiles.activeNamespace,
             sourceApprovalContext: { [profiles] in LiveTVSourceApprovalContext(profiles: profiles) }
         ) { playback in
             LiveChannelPlayerView(

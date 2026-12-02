@@ -64,6 +64,8 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         .environment(\.liveTVGlassLayout, glass)
         .environment(\.colorScheme, .dark)
         .environment(\.locale, Locale(identifier: "en_US"))
+        // The glass capsule Watch rests in cannot be rendered offscreen; Reduce Transparency draws it as a flat 22% white fill.
+        .environment(\.plozzReduceTransparency, true)
     }
 
     // MARK: Pixels
@@ -83,13 +85,15 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
             return maxX < 0 ? nil : CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
         }
 
-        /// The rows holding a horizontal run of near-white of at least `minimumRun` points inside `rect`: a solid pill, never text.
-        func solidWhiteBounds(in rect: CGRect, minimumRun: Int = 90) -> CGRect? {
+        /// The rows holding a horizontal run of the flat capsule Watch rests in under Reduce Transparency (22% white over black) of
+        /// at least `minimumRun` points: a pill, never text (white glyphs and their antialiasing are brighter or too short).
+        func restingPillBounds(in rect: CGRect, minimumRun: Int = 90) -> CGRect? {
             var minX = Int.max, maxX = -1, minY = Int.max, maxY = -1
             for y in max(0, Int(rect.minY))..<min(height, Int(rect.maxY)) {
                 var run = 0, runStart = 0
                 for x in max(0, Int(rect.minX))...min(width - 1, Int(rect.maxX)) {
-                    if luma[y * width + x] > 235 {
+                    let value = luma[y * width + x]
+                    if (45...70).contains(value) {
                         if run == 0 { runStart = x }
                         run += 1
                     } else {
@@ -149,7 +153,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     private func checkHero(_ glass: LiveTVGlassLayout, _ mockup: Mockup, _ name: String) throws {
         LiveTVGlassLayout.override = glass
         let pixels = try render(hostedHero(glass), name: "hero-\(name)")
-        let watch = try XCTUnwrap(pixels.solidWhiteBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Watch pill")
+        let watch = try XCTUnwrap(pixels.restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Watch pill")
         row("\(name) Watch pill x", mockup: mockup.watchX, app: watch.minX)
         row("\(name) Watch pill y", mockup: mockup.watchY, app: watch.minY)
         row("\(name) Watch pill height", mockup: mockup.watchHeight, app: watch.height)
@@ -180,7 +184,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
             LiveTVGlassLayout.override = glass
             // Over black the shade is invisible: what is drawn is the text and the Resume pill.
             let dark = try render(hostedHero(glass, withProgram: false, playing: true, glassBacking: true), name: "hero-noguide-\(name)")
-            let resume = try XCTUnwrap(dark.solidWhiteBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Resume pill")
+            let resume = try XCTUnwrap(dark.restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Resume pill")
             let text = try XCTUnwrap(dark.ink(in: CGRect(x: 960, y: 0, width: 960, height: resume.minY - 4)), "\(name) text")
             XCTAssertLessThan(text.height, glass.ui(25) * 1.3, "\(name): one 25 pt line, no 52 pt channel-name title")
             XCTAssertEqual(resume.minY - text.maxY, glass.ui(26), accuracy: glass.ui(25) * 0.5, "\(name): the line sits right over the buttons")
@@ -196,10 +200,10 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     func testHeroIsSmallerAt4KThanAt1080p() throws {
         LiveTVGlassLayout.override = .hd1080
         let hd = try XCTUnwrap(render(hostedHero(.hd1080), name: "hero-compare-1080")
-            .solidWhiteBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
+            .restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
         LiveTVGlassLayout.override = .uhd4K
         let uhd = try XCTUnwrap(render(hostedHero(.uhd4K), name: "hero-compare-4K")
-            .solidWhiteBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
+            .restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
         XCTAssertEqual(uhd.height / hd.height, 0.9, accuracy: 0.03)
     }
 

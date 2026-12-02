@@ -5,8 +5,11 @@ import SwiftUI
 
 typealias PrototypeBrowseFocus = LiveTVGuideFocusTarget
 
+/// What the menu row asks the guide to focus when focus leaves it downward (R4/R6).
 enum PrototypeGuidePlateRequest: Equatable {
-    case rememberedRow
+    /// The guide item focus came from if it is still on screen, else the first visible row's plate.
+    case lastFocusedItem
+    /// The first visible row's plate.
     case firstVisibleRow
 }
 
@@ -44,6 +47,8 @@ struct PrototypeBrowser: View {
     @Binding var focusedProgram: LiveTVPrototypeProgram?
     @Binding var hasFocus: Bool
     let topRequest: Int
+    /// False when a new top request must not take focus into the guide (a filter chosen from the list leaves it on the heading).
+    var topRequestMovesFocus = true
     let nowRequest: Int
     @Binding var guideOffset: TimeInterval
     @Binding var timeAnchor: Date
@@ -72,6 +77,8 @@ struct PrototypeBrowser: View {
     var loadLibraryGuide: ((Set<String>, DateInterval) -> Void)?
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
     var leadingExit: (() -> Void)?
+    /// Up from the list's first row: the menu row's heading (G4).
+    var topExit: (() -> Void)?
     var plateRequest: Binding<PrototypeGuidePlateRequest?>?
     var isEmbeddedInPlayer = false
     var previewChannel: ((LiveTVGuideRowID) -> Void)?
@@ -235,6 +242,7 @@ struct PrototypeBrowser: View {
                             }
                         },
                         leadingExit: !gatesFocus && !voiceOver ? leadingExit : nil,
+                        topExit: !gatesFocus && !voiceOver ? topExit : nil,
                         focusNow: plateRequest != nil && !gatesFocus && !voiceOver ? focusNowOnRow : nil,
                         isAtNowBoundary: plateRequest != nil && !gatesFocus && !voiceOver ? isAtNowBoundary : nil,
                         focusChannel: focusChannelPlate,
@@ -273,7 +281,7 @@ struct PrototypeBrowser: View {
                             + PrototypeLayout.rowGap,
                         gap: PrototypeLayout.rowGap))
                     .onChange(of: topRequest) { _, _ in
-                        goToTop(scrollTo: nativeScroll.scrollTo, movesFocus: !railActive)
+                        goToTop(scrollTo: nativeScroll.scrollTo, movesFocus: !railActive && topRequestMovesFocus)
                     }
                     .task(id: isPresented && isRestoringFocus ? restoreFocusRequest : -1) {
                         await restoreFocus(
@@ -374,14 +382,22 @@ struct PrototypeBrowser: View {
             guard let request else { return }
             plateRequest?.wrappedValue = nil
             guard isPresented, !isRestoringFocus, !railActive, !voiceOver else { return }
-            let row: LiveTVGuideRowID?
+            let firstVisible = nativeScroll.firstVisibleRow?()
             switch request {
-            case .rememberedRow:
-                row = selectedRowID.flatMap { model.guideEntry(for: $0)?.id } ?? nativeScroll.firstVisibleRow?()
+            case .lastFocusedItem:
+                switch LiveTVMenuRowReturn.resolve(
+                    last: lastFocused,
+                    isAvailable: lastFocused?.isAvailable(in: model, from: guideStart, hours: guideHours) == true,
+                    isRowVisible: lastFocused.map { nativeScroll.isVisible($0.rowID) } == true,
+                    firstVisibleRow: firstVisible
+                ) {
+                case let .item(target): requestRowFocus(target)
+                case let .plate(row): focusChannelPlate(row)
+                case nil: break
+                }
             case .firstVisibleRow:
-                row = nativeScroll.firstVisibleRow?()
+                if let firstVisible { focusChannelPlate(firstVisible) }
             }
-            if let row { focusChannelPlate(row) }
         }
         .onExitCommand(perform: openToolbar.map { action in
             { if !isRestoringFocus, !TVBackConsumption.wasJustConsumed() { action() } }
@@ -991,6 +1007,9 @@ struct PrototypeBrowser: View {
             railActive = false
             pendingFocus = .defaultContent(in: model, row: first.id, from: guideStart, hours: guideHours)
             focused = pendingFocus
+        } else {
+            // Down from the heading then lands on the first row's current programme, not the cell of the old list.
+            lastFocused = .defaultContent(in: model, row: first.id, from: guideStart, hours: guideHours)
         }
     }
 }
@@ -1310,7 +1329,8 @@ struct PrototypeGuideRow: View {
                 sources: sources, guideTime: programs.isEmpty ? nil : guideTime, hide: hide,
                 selectionAction: selectionAction, selectionMarked: selectionMarked,
                 libraryItem: currentLibraryItem, openLibraryItem: openLibraryItem,
-                selectForPreview: selectForPreview, onSelect: onChannelSelect
+                selectForPreview: selectForPreview, onSelect: onChannelSelect,
+                onHold: onProgramHold.map { hold in { frame in hold(nil, frame) } }
             )
                 .frame(width: PrototypeLayout.stationWidth(for: width))
                 .focused(focus, equals: channelFocus)
@@ -1660,6 +1680,12 @@ struct PrototypeGuideStation: View {
     var selectForPreview: (() -> Void)?
     /// Select on the plate, when the presentation owner replaces the channel menu.
     var onSelect: (() -> Void)?
+    /// G9: Hold Select on the plate, when the presentation owner opens the filter list from anywhere in the guide.
+    var onHold: ((CGRect) -> Void)?
+    #if os(tvOS)
+    /// Set once a hold fires, so the release that follows doesn't also open the channel panel.
+    @State private var holdConsumedSelect = false
+    #endif
 
     var body: some View {
         Group {
@@ -1671,7 +1697,15 @@ struct PrototypeGuideStation: View {
                             primaryTitle: selectionAction ?? "Play channel", isSelection: true, channel: channel)
                     }
             } else if let onSelect {
-                Button(action: onSelect) { stationMark }
+                Button {
+                    #if os(tvOS)
+                    if holdConsumedSelect { holdConsumedSelect = false; return }
+                    #endif
+                    onSelect()
+                } label: { stationMark }
+                #if os(tvOS)
+                .holdsForPresentation(onHold, consumed: $holdConsumedSelect)
+                #endif
             } else if let selectForPreview {
                 Button {
                     focusChanged?(true)
