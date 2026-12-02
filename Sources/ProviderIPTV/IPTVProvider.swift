@@ -300,6 +300,11 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         return next
     }
 
+    public func liveTVGuideSnapshotRecords(from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]? {
+        guard let guideIndex, let url = try await client.savedGuideURLs().first else { return nil }
+        return try await guideIndex.snapshotRecords(url: url, from: from, to: to)
+    }
+
     public func completeLiveTVGuideDiscovery() async throws -> Bool? {
         try await client.completeGuideDiscovery()
     }
@@ -351,7 +356,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         guard let lineup = try await client.savedGuideLineup() else { return [] }
         var seen = Set<String>()
         let requestedIDs = channelIDs.filter { seen.insert($0).inserted }
-        let guided = requestedIDs.compactMap { lineup.guided[$0] }
+        // A row with no guide id of its own may still be read by name and country, so every requested row is asked for.
+        let guided = requestedIDs.compactMap { lineup.all[$0] }
         if let saved = try await indexedGuide(channels: guided, lineup: lineup, from: from, to: to, diagnostics: diagnostics) {
             return saved
         }
@@ -401,7 +407,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         do {
             guard let rows = try await guideIndex.cachedProgrammes(
                 url: url, channels: channels, from: from, to: to, trustsGuideIDs: true,
-                catalogRevision: lineup.revision, catalog: { Array(lineup.guided.values) }
+                catalogRevision: lineup.revision, catalog: { Array(lineup.all.values) }
             ) else { return nil }
             try Task.checkCancellation()
             guard lineup.revision == (try await client.guideCatalogRevision()) else { return nil }
@@ -437,7 +443,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 let record = try await client.record(id)
                 channels.append(IPTVGuideChannel(
                     id: id, name: record.item.title, guideID: record.guideID,
-                    guideName: record.guideName, country: record.guideCountry
+                    guideName: record.guideName, country: record.guideCountry, groups: record.item.tags
                 ))
             }
         }
@@ -564,8 +570,13 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         public let guideID: String?
         public let guideName: String?
         public let country: String?
+        /// The provider's group titles; with the name they tell which country a row belongs to.
+        public let groups: [String]
 
-        public init(id: String, name: String, guideID: String?, guideName: String? = nil, country: String? = nil) {
+        public init(
+            id: String, name: String, guideID: String?, guideName: String? = nil, country: String? = nil, groups: [String] = []
+        ) {
+            self.groups = groups
             self.id = id
             self.name = name
             self.guideID = guideID

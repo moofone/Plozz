@@ -398,7 +398,8 @@ private struct PlozziOSProfileSettingsPage: View {
                         settingsPreferences: preferences
                     ))
                 },
-                searchPage: searchPage ?? .liveTV
+                searchPage: searchPage ?? .liveTV,
+                schedulesDirectNamespace: appModel.profiles.activeNamespace
             )
             .id(appModel.profiles.activeProfile.id)
         case .libraries:
