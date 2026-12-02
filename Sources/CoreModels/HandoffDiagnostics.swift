@@ -69,6 +69,14 @@ public enum HandoffDiagnostics {
         }
     }
 
+    /// Live TV channel-switch timing: one line per stage, stamped on the process
+    /// uptime clock in milliseconds so stages logged by different modules line up.
+    public static func zap(_ stage: StaticString) {
+        guard gate.isEnabled else { return }
+        let t = String(format: "%.1f", ProcessInfo.processInfo.systemUptime * 1_000)
+        emit("LIVE_TV event=zap stage=\(stage) t=\(t)")
+    }
+
     /// Milliseconds between two dates, formatted for a log line.
     public static func ms(_ from: Date, _ to: Date = Date()) -> String {
         String(format: "%.0fms", to.timeIntervalSince(from) * 1000)

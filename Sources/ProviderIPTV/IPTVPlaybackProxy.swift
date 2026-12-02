@@ -247,6 +247,8 @@ actor IPTVPlaybackProxy {
             let request = line.split(separator: " ")
             guard request.count == 3, request[0] == "GET" || request[0] == "HEAD" else { throw IPTVError.unsupported }
             let url = try upstream(for: String(request[1]))
+            let isLiveRoot = isLive && url == origin
+            if isLiveRoot { HandoffDiagnostics.zap("proxyRequest") }
             // No request body/pipelining is supported. Observe EOF while the
             // upstream is stalled, rather than waiting for our next socket write.
             connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] _, _, _, _ in
@@ -277,6 +279,7 @@ actor IPTVPlaybackProxy {
             let (bytes, response) = try await openUpstream(
                 url: url, forwardedHeaders: outgoing, method: String(request[0]), evidence: responseEvidence
             )
+            if isLiveRoot { HandoffDiagnostics.zap("upstreamHeaders") }
             defer { bytes.task.cancel() }
             let upstreamTask = bytes.task
             try await withTaskCancellationHandler {
@@ -294,6 +297,7 @@ actor IPTVPlaybackProxy {
                     receivedBytes += 1
                 }
                 responseEvidence.received(receivedBytes)
+                if isLiveRoot { HandoffDiagnostics.zap("upstreamBody") }
                 // Keys, encrypted segments and byte ranges are opaque bytes, not documents.
                 if isLive, url == origin, !outgoing.keys.contains(where: { $0.lowercased() == "range" }),
                    response.statusCode != 206, response.value(forHTTPHeaderField: "Content-Range") == nil,

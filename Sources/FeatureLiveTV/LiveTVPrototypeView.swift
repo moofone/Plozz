@@ -1040,6 +1040,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             return
         }
         guard !Task.isCancelled, !needsPreviewChoice, homeModel?.pendingRequest == nil else { return }
+        HandoffDiagnostics.zap("settled")
+        HandoffDiagnostics.emit("LIVE_TV event=zapChannel id=\(HandoffDiagnostics.correlationID(request.channelID))")
         if await playback.preparePreview(request) {
             let elapsed = request.focusedAt.duration(to: ContinuousClock.now).components
             let milliseconds = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15

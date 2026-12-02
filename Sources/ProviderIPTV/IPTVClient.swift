@@ -132,7 +132,11 @@ actor IPTVClient: ApplicationStorageParticipant {
             throw IPTVError.expired
         }
         let formats = user.array("allowed_output_formats").compactMap(\.text)
-        liveExtension = formats.contains("m3u8") ? "m3u8" : "ts"
+        // A raw transport stream ends with its connection, so a one-stream account can
+        // switch channels at once; an HLS session can hold the provider's connection slot
+        // after its last request and stall the next channel. HLS only when it is the sole
+        // permitted live output.
+        liveExtension = formats.contains("m3u8") && !formats.contains("ts") ? "m3u8" : "ts"
         authenticatedAt = Date()
     }
 

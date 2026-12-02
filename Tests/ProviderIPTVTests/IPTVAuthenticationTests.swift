@@ -462,6 +462,34 @@ final class IPTVAuthenticationTests: XCTestCase {
         XCTAssertEqual(IPTVFixture.state.requests.filter { $0.url?.query?.contains("action=") == false }.count, 2)
     }
 
+    func testXtreamLiveDeliveryPrefersTransportStreamOverHLS() async throws {
+        for (formats, expected) in [(#"["m3u8","ts"]"#, "ts"), (#"["m3u8"]"#, "m3u8"), (#"["ts"]"#, "ts"), ("[]", "ts")] {
+            IPTVFixture.state.reset()
+            IPTVFixture.state.handler = { request in
+                let action = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                    .queryItems?.first { $0.name == "action" }?.value
+                let payload: String
+                switch action {
+                case nil: payload = #"{"user_info":{"auth":1,"status":"Active","allowed_output_formats":\#(formats)}}"#
+                case "get_live_categories": payload = "[]"
+                case "get_live_streams": payload = #"[{"stream_id":10,"name":"News"}]"#
+                default: throw URLError(.unsupportedURL)
+                }
+                return (200, [:], Data(payload.utf8))
+            }
+            let credential = try IPTVCredential(
+                mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test")),
+                username: "user", password: "pass"
+            )
+            let client = try IPTVClient(
+                credential: credential, directory: temporaryDirectory(), configuration: IPTVFixture.configuration()
+            )
+            _ = try await client.liveChannels()
+            let (url, _, _) = try await client.delivery("live:10")
+            XCTAssertEqual(url.pathExtension, expected, "allowed_output_formats \(formats)")
+        }
+    }
+
     private func checkPlayback(_ credential: IPTVCredential) async throws {
         let root = temporaryDirectory()
         let session = try await IPTVProvider.signIn(

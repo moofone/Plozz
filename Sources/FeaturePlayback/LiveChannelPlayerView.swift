@@ -2545,6 +2545,7 @@ final class LiveChannelPlayerModel {
         tuneToFirstFrameSeconds = nil
         bufferingStartedAt = nil
         needsForegroundLoad = false
+        HandoffDiagnostics.zap("load")
         do {
             try await engine.loadChannel(source.input)
         } catch is CancellationError {
@@ -2706,6 +2707,7 @@ final class LiveChannelPlayerModel {
         let hadPresentedFrame = hasPresentedFrame
         hasPresentedFrame = hasPresentedFrame || snapshot.firstFrameReady
         if !hadPresentedFrame, hasPresentedFrame {
+            HandoffDiagnostics.zap("presented")
             recordPlaybackDiagnostic(.firstFrame)
             tuneToFirstFrameSeconds = max(0, uptime() - firstFrameTimingStartedAt)
             // The first moment a subtitle selection is sure to be honoured.

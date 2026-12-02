@@ -251,6 +251,7 @@ public final class LiveTVPlaybackPreparation {
         accept: @MainActor () -> Bool
     ) async -> Bool {
         guard generation == requestID, !Task.isCancelled else { return false }
+        HandoffDiagnostics.zap("prepare")
         preparingChannelID = channel.id
         failure = nil
         playbackFailure = nil
@@ -293,6 +294,7 @@ public final class LiveTVPlaybackPreparation {
                 let url: URL
                 let opened = try await context.provider.openLiveTVChannel(id: reference.channelID)
                 let owned = PreparedLiveTVLeaseOwner(opened)
+                HandoffDiagnostics.zap("opened")
                 candidate = owned
                 try requireCurrent(requestID, binding: binding)
                 pendingLeases[requestID] = owned
@@ -308,6 +310,7 @@ public final class LiveTVPlaybackPreparation {
                     }
                     resolving = true
                     url = try await resolver.resolve(locator)
+                    HandoffDiagnostics.zap("resolved")
                     try requireCurrent(requestID, binding: binding)
                 case .publicURL(let source):
                     url = source.url
@@ -339,6 +342,7 @@ public final class LiveTVPlaybackPreparation {
                 // IPTV proxy is still draining its provider connection.
                 let pending = cleanups.filter { iptvCleanupIDs.contains($0.key) }.map(\.value)
                 for cleanup in pending { await cleanup.value }
+                HandoffDiagnostics.zap("drained")
                 try requireCurrent(requestID, binding: binding)
             }
             guard commit() else {
@@ -358,6 +362,7 @@ public final class LiveTVPlaybackPreparation {
                 serverReference: serverReference
             )
             finishPreparation(requestID)
+            HandoffDiagnostics.zap("committed")
             if let previous { release(previous) }
             return true
         } catch {

@@ -924,6 +924,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         let outputPolicy = liveOutputPolicy
         defer { finishOutputLoad(outputGeneration, policy: outputPolicy) }
         let liveGeneration = beginLiveAttempt()
+        zapFrameReadyMarked = false
         liveDeliveryFailure = PlaybackDeliveryFailure.state(for: url)
         let probeGeneration = probePublicationGate.beginLoad()
         sourceFormatCancellable?.cancel()
@@ -949,12 +950,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                     if liveAttemptGate.accepts(liveGeneration) { liveSourceProbe = nil }
                 }
                 sourceFormat = try await probe.format(url: url, headers: httpHeaders)
+                HandoffDiagnostics.zap("probed")
                 guard liveAttemptGate.accepts(liveGeneration), !Task.isCancelled else { return }
                 stage = .load
             }
             var options = liveLoadOptions(httpHeaders: httpHeaders, url: url, sourceFormat: sourceFormat)
             Self.applyLiveOutputPolicy(outputPolicy, to: &options)
             try await engine.load(url: url, options: options)
+            HandoffDiagnostics.zap("engineLoaded")
             guard liveAttemptGate.accepts(liveGeneration),
                   probePublicationGate.accepts(probeGeneration), !Task.isCancelled else { return }
             if case .error(let message) = engine.state {
@@ -1268,6 +1271,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private var liveDeliveryFailure: PlaybackDeliveryFailure?
     private var liveFailureCaptureTask: Task<Void, Never>?
     private var liveSourceProbe: PlozzigenLiveSourceProbe?
+    /// Channel-switch timing: the first ready frame of each live load is marked once.
+    private var zapFrameReadyMarked = true
 
     public var livePlaybackFailureDiagnostic: PlaybackFailureDiagnostic? {
         liveFailureDiagnostic?.diagnostic ?? liveDeliveryFailure?.diagnostic
@@ -2114,7 +2119,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         engine.$hasFirstFrameReadyForDisplay
             .combineLatest(engine.$isSessionReady, engine.$playbackBackend)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.onLiveOutputReadinessChanged?() }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.engine.hasFirstFrameReadyForDisplay, !self.zapFrameReadyMarked {
+                    self.zapFrameReadyMarked = true
+                    HandoffDiagnostics.zap("frameReady")
+                }
+                self.onLiveOutputReadinessChanged?()
+            }
             .store(in: &cancellables)
         engine.$playbackPhase
             .removeDuplicates()

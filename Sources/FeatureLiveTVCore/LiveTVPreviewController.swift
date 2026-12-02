@@ -1,3 +1,4 @@
+import CoreModels
 import Foundation
 import Observation
 
@@ -180,6 +181,7 @@ public final class LiveTVPreviewController {
         pendingRequest = LiveTVPreviewRequest(
             channelID: focusedChannelID, revision: revision, focusedAt: ContinuousClock.now
         )
+        HandoffDiagnostics.zap("focus")
     }
 
     private var canPreviewFocusedChannel: Bool {
