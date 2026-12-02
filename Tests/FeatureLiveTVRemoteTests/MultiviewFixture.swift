@@ -463,7 +463,13 @@ struct LiveTVRootFixture: View {
             viewSettingsStore: LiveTVRootFixtureSettings(),
             sourceStore: sources,
             serverAuthorizationID: "fixture-\(hostRevision)",
-            onExpandedChange: { hidesNavigation = $0 },
+            onExpandedChange: { hidden in
+                hidesNavigation = hidden
+                // Pinned, the shell's rail follows the screen as `MainTabView.updateLiveTVChrome` makes it in the app.
+                if ProcessInfo.processInfo.arguments.contains("--live-root-pinned-guide") {
+                    pinnedChrome.setStackDepth(hidden ? 1 : 0)
+                }
+            },
             importModel: imports,
             profileID: profiles.activeProfileID,
             preferencesNamespace: LiveTVRootFixtureStorage.filterNamespace ?? profiles.activeNamespace,
@@ -558,6 +564,7 @@ struct LiveTVRootFixture: View {
         .background {
             if GuideNavigationRecorder.enabled { GuideNavigationRecorder() }
             else { MultiviewFocusDiagnostics() }
+            if GlassPagesProbe.enabled { GlassPagesProbe() }
         }
     }
 }
@@ -1315,7 +1322,162 @@ private struct GuideNavigationRecorder: UIViewRepresentable {
     }
 }
 
+/// `--glass-pages-fixture`: what the guide's pages leave behind them, read by `LiveTVGlassPagesRemoteTests`.
+///
+/// `glass-pages-guide` is the guide list's identity, scroll offset, row count and drawn opacity (its presentation layer and every
+/// ancestor), so a test can tell a hidden guide from a rebuilt one. `glass-pages-timing` holds, per Select or Menu press, the time
+/// from the press (`UIPress.timestamp`) to the first display frame at which native focus had moved (`focus`) and at which the guide
+/// was drawn again after being hidden (`guide`), in milliseconds; `-` when it did not happen within three seconds.
+private struct GlassPagesProbe: UIViewRepresentable {
+    static let enabled = ProcessInfo.processInfo.arguments.contains("--glass-pages-fixture")
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) {}
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.stop() }
+
+    @MainActor
+    final class Probe: UIView {
+        static weak var active: Probe?
+        private static let intercept: Void = {
+            let original = class_getInstanceMethod(UIApplication.self, #selector(UIApplication.sendEvent(_:)))!
+            let observed = class_getInstanceMethod(UIApplication.self, #selector(UIApplication.glassPagesSendEvent(_:)))!
+            method_exchangeImplementations(original, observed)
+        }()
+
+        private struct Measurement {
+            let sequence: Int
+            let kind: String
+            let pressedAt: TimeInterval
+            let focusAtPress: ObjectIdentifier?
+            let guideHiddenAtPress: Bool
+            var focus: Double?
+            var guide: Double?
+            var entry: String {
+                let format = { (value: Double?) in value.map { String(format: "%.1f", $0) } ?? "-" }
+                return "\(sequence):\(kind):focus=\(format(focus)):guide=\(format(guide))"
+            }
+        }
+
+        private let guideLabel = UILabel()
+        private let timingLabel = UILabel()
+        private weak var guide: UICollectionView?
+        private var link: CADisplayLink?
+        private var pending: Measurement?
+        private var finished: [String] = []
+        private var sequence = 0
+
+        private final class Clock: NSObject {
+            weak var probe: Probe?
+            init(_ probe: Probe) { self.probe = probe }
+            @objc func tick(_ link: CADisplayLink) {
+                guard let probe else { link.invalidate(); return }
+                MainActor.assumeIsolated { probe.tick(link) }
+            }
+        }
+
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            for (label, identifier) in [(guideLabel, "glass-pages-guide"), (timingLabel, "glass-pages-timing")] {
+                label.accessibilityIdentifier = identifier
+                label.text = identifier
+                label.textColor = .clear
+                label.isUserInteractionEnabled = false
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            stop()
+            guard let window else { return }
+            Self.active = self
+            _ = Self.intercept
+            // Two points in the corner, transparent: readable by the test, invisible in its screenshots.
+            guideLabel.frame = CGRect(x: 0, y: 0, width: 2, height: 2)
+            timingLabel.frame = CGRect(x: 2, y: 0, width: 2, height: 2)
+            window.addSubview(guideLabel)
+            window.addSubview(timingLabel)
+            let link = CADisplayLink(target: Clock(self), selector: #selector(Clock.tick(_:)))
+            self.link = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+            guideLabel.removeFromSuperview()
+            timingLabel.removeFromSuperview()
+        }
+
+        func presses(_ event: UIEvent) {
+            guard let event = event as? UIPressesEvent, let window else { return }
+            for press in event.allPresses where press.phase == .began && (press.type == .select || press.type == .menu) {
+                finish()
+                sequence += 1
+                pending = Measurement(
+                    sequence: sequence, kind: press.type == .select ? "select" : "menu", pressedAt: press.timestamp,
+                    focusAtPress: UIFocusSystem.focusSystem(for: window)?.focusedItem.map(ObjectIdentifier.init),
+                    guideHiddenAtPress: guideState(in: window).opacity < 0.99)
+            }
+        }
+
+        private func finish() {
+            guard let pending else { return }
+            finished.append(pending.entry)
+            self.pending = nil
+            timingLabel.accessibilityValue = finished.joined(separator: ";")
+        }
+
+        private func guideState(in window: UIWindow) -> (list: UICollectionView?, opacity: Float) {
+            if guide?.window !== window {
+                func find(_ view: UIView) -> UICollectionView? {
+                    if let list = view as? UICollectionView,
+                       list.collectionViewLayout is PrototypeGuideCollectionLayout { return list }
+                    return view.subviews.lazy.compactMap(find).first
+                }
+                guide = find(window)
+            }
+            guard let guide else { return (nil, 0) }
+            var opacity: Float = 1
+            var layer: CALayer? = guide.layer.presentation() ?? guide.layer
+            while let current = layer {
+                opacity *= current.isHidden ? 0 : current.opacity
+                layer = current.superlayer
+            }
+            return (guide, opacity)
+        }
+
+        fileprivate func tick(_ link: CADisplayLink) {
+            guard let window else { return }
+            let state = guideState(in: window)
+            let guideValue = state.list.map { list in
+                "list=\(UInt(bitPattern: ObjectIdentifier(list).hashValue)) offset=\(Int(list.contentOffset.x)),\(Int(list.contentOffset.y))"
+                    + " rows=\(list.numberOfSections > 0 ? list.numberOfItems(inSection: 0) : 0)"
+                    + " opacity=\(String(format: "%.2f", state.opacity))"
+            } ?? "list=none"
+            if guideLabel.accessibilityValue != guideValue { guideLabel.accessibilityValue = guideValue }
+            guard var measurement = pending else { return }
+            let elapsed = (link.timestamp - measurement.pressedAt) * 1_000
+            if measurement.focus == nil,
+               UIFocusSystem.focusSystem(for: window)?.focusedItem.map(ObjectIdentifier.init) != measurement.focusAtPress {
+                measurement.focus = elapsed
+            }
+            if measurement.guide == nil, measurement.guideHiddenAtPress, state.opacity >= 0.99 { measurement.guide = elapsed }
+            pending = measurement
+            if elapsed > 3_000 { finish() }
+            timingLabel.accessibilityValue = (finished + [measurement.entry]).joined(separator: ";")
+        }
+    }
+}
+
 private extension UIApplication {
+    @objc func glassPagesSendEvent(_ event: UIEvent) {
+        GlassPagesProbe.Probe.active?.presses(event)
+        glassPagesSendEvent(event) // The original implementation after the fixture-only exchange.
+    }
+
     @objc func guideProfileSendEvent(_ event: UIEvent) {
         GuideNavigationRecorder.Recorder.active?.presses(event)
         guideProfileSendEvent(event) // The original implementation after the fixture-only exchange.
