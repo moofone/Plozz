@@ -123,6 +123,77 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         XCTAssertLessThan(controller.children.count, 100, "Offscreen hosts must leave the controller hierarchy")
     }
 
+    func testScrollMotionEasesOutOnceAndLandsExactlyOnTarget() {
+        var motion = PrototypeGuideScrollMotion(start: 147, target: 235)
+        var offsets: [CGFloat] = []
+        while !motion.isFinished {
+            motion.advance(by: 1.0 / 60, frameDuration: 1.0 / 60)
+            offsets.append(motion.offset)
+        }
+        XCTAssertEqual(offsets.count, 18, "A move lasts \(PrototypeGuideScrollMotion.duration)s at 60Hz")
+        XCTAssertEqual(offsets.last, 235)
+        let steps = zip([147] + offsets, offsets).map { $1 - $0 }
+        XCTAssertTrue(steps.allSatisfy { $0 > 0 }, "The guide moves one way every frame: \(steps)")
+        XCTAssertEqual(steps, steps.sorted(by: >), "Each frame moves less than the one before: \(steps)")
+        XCTAssertGreaterThan(steps[0], 88 * 0.1, "The move starts at speed")
+    }
+
+    func testScrollMotionContinuesAfterALateFrameInsteadOfJumping() {
+        var motion = PrototypeGuideScrollMotion(start: 0, target: 100)
+        motion.advance(by: 0.1, frameDuration: 1.0 / 60)
+        XCTAssertEqual(motion.elapsed, 1.5 / 60, accuracy: 1e-9)
+        var fast = PrototypeGuideScrollMotion(start: 0, target: 100)
+        fast.advance(by: 1.0 / 120, frameDuration: 1.0 / 120)
+        XCTAssertEqual(fast.elapsed, 1.0 / 120, accuracy: 1e-9, "Faster displays advance by their own refresh")
+        let reversed = PrototypeGuideScrollMotion(start: 100, target: 12, duration: 0)
+        XCTAssertTrue(reversed.isFinished)
+        XCTAssertEqual(reversed.offset, 12)
+    }
+
+    func testFocusScrollReplacesTheSystemSettleWithOneDisplaySyncedMove() throws {
+        let rows = (0..<200).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+        let scroll = PrototypeGuideScrollController()
+        let list = Guide(
+            rows: rows, scrollController: scroll, scrolled: { _, _ in }, revision: { _ in 0 }
+        ) { row in Text(row.channelID) }
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 720))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        controller.update(list, environment: EnvironmentValues())
+        controller.view.layoutIfNeeded()
+        let collection = controller.collectionView!
+        let start = collection.contentOffset.y
+
+        var target = CGPoint(x: 0, y: start + 88)
+        controller.scrollViewWillEndDragging(collection, withVelocity: CGPoint(x: 0, y: 0.55), targetContentOffset: &target)
+        XCTAssertEqual(target.y, start, "The system's own settle is cancelled")
+        XCTAssertTrue(controller.focusScroller.isAnimating)
+        var offsets: [CGFloat] = []
+        let deadline = Date().addingTimeInterval(2)
+        while controller.focusScroller.isAnimating, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            if offsets.last != collection.contentOffset.y { offsets.append(collection.contentOffset.y) }
+        }
+        XCTAssertFalse(controller.focusScroller.isAnimating)
+        XCTAssertEqual(collection.contentOffset.y, start + 88)
+        XCTAssertEqual(offsets, offsets.sorted(), "One move, never back: \(offsets)")
+        XCTAssertGreaterThan(offsets.count, 4, "The move is animated frame by frame: \(offsets)")
+
+        // A programmatic scroll takes over from a move under way.
+        target = CGPoint(x: 0, y: start + 176)
+        controller.scrollViewWillEndDragging(collection, withVelocity: CGPoint(x: 0, y: 0.55), targetContentOffset: &target)
+        scroll.scrollTo(rows[0], anchor: .top)
+        XCTAssertFalse(controller.focusScroller.isAnimating)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(collection.indexPathsForVisibleItems.contains { $0.item == 0 })
+    }
+
     func testPresentationEnvironmentIgnoresPrivateFocusChangesButTracksVisiblePreferences() {
         var environment = EnvironmentValues()
         let baseline = Guide.RowEnvironment(environment)

@@ -8,14 +8,143 @@ import UIKit
 @MainActor
 final class PrototypeGuideScrollController {
     fileprivate weak var collection: UICollectionView?
+    fileprivate weak var focusScroller: PrototypeGuideFocusScroller?
     fileprivate var indices: [LiveTVGuideRowID: Int] = [:]
 
     func scrollTo(_ row: LiveTVGuideRowID, anchor: UnitPoint) {
         guard let collection, let index = indices[row] else { return }
+        focusScroller?.stop()
         collection.layoutIfNeeded()
         collection.scrollToItem(
             at: IndexPath(item: index, section: 0),
             at: anchor == .top ? .top : .centeredVertically, animated: false)
+    }
+}
+
+/// One vertical guide move: a fixed-length cubic ease-out from where the guide
+/// is showing to where focus needs it. It starts at the move's full speed and
+/// reaches rest exactly at its end, instead of the focus engine's exponential
+/// settle, whose last points creep in a pixel at a time as a second movement.
+struct PrototypeGuideScrollMotion: Equatable {
+    static let duration: CFTimeInterval = 0.3
+    /// The most one presented frame may advance the curve, in frames. A frame
+    /// delayed by main-thread work then continues the motion instead of
+    /// jumping over its fastest part.
+    static let maximumFrameAdvance: Double = 1.5
+
+    let start: CGFloat
+    let target: CGFloat
+    var duration: CFTimeInterval = Self.duration
+    /// Animation time presented so far.
+    private(set) var elapsed: CFTimeInterval = 0
+
+    init(start: CGFloat, target: CGFloat, duration: CFTimeInterval = Self.duration) {
+        self.start = start
+        self.target = target
+        self.duration = duration
+    }
+
+    var progress: CGFloat {
+        guard duration > 0 else { return 1 }
+        return CGFloat(min(1, max(0, elapsed / duration)))
+    }
+
+    var offset: CGFloat {
+        let remaining = 1 - progress
+        return target - (target - start) * remaining * remaining * remaining
+    }
+
+    var isFinished: Bool { progress >= 1 }
+
+    /// Advances to the next presented frame. `interval` is the time since the
+    /// previous presented frame and `frameDuration` the display's refresh period.
+    mutating func advance(by interval: CFTimeInterval, frameDuration: CFTimeInterval) {
+        let frame = max(frameDuration, 1.0 / 240)
+        elapsed += min(max(interval, 0), frame * Self.maximumFrameAdvance)
+    }
+}
+
+/// Drives guide focus scrolling from a display link at the screen's full
+/// refresh rate. Each frame sets the offset for the moment it is presented, so
+/// the guide moves once per refresh with no main-thread animation of its own.
+@MainActor
+final class PrototypeGuideFocusScroller: NSObject {
+    private weak var scrollView: UIScrollView?
+    private var link: CADisplayLink?
+    private var pendingTarget: CGFloat?
+    private var lastPresentation: CFTimeInterval?
+    private(set) var motion: PrototypeGuideScrollMotion?
+    /// Called once a move ends, at its destination or wherever it was stopped.
+    var ended: (() -> Void)?
+
+    init(scrollView: UIScrollView) {
+        self.scrollView = scrollView
+    }
+
+    var isAnimating: Bool { link != nil }
+
+    /// Moves toward `target`, continuing from the offset currently on screen
+    /// when a previous move is still under way.
+    func scroll(to target: CGFloat) {
+        guard let scrollView else { return }
+        let target = clamped(target, in: scrollView)
+        guard !UIAccessibility.isReduceMotionEnabled,
+              abs(target - scrollView.contentOffset.y) >= pixel(in: scrollView) else {
+            stop()
+            scrollView.contentOffset.y = target
+            return
+        }
+        // The curve starts with the next refresh, from wherever this one left it.
+        motion = nil
+        pendingTarget = target
+        guard link == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+        let maximum = Float(scrollView.window?.screen.maximumFramesPerSecond ?? 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: maximum, maximum: maximum, preferred: maximum)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    /// Ends any move where it is; `ended` reports it.
+    func stop() {
+        motion = nil
+        pendingTarget = nil
+        lastPresentation = nil
+        guard let link else { return }
+        link.invalidate()
+        self.link = nil
+        ended?()
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        guard let scrollView else { return stop() }
+        let frameDuration = link.targetTimestamp - link.timestamp
+        let interval = lastPresentation.map { link.targetTimestamp - $0 } ?? frameDuration
+        lastPresentation = link.targetTimestamp
+        if let pendingTarget {
+            motion = PrototypeGuideScrollMotion(start: scrollView.contentOffset.y, target: pendingTarget)
+            self.pendingTarget = nil
+        }
+        guard var motion else { return stop() }
+        motion.advance(by: interval, frameDuration: frameDuration)
+        self.motion = motion
+        if motion.isFinished {
+            scrollView.contentOffset.y = motion.target
+            stop()
+        } else {
+            let pixel = pixel(in: scrollView)
+            scrollView.contentOffset.y = (motion.offset / pixel).rounded() * pixel
+        }
+    }
+
+    private func pixel(in scrollView: UIScrollView) -> CGFloat {
+        1 / max(1, scrollView.traitCollection.displayScale)
+    }
+
+    private func clamped(_ target: CGFloat, in scrollView: UIScrollView) -> CGFloat {
+        let inset = scrollView.adjustedContentInset
+        let maximum = max(-inset.top, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
+        return min(max(target, -inset.top), maximum)
     }
 }
 
@@ -193,6 +322,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
         controller.collectionView.delegate = nil
         controller.collectionView.dataSource = nil
+        controller.stopFocusScrolling()
         controller.parentView?.scrollController.collection = nil
         controller.parentView = nil
         controller.swiftUIEnvironment = nil
@@ -210,8 +340,14 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
         private var rowIDs: [LiveTVGuideRowID] = []
         private var sectionStarts: [Int] = []
         private var scrollReportScheduled = false
+        private var reportedRow: LiveTVGuideRowID?
         private var isRequestingLeadingExit = false
         private let guideLayout: PrototypeGuideCollectionLayout
+        private(set) lazy var focusScroller: PrototypeGuideFocusScroller = {
+            let scroller = PrototypeGuideFocusScroller(scrollView: collectionView)
+            scroller.ended = { [weak self] in self?.reportScroll() }
+            return scroller
+        }()
 
         init() {
             let layout = PrototypeGuideCollectionLayout()
@@ -244,6 +380,13 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
             if let parentView, let swiftUIEnvironment { update(parentView, environment: swiftUIEnvironment) }
         }
 
+        func stopFocusScrolling() { focusScroller.stop() }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            focusScroller.stop()
+        }
+
         private var isLeadingColumnFocused: Bool {
             guard let frame = NativeFocusRegion.frame(
                 of: UIFocusSystem.focusSystem(for: collectionView)?.focusedItem, in: collectionView)
@@ -259,8 +402,10 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
             if parent.leadingExit == nil { isRequestingLeadingExit = false }
             swiftUIEnvironment = environment
             parent.scrollController.collection = collectionView
+            parent.scrollController.focusScroller = focusScroller
             if rowIDs != parent.rows {
                 rowIDs = parent.rows
+                reportedRow = nil
                 sectionStarts = rowIDs.indices.filter {
                     $0 > 0 && rowIDs[$0].section != rowIDs[$0 - 1].section
                 }
@@ -306,6 +451,18 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
         }
 
         override func scrollViewDidScroll(_ scrollView: UIScrollView) { reportScroll() }
+
+        override func scrollViewWillEndDragging(
+            _ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+            targetContentOffset: UnsafeMutablePointer<CGPoint>
+        ) {
+            // tvOS reports focus-driven scrolling here. Keep the focus engine's
+            // destination, but replace its long settle with one display-synced move.
+            guard !scrollView.isTracking else { return }
+            let target = targetContentOffset.pointee.y
+            targetContentOffset.pointee = scrollView.contentOffset
+            focusScroller.scroll(to: target)
+        }
 
         override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
             let leading: UIFocusHeading = swiftUIEnvironment?.layoutDirection == .rightToLeft ? .right : .left
@@ -375,9 +532,14 @@ struct PrototypeNativeGuideList<Revision: Equatable, Content: View>: UIViewContr
                 guard let self else { return }
                 self.scrollReportScheduled = false
                 guard let parentView = self.parentView else { return }
-                let first = self.collectionView.indexPathsForVisibleItems.map(\.item).min()
-                let row = first.flatMap { self.rowIDs.indices.contains($0) ? self.rowIDs[$0] : nil }
-                parentView.scrolled(row, self.collectionView.contentOffset.y + self.collectionView.adjustedContentInset.top)
+                // The leading row drives guide loading and the ruler's section;
+                // settle it once a focus move lands rather than mid-motion.
+                if !self.focusScroller.isAnimating || self.reportedRow == nil {
+                    let first = self.collectionView.indexPathsForVisibleItems.map(\.item).min()
+                    self.reportedRow = first.flatMap { self.rowIDs.indices.contains($0) ? self.rowIDs[$0] : nil }
+                }
+                parentView.scrolled(
+                    self.reportedRow, self.collectionView.contentOffset.y + self.collectionView.adjustedContentInset.top)
             }
         }
     }

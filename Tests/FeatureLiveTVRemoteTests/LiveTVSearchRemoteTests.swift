@@ -65,6 +65,33 @@ final class LiveTVSearchRemoteTests: XCTestCase {
         }
     }
 
+    /// Once Down presses scroll the guide, each focused row comes to rest at
+    /// the same row-aligned place rather than drifting by part of a row.
+    @MainActor
+    func testDownScrollsGuideToRowAlignedRests() {
+        let app = launchSearch(arguments: ["--without-search"])
+        defer { app.terminate() }
+        var rests: [Int: CGFloat] = [:]
+        for row in 1..<14 {
+            XCUIRemote.shared.press(.down)
+            let button = app.buttons["live-tv-channel-content-channels-\(row)-whole"]
+            XCTAssertTrue(button.waitForExistence(timeout: 3), "Missing row \(row)")
+            XCTAssertTrue(button.hasFocus, "Focus skipped row \(row)")
+            rests[row] = button.frame.minY
+        }
+        let anchor = rests[13]
+        let firstScrolled = (1..<14).first { rests[$0] == anchor } ?? 13
+        XCTAssertLessThan(firstScrolled, 11, "The guide never scrolled: \(rests)")
+        for row in firstScrolled..<14 {
+            XCTAssertEqual(rests[row], anchor, "Row \(row) rests unaligned: \(rests)")
+        }
+        for row in 2..<firstScrolled {
+            XCTAssertEqual(
+                try XCTUnwrap(rests[row]) - (rests[row - 1] ?? 0), rests[2]! - rests[1]!,
+                "Focus moved by part of a row before scrolling: \(rests)")
+        }
+    }
+
     @MainActor
     private func launchSearch(arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
