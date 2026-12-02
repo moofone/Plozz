@@ -130,9 +130,15 @@ public final class SearchViewModel {
             serverInfo: { serverInfo[$0] }
         )
         var sections = SearchSection.sections(from: dedupedLibrary)
+        // IPTV is playable, but an IPTV hit alone doesn't mean the title is owned.
+        // Use the original hits so merged cards can't lend IPTV identities to a library source.
+        let iptvAccounts = Set(accounts.filter { $0.provider.kind == .iptv }.map { $0.account.id })
+        let ownershipResults = iptvAccounts.isEmpty ? dedupedLibrary : libraryItems.filter { item in
+            item.sourceAccountID.map { !iptvAccounts.contains($0) } ?? true
+        }
         if let notInLibrary = SearchSection.notInLibrarySection(
             discoveryResults: discoveryItems,
-            libraryResults: dedupedLibrary,
+            libraryResults: ownershipResults,
             limit: limit
         ) {
             sections.append(notInLibrary)

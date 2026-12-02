@@ -1107,6 +1107,21 @@ final class SeerServiceTests: XCTestCase {
         XCTAssertTrue(http.sentPaths.isEmpty, "No network when Seerr isn't configured")
     }
 
+    func testQualityProfilesResponse() async throws {
+        let http = SeerRecordingHTTPClient()
+        let fixture = #"{"profiles":[{"id":7,"name":"Plozz 720p"},{"id":8,"name":"Plozz 1080p"},{"id":9,"name":"Plozz 4K"}],"tags":[]}"#
+        http.stub(pathSuffix: "/service/sonarr/0", json: fixture)
+        http.stub(pathSuffix: "/service/radarr/1", json: fixture)
+        let client = SeerClient(config: SeerConfig(baseURL: seerBaseURL, apiKey: "KEY"), http: http)
+        let profiles = try await client.qualityProfiles(serverID: 0, isTV: true)
+        let movies = try await client.qualityProfiles(serverID: 1, isTV: false)
+        XCTAssertEqual(profiles.map(\.id), [7, 8, 9])
+        XCTAssertEqual(profiles.map(\.name), ["Plozz 720p", "Plozz 1080p", "Plozz 4K"])
+        XCTAssertEqual(movies, profiles)
+        XCTAssertTrue(http.sentPaths.contains { $0.hasSuffix("/service/radarr/1") })
+        XCTAssertTrue(http.sentPaths.contains { $0.hasSuffix("/service/sonarr/0") })
+    }
+
     // MARK: - Requests (admin path seeds defaults)
 
     func testMovieRequestAsAdminBuildsBodyWithRadarrDefaults() async throws {
@@ -1282,6 +1297,24 @@ final class SeerServiceTests: XCTestCase {
         XCTAssertEqual(body?["seasons"] as? String, "all")
         XCTAssertEqual(body?["serverId"] as? Int, 2)
         XCTAssertEqual(body?["languageProfileId"] as? Int, 1)
+    }
+
+    func testTVRequestUsesSelectedQualityProfile() async {
+        let http = SeerRecordingHTTPClient()
+        http.stub(pathSuffix: "/service/sonarr", json: #"[{"id":2,"is4k":false,"isDefault":true,"activeProfileId":7}]"#)
+        http.stub(pathSuffix: "/service/sonarr/2", json: #"{"profiles":[{"id":8,"name":"Plozz 1080p"}]}"#)
+        http.stub(pathSuffix: "/request", json: #"{"id":43,"media":{"tmdbId":1396,"status":2}}"#, status: 201)
+        let service = makeConnectedService(http)
+        let item = MediaItem(id: "seer:1396", title: "Breaking Bad", kind: .series, providerIDs: ["Tmdb": "1396"])
+        let outcome = await service.request(item, seasons: [2]) { profiles in
+            XCTAssertEqual(profiles.map(\.name), ["Plozz 1080p"])
+            return .profile(8)
+        }
+        XCTAssertEqual(outcome, .success(.pending))
+        let body = http.lastSent(pathSuffix: "/request")?.json
+        XCTAssertEqual(body?["profileId"] as? Int, 8)
+        XCTAssertEqual(body?["serverId"] as? Int, 2)
+        XCTAssertEqual(body?["seasons"] as? [Int], [2])
     }
 
     func testTVRequestCanRequestExplicitSeasons() async throws {

@@ -320,6 +320,17 @@ enum SeerSeasons: Encodable {
     }
 }
 
+public struct SeerQualityProfile: Decodable, Equatable, Identifiable, Sendable {
+    public let id: Int
+    public let name: String
+}
+
+public enum SeerQualitySelection: Sendable {
+    case serverDefault
+    case profile(Int)
+    case cancelled
+}
+
 /// Body for `POST /api/v1/request`. `serverId`/`profileId`/`rootFolder` are the
 /// resolved default Radarr/Sonarr values (Seerr won't apply defaults itself when
 /// they're omitted).

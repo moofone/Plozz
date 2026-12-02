@@ -103,6 +103,13 @@ struct SearchTab: View {
     let isActiveTab: Bool
 
     @State private var path = NavigationPath()
+    @State private var qualityPrompt: QualityPrompt?
+    @State private var qualityReply: CheckedContinuation<SeerQualitySelection, Never>?
+
+    private struct QualityPrompt: Identifiable {
+        let id: UUID
+        let profiles: [SeerQualityProfile]
+    }
     /// Lets a detail page tell whether a child page is pushed on top of it, so
     /// focus and hero state survive a push/pop. Per-stack, so this tab needs its
     /// own — see `DetailStackDepth`.
@@ -211,7 +218,7 @@ struct SearchTab: View {
                         initialSeasonID: item.seasonID,
                         seerConnected: seer.isConfigured,
                         onRequest: { item in
-                            let outcome = await seer.request(item, identity: activeSeerrIdentity)
+                            let outcome = await seer.request(item, identity: activeSeerrIdentity, selectQuality: chooseQuality)
                             return seerRequestResult(outcome, actingName: requestActingName)
                         },
                         requestAvailabilityRefresh: { await seer.requestAvailability(for: $0) },
@@ -219,7 +226,8 @@ struct SearchTab: View {
                             let outcome = await seer.request(
                                 item,
                                 seasons: seasons,
-                                identity: activeSeerrIdentity
+                                identity: activeSeerrIdentity,
+                                selectQuality: chooseQuality
                             )
                             return seerRequestResult(outcome, actingName: requestActingName)
                         },
@@ -366,6 +374,52 @@ struct SearchTab: View {
         .cinematicDetailNavigation(path: $path)
         // See HomeTab: reports detail-page depth so the custom rail steps aside.
         .reportsNavigationDepth(path.count, to: navigationChrome)
+        .sheet(item: $qualityPrompt, onDismiss: { finishQualityChoice(.cancelled) }) { prompt in
+            ScrollView {
+                VStack(spacing: 24) {
+                    Text("Request Quality").font(.title2)
+                    if prompt.profiles.isEmpty {
+                        Text("This Seerr connection did not provide quality options.")
+                    }
+                    Button("Use Server Default") { finishQualityChoice(.serverDefault) }
+                    ForEach(prompt.profiles) { profile in
+                        Button { finishQualityChoice(.profile(profile.id)) } label: {
+                            Text(verbatim: profile.name)
+                        }
+                    }
+                    Button("Cancel", role: .cancel) { finishQualityChoice(.cancelled) }
+                }
+                .padding(48)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .onDisappear { finishQualityChoice(.cancelled) }
+        .onChange(of: isActiveTab) { _, active in
+            if !active { finishQualityChoice(.cancelled) }
+        }
+    }
+
+    private func chooseQuality(_ profiles: [SeerQualityProfile]) async -> SeerQualitySelection {
+        guard qualityReply == nil, isActiveTab else { return .cancelled }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: .cancelled); return }
+                qualityReply = continuation
+                qualityPrompt = QualityPrompt(id: id, profiles: profiles)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                if qualityPrompt?.id == id { finishQualityChoice(.cancelled) }
+            }
+        }
+    }
+
+    private func finishQualityChoice(_ choice: SeerQualitySelection) {
+        let reply = qualityReply
+        qualityReply = nil
+        qualityPrompt = nil
+        reply?.resume(returning: choice)
     }
 
     /// Routes a context-menu navigation action to this tab's stack. An episode

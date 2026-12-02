@@ -168,6 +168,15 @@ struct SeerClient: Sendable {
         return try await http.decode([SeerServiceServer].self, from: endpoint, baseURL: baseURL)
     }
 
+    func qualityProfiles(serverID: Int, isTV: Bool) async throws -> [SeerQualityProfile] {
+        struct ServiceDetails: Decodable {
+            let profiles: [SeerQualityProfile]
+        }
+        let service = isTV ? "sonarr" : "radarr"
+        let endpoint = Endpoint(method: .get, path: "/api/v1/service/\(service)/\(serverID)", headers: headers())
+        return try await http.decode(ServiceDetails.self, from: endpoint, baseURL: baseURL).profiles
+    }
+
     // MARK: - Requests
 
     func authenticatedUser() async throws -> SeerUserDTO {

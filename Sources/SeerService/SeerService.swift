@@ -933,7 +933,8 @@ public final class SeerService {
     public func request(
         _ item: MediaItem,
         seasons: [Int]? = nil,
-        identity: SeerRequestIdentity = .admin
+        identity: SeerRequestIdentity = .admin,
+        selectQuality: (@MainActor ([SeerQualityProfile]) async -> SeerQualitySelection)? = nil
     ) async -> SeerRequestOutcome {
         // Snapshot first. Requests already in flight are intentionally allowed to
         // finish against this endpoint after a reconnect, but a mapping must
@@ -1003,7 +1004,7 @@ public final class SeerService {
                     : await defaultRadarr(using: activeClient, revision: activeRevision, useCache: !isOtherDestination))
             : nil
 
-        let body = SeerRequestBody(
+        var body = SeerRequestBody(
             mediaType: mediaType,
             mediaId: tmdbID,
             seasons: isTV ? requestedSeasons.map(SeerSeasons.list) ?? .all : nil,
@@ -1050,6 +1051,41 @@ public final class SeerService {
             if refusesAdminRequests(),
                profileSource != nil ? (verifiedPermissions.map { $0 & 2 != 0 } ?? true) : identity == .admin {
                 return .failure(.noPermission)
+            }
+            if let selectQuality {
+                let qualityServer: SeerServiceServer?
+                if let server {
+                    qualityServer = server
+                } else {
+                    qualityServer = isTV
+                        ? await defaultSonarr(using: activeClient, revision: activeRevision, useCache: !isOtherDestination)
+                        : await defaultRadarr(using: activeClient, revision: activeRevision, useCache: !isOtherDestination)
+                }
+                let profiles: [SeerQualityProfile]
+                if let qualityServer {
+                    profiles = (try? await activeClient.qualityProfiles(serverID: qualityServer.id, isTV: isTV)) ?? []
+                } else {
+                    profiles = []
+                }
+                synchronizeProfile()
+                guard !Task.isCancelled, requestProfileID == activeProfileID,
+                      activeRevision == connectionRevision else { return .failure(.cancelled) }
+                let selection = await selectQuality(profiles)
+                synchronizeProfile()
+                guard !Task.isCancelled, requestProfileID == activeProfileID,
+                      activeRevision == connectionRevision else { return .failure(.cancelled) }
+                switch selection {
+                case .cancelled:
+                    return .failure(.cancelled)
+                case .serverDefault:
+                    break
+                case let .profile(id):
+                    guard let qualityServer, profiles.contains(where: { $0.id == id }) else {
+                        return .failure(.unknown("This quality profile is no longer available."))
+                    }
+                    body.serverId = qualityServer.id
+                    body.profileId = id
+                }
             }
             let result = try await activeClient.createRequest(body, actingUserID: actingUserID)
             synchronizeProfile()

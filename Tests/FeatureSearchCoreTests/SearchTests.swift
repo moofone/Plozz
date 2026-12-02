@@ -415,6 +415,25 @@ final class SearchViewModelTests: XCTestCase {
         XCTAssertEqual(sections.last?.items.map(\.id), ["seer:1"])
     }
 
+    func testIPTVMatchDoesNotHideRequestableDiscoveryTitle() async {
+        let iptv = SearchStubProvider(results: [MediaItem(
+            id: "iptv-show", title: "The Bear", kind: .series, providerIDs: ["Tmdb": "136315"]
+        )], providerKind: .iptv, accountID: "iptv")
+        let owned = SearchStubProvider(results: [MediaItem(
+            id: "owned-show", title: "Foundation", kind: .series, providerIDs: ["Tmdb": "93740"]
+        )])
+        let vm = makeVM(providers: [iptv, owned], seerSearch: { _ in
+            [discoveryItem(136315, "The Bear", .series), discoveryItem(93740, "Foundation", .series)]
+        })
+        vm.query = "show"
+
+        await vm.search()
+
+        guard case let .loaded(sections) = vm.state else { return XCTFail("Expected loaded results") }
+        XCTAssertTrue(sections.first { $0.kind == .tvShows }?.items.contains { $0.id == "iptv-show" } == true)
+        XCTAssertEqual(sections.first { $0.kind == .notInLibrary }?.items.map(\.id), ["seer:136315"])
+    }
+
     func testAvailableDiscoveryTitlesAreNotShownAsNotInLibrary() async {
         let provider = SearchStubProvider(results: [MediaItem(id: "m1", title: "Dune", kind: .movie)])
         let vm = makeVM(providers: [provider], seerSearch: { _ in
