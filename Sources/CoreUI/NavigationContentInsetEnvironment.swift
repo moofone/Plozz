@@ -169,6 +169,8 @@ public final class PlozzPinnedSidebarInteraction: ObservableObject {
     @Published public private(set) var heroHasFocus = false
     @Published public private(set) var searchResultsHaveFocus = false
     @Published public private(set) var openRequest = 0
+    /// Whether the shell's rail is expanded; the page reacts to the shell, never the reverse.
+    @Published public private(set) var railIsExpanded = false
 
     public init() {}
 
@@ -181,6 +183,12 @@ public final class PlozzPinnedSidebarInteraction: ObservableObject {
     public func setSearchResultsFocused(_ focused: Bool) {
         guard searchResultsHaveFocus != focused else { return }
         searchResultsHaveFocus = focused
+    }
+
+    @MainActor
+    public func setRailExpanded(_ expanded: Bool) {
+        guard railIsExpanded != expanded else { return }
+        railIsExpanded = expanded
     }
 
     @MainActor

@@ -1213,6 +1213,7 @@ public final class AppState {
             validator: { token in await tmdbKeyMediaShare.validateTMDBUserKey(token) },
             onCredentialSuperseded: { token in await tmdbKeyMediaShare.invalidateTMDBCredential(forToken: token) }
         )
+        LiveTVChannelLogoRuntime.configure()
         self.systemBridge = systemBridge ?? Self.makeDefaultSystemBridge()
         self.ratingsProvider = ratingsProvider ?? RatingsServiceFactory.make()
 

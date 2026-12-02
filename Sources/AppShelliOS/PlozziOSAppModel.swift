@@ -789,6 +789,7 @@ final class PlozziOSAppModel {
             validator: { token in await tmdbKeyRuntime.validateTMDBUserKey(token) },
             onCredentialSuperseded: { token in await tmdbKeyRuntime.invalidateTMDBCredential(forToken: token) }
         )
+        LiveTVChannelLogoRuntime.configure()
         self.shareScanStatus = shareScanStatus
         self.durableLocalStateStore = durableLocalStateStore
         let aliasStorageDirectory = Self.isRunningUnitTests
