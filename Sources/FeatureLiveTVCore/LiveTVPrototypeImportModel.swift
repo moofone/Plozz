@@ -1190,6 +1190,17 @@ public final class LiveTVPrototypeImportModel {
         query: String, range: DateInterval, limit: Int = 100,
         allowedChannelIDs: Set<String>? = nil, catalog: LiveTVPrototypeModel? = nil
     ) async throws -> [LiveTVPrototypeProgram] {
+        try await searchPrograms(
+            query: query, range: range, limit: limit, allowedChannelIDs: allowedChannelIDs, catalog: catalog,
+            time: .overlap(range)
+        )
+    }
+
+    func searchPrograms(
+        query: String, range: DateInterval, limit: Int = 100,
+        allowedChannelIDs: Set<String>? = nil, catalog: LiveTVPrototypeModel? = nil,
+        time: LiveTVGuideSearchTime, namesOnly: Bool = false
+    ) async throws -> [LiveTVPrototypeProgram] {
         guard catalogIsAuthorized() else { throw CancellationError() }
         let matcher = LiveTVProgramSearchMatcher(query)
         guard limit > 0, !matcher.tokens.isEmpty else { return [] }
@@ -1205,31 +1216,15 @@ public final class LiveTVPrototypeImportModel {
         let eligible = catalog?.programmeSearchChannelIDs ?? known
         let allowed = (allowedChannelIDs ?? eligible).intersection(known).intersection(eligible)
         guard !allowed.isEmpty else { return [] }
-        var results = LiveTVProgramSearchResults(limit: limit)
         let generatedIDs = Set((catalog?.channels ?? sourceChannels).filter { $0.source == .plozz }.map(\.id))
         let requestedGeneratedIDs = allowed.intersection(generatedIDs)
         let cachedNativeIDs = generatedProgramLoader == nil ? allowed : allowed.subtracting(generatedIDs)
-        if let catalog {
-            for program in catalog.cachedNativePrograms(
-                matching: matcher, range: range, limit: limit, allowedChannelIDs: cachedNativeIDs
-            ) {
-                results.insert(program)
-            }
-        }
-        func matches(_ program: LiveTVPrototypeProgram) -> Bool {
-            allowed.contains(program.channelID) && program.start < range.end && program.end > range.start
-                && matcher.matches(program.title)
-        }
-        for (source, guide) in cachedGuides where enabledSourceIDs.contains(source) {
-            for program in guide.programs where
-                selectedSourceByChannel[program.channelID] == source && matches(program) {
-                results.insert(program)
-            }
+        var loaded = catalog?.cachedNativeProgramBuckets(allowedChannelIDs: cachedNativeIDs) ?? []
+        let guides = cachedGuides.compactMap { source, guide in
+            enabledSourceIDs.contains(source) ? (source: source, programs: guide.programs) : nil
         }
         for status in serverSources where status.source.isEnabled {
-            for program in cachedServerCatalogs[status.id]?.programs ?? [] where matches(program) {
-                results.insert(program)
-            }
+            if let programs = cachedServerCatalogs[status.id]?.programs { loaded.append(programs) }
         }
         if let generatedProgramLoader, !requestedGeneratedIDs.isEmpty {
             let programs = try generatedProgramLoader(requestedGeneratedIDs, range)
@@ -1239,23 +1234,60 @@ public final class LiveTVPrototypeImportModel {
                           && $0.start.timeIntervalSince1970.isFinite && $0.end.timeIntervalSince1970.isFinite
                           && $0.start < $0.end
                   }) else { throw LiveTVPrototypeDataError.invalidProgram }
-            for program in programs where matches(program) { results.insert(program) }
+            loaded.append(programs)
         } else if generatedProgramLoader == nil {
-            for program in generatedPrograms where matches(program) { results.insert(program) }
+            loaded.append(generatedPrograms)
         }
+        var results = try await matcher.searchLoadedPrograms(
+            loaded, guides: guides, selectedSourceByChannel: selectedSourceByChannel,
+            allowedChannelIDs: allowed, range: range, time: time, namesOnly: namesOnly, limit: limit
+        )
+        guard revision == request, searchRevision == catalogRevision, modelRevision == catalog?.catalogRevision,
+              !Task.isCancelled, catalogIsAuthorized() else { throw CancellationError() }
         if let cache {
             let indexed = try await cache.searchPrograms(
                 query: query, sourceIDs: enabledSourceIDs, range: range, limit: limit,
                 selectedSourceByChannel: selectedSourceByChannel, allowedChannelIDs: allowed,
                 sourceURLs: Dictionary(uniqueKeysWithValues: guideSources.filter {
                     enabledSourceIDs.contains($0.id) && cachedPlaylists[$0.playlistSourceID] != nil
-                }.map { ($0.id, $0.source.url) })
+                }.map { ($0.id, $0.source.url) }),
+                time: time
             )
             for program in indexed { results.insert(program) }
         }
         guard revision == request, searchRevision == catalogRevision, modelRevision == catalog?.catalogRevision,
               !Task.isCancelled, catalogIsAuthorized() else { throw CancellationError() }
         return results.sorted
+    }
+
+    package func submittedGuidePrograms(
+        _ request: String, now: Date, calendar: Calendar,
+        allowedChannelIDs: Set<String>, catalog: LiveTVPrototypeModel
+    ) async throws -> [LiveTVPrototypeProgram] {
+        try await searchGuideProgrammes(
+            request, now: now, calendar: calendar, allowedChannelIDs: allowedChannelIDs, catalog: catalog
+        ).programmes
+    }
+
+    /// Evaluate a finished programme request without refreshing any providers.
+    func searchGuideProgrammes(
+        _ request: String, now: Date, calendar: Calendar, limit: Int = 100,
+        allowedChannelIDs: Set<String>? = nil, catalog: LiveTVPrototypeModel? = nil
+    ) async throws -> (reading: LiveTVGuideProgrammeQuery?, programmes: [LiveTVPrototypeProgram]) {
+        guard now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
+        let readings = LiveTVGuideProgrammeQuery.readings(request, now: now, calendar: calendar)
+        for reading in readings {
+            try Task.checkCancellation()
+            let range = reading.range(now: now)
+            let programmes = try await searchPrograms(
+                query: reading.text, range: range, limit: limit,
+                allowedChannelIDs: allowedChannelIDs, catalog: catalog,
+                time: reading.time ?? .overlap(range),
+                namesOnly: reading.time == nil && readings.count > 1
+            )
+            if !programmes.isEmpty { return (reading, programmes) }
+        }
+        return (readings.dropFirst().first ?? readings.first, [])
     }
 
     public func isProgramSearchResultAvailable(

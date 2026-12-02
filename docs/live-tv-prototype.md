@@ -1273,6 +1273,10 @@ is no prior in-memory history to migrate on the first updated launch.
   row without tuning a channel. Back without selecting a category still restores
   the previous guide position. Mobile searches both channels and programs across
   categories, restoring the prior category on Close; TV retains its separate scopes.
+  For already-loaded programme listings, search matches word prefixes across
+  title, subtitle, description, episode, category, language and rating in the
+  requested guide interval. The standalone XMLTV disk index still matches titles
+  only; this does not add search of the saved IPTV account index.
   On TV, the guide and Search use `PrototypeNativeGuideList`, a native collection
   view that recycles visible rows while retaining the shared SwiftUI row controls.
   The focus engine no longer traverses a full-catalog set of synthetic lazy-stack

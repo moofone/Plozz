@@ -992,6 +992,28 @@ final class LiveTVIndexedCacheTests: XCTestCase {
         XCTAssertTrue(forbidden.isEmpty)
     }
 
+    func testIndexedTimeConstraintsApplyBeforeLimit() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let xml = Data("""
+        <tv><channel id="g0"><display-name>News</display-name></channel>
+        <programme channel="g0" start="20251231230000 +0000" stop="20260101000000 +0000"><title>Report before</title></programme>
+        <programme channel="g0" start="20260101000000 +0000" stop="20260101000001 +0000"><title>Report now</title></programme>
+        <programme channel="g0" start="20260101000001 +0000" stop="20260101010000 +0000"><title>Report next</title></programme></tv>
+        """.utf8)
+        _ = try await fixture.cache.importGuide(data: xml, sourceID: "guide", channels: [channel(0)], provider: nil, now: now)
+        let cache = fixture.reopen()
+        let range = DateInterval(start: now, duration: 3_600)
+        let onNow = try await cache.searchPrograms(
+            query: "report", sourceIDs: ["guide"], range: range, limit: 1, time: .instant(now)
+        )
+        let next = try await cache.searchPrograms(
+            query: "report", sourceIDs: ["guide"], range: range, limit: 1, time: .future(after: now, leadsWithNext: true)
+        )
+        XCTAssertEqual(onNow.map(\.title), ["Report now"])
+        XCTAssertEqual(next.map(\.title), ["Report next"])
+    }
+
     func testGuideStationSearchFindsAlternateNamesWithoutChangingIdentity() async throws {
         let fixture = try CacheFixture()
         defer { fixture.removeOwnedFiles() }

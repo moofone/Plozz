@@ -857,6 +857,18 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         selectedSourceByChannel: [String: String]? = nil, allowedChannelIDs: Set<String>? = nil,
         sourceURLs: [String: URL]? = nil
     ) throws -> [LiveTVPrototypeProgram] {
+        try searchPrograms(
+            query: query, sourceIDs: sourceIDs, range: range, limit: limit,
+            selectedSourceByChannel: selectedSourceByChannel, allowedChannelIDs: allowedChannelIDs,
+            sourceURLs: sourceURLs, time: .overlap(range)
+        )
+    }
+
+    func searchPrograms(
+        query: String, sourceIDs: Set<String>, range: DateInterval, limit: Int,
+        selectedSourceByChannel: [String: String]? = nil, allowedChannelIDs: Set<String>? = nil,
+        sourceURLs: [String: URL]? = nil, time: LiveTVGuideSearchTime
+    ) throws -> [LiveTVPrototypeProgram] {
         guard !sourceIDs.isEmpty, limit > 0, allowedChannelIDs?.isEmpty != true else { return [] }
         let tokens = LiveTVProgramSearchMatcher(query).tokens
         guard !tokens.isEmpty else { return [] }
@@ -892,15 +904,32 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             }
         }
         let scoped = selectedSourceByChannel != nil || allowedChannelIDs != nil
+        let predicate: String
+        let bounds: [LiveTVCacheValue]
+        switch time {
+        case .instant(let date):
+            predicate = "AND p.start<=? AND p.end>?"
+            bounds = [.real(date.timeIntervalSince1970), .real(date.timeIntervalSince1970)]
+        case .future(let date, _):
+            predicate = "AND p.start>?"
+            bounds = [.real(date.timeIntervalSince1970)]
+        case .overlap(let window):
+            if window == range {
+                predicate = ""
+                bounds = []
+            } else {
+                predicate = "AND p.start<? AND p.end>?"
+                bounds = [.real(window.end.timeIntervalSince1970), .real(window.start.timeIntervalSince1970)]
+            }
+        }
         let rows = try db.rows("""
             SELECT p.payload,p.source FROM program_search s JOIN programs p ON p.source=s.source AND p.id=s.id
-            WHERE program_search MATCH ? AND p.source IN (\(placeholders)) AND p.start<? AND p.end>?
+            WHERE program_search MATCH ? AND p.source IN (\(placeholders)) AND p.start<? AND p.end>? \(predicate)
             \(scoped ? "AND EXISTS(SELECT 1 FROM search_scope a WHERE a.channel=p.channel AND (a.source=p.source OR a.source=''))" : "")
             ORDER BY p.start,p.id LIMIT ?
             """, [.text(match)] + sources.map { .text($0) } + [
-                .real(range.end.timeIntervalSince1970), .real(range.start.timeIntervalSince1970),
-                .integer(min(max(1, limit), 500))
-            ])
+                .real(range.end.timeIntervalSince1970), .real(range.start.timeIntervalSince1970)
+            ] + bounds + [.integer(min(max(1, limit), 500))])
         return try rows.map {
             try open($0.blob(0), as: LiveTVPrototypeProgram.self, binding: sourceBindings[$0.text(1)])
         }

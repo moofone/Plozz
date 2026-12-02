@@ -29,6 +29,7 @@ struct PrototypeNativeSearch<Results: View>: UIViewControllerRepresentable {
     let isPresented: Bool
     let close: () -> Void
     let editing: () -> Void
+    var submit: ((String) -> Void)? = nil
     @ViewBuilder let results: (_ close: @escaping () -> Void) -> Results
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -171,6 +172,11 @@ struct PrototypeNativeSearch<Results: View>: UIViewControllerRepresentable {
             guard parent.isPresented, !isClosing, !changingPresentation, !isDismantled else { return }
             let text = searchController.searchBar.text ?? ""
             if parent.query != text { parent.query = text }
+        }
+
+        func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+            guard parent.isPresented, !isClosing, !changingPresentation, !isDismantled else { return }
+            parent.submit?(searchBar.text ?? "")
         }
 
         func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {

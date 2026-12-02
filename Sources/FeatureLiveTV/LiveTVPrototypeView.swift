@@ -97,6 +97,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #endif
     #if os(tvOS)
     @State private var searchScope: PrototypeSearchScope = .channels
+    @State private var submittedProgramQuery: LiveTVSubmittedProgramQuery?
     #endif
     @State private var searchFocusRequest = 0
     @State private var searchOrigin: PrototypeSearchBookmark?
@@ -1402,7 +1403,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 PrototypeNativeSearch(
                     query: $model.query, restoresGuideFocus: preview.isRestoringGuideFocus,
                     isPresented: isActive && isGuidePresented && sheet == nil,
-                    close: closeSearch, editing: { controlsActive = true }
+                    close: closeSearch, editing: { controlsActive = true },
+                    submit: submitProgramQuery
                 ) { dismissSearch in
                     VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
                         if let multiviewSelection {
@@ -1410,6 +1412,14 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                                 selection: multiviewSelection, cancel: finishMultiviewSelection)
                         }
                         searchScopePicker
+                        if submittedProgramQuery == nil, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           multiviewSelection == nil {
+                            Button { submitProgramQuery(model.query) } label: {
+                                Label("Search programs", systemImage: "magnifyingglass")
+                            }
+                            .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                            .accessibilityIdentifier("live-tv-submit-program-search")
+                        }
                         if searchScope == .channels {
                             PrototypeSearchSummary(channelCount: model.visibleChannels.count, category: model.category)
                         }
@@ -1422,6 +1432,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     .environment(\.layoutDirection, layoutDirection)
                     .environment(\.locale, locale)
                 }
+            }
+            .onChange(of: model.query) { _, text in
+                if submittedProgramQuery?.matches(text) == false { submittedProgramQuery = nil }
             }
             .transition(.opacity)
         } else {
@@ -2025,7 +2038,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 LiveTVProgramSearchView(
                     imports: imports, model: model, query: model.query,
                     watch: { tune($0.id) },
-                    showDetails: { sheet = .program($0) }
+                    showDetails: { sheet = .program($0) },
+                    submittedQuery: submittedProgramQuery
                 )
                 .padding(PrototypeLayout.sectionGap)
             }
@@ -2275,6 +2289,16 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         #endif
     }
 
+    #if os(tvOS)
+    private func submitProgramQuery(_ text: String) {
+        guard isSearching, isActive, isGuidePresented, sheet == nil, isProfileAuthorized(),
+              multiviewSelection == nil, let submission = LiveTVSubmittedProgramQuery(text, now: model.now) else { return }
+        model.query = text
+        submittedProgramQuery = submission
+        searchScope = .programs
+    }
+    #endif
+
     private func openSearch() {
         playback.cancelWatch()
         guard !isSearching else {
@@ -2282,6 +2306,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             return
         }
         #if os(tvOS)
+        submittedProgramQuery = nil
         // Exclude both native and custom shell navigation before UIKit presents
         // its keyboard and claims focus.
         onExpandedChange(true)
@@ -2308,6 +2333,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private func closeSearch() {
+        #if os(tvOS)
+        submittedProgramQuery = nil
+        #endif
         playback.cancelWatch()
         guard isSearching else {
             #if os(iOS)

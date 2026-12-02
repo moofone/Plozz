@@ -691,19 +691,12 @@ public final class LiveTVPrototypeModel {
         now = date
     }
 
-    func cachedNativePrograms(
-        matching matcher: LiveTVProgramSearchMatcher, range: DateInterval, limit: Int,
-        allowedChannelIDs: Set<String>
-    ) -> [LiveTVPrototypeProgram] {
-        var result = LiveTVProgramSearchResults(limit: limit)
-        for id in allowedChannelIDs {
-            guard let channel = channelsByID[id], channel.source != .iptv else { continue }
-            for program in importedPrograms[id] ?? [] where
-                program.start < range.end && program.end > range.start && matcher.matches(program.title) {
-                result.insert(program)
-            }
+    func cachedNativeProgramBuckets(allowedChannelIDs: Set<String>) -> [[LiveTVPrototypeProgram]] {
+        let programs = importedPrograms
+        return allowedChannelIDs.compactMap { id in
+            guard let channel = channelsByID[id], channel.source != .iptv else { return nil }
+            return programs[id]
         }
-        return result.sorted
     }
 
     public func channel(id: String) -> LiveTVPrototypeChannel? {

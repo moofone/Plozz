@@ -11,6 +11,7 @@ public struct LiveTVProgramSearchView: View {
     private let watch: @MainActor (LiveTVPrototypeChannel) -> Void
     private let showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)?
     private let excludedChannelIDs: Set<String>
+    private var submittedQuery: LiveTVSubmittedProgramQuery?
     @State private var programs: [LiveTVPrototypeProgram] = []
     @State private var completedRequest: LiveTVProgramSearchRequest?
     @State private var fallbackDetails: LiveTVPrototypeProgram?
@@ -29,6 +30,16 @@ public struct LiveTVProgramSearchView: View {
         self.watch = watch
         self.showDetails = showDetails
         self.excludedChannelIDs = excludedChannelIDs
+    }
+
+    init(
+        imports: LiveTVPrototypeImportModel, model: LiveTVPrototypeModel,
+        query: String, watch: @escaping @MainActor (LiveTVPrototypeChannel) -> Void,
+        showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)? = nil,
+        submittedQuery: LiveTVSubmittedProgramQuery?
+    ) {
+        self.init(imports: imports, model: model, query: query, watch: watch, showDetails: showDetails)
+        self.submittedQuery = submittedQuery
     }
 
     public var body: some View {
@@ -71,13 +82,7 @@ public struct LiveTVProgramSearchView: View {
             loading = true
             defer { if !Task.isCancelled, request == searchRequest { loading = false } }
             do {
-                try await Task.sleep(for: .milliseconds(250))
-                guard model.now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
-                // Do not use the channel-name query to narrow schedule-title results.
-                let matches = try await imports.searchPrograms(
-                    query: request.query, range: DateInterval(start: model.now, duration: 28 * 86_400),
-                    allowedChannelIDs: request.channelIDs, catalog: model
-                )
+                let matches = try await request.lookup(model: model, imports: imports, calendar: .current)
                 try Task.checkCancellation()
                 guard request == searchRequest else { return }
                 programs = matches
@@ -122,6 +127,7 @@ public struct LiveTVProgramSearchView: View {
         let seconds = model.now.timeIntervalSince1970
         return LiveTVProgramSearchRequest(
             query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            submission: submittedQuery.flatMap { $0.matches(query) ? $0 : nil },
             channelIDs: model.programmeSearchChannelIDs.subtracting(excludedChannelIDs),
             enabledGuideIDs: imports.enabledSourceIDs,
             modelIdentity: ObjectIdentifier(model), importerIdentity: ObjectIdentifier(imports),
@@ -136,8 +142,26 @@ public struct LiveTVProgramSearchView: View {
     }
 }
 
+struct LiveTVSubmittedProgramQuery: Hashable {
+    let id = UUID()
+    let text: String
+    let now: Date
+
+    init?(_ text: String, now: Date) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        self.text = trimmed
+        self.now = now
+    }
+
+    func matches(_ text: String) -> Bool {
+        self.text == text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 struct LiveTVProgramSearchRequest: Hashable {
     let query: String
+    let submission: LiveTVSubmittedProgramQuery?
     let channelIDs: Set<String>
     let enabledGuideIDs: Set<String>
     let modelIdentity: ObjectIdentifier
@@ -146,6 +170,24 @@ struct LiveTVProgramSearchRequest: Hashable {
     let importRevision: Int
     let guideRefresh: Date?
     let clockMinute: TimeInterval
+
+    @MainActor
+    func lookup(
+        model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel, calendar: Calendar
+    ) async throws -> [LiveTVPrototypeProgram] {
+        if let submission {
+            return try await imports.submittedGuidePrograms(
+                query, now: submission.now, calendar: calendar, allowedChannelIDs: channelIDs, catalog: model
+            )
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        guard model.now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
+        // Do not use the channel-name query to narrow schedule-title results.
+        return try await imports.searchPrograms(
+            query: query, range: DateInterval(start: model.now, duration: 28 * 86_400),
+            allowedChannelIDs: channelIDs, catalog: model
+        )
+    }
 
     @MainActor
     func filtering(
@@ -157,7 +199,7 @@ struct LiveTVProgramSearchRequest: Hashable {
               importRevision == imports.catalogRevision, enabledGuideIDs == imports.enabledSourceIDs else { return [] }
         let allowed = channelIDs.intersection(model.programmeSearchChannelIDs)
         return programs.filter {
-            allowed.contains($0.channelID) && $0.end > model.now
+            allowed.contains($0.channelID) && (submission != nil || $0.end > model.now)
                 && imports.isProgramSearchResultAvailable($0, catalog: model)
         }
     }

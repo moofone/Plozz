@@ -1,6 +1,6 @@
 import Foundation
 
-struct LiveTVProgramSearchMatcher {
+struct LiveTVProgramSearchMatcher: Sendable {
     let tokens: [String]
 
     init(_ query: String) {
@@ -13,6 +13,54 @@ struct LiveTVProgramSearchMatcher {
         return tokens.allSatisfy { token in words.contains { $0.hasPrefix(token) } }
     }
 
+    /// Every query token must match, but tokens need not occur in the same field.
+    /// Stop at the title or subtitle when they already account for the whole query.
+    func matches(_ program: LiveTVPrototypeProgram, namesOnly: Bool = false) -> Bool {
+        guard !tokens.isEmpty else { return false }
+        var remaining = tokens
+        func consume(_ field: String?) -> Bool {
+            guard let field, !field.isEmpty else { return false }
+            let words = Self.words(field)
+            remaining.removeAll { token in words.contains { $0.hasPrefix(token) } }
+            return remaining.isEmpty
+        }
+
+        if consume(program.title) || consume(program.subtitle) { return true }
+        guard !namesOnly, let details = program.details else { return false }
+        if consume(details.episode) || consume(details.rating) { return true }
+        for category in details.categories where consume(category) { return true }
+        for language in details.languages where consume(language) { return true }
+        return consume(details.description)
+    }
+
+    @concurrent
+    func searchLoadedPrograms(
+        _ loaded: [[LiveTVPrototypeProgram]],
+        guides: [(source: String, programs: [LiveTVPrototypeProgram])],
+        selectedSourceByChannel: [String: String],
+        allowedChannelIDs: Set<String>,
+        range: DateInterval,
+        time: LiveTVGuideSearchTime,
+        namesOnly: Bool,
+        limit: Int
+    ) async throws -> LiveTVProgramSearchResults {
+        var results = LiveTVProgramSearchResults(limit: limit)
+        func collect(_ programs: [LiveTVPrototypeProgram], source: String? = nil) throws {
+            for program in programs {
+                try Task.checkCancellation()
+                guard allowedChannelIDs.contains(program.channelID),
+                      program.start < range.end, program.end > range.start,
+                      source == nil || selectedSourceByChannel[program.channelID] == source,
+                      time.includes(start: program.start, end: program.end),
+                      matches(program, namesOnly: namesOnly) else { continue }
+                results.insert(program)
+            }
+        }
+        for programs in loaded { try collect(programs) }
+        for (source, programs) in guides { try collect(programs, source: source) }
+        return results
+    }
+
     private static func words(_ text: String) -> [String] {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .split { !$0.isLetter && !$0.isNumber }.map(String.init)
@@ -21,7 +69,7 @@ struct LiveTVProgramSearchMatcher {
 
 /// Bounded merge for already-cached native programmes; never sort/materialize a
 /// second full catalogue on the main actor just to display the first 100 matches.
-struct LiveTVProgramSearchResults {
+struct LiveTVProgramSearchResults: Sendable {
     private let limit: Int
     private var heap: [LiveTVPrototypeProgram] = []
     private var ids: Set<String> = []

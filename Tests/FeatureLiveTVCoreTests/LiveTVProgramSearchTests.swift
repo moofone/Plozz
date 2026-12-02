@@ -151,6 +151,119 @@ final class LiveTVProgramSearchTests: XCTestCase {
         XCTAssertEqual(LiveTVProgramSearchMatcher(String(repeating: "word ", count: 1_000)).tokens.count, 12)
     }
 
+    func testSubmittedProgrammeTextKeepsTitleWordsAndAppliesTonight() async throws {
+        let model = LiveTVPrototypeModel(now: now, channels: [channel("native", source: .plex)])
+        try model.replacePrograms([
+            program("afternoon", channelID: "native", title: "Sunday Night Football", offset: 14 * 3_600),
+            program("evening", channelID: "native", title: "Sunday Night Football", offset: 20 * 3_600),
+            program("literal", channelID: "native", title: "The Tonight Show", offset: 13 * 3_600)
+        ])
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let imports = LiveTVPrototypeImportModel(loader: ProgramSearchNoNetworkLoader())
+        let tonight = try await imports.searchGuideProgrammes(
+            "Sunday Night Football tonight", now: now, calendar: calendar, catalog: model
+        )
+        XCTAssertEqual(tonight.reading?.text, "Sunday Night Football")
+        XCTAssertEqual(tonight.programmes.map(\.id), ["evening"])
+        let literal = try await imports.searchGuideProgrammes(
+            "When is The Tonight Show on?", now: now, calendar: calendar, catalog: model
+        )
+        XCTAssertEqual(literal.programmes.map(\.id), ["literal"])
+        XCTAssertNil(literal.reading?.time)
+    }
+
+    func testNextGameQuestionsUseFutureStartsAndBothCommonWordOrders() async throws {
+        let model = LiveTVPrototypeModel(now: now, channels: [channel("native", source: .plex)])
+        try model.replacePrograms([
+            program("live", channelID: "native", title: "Toronto Blue Jays at Boston"),
+            program("next", channelID: "native", title: "Toronto Blue Jays at Boston", offset: 3_600),
+            program("later", channelID: "native", title: "Toronto Blue Jays at New York", offset: 7_200)
+        ])
+        let imports = LiveTVPrototypeImportModel(loader: ProgramSearchNoNetworkLoader())
+        for question in ["When do the Jay’s play next?", "When is the next Blue Jays game?"] {
+            let match = try await imports.searchGuideProgrammes(
+                question, now: now, calendar: .current, limit: 1, catalog: model
+            )
+            XCTAssertEqual(match.reading?.time, .future(after: now, leadsWithNext: true))
+            XCTAssertEqual(match.programmes.map(\.id), ["next"], question)
+        }
+    }
+
+    func testLoadedTimeConstraintsApplyBeforeLimit() async throws {
+        let model = LiveTVPrototypeModel(now: now, channels: [channel("native", source: .plex)])
+        try model.replacePrograms([
+            program("before", channelID: "native", title: "Report", offset: -3_600),
+            program("starts-now", channelID: "native", title: "Report"),
+            program("next", channelID: "native", title: "Report", offset: 0.5)
+        ])
+        let imports = LiveTVPrototypeImportModel(loader: ProgramSearchNoNetworkLoader())
+        let range = DateInterval(start: now, duration: 3_600)
+        let onNow = try await imports.searchPrograms(
+            query: "report", range: range, limit: 1, catalog: model, time: .instant(now)
+        )
+        let next = try await imports.searchPrograms(
+            query: "report", range: range, limit: 1, catalog: model, time: .future(after: now, leadsWithNext: true)
+        )
+        XCTAssertEqual(onNow.map(\.id), ["starts-now"])
+        XCTAssertEqual(next.map(\.id), ["next"])
+    }
+
+    func testCachedMetadataSearchHonoursTheTimeWindowAndChannelScopeBeforeLimit() async throws {
+        let visible = channel("visible", source: .plex)
+        let hidden = channel("hidden", source: .plex)
+        let model = LiveTVPrototypeModel(now: now, channels: [visible, hidden])
+        func listing(_ id: String, _ channelID: String, start: TimeInterval, end: TimeInterval)
+            -> LiveTVPrototypeProgram {
+            .init(
+                id: id, channelID: channelID, title: "The voyage", subtitle: "Final Frontier",
+                start: now.addingTimeInterval(start), end: now.addingTimeInterval(end),
+                details: .init(description: "Featuring William Shatner")
+            )
+        }
+        try model.replacePrograms([
+            listing("ends-at-boundary", visible.id, start: -3_600, end: 0),
+            listing("hidden", hidden.id, start: -60, end: 60),
+            listing("overlaps-window", visible.id, start: -30, end: 30),
+            listing("later", visible.id, start: 60, end: 120),
+            listing("starts-at-boundary", visible.id, start: 120, end: 180)
+        ])
+        XCTAssertTrue(model.hideChannel(hidden))
+        let loader = ProgramSearchNoNetworkLoader()
+        let imports = LiveTVPrototypeImportModel(loader: loader)
+
+        let first = try await imports.searchPrograms(
+            query: "front shat", range: .init(start: now, duration: 120), limit: 1,
+            allowedChannelIDs: [visible.id, hidden.id], catalog: model
+        )
+        XCTAssertEqual(first.map(\.id), ["overlaps-window"])
+
+        let found = try await imports.searchPrograms(
+            query: "shatner", range: .init(start: now, duration: 120), catalog: model
+        )
+        XCTAssertEqual(found.map(\.id), ["overlaps-window", "later"])
+        let requests = await loader.requests
+        XCTAssertEqual(requests, 0)
+    }
+
+    func testProgrammeMetadataSupportsPrefixesAcrossAllSearchableFields() {
+        let listing = LiveTVPrototypeProgram(
+            id: "slot", channelID: "native", title: "Star Trek", subtitle: "Final Frontier",
+            start: now, end: now.addingTimeInterval(3_600),
+            details: .init(
+                description: "Featuring William Shatner", episode: "Voyage 42",
+                categories: ["Science Fiction", "Adventure"], languages: ["English", "Français"], rating: "PG"
+            )
+        )
+
+        XCTAssertTrue(LiveTVProgramSearchMatcher("Trek").matches(listing))
+        XCTAssertTrue(LiveTVProgramSearchMatcher("front voy adv franc pg shat").matches(listing))
+        XCTAssertTrue(LiveTVProgramSearchMatcher("science English").matches(listing))
+        XCTAssertTrue(LiveTVProgramSearchMatcher("trek fron shat voy sci fran pg").matches(listing))
+        XCTAssertFalse(LiveTVProgramSearchMatcher("trek shatner missing").matches(listing))
+        XCTAssertFalse(LiveTVProgramSearchMatcher(" ... ").matches(listing))
+    }
+
     private func channel(_ id: String, source: LiveTVPrototypeSource) -> LiveTVPrototypeChannel {
         .init(id: id, number: 1, name: id, category: "Test", symbol: "tv", accent: 0, source: source, tagline: "Test")
     }

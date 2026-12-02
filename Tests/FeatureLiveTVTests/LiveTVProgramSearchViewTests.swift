@@ -8,6 +8,35 @@ import XCTest
 final class LiveTVProgramSearchViewTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_767_225_600)
 
+    func testSubmittedGuideQueryFindsEveningAiringAndIsInvalidatedByEditing() async throws {
+        let (model, imports, program) = try fixture()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let evening = LiveTVPrototypeProgram(
+            id: "evening", channelID: program.channelID, title: "Star Trek", subtitle: "",
+            start: now.addingTimeInterval(20 * 3_600), end: now.addingTimeInterval(21 * 3_600)
+        )
+        let morning = LiveTVPrototypeProgram(
+            id: "morning", channelID: program.channelID, title: "Star Trek", subtitle: "",
+            start: now.addingTimeInterval(8 * 3_600), end: now.addingTimeInterval(9 * 3_600)
+        )
+        try model.replacePrograms([evening, morning])
+        let text = "Star Trek tonight"
+        let submission = try XCTUnwrap(LiveTVSubmittedProgramQuery(text, now: now))
+        let request = LiveTVProgramSearchView(
+            imports: imports, model: model, query: text, watch: { _ in }, submittedQuery: submission
+        ).searchRequest
+        let results = try await request.lookup(model: model, imports: imports, calendar: calendar)
+        XCTAssertEqual(request.filtering(results, completedRequest: request, model: model, imports: imports), [evening])
+        let edited = LiveTVProgramSearchView(
+            imports: imports, model: model, query: "Star Trek", watch: { _ in }, submittedQuery: submission
+        ).searchRequest
+        XCTAssertNil(edited.submission)
+        XCTAssertTrue(edited.filtering(results, completedRequest: request, model: model, imports: imports).isEmpty)
+        let liveResults = try await edited.lookup(model: model, imports: imports, calendar: calendar)
+        XCTAssertEqual(liveResults.map(\.id), [morning.id, evening.id])
+    }
+
     func testChannelNameQueryDoesNotRestrictProgrammeScope() throws {
         let (model, imports, _) = try fixture()
         let before = view(model, imports).searchRequest
