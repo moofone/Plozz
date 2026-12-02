@@ -1394,7 +1394,9 @@ public struct LiveChannelPlayerView: View {
     }
 
     private func dismissPlayer() {
-        guard liveDisplayFadesEnabled, !isMultiview, let model else {
+        // The retained guide is already on screen behind this surface. Let the
+        // normal collapse/stop lifecycle restore output without blacking out the guide.
+        guard onReturnToGuide == nil, liveDisplayFadesEnabled, !isMultiview, let model else {
             dismissImmediately()
             return
         }
