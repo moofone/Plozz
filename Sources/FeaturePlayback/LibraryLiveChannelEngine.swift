@@ -26,6 +26,9 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     public var livePlaybackFailureDiagnostic: PlaybackFailureDiagnostic? {
         hasSource && decoderGeneration == generation ? underlyingEngine.livePlaybackFailureDiagnostic : nil
     }
+    public var liveDeliveryEvidence: PlaybackDeliveryEvidence? {
+        hasSource && decoderGeneration == generation ? underlyingEngine.liveDeliveryEvidence : nil
+    }
     public var isCapturingLiveFailureDiagnostic: Bool {
         hasSource && decoderGeneration == generation && underlyingEngine.isCapturingLiveFailureDiagnostic
     }
@@ -400,6 +403,11 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         return underlyingEngine.liveStartupBuffer
     }
 
+    public var liveStartupCushionSeconds: TimeInterval? {
+        guard hasSource, case .stream? = currentInput else { return nil }
+        return underlyingEngine.liveStartupCushionSeconds
+    }
+
     public func configureLiveOutput(_ policy: LiveChannelOutputPolicy) {
         outputPolicy = policy
         applyOutputPolicy()
@@ -570,6 +578,7 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     /// Playback Info reads the stream's variant, tracks and HLS logs off this.
     public var nowPlayingPlayer: AVPlayer? { underlyingEngine.nowPlayingPlayer }
     public var videoAspectRatio: Double? { underlyingEngine.videoAspectRatio }
+    public var decodedVideoHeight: Int? { underlyingEngine.decodedVideoHeight }
     public var audioTracks: [MediaTrack] { underlyingEngine.audioTracks }
     public var subtitleTracks: [MediaTrack] { underlyingEngine.subtitleTracks }
     public var currentAudioTrackID: Int? { underlyingEngine.currentAudioTrackID }

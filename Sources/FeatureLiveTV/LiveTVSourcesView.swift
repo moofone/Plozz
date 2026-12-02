@@ -1118,6 +1118,7 @@ struct LiveTVProfileAccountControls: View {
     @Environment(LiveTVAlternateAddressesModel.self) private var alternateAddresses: LiveTVAlternateAddressesModel?
     @State private var refreshing = false
     @State private var refreshFailed = false
+    @Environment(LiveTVExtraGuidesModel.self) private var extraGuides: LiveTVExtraGuidesModel?
 
     var body: some View {
         SettingsSectionGroup("Live TV") {
@@ -1167,6 +1168,21 @@ struct LiveTVProfileAccountControls: View {
                     }
                     .settingsActionRow()
                     .accessibilityIdentifier("live-tv-alternate-addresses-\(source.id)")
+                }
+                if let extraGuides, let guides = extraGuides.entries(accountID: source.accountID) {
+                    SettingsPageLink {
+                        LiveTVExtraGuidesPage(model: extraGuides, accountID: source.accountID, sourceName: source.name)
+                    } label: {
+                        SettingsDisclosureLabel {
+                            HStack(spacing: 8) {
+                                Label("Extra Guides", systemImage: "calendar.badge.plus")
+                                Spacer(minLength: 8)
+                                Text("\(guides.count)").settingsRowSecondary()
+                            }
+                        }
+                    }
+                    .settingsActionRow()
+                    .accessibilityIdentifier("live-tv-extra-guides-\(source.id)")
                 }
                 if let imports {
                     LiveTVSourceErrors(imports: imports, sourceID: source.id, retry: retry)

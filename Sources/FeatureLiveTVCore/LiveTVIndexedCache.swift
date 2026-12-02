@@ -107,6 +107,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         let key: GuideMemoKey
         let document: GuideDocument
         var spellings: [String: [String]]?
+        var stations: LiveTVGuideStationIndex?
     }
 
     private var openedGuide: GuideMemo?
@@ -121,7 +122,10 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             // Rebuild old zero-row indexes once to establish the source count.
             if let guide, guide.sourceProgramCount == nil, guide.programCount == 0 { return nil }
             if guide?.sourceProgramCount == 0, let checkedAt = state.cacheMetadata?.checkedAt {
-                state.expiresAt = min(state.expiresAt, checkedAt.addingTimeInterval(XMLTVGuideCacheMetadata.emptyResultMaximumAge))
+                // An empty feed is asked again after `emptyResultMaximumAge`; every other saved feed stays reusable.
+                let retry = checkedAt.addingTimeInterval(XMLTVGuideCacheMetadata.emptyResultMaximumAge)
+                state.expiresAt = min(state.expiresAt, retry)
+                state.emptyFeedRetryAt = state.expiresAt
             }
             return state
         }
@@ -726,7 +730,8 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             let summary = LiveTVGuideImport(
                 programs: [], matchedChannelCount: parsed.matchedChannelCount, guideChannelCount: parsed.guideChannelCount,
                 programCount: insertedProgramCount, coverageStart: parsed.coverageStart, coverageEnd: parsed.coverageEnd,
-                matches: parsed.matches, guideChannels: parsed.guideChannels, sourceProgramCount: parsed.sourceProgramCount
+                matches: parsed.matches, guideChannels: parsed.guideChannels, sourceProgramCount: parsed.sourceProgramCount,
+                guideIcons: parsed.guideIcons
             )
             result = summary
             for (id, names) in summary.guideChannels where indexState == nil {
@@ -829,6 +834,50 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         openedGuide = nil
     }
 
+    /// The committed guide's stations (names and icons) for change detection; nil when no guide is indexed for the source.
+    func savedGuideStations(sourceID: String, sourceURL: URL) throws -> LiveTVGuideImport? {
+        let db = try database()
+        return try db.readTransaction {
+            try guideIndexDocument(sourceID: sourceID, sourceURL: sourceURL, database: db)?.guide
+        }
+    }
+
+    /// The debug snapshot's guide half (`LiveTVGuideSnapshot`): the indexed guide's stations with their display names, then
+    /// every programme that starts within `range`, keyed by station id. Nil when no guide is indexed for the source.
+    func guideSnapshotRecords(
+        sourceID: String, sourceURL: URL, range: DateInterval
+    ) throws -> [LiveTVGuideSnapshot.GuideRecord]? {
+        let db = try database()
+        return try db.readTransaction {
+            guard let document = try guideIndexDocument(sourceID: sourceID, sourceURL: sourceURL, database: db),
+                  let guide = document.guide else { return nil }
+            let binding = try sourceBinding(kind: "guide", sourceID: sourceID, url: sourceURL)
+            let clean = LiveTVGuideSnapshot.clean
+            var records = guide.guideChannels.sorted { $0.key < $1.key }.map {
+                LiveTVGuideSnapshot.GuideRecord(type: "channel", id: clean($0.key), displayNames: $0.value.map(clean))
+            }
+            var offset = 0
+            while true {
+                try Task.checkCancellation()
+                let rows = try db.rows(
+                    "SELECT payload FROM programs WHERE source=? AND start>=? AND start<? ORDER BY start,id LIMIT 2048 OFFSET ?",
+                    [.text(sourceID), .real(range.start.timeIntervalSince1970), .real(range.end.timeIntervalSince1970),
+                     .integer(offset)]
+                )
+                for row in rows {
+                    let program = try open(row.blob(0), as: LiveTVPrototypeProgram.self, binding: binding)
+                    records.append(LiveTVGuideSnapshot.GuideRecord(
+                        type: "programme", channel: clean(program.channelID), start: program.start, end: program.end,
+                        title: clean(program.title), subTitle: program.subtitle.isEmpty ? nil : clean(program.subtitle),
+                        categories: program.details?.categories.map(clean), episode: program.details?.episode.map(clean)))
+                }
+                if rows.count < 2048 { break }
+                offset += rows.count
+            }
+            return records
+        }
+    }
+
     func indexedAccountPrograms(
         sourceID: String, sourceURL: URL, generation: UUID,
         channels: [LiveTVPrototypeChannel], range: DateInterval, trustsGuideIDs: Bool = false,
@@ -853,9 +902,13 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             if trustsGuideIDs, memo?.spellings == nil {
                 memo?.spellings = LiveTVGuideMatcher.spellings(of: guide.guideChannels)
             }
+            if trustsGuideIDs, memo?.stations == nil {
+                memo?.stations = LiveTVGuideStationIndex(guideChannels: guide.guideChannels)
+            }
             let matches = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: sourceURL)).match(
                 channels: channels, guideChannels: guide.guideChannels, trustsGuideIDs: trustsGuideIDs,
-                spellings: trustsGuideIDs ? memo?.spellings : nil
+                spellings: trustsGuideIDs ? memo?.spellings : nil,
+                stations: trustsGuideIDs ? memo?.stations : nil
             )
             var result: [LiveTVPrototypeProgram] = []
             var textBytes = 0

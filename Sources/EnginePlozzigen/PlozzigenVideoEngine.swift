@@ -142,6 +142,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         return sourceRange(for: engine.sourceVideoFormat)
     }
 
+    public var decodedVideoHeight: Int? {
+        if let size = engine.softwareDisplaySize ?? engine.currentAVPlayer?.currentItem?.presentationSize,
+           size.height.isFinite, size.height > 0 {
+            return Int(size.height.rounded())
+        }
+        return engine.sourceVideoHeight > 0 ? Int(engine.sourceVideoHeight) : nil
+    }
+
     public var videoAspectRatio: Double? {
         if let size = engine.softwareDisplaySize ?? engine.currentAVPlayer?.currentItem?.presentationSize,
            size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 {
@@ -189,6 +197,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     }
     public var bufferedPosition: TimeInterval { engine.clock.bufferedPosition }
     public private(set) var liveStartupBuffer: LivePlaybackBuffer = .default
+    /// The cushion requested for this load: an explicit choice, else the adaptive step for Automatic.
+    public private(set) var liveStartupCushionSeconds: TimeInterval?
 
     public var liveSnapshot: LiveChannelEngineSnapshot {
         let phase: LiveChannelEnginePhase
@@ -513,6 +523,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private let authenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)?
     private let readAheadPreference: @MainActor () -> PlaybackReadAhead
     private let liveBufferPreference: @MainActor () -> LivePlaybackBuffer
+    /// Cushion learned from earlier stalls; consulted only while the preference is Automatic.
+    private let liveAdaptiveCushion: @MainActor () -> TimeInterval?
     private let losslessAudioPreference: @MainActor () -> Bool
     private let videoUpscalingPreference: @MainActor () -> VideoUpscaling
     private var liveOutputPolicy = LiveChannelOutputPolicy()
@@ -565,6 +577,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         authenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)? = nil,
         readAheadPreference: @escaping @MainActor () -> PlaybackReadAhead = { .default },
         liveBufferPreference: @escaping @MainActor () -> LivePlaybackBuffer = { .default },
+        liveAdaptiveCushion: @escaping @MainActor () -> TimeInterval? = { nil },
         losslessAudioPreference: @escaping @MainActor () -> Bool = { LosslessAudioSettingsStore().load() },
         videoUpscalingPreference: @escaping @MainActor () -> VideoUpscaling = { .off }
     ) throws {
@@ -578,6 +591,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         self.authenticatedHTTPResolver = authenticatedHTTPResolver
         self.readAheadPreference = readAheadPreference
         self.liveBufferPreference = liveBufferPreference
+        self.liveAdaptiveCushion = liveAdaptiveCushion
         self.losslessAudioPreference = losslessAudioPreference
         self.videoUpscalingPreference = videoUpscalingPreference
         #if canImport(UIKit)
@@ -1289,19 +1303,27 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     ) -> LoadOptions {
         let buffer = liveBufferPreference()
         liveStartupBuffer = buffer
+        let adaptive = buffer == .automatic ? liveAdaptiveCushion() : nil
+        liveStartupCushionSeconds = buffer.seconds ?? adaptive
         return Self.liveLoadOptions(
             httpHeaders: httpHeaders, url: url, sourceFormat: sourceFormat,
-            buffer: buffer, losslessAudioEnabled: losslessAudioPreference(),
-            videoUpscaling: videoUpscalingPreference()
+            buffer: buffer, adaptiveCushionSeconds: adaptive, losslessAudioEnabled: losslessAudioPreference(),
+            videoUpscaling: videoUpscalingPreference(), decodeHint: liveDecodeHint
         )
     }
+
+    public var liveVideoCodecName: String? { engine.sourceVideoCodecName }
+    public var supportsLiveSoftwareDecode: Bool { true }
+    public var liveDecodeHint: LiveChannelDecodeHint = .automatic
 
     nonisolated static func liveLoadOptions(
         httpHeaders: [String: String], url: URL? = nil,
         sourceFormat: PlozzigenLiveSourceProbe.Format? = nil,
         buffer: LivePlaybackBuffer = .default,
+        adaptiveCushionSeconds: TimeInterval? = nil,
         losslessAudioEnabled: Bool = LosslessAudioSettingsStore.defaultEnabled,
-        videoUpscaling: VideoUpscaling = .default
+        videoUpscaling: VideoUpscaling = .default,
+        decodeHint: LiveChannelDecodeHint = .automatic
     ) -> LoadOptions {
         let suffix = url?.pathExtension.lowercased() ?? ""
         let format = sourceFormat ?? (["ts", "m2ts", "mts"].contains(suffix)
@@ -1317,7 +1339,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             // Raw live sources have no existing HLS window to fill the initial
             // holdback; long GOPs can otherwise outlast AVPlayer's playlist timeout.
             liveJoinProfile: format == .transportStream ? .fastZap : .standard,
-            liveEdgeCushionSeconds: buffer.seconds,
+            // An explicit choice always wins; the adaptive step only fills in for Automatic.
+            liveEdgeCushionSeconds: buffer.seconds ?? adaptiveCushionSeconds,
             nativeRemoteHLS: format == .hls,
             nativeRemoteHLSIngestFallback: true
         )
@@ -1325,6 +1348,12 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         options.readsContainerAttachmentsAtOpen = true
         options.dolbyVisionHandling = .profile7MELOnly
         applyVideoUpscaling(videoUpscaling, to: &options)
+        if decodeHint == .software {
+            // AVPlayer decodes the bypass itself, so a decode-path preference only acts on a session
+            // the engine demuxes (AE#461): leave the bypass and decode with libavcodec.
+            options.nativeRemoteHLS = false
+            options.preferredDecodePath = .software
+        }
         return options
     }
 
@@ -1443,6 +1472,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         liveFailureDiagnostic?.diagnostic ?? liveDeliveryFailure?.diagnostic
     }
 
+    public var liveDeliveryEvidence: PlaybackDeliveryEvidence? { liveDeliveryFailure?.evidence }
+
     public var isCapturingLiveFailureDiagnostic: Bool {
         guard liveAttemptGate.activeGeneration != nil, liveFailureDiagnostic?.diagnostic == nil else { return false }
         // The phase can reach the guide before Combine delivers the error callback.
@@ -1454,6 +1485,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         liveStartupBuffer = .default
         liveScrubThumbnails = nil
         liveScrubThumbnailSource = nil
+        liveStartupCushionSeconds = nil
         liveSourceProbe?.cancel()
         liveSourceProbe = nil
         liveFailureCaptureTask?.cancel()
@@ -1480,6 +1512,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         liveStartupBuffer = .default
         liveScrubThumbnails = nil
         liveScrubThumbnailSource = nil
+        liveStartupCushionSeconds = nil
         liveSourceProbe?.cancel()
         liveSourceProbe = nil
         liveFailureCaptureTask?.cancel()
