@@ -3,6 +3,14 @@ import FeatureLiveTVCore
 import Foundation
 import Observation
 
+extension LiveTVSourcesConfiguration {
+    func warmupAccountIDs(for choices: [LiveTVServerChoice]) -> [String] {
+        let enabled = Set(servers.lazy.filter(\.isEnabled).map(\.accountID))
+        var seen = Set<String>()
+        return choices.map(\.id).filter { enabled.contains($0) && seen.insert($0).inserted }
+    }
+}
+
 @MainActor
 @Observable
 final class LiveTVSourceManagementModel {

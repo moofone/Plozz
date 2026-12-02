@@ -1,6 +1,7 @@
 import CoreModels
 import CoreUI
 import CoreVideo
+import FeatureLiveTVCore
 import FeaturePlayback
 import SwiftUI
 import UIKit
@@ -348,6 +349,37 @@ private struct MultiviewGuideFixture: View {
 
 private enum LiveTVRootFixtureStorage {
     static let testsInstantGuideEscape = ProcessInfo.processInfo.arguments.contains("--instant-guide-escape-fixture")
+    /// `--live-root-upcoming`: every channel has later programmes after the one on now, all starting on the same half-hour grid, so
+    /// the reminders UI has cells to act on: "Evening Highlights" (an hour), "Late Night Sports Roundup Extended Edition" (a short,
+    /// long-titled cell: the bell alone fits there) and "Overnight Replay". The channels share start times, so one-reminder-per-start
+    /// can be seen across rows. The toast and the transient status are hosted too (`reminder-toast-probe`).
+    static let upcoming = ProcessInfo.processInfo.arguments.contains("--live-root-upcoming")
+    /// `--live-root-filters`: a profile namespace made for this launch, with four favourite filters already in it (the three below and the
+    /// Debug seed "Canada News"), so the filter list's order, options and move mode start from the same list every time.
+    static let filterNamespace: String? = {
+        guard ProcessInfo.processInfo.arguments.contains("--live-root-filters") else { return nil }
+        let namespace = "live-root-filters-\(UUID().uuidString)"
+        let sports = [LiveTVFilterTagCatalog.tagID("Sports")]
+        let delta = headingNavigation ? [LiveTVFavoriteFilter(id: "fixture-delta", tagIDs: [LiveTVFilterTagCatalog.tagID("News")], name: "Delta")] : []
+        try? LiveTVFavoriteFilterStore(namespace: namespace).save(["Alpha", "Bravo", "Charlie"].map {
+            LiveTVFavoriteFilter(id: "fixture-\($0.lowercased())", tagIDs: sports, name: $0)
+        } + delta)
+        return namespace
+    }()
+    /// `--live-root-heading-nav`: 24 channels ("Row 1" to "Row 24") with half-hour programmes on the local grid, from an hour back to
+    /// twelve hours ahead, so paging, a row scrolled away and the end of the list can be reached. A programme's title ends in
+    /// "row-<n>@<start, seconds since 1970>", so any row's programme on now follows from one the test has seen.
+    /// Row 1 is News and the rest Sports, so the Sports filters (Alpha, Bravo, Charlie) leave row 1 out and "Delta" (News) keeps
+    /// only row 1.
+    static let headingNavigation = ProcessInfo.processInfo.arguments.contains("--live-root-heading-nav")
+    /// `--live-root-early-end` (with `--live-root-heading-nav`): each half hour is a 25-minute programme and a 5-minute "Update",
+    /// so a programme ends before the guide rolls past it, as "The Context" (5:30–5:55) did in the owner's guide.
+    static let earlyEnd = ProcessInfo.processInfo.arguments.contains("--live-root-early-end")
+    static let headingChannels = (1...24).map {
+        LiveTVPrototypeChannel(
+            id: "row-\($0)", number: $0, name: "Row \($0)", category: $0 == 1 ? "News" : "Sports", symbol: "tv", accent: $0 % 5,
+            source: .iptv, tagline: "", streamURL: URL(string: "https://example.invalid/row-\($0).m3u8")!)
+    }
     static let preferences: LiveTVPreferencesStore = {
         let suite = "com.thatcube.Plozz.MultiviewGuideFixture"
         let defaults = UserDefaults(suiteName: suite)!
@@ -369,6 +401,9 @@ struct LiveTVRootFixture: View {
     @State private var nativeSelection = NavigationRailDestination.liveTV
     @State private var nativeHandoff = NavigationDestinationFocusHandoff()
     @State private var pinnedChrome = NavigationChromeModel()
+    /// The app's transient status toast, hosted for `--live-root-upcoming` so "Reminder set · …" is drawn and can be read back.
+    @State private var statusPresenter = TransientStatusPresenter(displayDuration: .seconds(4))
+    @State private var toastLog: [String] = []
     private var usesNativeFullscreen: Bool {
         !ProcessInfo.processInfo.arguments.contains("--inline-live-tv")
     }
@@ -431,7 +466,7 @@ struct LiveTVRootFixture: View {
             onExpandedChange: { hidesNavigation = $0 },
             importModel: imports,
             profileID: profiles.activeProfileID,
-            preferencesNamespace: profiles.activeNamespace,
+            preferencesNamespace: LiveTVRootFixtureStorage.filterNamespace ?? profiles.activeNamespace,
             sourceApprovalContext: { [profiles] in LiveTVSourceApprovalContext(profiles: profiles) }
         ) { playback in
             LiveChannelPlayerView(
@@ -473,6 +508,8 @@ struct LiveTVRootFixture: View {
 
     private var guideContent: some View {
         navigationContent
+        .modifier(ReminderToastHost(
+            isEnabled: LiveTVRootFixtureStorage.upcoming, presenter: statusPresenter, log: $toastLog))
         .environment(profiles)
         .transformEnvironment(\.plozzNavigationContentInset) {
             if ProcessInfo.processInfo.arguments.contains("--multiview-navigation-insets") { $0 = 100 }
@@ -521,6 +558,34 @@ struct LiveTVRootFixture: View {
         .background {
             if GuideNavigationRecorder.enabled { GuideNavigationRecorder() }
             else { MultiviewFocusDiagnostics() }
+        }
+    }
+}
+
+/// Hosts the app's transient status toast above the guide and records every toast's words, newest last, in a nearly invisible
+/// element (`reminder-toast-probe`): the toast itself is gone after a few seconds, the probe is what the remote tests read.
+private struct ReminderToastHost: ViewModifier {
+    let isEnabled: Bool
+    let presenter: TransientStatusPresenter
+    @Binding var log: [String]
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .transientStatusOverlay(presenter: presenter)
+                .onChange(of: presenter.message) { _, message in
+                    guard let message else { return }
+                    log.append("\(log.count + 1): \(String(localized: message.text))")
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Text(verbatim: log.joined(separator: "\n"))
+                        .font(.system(size: 6))
+                        .opacity(0.02)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("reminder-toast-probe")
+                }
+        } else {
+            content
         }
     }
 }
@@ -737,7 +802,8 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
             return LiveTVPrototypeChannel(id: "row-\($0)", number: $0, name: name, category: "News",
                                    symbol: "tv", accent: 0, source: .iptv, tagline: "",
                                    streamURL: URL(string: "https://example.invalid/row-\($0).m3u8")!)
-        } : MultiviewFixtureCatalog.channels
+        } : LiveTVRootFixtureStorage.headingNavigation ? LiveTVRootFixtureStorage.headingChannels
+            : MultiviewFixtureCatalog.channels
         return LiveTVPlaylistImport(channels: channels, entryCount: channels.count, skippedEntryCount: 0)
     }
 
@@ -758,6 +824,54 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
             return LiveTVGuideImport(programs: programs, matchedChannelCount: channels.count,
                 guideChannelCount: channels.count, programCount: programs.count,
                 coverageStart: origin.addingTimeInterval(-3600), coverageEnd: origin.addingTimeInterval(27 * 1800))
+        }
+        if LiveTVRootFixtureStorage.headingNavigation {
+            let origin = LiveTVGuideClock.windowStart(for: now)
+            let length = LiveTVRootFixtureStorage.earlyEnd ? LiveTVGuideClock.slot - 300 : LiveTVGuideClock.slot
+            let programs = channels.flatMap { channel in
+                (-2...24).flatMap { slot in
+                    let start = origin.addingTimeInterval(Double(slot) * LiveTVGuideClock.slot)
+                    // The source scopes channel and programme ids (hashed), so the title carries a token from the channel's
+                    // name ("Row 1" → "row-1") and the start, which the remote test reads off the focused cell's label.
+                    let id = "\(channel.name.lowercased().replacingOccurrences(of: " ", with: "-"))@\(Int(start.timeIntervalSince1970))"
+                    let main = LiveTVPrototypeProgram(
+                        id: id, channelID: channel.id, title: "\(channel.name) \(id)", subtitle: "",
+                        start: start, end: start.addingTimeInterval(length))
+                    guard length < LiveTVGuideClock.slot else { return [main] }
+                    return [main, LiveTVPrototypeProgram(
+                        id: id + "-update", channelID: channel.id, title: "\(channel.name) Update", subtitle: "",
+                        start: main.end, end: start.addingTimeInterval(LiveTVGuideClock.slot))]
+                }
+            }
+            return LiveTVGuideImport(
+                programs: programs, matchedChannelCount: channels.count, guideChannelCount: channels.count,
+                programCount: programs.count, coverageStart: origin.addingTimeInterval(-2 * LiveTVGuideClock.slot),
+                coverageEnd: origin.addingTimeInterval(25 * LiveTVGuideClock.slot))
+        }
+        if LiveTVRootFixtureStorage.upcoming {
+            // The first later programme starts on a half hour at least 25 minutes away; each channel's on-now programme runs to it.
+            var base = (now.timeIntervalSince1970 / 1_800).rounded(.up) * 1_800
+            if base - now.timeIntervalSince1970 < 1_500 { base += 1_800 }
+            let boundary = Date(timeIntervalSince1970: base)
+            let start = now.addingTimeInterval(-300)
+            let later: [(String, String, TimeInterval, TimeInterval)] = [
+                ("evening", "Evening Highlights", 0, 3_600),
+                ("late", "Late Night Sports Roundup Extended Edition", 3_600, 5_400),
+                ("overnight", "Overnight Replay", 5_400, 9_000)
+            ]
+            let programs = channels.flatMap { channel in
+                [LiveTVPrototypeProgram(
+                    id: "final-\(channel.id)", channelID: channel.id, title: "Championship final",
+                    subtitle: "Live coverage", start: start, end: boundary)]
+                + later.map { id, title, from, to in
+                    LiveTVPrototypeProgram(
+                        id: "\(id)-\(channel.id)", channelID: channel.id, title: title, subtitle: "",
+                        start: boundary.addingTimeInterval(from), end: boundary.addingTimeInterval(to))
+                }
+            }
+            return LiveTVGuideImport(
+                programs: programs, matchedChannelCount: channels.count, guideChannelCount: channels.count,
+                programCount: programs.count, coverageStart: start, coverageEnd: boundary.addingTimeInterval(9_000))
         }
         let start = now.addingTimeInterval(-300)
         let end = now.addingTimeInterval(3_600)
@@ -1176,7 +1290,9 @@ private struct GuideNavigationRecorder: UIViewRepresentable {
                 let hClip = scroll.map { $0.convert($0.bounds, to: window).intersection(clip) } ?? clip
                 let visible = !(inside ? hClip : window.bounds).intersection(bounds).isEmpty && !bounds.isEmpty
                 let same = ObjectIdentifier(item) == lastNativeObject
-                eventLine("frame", "\(link.timestamp)\t\(link.targetTimestamp)\t\(inputSequence)\t\(nativeSequence)\t\(inside ? target : "other")\t\(visible && same ? 1 : 0)\t\(x)\t\(y)\t\(first)")
+                // The last field is the guide's own horizontal (timeline) offset.
+                let timeline = (list.layer.presentation() ?? list.layer).bounds.minX
+                eventLine("frame", "\(link.timestamp)\t\(link.targetTimestamp)\t\(inputSequence)\t\(nativeSequence)\t\(inside ? target : "other")\t\(visible && same ? 1 : 0)\t\(x)\t\(y)\t\(first)\t\(timeline)")
                 if markTrace, visible, same, observedFrame != nativeSequence {
                     observedFrame = nativeSequence
                     os_signpost(.event, log: signposts, name: "GuideVisibleFrame", "%{public}d %{public}d", inputSequence, nativeSequence)

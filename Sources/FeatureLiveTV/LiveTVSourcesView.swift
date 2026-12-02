@@ -931,6 +931,54 @@ private struct LiveTVPlaylistGuideSettings: View {
     }
 }
 
+private struct LiveTVStreamFormatPicker: View {
+    @Binding var selection: IPTVCredential.LiveStreamFormat
+    let identifier: String
+
+    private func label(for format: IPTVCredential.LiveStreamFormat) -> String {
+        switch format {
+        case .hls: "HLS"
+        case .transportStream: "MPEG-TS"
+        }
+    }
+
+    private func resource(for format: IPTVCredential.LiveStreamFormat) -> LocalizedStringResource {
+        switch format {
+        case .hls: "HLS"
+        case .transportStream: "MPEG-TS"
+        }
+    }
+
+    var body: some View {
+        #if os(tvOS)
+        HStack(spacing: 24) {
+            Label("Live stream format", systemImage: "bolt.horizontal")
+            Spacer(minLength: 16)
+            Menu {
+                Picker("Live stream format", selection: $selection) {
+                    ForEach(IPTVCredential.LiveStreamFormat.allCases, id: \.self) { format in
+                        Text(verbatim: label(for: format)).tag(format)
+                    }
+                }
+            } label: {
+                Text(verbatim: label(for: selection))
+            }
+            .menuStyle(.button)
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier(identifier)
+        }
+        #else
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Live stream format", systemImage: "bolt.horizontal")
+            SettingsOptionPicker(options: IPTVCredential.LiveStreamFormat.allCases, selection: $selection) { format in
+                resource(for: format)
+            }
+            .accessibilityIdentifier(identifier)
+        }
+        #endif
+    }
+}
+
 private struct LiveTVGuideDaysPicker: View {
     let title: LocalizedStringResource
     let symbol: String
@@ -1029,6 +1077,36 @@ struct LiveTVServerSourceDetails: View {
                         })
                     }
                     .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                }
+                if let extraGuides, let format = extraGuides.liveStreamFormat(accountID: source.accountID) {
+                    SettingsSectionGroup {
+                        LiveTVStreamFormatPicker(
+                            selection: Binding(
+                                get: { extraGuides.liveStreamFormat(accountID: source.accountID) ?? format },
+                                set: { _ = extraGuides.setLiveStreamFormat($0, accountID: source.accountID) }
+                            ),
+                            identifier: "live-tv-stream-format-\(source.id)"
+                        )
+                        .settingsSearchAnchor("live-source-stream-format")
+                        Text("MPEG-TS switches channels faster and frees single-stream slots immediately. HLS supports live rewind when the provider offers one.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let extraGuides, let alternates = extraGuides.alternateAddresses(accountID: source.accountID) {
+                    SettingsSectionGroup {
+                        SettingsPageLink {
+                            LiveTVAlternateAddressesPage(model: extraGuides, accountID: source.accountID, sourceName: source.name)
+                        } label: {
+                            SettingsRowLabel(icon: "network", title: "Backup server addresses", trailing: {
+                                Text("\(alternates.count)").settingsRowSecondary()
+                                LiveTVSourceChevron()
+                            })
+                        }
+                        .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                        .accessibilityIdentifier("live-tv-alternate-addresses-\(source.id)")
+                        .settingsSearchAnchor("live-source-alternate-addresses")
+                    }
                 }
                 if let extraGuides, let guides = extraGuides.entries(accountID: source.accountID) {
                     SettingsSectionGroup {

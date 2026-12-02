@@ -38,6 +38,10 @@ public protocol ServerLiveTVProviding: Sendable {
     /// The same for the user-added extra guides, all in one list. Nil when the provider has none or none is saved.
     func liveTVExtraGuideSnapshotRecords(from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]?
     func openLiveTVChannel(id: String) async throws -> any LiveTVStreamLease
+    /// Optional non-blocking warmup called when Live TV preloads or becomes active so providers
+    /// can pre-authenticate and warm their pooled playback HTTP connection before the first tune.
+    /// Must never open a media stream or consume a provider stream slot.
+    func warmLiveTVConnection() async
     /// DEBUG probe (`-PlozzLiveTVEPGProbe N`): what the panel's own per-channel EPG holds for one channel. Never throws, never
     /// reports URLs, credentials or stream ids. The caller paces the calls.
     func liveTVEPGProbe(channelID: String, limit: Int) async -> LiveTVEPGProbeResult
@@ -87,6 +91,8 @@ public extension ServerLiveTVProviding {
     func refreshLiveTVAvailability() async throws -> ServerLiveTVAvailability {
         try await liveTVAvailability()
     }
+
+    func warmLiveTVConnection() async {}
 }
 
 /// Identifies one refresh across channel/window batches without sharing failures
@@ -274,6 +280,14 @@ public protocol LiveTVStreamLease: Sendable {
     var playbackSource: PlaybackSource { get }
     func report(_ update: LiveTVPlaybackUpdate) async
     func close() async
+    /// Optional hook called once a lease is committed as active (after any replaced
+    /// lease has finished draining), allowing a local proxy to begin its single upstream
+    /// connection in parallel with player mount.
+    func preconnectIfSupported() async
+}
+
+public extension LiveTVStreamLease {
+    func preconnectIfSupported() async {}
 }
 
 public enum ServerLiveTVError: Error, Equatable, Sendable {

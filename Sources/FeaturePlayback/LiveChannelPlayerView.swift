@@ -1,6 +1,7 @@
 #if canImport(SwiftUI) && canImport(AVFoundation) && canImport(UIKit)
 import AVFoundation
 import CoreModels
+import CoreNetworking
 import CoreUI
 import Observation
 import SwiftUI
@@ -91,6 +92,9 @@ public struct LiveChannelPlayerView: View {
     private let onPlaybackUpdate: @MainActor (LiveTVPlaybackUpdate) -> Void
     private let onPlaybackFailed: @MainActor (LiveChannelFailureReport) -> Void
     private let onVideoAspectRatioChange: @MainActor (Double?) -> Void
+    /// Whether this channel's picture is on screen yet (true once its first frame is presented, false again on a
+    /// change of channel). Live TV keeps its guide up until then instead of showing an empty black player.
+    private let onPresentedFrameChange: @MainActor (Bool) -> Void
     /// Receives the resolution one play held longest (steady state), when the play ends. Playback only; nothing is requested to measure it.
     private let onMeasuredResolution: @MainActor (Int) -> Void
     private let onMultiview: (() -> Bool)?
@@ -99,6 +103,7 @@ public struct LiveChannelPlayerView: View {
     private let isAudible: Bool
     private let countsAsWatching: Bool
     private let isMultiview: Bool
+    private let bufferAdaptation: LiveBufferAdaptationScope?
     private let trackPreferences: LiveChannelTrackPreferences?
     private let displayTransitionSettings: @MainActor () -> PlaybackSettings
     private let touchSkipIntervals: @MainActor () -> (backward: SkipInterval, forward: SkipInterval)
@@ -159,7 +164,9 @@ public struct LiveChannelPlayerView: View {
     /// surface, as a demanding VOD title does (`PlayerView`).
     @State private var suspendedGlass = false
     @State private var suspendedGlassWasHDR = false
-    @State private var displayTransition = LiveChannelDisplayTransition()
+    @State private var displayTransition = LiveChannelDisplayTransition(
+        displayCanSwitchMode: LiveDisplayModeMatching.isEnabled
+    )
     @State private var displayTask: Task<Void, Never>?
     @State private var sourceLoadNeeded = false
     @State private var exitTask: Task<Void, Never>?
@@ -230,6 +237,7 @@ public struct LiveChannelPlayerView: View {
         onPlaybackUpdate: @escaping @MainActor (LiveTVPlaybackUpdate) -> Void = { _ in },
         onPlaybackFailed: @escaping @MainActor (LiveChannelFailureReport) -> Void = { _ in },
         onVideoAspectRatioChange: @escaping @MainActor (Double?) -> Void = { _ in },
+        onPresentedFrameChange: @escaping @MainActor (Bool) -> Void = { _ in },
         onMeasuredResolution: @escaping @MainActor (Int) -> Void = { _ in },
         onMultiview: (() -> Bool)? = nil,
         outputGroup: LiveChannelOutputGroup? = nil,
@@ -237,6 +245,7 @@ public struct LiveChannelPlayerView: View {
         isAudible: Bool = true,
         countsAsWatching: Bool = false,
         isMultiview: Bool = false,
+        bufferAdaptation: LiveBufferAdaptationScope? = nil,
         trackPreferences: LiveChannelTrackPreferences? = nil,
         displayTransitionSettings: @escaping @MainActor () -> PlaybackSettings = { .default },
         touchSkipIntervals: @escaping @MainActor () -> (backward: SkipInterval, forward: SkipInterval) = {
@@ -283,6 +292,7 @@ public struct LiveChannelPlayerView: View {
         self.onPlaybackUpdate = onPlaybackUpdate
         self.onPlaybackFailed = onPlaybackFailed
         self.onVideoAspectRatioChange = onVideoAspectRatioChange
+        self.onPresentedFrameChange = onPresentedFrameChange
         self.onMeasuredResolution = onMeasuredResolution
         self.onMultiview = onMultiview
         self.outputGroup = outputGroup
@@ -290,6 +300,7 @@ public struct LiveChannelPlayerView: View {
         self.isAudible = isAudible
         self.countsAsWatching = countsAsWatching
         self.isMultiview = isMultiview
+        self.bufferAdaptation = bufferAdaptation
         self.trackPreferences = trackPreferences
         self.displayTransitionSettings = displayTransitionSettings
         self.touchSkipIntervals = touchSkipIntervals
@@ -337,6 +348,7 @@ public struct LiveChannelPlayerView: View {
         isAudible: Bool = true,
         countsAsWatching: Bool = false,
         isMultiview: Bool = false,
+        bufferAdaptation: LiveBufferAdaptationScope? = nil,
         trackPreferences: LiveChannelTrackPreferences? = nil,
         displayTransitionSettings: @escaping @MainActor () -> PlaybackSettings = { .default },
         touchSkipIntervals: @escaping @MainActor () -> (backward: SkipInterval, forward: SkipInterval) = {
@@ -367,7 +379,8 @@ public struct LiveChannelPlayerView: View {
             onVideoAspectRatioChange: onVideoAspectRatioChange, onMeasuredResolution: onMeasuredResolution,
             onMultiview: onMultiview,
             outputGroup: outputGroup, outputID: outputID, isAudible: isAudible,
-            countsAsWatching: countsAsWatching, isMultiview: isMultiview, trackPreferences: trackPreferences,
+            countsAsWatching: countsAsWatching, isMultiview: isMultiview, bufferAdaptation: bufferAdaptation,
+            trackPreferences: trackPreferences,
             displayTransitionSettings: displayTransitionSettings,
             touchSkipIntervals: touchSkipIntervals,
             touchLevelsEnabled: touchLevelsEnabled,
@@ -808,6 +821,9 @@ public struct LiveChannelPlayerView: View {
         .onChange(of: model?.videoAspectRatio, initial: true) { _, ratio in
             onVideoAspectRatioChange(ratio)
         }
+        .onChange(of: sourceMatchesCurrentModel && model?.hasPresentedFrame == true, initial: true) { _, shown in
+            onPresentedFrameChange(shown)
+        }
         .task(id: ResolutionSamplingKey(channelID: channelID, isPresenting: sourceMatchesCurrentModel && (model?.hasPresentedFrame ?? false))) {
             await sampleDecodedResolution()
         }
@@ -1031,7 +1047,8 @@ public struct LiveChannelPlayerView: View {
             engine: engine, channelID: channelID, input: input,
             outputGroup: outputGroup, outputID: outputID ?? UUID(), isAudible: isAudible,
             allowsDisplayMatching: allowsDisplayMatching,
-            trackPreferences: trackPreferences
+            trackPreferences: trackPreferences,
+            bufferAdaptation: isMultiview ? nil : bufferAdaptation
         )
         model = playerModel
         playerModel.onExternalContinuationChanged = onExternalContinuationChanged
@@ -1040,13 +1057,22 @@ public struct LiveChannelPlayerView: View {
         playerModel.setWatching(countsAsWatching)
         playerModel.setSessionReporting(sessionReporting)
         playerModel.handleScenePhase(scenePhase)
-        displayTask = Task {
-            guard await displayTransition.preparePlayback(token) else { return }
+        if displayTransition.preparePlaybackImmediatelyIfUnveiled(token) {
             sourceLoadNeeded = false
             sourceTask = Task {
                 guard !Task.isCancelled else { return }
                 await playerModel.start()
                 if !Task.isCancelled { updateDisplayTransition() }
+            }
+        } else {
+            displayTask = Task {
+                guard await displayTransition.preparePlayback(token) else { return }
+                sourceLoadNeeded = false
+                sourceTask = Task {
+                    guard !Task.isCancelled else { return }
+                    await playerModel.start()
+                    if !Task.isCancelled { updateDisplayTransition() }
+                }
             }
         }
     }
@@ -1973,6 +1999,10 @@ final class LiveChannelPlayerModel {
     @ObservationIgnored private var monitorTask: Task<Void, Never>?
     private var attemptStartedAt: TimeInterval = 0
     private var firstFrameTimingStartedAt: TimeInterval = 0
+    @ObservationIgnored private var startTiming: LiveStartTiming
+    /// Nil for multiview panes and previews, which keep a fixed buffer.
+    @ObservationIgnored private let bufferAdaptation: LiveBufferAdaptationScope?
+    @ObservationIgnored private var adaptationSignals = LiveBufferAdaptationSignals()
     private var bufferingStartedAt: TimeInterval?
     @ObservationIgnored private var diagnostics = LiveChannelDiagnostics()
     @ObservationIgnored private var retuneBudget = LiveChannelRetuneBudget()
@@ -2017,9 +2047,11 @@ final class LiveChannelPlayerModel {
         isAudible: Bool = true,
         allowsDisplayMatching: Bool = true,
         trackPreferences: LiveChannelTrackPreferences? = nil,
+        bufferAdaptation: LiveBufferAdaptationScope? = nil,
         playbackJournal: PlaybackDiagnosticJournal = .shared
     ) {
         self.engine = engine
+        self.bufferAdaptation = bufferAdaptation
         videoZoom.supportsActivePicture = engine.supportsActivePictureAnalysis
         self.playbackJournal = playbackJournal
         self.outputGroup = outputGroup
@@ -2033,6 +2065,7 @@ final class LiveChannelPlayerModel {
             input: input
         )
         self.uptime = uptime
+        startTiming = LiveStartTiming(selectedAt: uptime())
         if let outputGroup {
             outputGroup.register(
                 engine, id: outputID, audible: isAudible, allowsDisplayMatching: allowsDisplayMatching
@@ -2052,13 +2085,14 @@ final class LiveChannelPlayerModel {
         outputID: UUID = UUID(),
         isAudible: Bool = true,
         allowsDisplayMatching: Bool = true,
-        trackPreferences: LiveChannelTrackPreferences? = nil
+        trackPreferences: LiveChannelTrackPreferences? = nil,
+        bufferAdaptation: LiveBufferAdaptationScope? = nil
     ) {
         self.init(
             engine: engine, channelID: channelID, input: .stream(url: streamURL, httpHeaders: httpHeaders),
             uptime: uptime, outputGroup: outputGroup, outputID: outputID, isAudible: isAudible,
             allowsDisplayMatching: allowsDisplayMatching,
-            trackPreferences: trackPreferences
+            trackPreferences: trackPreferences, bufferAdaptation: bufferAdaptation
         )
     }
 
@@ -2413,6 +2447,8 @@ final class LiveChannelPlayerModel {
         timeShifted = false
         cancelPendingSeek()
         attemptStartedAt = uptime()
+        startTiming = LiveStartTiming(selectedAt: attemptStartedAt)
+        flushBufferAdaptation()
         bufferingStartedAt = nil
         needsForegroundLoad = isSuspended
         idleSleepGuard.allowSleep()
@@ -2538,8 +2574,28 @@ final class LiveChannelPlayerModel {
         }
     }
 
+    /// Reports a qualifying rebuffer and stable viewing so the next tune's Automatic cushion adapts.
+    private func feedBufferAdaptation() {
+        guard let bufferAdaptation else { return }
+        let stalling = (phase == .buffering || phase == .reconnecting) && pendingSeekTarget == nil && !userPaused
+        let output = adaptationSignals.observe(
+            isStalling: stalling, isStablePlaying: phase == .playing, at: uptime()
+        )
+        if output.stalled {
+            bufferAdaptation.recordStall()
+            PlozzLog.playback.info("LIVE_BUFFER_ADAPT id=\(startTiming.id) event=stall")
+        }
+        if output.stableSeconds > 0 { bufferAdaptation.recordStablePlayback(seconds: output.stableSeconds) }
+    }
+
+    private func flushBufferAdaptation() {
+        let seconds = adaptationSignals.flush()
+        if seconds > 0 { bufferAdaptation?.recordStablePlayback(seconds: seconds) }
+    }
+
     func stop() {
         guard !stopped else { return }
+        flushBufferAdaptation()
         recordPlaybackDiagnostic(.stopped)
         stopped = true
         isRecoveringProgramme = false
@@ -2565,6 +2621,7 @@ final class LiveChannelPlayerModel {
         engine.onProgrammeChanged = nil
         engine.onTracksChanged = nil
         engine.onSubtitleCues = nil
+        engine.onLiveOutputReadinessChanged = nil
         cancelPendingSeek()
         subtitles.clear()
         outputGroup?.unregister(outputID, engine: engine)
@@ -2600,6 +2657,7 @@ final class LiveChannelPlayerModel {
         recordedAttemptFailure = false
         recordPlaybackDiagnostic(.loading)
         firstFrameTimingStartedAt = attemptStartedAt
+        startTiming.markAddressResolved(at: attemptStartedAt)
         tuneToFirstFrameSeconds = nil
         bufferingStartedAt = nil
         needsForegroundLoad = false
@@ -2662,14 +2720,35 @@ final class LiveChannelPlayerModel {
             self.subtitles.tick(self.engine.subtitlePresentationTime)
             self.subtitles.updateLiveCues(cues)
         }
+        engine.onLiveOutputReadinessChanged = { [weak self] in
+            guard let self, !self.stopped, !self.isLoading, !self.hasPresentedFrame,
+                  self.attemptGeneration == generation,
+                  self.engine.liveSnapshot.firstFrameReady else { return }
+            self.refreshFromEngine()
+        }
         trackState.refreshStyle(engine: engine)
     }
+
+    /// The relay's root request: milliseconds from that request's start to its first upstream body byte.
+    /// Its start offset is relative to the relay's creation, so it must not be added in.
+    private var relayRequestFirstByteMilliseconds: Int? {
+        guard case .stream(let url, _) = source.input else { return nil }
+        return LiveStartTiming.requestFirstByteMilliseconds(
+            of: PlaybackDeliveryFailure.state(for: url)?.evidence.root
+        )
+    }
+
+    static let firstFrameMonitorInterval = Duration.milliseconds(40)
+    static let steadyMonitorInterval = Duration.milliseconds(250)
 
     private func startMonitor() {
         monitorTask?.cancel()
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
+                // Poll quickly until the first frame is playing so transitions publish promptly, then settle.
+                let interval: Duration = (self?.hasPresentedFrame == true && self?.phase == .playing)
+                    ? .milliseconds(250) : .milliseconds(40)
+                try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
                 self.refreshFromEngine()
             }
@@ -2746,7 +2825,7 @@ final class LiveChannelPlayerModel {
         } else {
             seekableWindow.map { $0.upperBound - snapshot.position }
         }
-        if pendingSeekTarget == nil, engine.liveStartupBuffer != .automatic,
+        if pendingSeekTarget == nil, (engine.liveStartupCushionSeconds ?? 0) > 0,
            let atLiveEdge = snapshot.isAtLiveEdge, let behind, behind.isFinite {
             // The intentional cushion is part of the engine's safe live edge, not a user rewind.
             isAtLiveEdge = atLiveEdge
@@ -2766,6 +2845,9 @@ final class LiveChannelPlayerModel {
         if !hadPresentedFrame, hasPresentedFrame {
             recordPlaybackDiagnostic(.firstFrame)
             tuneToFirstFrameSeconds = max(0, uptime() - firstFrameTimingStartedAt)
+            if let line = startTiming.markFirstFrame(at: uptime(), relayRequestFirstByteMilliseconds: relayRequestFirstByteMilliseconds) {
+                PlozzLog.playback.info(line)
+            }
             // The first moment a subtitle selection is sure to be honoured.
             refreshTracks()
             diagnostics.tuneToFirstFrame(
@@ -2797,6 +2879,10 @@ final class LiveChannelPlayerModel {
         } else {
             bufferingStartedAt = nil
         }
+        if hasPresentedFrame, let line = startTiming.observeBuffering(showsActivityIndicator, at: uptime()) {
+            PlozzLog.playback.info(line)
+        }
+        if hasPresentedFrame { feedBufferAdaptation() }
         if !userPaused, phase != .paused, !isScheduledSource {
             if hasPresentedFrame {
                 enforceBufferingTimeout()
@@ -2972,7 +3058,7 @@ final class LiveChannelPlayerModel {
     }
 
     private func enforceStartupTimeout() {
-        let timeout = Self.startupTimeout + (engine.liveStartupBuffer.seconds ?? 0)
+        let timeout = Self.startupTimeout + (engine.liveStartupCushionSeconds ?? 0)
         guard uptime() - attemptStartedAt >= timeout else { return }
         fail(.startupTimedOut)
     }

@@ -2,6 +2,7 @@
 import Foundation
 import AVFoundation
 import Combine
+import os
 import CoreModels
 import CoreNetworking
 import FeaturePlayback
@@ -83,6 +84,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private var sourceFormatCancellable: AnyCancellable?
     private var probePublicationGate = PlozzigenProbePublicationGate()
     private var liveAttemptGate = PlozzigenLiveAttemptGate()
+    private let activeLiveAttempt = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
     private var liveSourceResetCancellable: AnyCancellable?
 
     public var currentTime: TimeInterval { engine.currentTime }
@@ -194,6 +196,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     }
     public var bufferedPosition: TimeInterval { engine.clock.bufferedPosition }
     public private(set) var liveStartupBuffer: LivePlaybackBuffer = .default
+    /// The cushion requested for this load: an explicit choice, else the adaptive step for Automatic.
+    public private(set) var liveStartupCushionSeconds: TimeInterval?
 
     public var liveSnapshot: LiveChannelEngineSnapshot {
         let phase: LiveChannelEnginePhase
@@ -449,6 +453,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private let authenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)?
     private let readAheadPreference: @MainActor () -> PlaybackReadAhead
     private let liveBufferPreference: @MainActor () -> LivePlaybackBuffer
+    /// Cushion learned from earlier stalls; consulted only while the preference is Automatic.
+    private let liveAdaptiveCushion: @MainActor () -> TimeInterval?
     private let losslessAudioPreference: @MainActor () -> Bool
     private var liveOutputPolicy = LiveChannelOutputPolicy()
     private var outputPolicyReload: Task<Void, Never>?
@@ -500,6 +506,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         authenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)? = nil,
         readAheadPreference: @escaping @MainActor () -> PlaybackReadAhead = { .default },
         liveBufferPreference: @escaping @MainActor () -> LivePlaybackBuffer = { .default },
+        liveAdaptiveCushion: @escaping @MainActor () -> TimeInterval? = { nil },
         losslessAudioPreference: @escaping @MainActor () -> Bool = { LosslessAudioSettingsStore().load() }
     ) throws {
         self.engine = try AEEngine()
@@ -512,6 +519,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         self.authenticatedHTTPResolver = authenticatedHTTPResolver
         self.readAheadPreference = readAheadPreference
         self.liveBufferPreference = liveBufferPreference
+        self.liveAdaptiveCushion = liveAdaptiveCushion
         self.losslessAudioPreference = losslessAudioPreference
         #if canImport(UIKit)
         let surface = AetherPlayerView()
@@ -926,12 +934,11 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         serverRenditionAudio = nil
         chapters = []
         streamingFailure = nil
-        liveScrubThumbnails = LiveHLSScrubThumbnails(playlistURL: url, headers: httpHeaders) { [weak self] in
-            (self?.engine.currentAVPlayer?.currentItem?.accessLog()?.events.last?.uri).flatMap(URL.init(string:))
-        }
         let outputPolicy = liveOutputPolicy
         defer { finishOutputLoad(outputGeneration, policy: outputPolicy) }
         let liveGeneration = beginLiveAttempt()
+        liveScrubThumbnails = nil
+        liveScrubThumbnailSource = (url, httpHeaders)
         liveDeliveryFailure = PlaybackDeliveryFailure.state(for: url)
         let probeGeneration = probePublicationGate.beginLoad()
         sourceFormatCancellable?.cancel()
@@ -981,7 +988,12 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             // declaration. Activate only after that boundary: the bare
             // AetherPlayerView has no AVPlayerViewController to do it for us,
             // while Aether remains the sole owner of category configuration.
-            try Self.activateLiveAudioSession()
+            try await Self.activateLiveAudioSession(
+                isStillCurrent: { [activeLiveAttempt] in
+                    activeLiveAttempt.withLock { $0 == liveGeneration }
+                }
+            )
+            guard liveAttemptGate.accepts(liveGeneration), !Task.isCancelled else { return }
             if intendsPause {
                 engine.pause()
                 isPaused = true
@@ -1010,13 +1022,21 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         }
     }
 
-    /// Scrub previews for the native HLS route, built for the source `loadLive`
-    /// was given (the playlist AVPlayer plays, with its headers).
+    /// Scrub previews for the native HLS route, built lazily on first scrub so channel tunes
+    /// do not allocate and tear down an unused ephemeral URLSession.
+    private var liveScrubThumbnailSource: (url: URL, headers: [String: String])?
     private var liveScrubThumbnails: LiveHLSScrubThumbnails?
 
     public func liveScrubThumbnail(secondsIntoWindow seconds: TimeInterval, maxWidth: Int) async -> CGImage? {
-        guard engine.videoRoute == .remoteBypass, let liveScrubThumbnails else { return nil }
-        return await liveScrubThumbnails.thumbnail(secondsIntoWindow: seconds, maxWidth: maxWidth)
+        guard engine.videoRoute == .remoteBypass, let source = liveScrubThumbnailSource else { return nil }
+        let thumbnails = liveScrubThumbnails ?? {
+            let created = LiveHLSScrubThumbnails(playlistURL: source.url, headers: source.headers) { [weak self] in
+                (self?.engine.currentAVPlayer?.currentItem?.accessLog()?.events.last?.uri).flatMap(URL.init(string:))
+            }
+            liveScrubThumbnails = created
+            return created
+        }()
+        return await thumbnails.thumbnail(secondsIntoWindow: seconds, maxWidth: maxWidth)
     }
 
     public func seekToLiveEdge() async {
@@ -1173,9 +1193,11 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     ) -> LoadOptions {
         let buffer = liveBufferPreference()
         liveStartupBuffer = buffer
+        let adaptive = buffer == .automatic ? liveAdaptiveCushion() : nil
+        liveStartupCushionSeconds = buffer.seconds ?? adaptive
         return Self.liveLoadOptions(
             httpHeaders: httpHeaders, url: url, sourceFormat: sourceFormat,
-            buffer: buffer, losslessAudioEnabled: losslessAudioPreference(),
+            buffer: buffer, adaptiveCushionSeconds: adaptive, losslessAudioEnabled: losslessAudioPreference(),
             decodeHint: liveDecodeHint
         )
     }
@@ -1188,6 +1210,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         httpHeaders: [String: String], url: URL? = nil,
         sourceFormat: PlozzigenLiveSourceProbe.Format? = nil,
         buffer: LivePlaybackBuffer = .default,
+        adaptiveCushionSeconds: TimeInterval? = nil,
         losslessAudioEnabled: Bool = LosslessAudioSettingsStore.defaultEnabled,
         decodeHint: LiveChannelDecodeHint = .automatic
     ) -> LoadOptions {
@@ -1205,7 +1228,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             // Raw live sources have no existing HLS window to fill the initial
             // holdback; long GOPs can otherwise outlast AVPlayer's playlist timeout.
             liveJoinProfile: format == .transportStream ? .fastZap : .standard,
-            liveEdgeCushionSeconds: buffer.seconds,
+            // An explicit choice always wins; the adaptive step only fills in for Automatic.
+            liveEdgeCushionSeconds: buffer.seconds ?? adaptiveCushionSeconds,
             nativeRemoteHLS: format == .hls,
             nativeRemoteHLSIngestFallback: true
         )
@@ -1250,10 +1274,47 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         try Task.checkCancellation()
     }
 
-    private nonisolated static func activateLiveAudioSession() throws {
+    nonisolated static func activateLiveAudioSession(
+        isStillCurrent: @escaping @Sendable () -> Bool = { true },
+        activate: @escaping @Sendable () throws -> Void = {
+            #if os(iOS) || os(tvOS)
+            try AVAudioSession.sharedInstance().setActive(true)
+            #endif
+        }
+    ) async throws {
+        try Task.checkCancellation()
+        guard isStillCurrent() else { throw CancellationError() }
         #if os(iOS) || os(tvOS)
-        try AVAudioSession.sharedInstance().setActive(true)
+        let state = OSAllocatedUnfairLock<(cancelled: Bool, task: Task<Void, Error>?)>(
+            initialState: (false, nil)
+        )
+        try await withTaskCancellationHandler {
+            let task: Task<Void, Error> = try state.withLock { box in
+                if box.cancelled || Task.isCancelled {
+                    box.cancelled = true
+                    throw CancellationError()
+                }
+                let detached = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    if state.withLock({ $0.cancelled }) { throw CancellationError() }
+                    guard isStillCurrent() else { throw CancellationError() }
+                    try Task.checkCancellation()
+                    if state.withLock({ $0.cancelled }) { throw CancellationError() }
+                    try activate()
+                }
+                box.task = detached
+                return detached
+            }
+            try await task.value
+        } onCancel: {
+            let task = state.withLock { box -> Task<Void, Error>? in
+                box.cancelled = true
+                return box.task
+            }
+            task?.cancel()
+        }
         #endif
+        try Task.checkCancellation()
     }
 
     nonisolated static func livePhase(
@@ -1290,7 +1351,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private var liveSourceProbe: PlozzigenLiveSourceProbe?
 
     public var livePlaybackFailureDiagnostic: PlaybackFailureDiagnostic? {
-        liveFailureDiagnostic?.diagnostic ?? liveDeliveryFailure?.diagnostic
+        if case .ended = engine.playbackPhase, let attempt = liveFailureDiagnostic {
+            return attempt.makeEndSnapshot(evidence: .init(
+                route: .init(rawValue: Self.liveRoute(engine.videoRoute).rawValue),
+                firstFrameReady: engine.hasFirstFrameReadyForDisplay,
+                delivery: liveDeliveryFailure?.evidence
+            ))
+        }
+        return liveFailureDiagnostic?.diagnostic ?? liveDeliveryFailure?.diagnostic
     }
 
     public var isCapturingLiveFailureDiagnostic: Bool {
@@ -1302,11 +1370,15 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
 
     private func beginLiveAttempt() -> UInt64 {
         liveStartupBuffer = .default
+        liveStartupCushionSeconds = nil
+        liveScrubThumbnails = nil
+        liveScrubThumbnailSource = nil
         liveSourceProbe?.cancel()
         liveSourceProbe = nil
         liveFailureCaptureTask?.cancel()
         liveFailureCaptureTask = nil
         let generation = liveAttemptGate.begin()
+        activeLiveAttempt.withLock { $0 = generation }
         liveFailureDiagnostic = PlaybackFailureDiagnostics.shared.begin(
             layer: .liveEngine, content: .live, captureForPresentation: true
         )
@@ -1325,11 +1397,15 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
 
     private func endLiveAttempt() {
         liveStartupBuffer = .default
+        liveStartupCushionSeconds = nil
+        liveScrubThumbnails = nil
+        liveScrubThumbnailSource = nil
         liveSourceProbe?.cancel()
         liveSourceProbe = nil
         liveFailureCaptureTask?.cancel()
         liveFailureCaptureTask = nil
         liveAttemptGate.invalidate()
+        activeLiveAttempt.withLock { $0 = nil }
         liveFailureDiagnostic = nil
         liveDeliveryFailure = nil
         liveSourceResetCancellable?.cancel()
@@ -1542,6 +1618,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         chapters = []
         serverRenditionAudio = nil
         liveScrubThumbnails = nil
+        liveScrubThumbnailSource = nil
         bypassAudioTask?.cancel()
         bypassAudioTask = nil
         bypassAudio = BypassAudio()

@@ -261,9 +261,10 @@ let package = Package(
         // FEL curve folding is available for beta on-demand playback; engine-owned Now Playing stays off.
         // Native media-selection IPC uses bounded off-main readers during media-service stalls.
         // Selective P7 conversion requires positive MEL/FEL evidence; unknown P7 keeps HDR10.
+        // Live fast-start (brandomoore/AetherEngine#2 / upstream #1147) on plozz-7.77.0-integration.
         .package(
-            url: "https://github.com/brandomoore/AetherEngine",
-            revision: "055860a0accaaafa1852d1a65c4f7f505cb7e6ab",
+            url: "https://github.com/moofone/AetherEngine",
+            revision: "ed46d5c39eacf74da2abf1bc89ad317ba0b73cf3",
             traits: ["DolbyVisionFelCurves"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n8.1.x media libraries) and LibDovi (Dolby Vision

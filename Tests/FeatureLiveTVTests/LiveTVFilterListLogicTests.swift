@@ -1,0 +1,124 @@
+import FeatureLiveTVCore
+import XCTest
+@testable import FeatureLiveTV
+
+/// Remote-map rows L1, L2, L3, L4, L6, O1, M1, M2: what the filter list holds and in which order, what holding a row offers, where
+/// move mode can go and where focus lands afterwards.
+final class LiveTVFilterListLogicTests: XCTestCase {
+    private func filters(_ count: Int, size: Int = 120) -> [LiveTVFilterListFilter] {
+        (0..<count).map { LiveTVFilterListFilter(id: "f\($0)", name: "Filter \($0)", channelCount: size) }
+    }
+
+    private func entries(
+        filters: [LiveTVFilterListFilter], selected: String? = nil, category: Bool = false, manages: Bool = true,
+        myChannels: Int = 9_612, merged: Int = 12_480
+    ) -> [LiveTVGlassQuickMenuEntry] {
+        LiveTVFilterList.entries(
+            allowsManaging: manages, myChannelsCount: myChannels, mergedTotal: merged, showsTotal: true,
+            filters: filters, selectedFilterID: selected, categoryIsSelected: category)
+    }
+
+    func testTheListIsMyChannelsTheFiltersNewFavouriteFilterThenSearch() {
+        let list = entries(filters: filters(3))
+        XCTAssertEqual(list.map(\.id), ["all", "filter:f0", "filter:f1", "filter:f2", "newFilter", "search"])
+        XCTAssertEqual(list.map(\.kind), [.myChannels, .favoriteFilter, .favoriteFilter, .favoriteFilter, .newFilter, .search])
+        XCTAssertEqual(list.last?.glyph, .search, "Search is the last row, with the magnifier")
+        XCTAssertEqual(list.first { $0.kind == .newFilter }?.glyph, .plus)
+        XCTAssertFalse(list.contains { $0.kind == .tool || $0.kind == .facet }, "no tools row, no Edit Favourite Filters row")
+    }
+
+    func testWithoutFiltersTheListIsMyChannelsNewFavouriteFilterAndSearch() {
+        XCTAssertEqual(entries(filters: []).map(\.id), ["all", "newFilter", "search"])
+    }
+
+    func testAKidsProfileHasOneListAndSearchButCannotMakeFilters() {
+        let list = entries(filters: filters(2), manages: false)
+        XCTAssertEqual(list.map(\.id), ["all", "search"])
+        XCTAssertTrue(list[0].isSelected)
+    }
+
+    func testOneToFiftyFiltersAreAllRows() {
+        for count in [1, 12, 50] {
+            XCTAssertEqual(entries(filters: filters(count)).count, count + 3, "\(count) filters")
+        }
+    }
+
+    /// Owner: counts are always the short form, in the list as in the heading.
+    func testCountsAreAlwaysTheShortForm() {
+        let list = entries(filters: [
+            .init(id: "a", name: "A", channelCount: 9_612), .init(id: "b", name: "B", channelCount: 12_480),
+            .init(id: "c", name: "C", channelCount: 950), .init(id: "d", name: "D", channelCount: 120_000)])
+        XCTAssertEqual(list.map(\.count), ["9.6k", "9.6k", "12.4k", "950", "120k", nil, nil])
+        XCTAssertEqual(list[0].focusedTotal, "12.4k", "My Channels names the merged total only while it is focused")
+        XCTAssertFalse(list.contains { $0.count?.contains("9612") == true || $0.count?.contains("12480") == true })
+    }
+
+    func testOnlyTheAppliedFilterIsTicked() {
+        XCTAssertEqual(entries(filters: filters(3)).filter(\.isSelected).map(\.id), ["all"], "My Channels by default")
+        XCTAssertEqual(entries(filters: filters(3), selected: "f1").filter(\.isSelected).map(\.id), ["filter:f1"])
+        XCTAssertTrue(entries(filters: filters(3), category: true).filter(\.isSelected).isEmpty, "a provider group ticks no row")
+    }
+
+    func testListOpensOnTheCurrentFilter() {
+        let list = entries(filters: filters(5), selected: "f3")
+        XCTAssertEqual(LiveTVGlassQuickMenuLayout(entries: list, headingWidth: 0).initialFocusID, "filter:f3", "G9, L1")
+        XCTAssertEqual(LiveTVGlassQuickMenuLayout(entries: entries(filters: filters(5)), headingWidth: 0).initialFocusID, "all")
+    }
+
+    func testEntryIdentifiersRoundTripToRows() {
+        for row in [LiveTVFilterListRow.myChannels, .filter("abc"), .newFilter, .search] {
+            XCTAssertEqual(LiveTVFilterListRow(entryID: row.entryID), row)
+        }
+        XCTAssertNil(LiveTVFilterListRow(entryID: "filter:"))
+        XCTAssertNil(LiveTVFilterListRow(entryID: "manage"))
+    }
+
+    // MARK: Options
+
+    func testFilterRowsOfferEditMoveDelete() {
+        XCTAssertEqual(LiveTVFilterOptions.options(for: .filter("f"), allowsManaging: true), [.edit, .move, .delete], "O1")
+        XCTAssertEqual(LiveTVFilterOption.delete.entry.isDestructive, true)
+        XCTAssertEqual(LiveTVFilterOption.edit.entry.icon, "pencil")
+    }
+
+    func testMyChannelsOffersOnlySetUpAndOnlyWhereChannelsAreManaged() {
+        XCTAssertEqual(LiveTVFilterOptions.options(for: .myChannels, allowsManaging: true), [.setUp])
+        XCTAssertEqual(LiveTVFilterOptions.options(for: .myChannels, allowsManaging: false), [])
+    }
+
+    func testNewFilterAndSearchHaveNoOptionsSoHoldDoesNothing() {
+        XCTAssertEqual(LiveTVFilterOptions.options(for: .newFilter, allowsManaging: true), [])
+        XCTAssertEqual(LiveTVFilterOptions.options(for: .search, allowsManaging: true), [])
+    }
+
+    // MARK: Move
+
+    func testMoveSwapsWithTheNeighbourAndNeverGoesAboveMyChannels() {
+        let order = ["a", "b", "c"]
+        XCTAssertFalse(LiveTVFilterMove.canMove(.up, filterID: "a", order: order), "M1 the first filter stays under My Channels")
+        XCTAssertTrue(LiveTVFilterMove.canMove(.down, filterID: "a", order: order))
+        XCTAssertTrue(LiveTVFilterMove.canMove(.up, filterID: "c", order: order))
+        XCTAssertFalse(LiveTVFilterMove.canMove(.down, filterID: "c", order: order), "the last cannot go below the end")
+        XCTAssertFalse(LiveTVFilterMove.canMove(.up, filterID: "zzz", order: order))
+        XCTAssertEqual(LiveTVFilterMove.order(after: .down, filterID: "a", in: order), ["b", "a", "c"])
+        XCTAssertEqual(LiveTVFilterMove.order(after: .up, filterID: "c", in: order), ["a", "c", "b"])
+        XCTAssertEqual(LiveTVFilterMove.order(after: .up, filterID: "a", in: order), order)
+        XCTAssertEqual(LiveTVFilterMove.order(after: .down, filterID: "c", in: order), order)
+    }
+
+    func testASingleFilterCannotMove() {
+        XCTAssertFalse(LiveTVFilterMove.canMove(.up, filterID: "a", order: ["a"]))
+        XCTAssertFalse(LiveTVFilterMove.canMove(.down, filterID: "a", order: ["a"]))
+    }
+
+    // MARK: Focus after delete
+
+    func testFocusAfterDeletingGoesToTheFilterNowInItsPlaceElseMyChannels() {
+        let ids = ["a", "b", "c"]
+        XCTAssertEqual(LiveTVFilterList.focusEntryID(afterDeleting: "a", filterIDs: ids), "filter:b")
+        XCTAssertEqual(LiveTVFilterList.focusEntryID(afterDeleting: "b", filterIDs: ids), "filter:c")
+        XCTAssertEqual(LiveTVFilterList.focusEntryID(afterDeleting: "c", filterIDs: ids), "filter:b", "the last: the one before")
+        XCTAssertEqual(LiveTVFilterList.focusEntryID(afterDeleting: "a", filterIDs: ["a"]), "all")
+        XCTAssertEqual(LiveTVFilterList.focusEntryID(afterDeleting: "gone", filterIDs: ids), "all")
+    }
+}

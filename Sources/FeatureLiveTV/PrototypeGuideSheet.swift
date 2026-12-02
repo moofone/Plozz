@@ -70,9 +70,12 @@ struct PrototypeGuideSheetPlan: Equatable {
     /// The gap round the cells inside the sheet.
     let padding: CGFloat
     let canvasWidth: CGFloat
+    /// One row and the gap under it: the pitch the sheet is sized by and the row list lays its rows out at, the one source for both.
+    let rowPitch: CGFloat
 
-    /// `glass` is the plain layout (not `withGuideSheet()`), `canvas` the full screen.
-    init(glass: LiveTVGlassLayout, canvas: CGSize, rowCount: Int) {
+    /// `glass` is the plain layout (not `withGuideSheet()`), `canvas` the full screen. `rowHeight` is the height the list draws a
+    /// row at (larger text scales it), placed on a display pixel of `displayScale`; the glass layout's own when nil.
+    init(glass: LiveTVGlassLayout, canvas: CGSize, rowCount: Int, rowHeight: CGFloat? = nil, displayScale: CGFloat = 1) {
         let px = glass.pixelScale
         canvasWidth = canvas.width
         padding = PrototypePlayingGlass.sheetPadding * px
@@ -80,11 +83,12 @@ struct PrototypeGuideSheetPlan: Equatable {
         let top = glass.heroBlockBottom + glass.heroBottomGap + glass.ui(12)
         let guideTop = top + glass.ui(PrototypePlayingGlass.rulerInset)
         rowsTop = guideTop + rulerHeight + glass.rulerRowGap
-        let per = glass.rowHeight + glass.rowGap
+        let per = (rowHeight.map { PrototypeLayout.pixelAligned($0, scale: displayScale) } ?? glass.rowHeight) + glass.rowGap
+        rowPitch = per
         let room = canvas.height - glass.ui(PrototypePlayingGlass.bottomMargin) - padding - rowsTop + glass.rowGap
         fitRows = max(1, min(rowCount, Int((room / per).rounded(.down))))
         let rowsBottom = rowsTop + CGFloat(fitRows) * per - glass.rowGap
-        listHeight = PrototypeLayout.smallGap + CGFloat(fitRows) * per - glass.rowGap
+        listHeight = min(PrototypeLayout.smallGap, glass.rowGap) + CGFloat(fitRows) * per - glass.rowGap
         cornerRadius = glass.cellRadius + padding
         // From the plates' left edge less the gap, to the programmes' right edge plus it.
         let left = glass.leadingInset - padding

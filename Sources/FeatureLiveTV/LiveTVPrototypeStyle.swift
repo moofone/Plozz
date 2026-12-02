@@ -6,6 +6,12 @@ import SwiftUI
 enum PrototypeLayout {
     static let gap = PlozzTheme.Spacing.medium
     static let smallGap = PlozzTheme.Spacing.xSmall
+    #if os(tvOS)
+    /// The row list's lead-in above its first row. Never more than the gap between rows: a list resting on a row edge starts
+    /// this far above the row, and the row before it ends one row gap above that row, so a longer lead-in would let a sliver
+    /// of the previous row show under the ruler (7.5 pt gaps at 4K against an 8 pt lead-in).
+    static var guideLead: CGFloat { min(smallGap, rowGap) }
+    #endif
     static let radius = PlozzTheme.Metrics.cornerRadius
     static let sectionGap = PlozzTheme.Spacing.large
     #if os(tvOS)
@@ -45,7 +51,14 @@ enum PrototypeLayout {
     /// The narrowest programme cell the tvOS guide draws; a shorter slot is absorbed by a neighbour.
     static let minimumCellWidth: CGFloat = 64
     static var programRadius: CGFloat { rowRadius - programInset }
+    #if os(tvOS)
+    /// The guide's soft horizontal edges, shared by the rows and the ruler.
+    static let horizontalFade = PrototypeGuideEdgeFade.rampWidth
+    #else
     static let horizontalFade = PlozzTheme.Spacing.large
+    #endif
+    /// The ruler's and the titles' follow-through for a timeline shift: UIKit's standard ease-out at the shift's duration.
+    static let timelineShiftAnimation = Animation.timingCurve(0, 0, 0.58, 1, duration: 0.1)
     static let verticalFade = PlozzTheme.Spacing.xLarge
     static let minimumGuideOpacity = 0.05
     static let guideInset = PlozzTheme.Metrics.Radius.inset
@@ -121,9 +134,9 @@ enum PrototypeLayout {
     static let toolbarGuideGap: CGFloat = sectionGap
     #if os(tvOS)
     // The ruler is 52 pt tall (50 × 0.75 at 4K) and the first row starts `rulerRowGap` (14, 4K 10.5) under it: the
-    // list's own 8 pt lead-in (`smallGap`) plus this 6 pt gap.
+    // list's own lead-in (`guideLead`, 8 pt) plus this 6 pt gap.
     static var rulerHeight: CGFloat { LiveTVGlassLayout.active.rulerHeight }
-    static var rulerGap: CGFloat { LiveTVGlassLayout.active.rulerRowGap - smallGap }
+    static var rulerGap: CGFloat { LiveTVGlassLayout.active.rulerRowGap - guideLead }
     #else
     static let rulerHeight: CGFloat = 44
     static let rulerGap: CGFloat = gap
@@ -152,6 +165,12 @@ enum PrototypeLayout {
 
     static func rowHeight(for width: CGFloat, scaledHeight: CGFloat) -> CGFloat {
         usesCompactRows(width) ? scaledHeight * compactRowHeight / rowHeight : scaledHeight
+    }
+
+    /// `value` on a whole display pixel (the nearest), so a scaled row height keeps every row edge, and the list's end, on a
+    /// pixel: a list holding whole rows then shows no sub-pixel sliver of the next. `scale` is the screen's `displayScale`.
+    static func pixelAligned(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+        scale > 0 && value.isFinite ? (value * scale).rounded() / scale : value
     }
 
     #if os(tvOS)

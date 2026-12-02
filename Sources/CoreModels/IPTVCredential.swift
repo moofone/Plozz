@@ -7,6 +7,14 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
         case playlist, xtream, file
     }
 
+    /// Preferred delivery format for Xtream live channels when the provider permits both.
+    public enum LiveStreamFormat: String, Codable, Sendable, Hashable, CaseIterable {
+        /// Prefer HLS (.m3u8) when supported; enables server-side live rewind when the playlist spans at least 1 minute.
+        case hls
+        /// Prefer raw MPEG-TS (.ts) when supported; enables fast-join startup and immediate TCP-close slot release on single-stream accounts.
+        case transportStream
+    }
+
     public let mode: Mode
     public let address: URL
     public let username: String
@@ -18,8 +26,14 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
     private var mergedGuideURLs: [URL]?
     private let configuredGuideHeaders: [String: String]?
     private let discoversPlaylistGuides: Bool?
+    /// Preferred Xtream live format; absent in credentials saved before this option existed (defaults to `.hls`).
+    private var configuredLiveStreamFormat: LiveStreamFormat?
+    /// Optional backup/mirror portal URLs for Xtream accounts; absent in older credentials.
+    private var configuredAlternateAddresses: [URL]?
     public let identity: UUID
     public let catalogKey: Data
+
+    public static let maximumAlternateAddresses = 15
 
     public init(
         mode: Mode, address: URL, username: String = "", password: String = "",
@@ -27,6 +41,8 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
         additionalGuideURLs: [URL] = [], guideHeaders: [String: String] = [:],
         discoversPlaylistGuides: Bool = true,
         extraGuideURLs: [URL] = [],
+        liveStreamFormat: LiveStreamFormat = .hls,
+        alternateAddresses: [URL] = [],
         identity: UUID = UUID()
     ) throws {
         guard let parts = URLComponents(url: address, resolvingAgainstBaseURL: false),
@@ -37,7 +53,8 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
               additionalGuideURLs.count < 32,
               Self.areValidExtraGuides(extraGuideURLs),
               guideURL != nil || guideHeaders.isEmpty,
-              mode != .xtream || (!username.isEmpty && !password.isEmpty) else {
+              mode != .xtream || (!username.isEmpty && !password.isEmpty),
+              mode != .file || alternateAddresses.isEmpty else {
             throw AppError.invalidResponse
         }
         var clean = parts
@@ -61,6 +78,8 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
             clean.password = nil
         }
         guard let url = clean.url else { throw AppError.invalidResponse }
+        let primaryBase = Self.serverBaseAddress(for: url, mode: mode)
+        let normalizedAlternates = try Self.normalizeAlternateAddresses(alternateAddresses, primary: primaryBase)
         try Self.validate(headers: resolvedHeaders)
         try Self.validate(headers: guideHeaders)
         self.mode = mode
@@ -73,6 +92,8 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
         mergedGuideURLs = extraGuideURLs.isEmpty ? nil : extraGuideURLs
         configuredGuideHeaders = guideHeaders
         self.discoversPlaylistGuides = discoversPlaylistGuides
+        configuredLiveStreamFormat = liveStreamFormat == .hls ? nil : liveStreamFormat
+        configuredAlternateAddresses = normalizedAlternates.isEmpty ? nil : normalizedAlternates
         self.identity = identity
         catalogKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
     }
@@ -95,6 +116,7 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
               (result.additionalGuideURLs ?? []).allSatisfy(LiveTVPlaylistSource.isSupportedURL),
               (result.additionalGuideURLs ?? []).count < 32,
               areValidExtraGuides(result.mergedGuideURLs ?? []),
+              areValidAlternateAddresses(result.configuredAlternateAddresses ?? [], primary: result.address, mode: result.mode),
               result.mode != .xtream || (!result.username.isEmpty && !result.password.isEmpty) else {
             throw AppError.unauthorized
         }
@@ -119,7 +141,7 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
     }
 
     public func headers(for url: URL) -> [String: String] {
-        Self.sameOrigin(address, url) ? headers : [:]
+        portalAddresses.contains(where: { Self.sameOrigin($0, url) }) ? headers : [:]
     }
 
     /// Guide addresses added by the user. Their listings fill channels the provider's guide has none for; they never
@@ -132,6 +154,113 @@ public struct IPTVCredential: Codable, Sendable, Equatable, CustomStringConverti
         var copy = self
         copy.mergedGuideURLs = urls.isEmpty ? nil : urls
         return copy
+    }
+
+    /// Preferred live format for Xtream accounts (defaults to `.hls` when omitted in older credentials).
+    public var liveStreamFormat: LiveStreamFormat { configuredLiveStreamFormat ?? .hls }
+
+    /// The same credential, identity and catalogue key included, with another Xtream live stream format preference.
+    public func replacingLiveStreamFormat(_ format: LiveStreamFormat) -> IPTVCredential {
+        var copy = self
+        copy.configuredLiveStreamFormat = format == .hls ? nil : format
+        return copy
+    }
+
+    /// Backup/failover server URLs configured for a remote IPTV provider account.
+    public var alternateAddresses: [URL] { configuredAlternateAddresses ?? [] }
+
+    /// Normalized server base address for `address` (origin root for playlist URLs, cleaned server base for account logins).
+    public var primaryServerAddress: URL {
+        Self.serverBaseAddress(for: address, mode: mode)
+    }
+
+    /// Primary server address followed by any configured backup server addresses.
+    public var portalAddresses: [URL] {
+        mode != .file ? [primaryServerAddress] + alternateAddresses : [address]
+    }
+
+    /// The same credential, identity and catalogue key included, with another set of backup server addresses.
+    public func replacingAlternateAddresses(_ urls: [URL]) throws -> IPTVCredential {
+        guard mode != .file else { throw AppError.invalidResponse }
+        let normalized = try Self.normalizeAlternateAddresses(urls, primary: primaryServerAddress)
+        var copy = self
+        copy.configuredAlternateAddresses = normalized.isEmpty ? nil : normalized
+        return copy
+    }
+
+    /// Normalizes a provider server address (scheme/host required, strips trailing slashes, `.php` file, and query).
+    public static func normalizedServerAddress(_ url: URL) throws -> URL {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
+              parts.host?.isEmpty == false, parts.fragment == nil,
+              parts.user == nil, parts.password == nil else {
+            throw AppError.invalidResponse
+        }
+        var clean = parts
+        if clean.path.lowercased().hasSuffix(".php") {
+            clean.path = (clean.path as NSString).deletingLastPathComponent
+        }
+        while clean.path.hasSuffix("/") { clean.path.removeLast() }
+        clean.query = nil
+        guard let normalized = clean.url, LiveTVPlaylistSource.isSupportedURL(normalized) else {
+            throw AppError.invalidResponse
+        }
+        return normalized
+    }
+
+    public static func normalizedXtreamAddress(_ url: URL) throws -> URL {
+        try normalizedServerAddress(url)
+    }
+
+    private static func serverBaseAddress(for url: URL, mode: Mode) -> URL {
+        guard mode == .playlist,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        parts.path = ""
+        parts.query = nil
+        parts.fragment = nil
+        parts.user = nil
+        parts.password = nil
+        return parts.url ?? url
+    }
+
+    private static func normalizeAlternateAddresses(_ urls: [URL], primary: URL) throws -> [URL] {
+        guard urls.count <= maximumAlternateAddresses else { throw AppError.invalidResponse }
+        var seen = Set<String>([canonicalPortalKey(primary)])
+        var result: [URL] = []
+        for raw in urls {
+            let normalized = try normalizedServerAddress(raw)
+            let key = canonicalPortalKey(normalized)
+            if seen.insert(key).inserted {
+                result.append(normalized)
+            }
+        }
+        return result
+    }
+
+    private static func areValidAlternateAddresses(_ urls: [URL], primary: URL, mode: Mode) -> Bool {
+        guard mode != .file || urls.isEmpty else { return false }
+        guard urls.count <= maximumAlternateAddresses else { return false }
+        let primaryBase = serverBaseAddress(for: primary, mode: mode)
+        var seen = Set<String>([canonicalPortalKey(primaryBase)])
+        for url in urls {
+            guard LiveTVPlaylistSource.isSupportedURL(url),
+                  let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  parts.user == nil, parts.password == nil else { return false }
+            let key = canonicalPortalKey(url)
+            guard seen.insert(key).inserted else { return false }
+        }
+        return true
+    }
+
+    private static func canonicalPortalKey(_ url: URL) -> String {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let host = url.host?.lowercased() ?? ""
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        var path = url.path
+        while path.hasSuffix("/") { path.removeLast() }
+        return "\(scheme)://\(host):\(port)\(path)"
     }
 
     private static func areValidExtraGuides(_ urls: [URL]) -> Bool {
