@@ -13,11 +13,12 @@ public struct LiveTVGuideMatcher: Sendable {
         channels: [LiveTVPrototypeChannel],
         guideChannels: [String: [String]],
         trustsGuideIDs: Bool = false,
-        spellings: [String: [String]]? = nil
+        spellings: [String: [String]]? = nil,
+        stations: LiveTVGuideStationIndex? = nil
     ) -> [String: [LiveTVPrototypeChannel]] {
         matching(
             channels: channels, guideChannels: guideChannels, trustsGuideIDs: trustsGuideIDs,
-            spellings: spellings
+            spellings: spellings, stations: stations
         ).channelsByGuideID
     }
 
@@ -30,7 +31,8 @@ public struct LiveTVGuideMatcher: Sendable {
         guideChannels: [String: [String]],
         overrides: [String: String] = [:],
         trustsGuideIDs: Bool = false,
-        spellings preparedSpellings: [String: [String]]? = nil
+        spellings preparedSpellings: [String: [String]]? = nil,
+        stations preparedStations: LiveTVGuideStationIndex? = nil
     ) -> (channelsByGuideID: [String: [LiveTVPrototypeChannel]], assignments: [String: LiveTVGuideMatch]) {
         if trustsGuideIDs {
             var result: [String: [LiveTVPrototypeChannel]] = [:]
@@ -45,17 +47,141 @@ public struct LiveTVGuideMatcher: Sendable {
                 let others = (spellings?[Self.foldedGuideID(guideID)] ?? []).filter { $0 != guideID }
                 return (guideChannels[guideID] == nil ? [] : [guideID]) + others
             }
+            // A row without a station of its own id is read by name and country, the same way for every country.
+            var nameIndex = preparedStations
+            var classifier = LiveTVLineupClassifier()
             for channel in channels {
                 if let override = overrides[channel.id], guideChannels[override] != nil {
                     result[override, default: []].append(channel)
                     assignments[channel.id] = LiveTVGuideMatch(guideChannelID: override, method: .userConfirmed)
                     continue
                 }
-                guard let guideID = channel.guideID, !Self.foldedGuideID(guideID).isEmpty else { continue }
-                let ids = stations(for: guideID)
-                guard let first = ids.first else { continue }
-                for id in ids { result[id, default: []].append(channel) }
-                assignments[channel.id] = LiveTVGuideMatch(guideChannelID: first, method: .exactID)
+                let rowName = channel.guideName ?? channel.name
+                // A time-shifted row (`ITV2 +1`) never takes the base station's schedule; only a station of its own shift serves it.
+                let facts = LiveTVGuideStationIndex.RowFacts(name: rowName)
+                if nameIndex == nil { nameIndex = LiveTVGuideStationIndex(guideChannels: guideChannels) }
+                let names = nameIndex!
+                // The country is read only for a row that needs it: a call sign, an unrelated id, or a name lookup.
+                var knownCountry: String??
+                func country() -> String? {
+                    if let knownCountry { return knownCountry }
+                    let found = LiveTVGuideStationIndex.country(of: channel, classifier: &classifier)
+                    knownCountry = .some(found)
+                    return found
+                }
+                let language = channel.languages.first(where: { $0.count == 2 })?.uppercased()
+                let shifted = facts.shifted
+                func assign(_ found: LiveTVGuideStationIndex.Resolution) {
+                    result[found.id, default: []].append(channel)
+                    assignments[channel.id] = LiveTVGuideMatch(guideChannelID: found.id, method: found.method)
+                }
+                // A call sign the row names beats the provider's id unless the id is the same station.
+                let signAnswer: LiveTVGuideCallSignTable.Answer = shifted || facts.callSign == nil
+                    ? .unknown : names.callSignAnswer(facts: facts, country: country())
+                let signStations: [String] = { if case .station(let ids) = signAnswer { return ids } else { return [] } }()
+                let signStation = signStations.first
+                // A placeholder id (`TS`) is no id; an id of another region, channel number or market's call sign is not trusted.
+                if let guideID = channel.guideID, !Self.foldedGuideID(guideID).isEmpty,
+                   !LiveTVGuideStationIndex.isPlaceholderID(guideID),
+                   !LiveTVGuideStationIndex.idContradictsName(id: guideID, facts: facts),
+                   !LiveTVGuideStationIndex.idCallSignDiffers(id: guideID, facts: facts),
+                   !LiveTVGuideStationIndex.idIsSiblingOfName(id: guideID, facts: facts),
+                   !Self.idAndLabelsShareNoWordWithName(id: guideID, facts: facts, guideChannels: guideChannels, nameIsKnown: { nameIndex?.knowsName(facts) ?? false }),
+                   signStation.map({ Self.foldedGuideID($0) == Self.foldedGuideID(guideID) }) ?? true,
+                   !shifted || (LiveTVGuideStationIndex.isTimeShiftedStation(guideID)
+                        && !LiveTVGuideStationIndex.idUnrelatedToName(id: guideID, facts: facts)) {
+                    let ids = stations(for: guideID)
+                    if let first = ids.first {
+                        // An exact name of the row's own country beats an id that names something else (`SKY KIDS` carrying `CBeebies`).
+                        if !shifted, LiveTVGuideStationIndex.idUnrelatedToName(id: guideID, facts: facts) {
+                            if let named = names.resolution(facts: facts, country: country(), language: language, exactOnly: true),
+                               Self.foldedGuideID(named.id) != Self.foldedGuideID(first) {
+                                assign(named)
+                                continue
+                            }
+                            // A bare call sign the guide has, or the row's name read in its own country, also beats an id that names something else.
+                            if case .station(let signed) = names.freeCallSignAnswer(facts: facts, country: country()),
+                               Self.foldedGuideID(signed[0]) != Self.foldedGuideID(first) {
+                                assign(.init(id: signed[0], method: .displayName))
+                                for other in signed.dropFirst() { result[other, default: []].append(channel) }
+                                continue
+                            }
+                            if let named = names.resolution(facts: facts, country: country(), language: language), named.method == .displayName,
+                               Self.foldedGuideID(named.id) != Self.foldedGuideID(first) {
+                                assign(named)
+                                continue
+                            }
+                        }
+                        // Most ids are the row's own name: only an id that is not (or is another country's) is checked further.
+                        let idIsName = LiveTVGuideStationIndex.idStemEqualsName(id: guideID, facts: facts)
+                        if !shifted, !idIsName {
+                            // The row's exact name is another station's own name (`ESPN HD` carrying `ESPNNews.us`): the id is a wrong id.
+                            // An id that merely extends the name (`FUBO SPORTS` / `FuboSportsNetwork`) stays trusted.
+                            if let named = names.resolution(facts: facts, country: country(), language: language),
+                               Self.foldedGuideID(named.id) != Self.foldedGuideID(first),
+                               !LiveTVGuideStationIndex.idExtendsNameWithLanguage(id: guideID, facts: facts),
+                               Self.labelsShareNoWord(id: guideID, facts: facts, guideChannels: guideChannels) {
+                                assign(named)
+                                continue
+                            }
+                            if !LiveTVGuideStationIndex.idExtendsNameWithLanguage(id: guideID, facts: facts),
+                               let named = names.resolution(facts: facts, country: country(), language: language, exactOnly: true),
+                               Self.foldedGuideID(named.id) != Self.foldedGuideID(first) {
+                                assign(named)
+                                continue
+                            }
+                            // A row that names a call sign and no subchannel, and an id of another subchannel of that call sign (`WNBC HD` /
+                            // `WNBC472`): the row and its id disagree, so neither is taken.
+                            if case .station(let signed) = names.freeCallSignAnswer(facts: facts, country: country()),
+                               Self.foldedGuideID(signed[0]) != Self.foldedGuideID(first),
+                               LiveTVGuideStationIndex.idsShareCallSignBase(signed[0], first) {
+                                continue
+                            }
+                        }
+                        // The id is the row's own station of another country (`HLN.ca` for a US row) and the guide has the station in the row's
+                        // country too: the row and its id disagree on the country, so neither is taken.
+                        if !shifted, let idCountry = LiveTVGuideStationIndex.idCountry(guideID), let rowCountry = country(), idCountry != rowCountry,
+                           let named = names.resolution(facts: facts, country: rowCountry, language: language),
+                           LiveTVGuideStationIndex.idCountry(named.id) == rowCountry, LiveTVGuideStationIndex.idsShareStem(named.id, guideID) {
+                            continue
+                        }
+                        if shifted, let own = names.feedResolutions(facts: facts, country: country()).first,
+                           Self.foldedGuideID(own.id) != Self.foldedGuideID(first) {
+                            assign(own)
+                            continue
+                        }
+                        for id in ids { result[id, default: []].append(channel) }
+                        assignments[channel.id] = LiveTVGuideMatch(
+                            guideChannelID: first, method: guideChannels[guideID] == nil ? .idCase : .exactID)
+                        continue
+                    }
+                }
+                if let signStation {
+                    assign(.init(id: signStation, method: .displayName))
+                    // The station's other feeds of the same schedule (`@SD` after `@HD`): the reader takes the first with listings.
+                    for other in signStations.dropFirst() { result[other, default: []].append(channel) }
+                    continue
+                }
+                // The guide knows this call sign but not this subchannel or network: no name rule may overrule that.
+                if signAnswer == .refused { continue }
+                // A bare call sign the guide has (`KIRO 7 NEWS`): weaker evidence than a bracketed one, so it never overrules an id.
+                switch names.freeCallSignAnswer(facts: facts, country: country()) {
+                case .station(let ids):
+                    assign(.init(id: ids[0], method: .displayName))
+                    for other in ids.dropFirst() { result[other, default: []].append(channel) }
+                    continue
+                case .refused, .unknown: break
+                }
+                if let found = names.marketResolution(facts: facts, country: country()) { assign(found); continue }
+                if LiveTVGuideStationIndex.isLocalWithoutCallSign(facts) { continue }
+                // A name that reads as a station whose id is another call sign than the row names is a provider's mislabel, not a match.
+                if let found = names.resolution(facts: facts, country: country(), language: language) {
+                    if !LiveTVGuideStationIndex.idCallSignDiffers(id: found.id, facts: facts),
+                       !LiveTVGuideStationIndex.idFeedContradictsDirection(id: found.id, facts: facts) { assign(found) }
+                    continue
+                }
+                if let found = names.acronymResolution(name: rowName, facts: facts, country: country()) { assign(found); continue }
+                if let found = names.feedResolutions(facts: facts, country: country()).first ?? names.regionResolution(facts: facts, country: country()) { assign(found) }
             }
             return (result, assignments)
         }
@@ -177,6 +303,30 @@ public struct LiveTVGuideMatcher: Sendable {
         return (result.filter { !$0.value.isEmpty }, assignments)
     }
 
+    /// Gives each matched channel the icon its guide declares for the matched guide channel.
+    /// `guideFor` names the guide that supplies a channel's programmes; no matching rule is involved.
+    static func channels(
+        _ channels: [LiveTVPrototypeChannel],
+        withGuideIconsFrom guideFor: (LiveTVPrototypeChannel) -> LiveTVGuideImport?
+    ) -> [LiveTVPrototypeChannel] {
+        channels.map { channel in
+            guard let guide = guideFor(channel), !guide.guideIcons.isEmpty,
+                  let guideID = guide.matches[channel.id]?.guideChannelID,
+                  let icon = guide.guideIcons[guideID], icon != channel.guideLogoURL else { return channel }
+            return LiveTVPrototypeChannel(
+                id: channel.id, number: channel.number, name: channel.name, category: channel.category,
+                symbol: channel.symbol, accent: channel.accent, source: channel.source,
+                tagline: channel.tagline, logoURL: channel.logoURL, streamURL: channel.streamURL,
+                logoNeedsDarkBackground: channel.logoNeedsDarkBackground, guideID: channel.guideID,
+                guideName: channel.guideName, httpHeaders: channel.httpHeaders,
+                playlistSourceID: channel.playlistSourceID, language: channel.language,
+                country: channel.country, groups: channel.groups,
+                plozzChannelMood: channel.plozzChannelMood, tags: channel.tags, eventSlot: channel.eventSlot,
+                guideLogoURL: icon, loopTitle: channel.loopTitle
+            )
+        }
+    }
+
     private func shareOneIdentity(_ channels: [LiveTVPrototypeChannel]) -> Bool {
         guard !channels.isEmpty else { return false }
         guard channels.count != 1 else { return true }
@@ -226,6 +376,32 @@ public struct LiveTVGuideMatcher: Sendable {
     /// Station IDs grouped by their folded form; callers that look up repeatedly keep it.
     static func spellings(of guideChannels: [String: [String]]) -> [String: [String]] {
         Dictionary(grouping: guideChannels.keys.sorted(), by: foldedGuideID)
+    }
+
+    /// An id that names nothing of the row and whose guide labels share no word with the row's name (`CTV VANCOUVER` carrying
+    /// `TreehouseTV.ca`, labelled `Treehouse`) is a wrong id: the row is read by its name instead.
+    static func idAndLabelsShareNoWordWithName(
+        id: String, facts: LiveTVGuideStationIndex.RowFacts, guideChannels: [String: [String]], nameIsKnown: () -> Bool
+    ) -> Bool {
+        guard LiveTVGuideStationIndex.idUnrelatedToName(id: id, facts: facts) else { return false }
+        // One word can be a lineup's short name for anything; two words that share nothing with the id's labels cannot.
+        guard facts.words.count > 1 || nameIsKnown() else { return false }
+        return labelsShareNoWord(id: id, facts: facts, guideChannels: guideChannels)
+    }
+
+    /// The id's labels in the guide hold no word of the row's name (generic words aside).
+    static func labelsShareNoWord(id: String, facts: LiveTVGuideStationIndex.RowFacts, guideChannels: [String: [String]]) -> Bool {
+        guard let labels = guideChannels[id], !labels.isEmpty else { return false }
+        // A generic word (`canada`, `channel`) names no station: `H2 CANADA` shares only it with `History Canada East`.
+        let generic = LiveTVGuideStationData.genericWords
+        var rowWords = Set(facts.words.filter { $0.count > 1 && !$0.allSatisfy(\.isNumber) && !generic.contains($0) })
+        // A name made of single letters (`T+E`, `E!`) is compared by them.
+        if rowWords.isEmpty { rowWords = Set(facts.words.filter { !$0.allSatisfy(\.isNumber) && !generic.contains($0) }) }
+        guard !rowWords.isEmpty else { return false }
+        // `T+E` carrying `TPlusE`: the id's own name holds the row's words.
+        if rowWords.isSubset(of: LiveTVGuideStationIndex.idNameWords(id)) { return false }
+        let labelWords = Set(labels.flatMap { LiveTVGuideStationIndex.words(of: $0) }).subtracting(generic)
+        return rowWords.isDisjoint(with: labelWords)
     }
 
     static func foldedGuideID(_ id: String) -> String {
