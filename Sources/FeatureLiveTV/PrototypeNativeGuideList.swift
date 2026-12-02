@@ -80,7 +80,8 @@ struct PrototypeGuideHorizontalGeometry: Equatable {
         return (frame.minX - pinnedWidth)...(frame.maxX - pinnedWidth)
     }
 
-    /// Hide programmes behind the station. The collection itself clips the far edge.
+    /// Hide programmes behind the station. The collection itself clips the far edge. Focus sees this clip, so it must
+    /// not end at the window: programmes beyond it stay reachable for the focus engine.
     func scrollingClip(at x: CGFloat) -> CGRect {
         let origin = isRTL ? 0 : x + pinnedWidth
         let end = isRTL ? x + width - pinnedWidth : contentWidth
@@ -126,6 +127,11 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
     private var rowCount = 0
     private var rowHeight: CGFloat = PrototypeLayout.rowHeight + PrototypeLayout.rowGap
     private var sectionHeight: CGFloat = 0
+    /// The gap that ends each row's pitch. The last row has none under it, so the content ends at its bottom edge and the
+    /// furthest the list can scroll is a whole number of rows (not a gap past one), however focus scrolls to the end.
+    private var trailingGap: CGFloat = PrototypeLayout.rowGap
+    /// Where the first row starts: the lead-in above it, which the end gap never exceeds (see `PrototypeLayout.guideLead`).
+    private(set) var lead: CGFloat = PrototypeLayout.guideLead
     private var sectionStarts: [Int] = []
     private(set) var timelineWidth: CGFloat = 0
     private(set) var pinnedWidth: CGFloat = 0
@@ -161,12 +167,15 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
     override var flipsHorizontallyInOppositeLayoutDirection: Bool { false }
 
     func update(rowCount: Int, rowHeight: CGFloat, sectionHeight: CGFloat, sectionStarts: [Int],
-                timelineWidth: CGFloat = 0, pinnedWidth: CGFloat = 0, isRTL: Bool = false) {
-        guard self.rowCount != rowCount || self.rowHeight != rowHeight
+                timelineWidth: CGFloat = 0, pinnedWidth: CGFloat = 0, isRTL: Bool = false,
+                trailingGap: CGFloat = PrototypeLayout.rowGap) {
+        guard self.rowCount != rowCount || self.rowHeight != rowHeight || self.trailingGap != trailingGap
                 || self.sectionHeight != sectionHeight || self.sectionStarts != sectionStarts
                 || self.timelineWidth != timelineWidth || self.pinnedWidth != pinnedWidth || self.isRTL != isRTL else { return }
         self.rowCount = rowCount
         self.rowHeight = rowHeight
+        self.trailingGap = trailingGap
+        lead = min(PrototypeLayout.smallGap, trailingGap)
         self.sectionHeight = sectionHeight
         self.sectionStarts = sectionStarts
         self.timelineWidth = timelineWidth
@@ -176,15 +185,15 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
     }
 
     override var collectionViewContentSize: CGSize {
-        CGSize(width: horizontal.contentWidth, height: PrototypeLayout.smallGap + CGFloat(rowCount) * rowHeight
-                + CGFloat(sectionStarts.count) * sectionHeight)
+        CGSize(width: horizontal.contentWidth, height: lead + CGFloat(rowCount) * rowHeight
+                + CGFloat(sectionStarts.count) * sectionHeight - (rowCount > 0 ? min(trailingGap, rowHeight) : 0))
     }
 
     /// Where a settled vertical scroll should rest: on a row edge, with the top row where the first row sits (after the
     /// lead-in), so no row shows cut under the ruler (mockup: scrolling stops on an edge). Of the two edges either side
     /// of `y`, the nearer one that keeps `focus` whole in a `height`-tall list; nil when neither does.
     func verticalStop(for y: CGFloat, height: CGFloat, keeping focus: CGRect) -> CGFloat? {
-        let lead = PrototypeLayout.smallGap
+        let lead = self.lead
         let maxY = max(0, collectionViewContentSize.height - height)
         guard rowCount > 0, height > 0, y.isFinite else { return nil }
         let probe = CGRect(x: 0, y: min(max(0, y), maxY) + lead, width: 1, height: 1)
@@ -197,7 +206,7 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
 
     /// A list height that holds whole rows: the lead-in, then as many rows (and the gaps between them) as fit.
     static func wholeRowsHeight(available: CGFloat, pitch: CGFloat, gap: CGFloat) -> CGFloat {
-        let lead = PrototypeLayout.smallGap
+        let lead = min(PrototypeLayout.smallGap, gap)
         guard pitch > 0, available.isFinite, available >= lead + pitch - gap else { return available }
         let rows = ((available - lead + gap) / pitch).rounded(.down)
         return lead + rows * pitch - gap
@@ -252,7 +261,7 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
         }
         let isSectionStart = lower < sectionStarts.count && sectionStarts[lower] == index
         return CGRect(
-            x: 0, y: PrototypeLayout.smallGap + CGFloat(index) * rowHeight + CGFloat(lower) * sectionHeight,
+            x: 0, y: lead + CGFloat(index) * rowHeight + CGFloat(lower) * sectionHeight,
             width: horizontal.contentWidth, height: rowHeight + (isSectionStart ? sectionHeight : 0)
         )
     }
@@ -279,7 +288,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     var initialViewport: PrototypeGuideListViewport?
     let revision: (LiveTVGuideRowID) -> Revision
     var leadingExit: (() -> Void)?
+    /// Up from the first row (G4): the menu row's heading. Without it Up is left to the focus engine.
+    var topExit: (() -> Void)?
     var focusNow: ((LiveTVGuideRowID) -> Void)?
+    /// Where `focusNow` lands on the timeline (now, leading-relative), when native focus may make that move itself:
+    /// nil when `focusNow` has more to do than focus the programme on now.
+    var nowTimelineX: (() -> CGFloat?)?
     var isAtNowBoundary: ((LiveTVGuideRowID, CGFloat) -> Bool)?
     var focusChannel: ((LiveTVGuideRowID) -> Void)?
     var focusEarlierSlot: ((LiveTVGuideRowID, CGFloat, CGFloat) -> Bool)?
@@ -329,6 +343,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         let id: LiveTVGuideRowID
         var content: Content
         var environment: RowEnvironment
+        /// False once the row is hosted by another cell: this host then draws nothing, so it declares none of the row's focus
+        /// targets and a focus request can only resolve to the one cell that shows the row.
+        var isLive = true
 
         init(id: LiveTVGuideRowID, content: Content, environment: RowEnvironment) {
             self.id = id
@@ -340,8 +357,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     struct HostedRow<Content: View>: View {
         let state: RowState<Content>
 
-        var body: some View {
+        @ViewBuilder var body: some View {
             // Don't copy another hosting controller's private focus/scroll environment.
+            if state.isLive { hosted }
+        }
+
+        private var hosted: some View {
             state.content.id(state.id)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .environment(\.themePalette, state.environment.palette)
@@ -389,6 +410,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         var swiftUIEnvironment: EnvironmentValues?
         // The category handoff completes on release, after the rail's passive edge check.
         var ownsHorizontalNavigationInput: Bool { parentView?.leadingExit != nil }
+        private var hasPendingTopExit = false
         private var rowIDs: [LiveTVGuideRowID] = []
         private var sectionStarts: [Int] = []
         private var indices: [LiveTVGuideRowID: Int] = [:]
@@ -405,6 +427,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         private var horizontalReportScheduled = false
         private var ignoreHorizontalReports = false
         private var lastVerticalReport: (LiveTVGuideRowID?, CGFloat)?
+        /// The one cell hosting each row's content. A reload can dequeue a row into a different cell while the cell that hosted
+        /// it waits, hidden, in the reuse pool; that cell must stop declaring the row's focus targets.
+        private var rowHosts: [LiveTVGuideRowID: Cell] = [:]
 
         init() {
             let layout = PrototypeGuideCollectionLayout()
@@ -415,10 +440,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         private lazy var positionedCollection = GuideCollectionView(frame: .zero, collectionViewLayout: guideLayout)
+        /// The non-scrolling parent that carries the soft edges' one static mask.
+        private lazy var edgeFadeContainer = GuideEdgeFadeContainer(content: positionedCollection)
 
         override func loadView() {
             collectionView = positionedCollection
-            view = positionedCollection
+            view = edgeFadeContainer
         }
 
         override func viewDidLoad() {
@@ -463,7 +490,10 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                     let row = rowIDs[index]
                     if isLeadingColumnFocused {
                         if forward, parentView?.focusNow != nil {
-                            return .onRelease { [weak self, weak item] in
+                            // With now in view, native focus takes the move in the press's own focus update, as it does
+                            // between programmes; `shouldUpdateFocus` checks that it lands on the programme on now.
+                            if visibleNowX != nil { return nil }
+                            return .onPress { [weak self, weak item] in
                                 guard let self, let item, focusedItem === item else { return }
                                 parentView?.focusNow?(row)
                             }
@@ -506,13 +536,37 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             return nil
         }
 
-        private var isLeadingColumnFocused: Bool {
-            guard let frame = NativeFocusRegion.frame(of: focusedItem, in: collectionView) else { return false }
+        private var isLeadingColumnFocused: Bool { isInLeadingColumn(focusedItem) }
+
+        private func isInLeadingColumn(_ item: (any UIFocusItem)?) -> Bool {
+            guard let frame = NativeFocusRegion.frame(of: item, in: collectionView) else { return false }
             let distance = guideLayout.isRTL
                 ? collectionView.bounds.maxX - frame.midX : frame.midX - collectionView.bounds.minX
             return distance >= 0 && distance < PrototypeLayout.stationWidth(for: collectionView.bounds.width)
-                && timelineRange(of: focusedItem) == nil
+                && timelineRange(of: item) == nil
         }
+
+        /// Now's timeline point while it is in view, so `focusNow` would not move the timeline.
+        private var visibleNowX: CGFloat? {
+            guard parentView?.focusNow != nil, let now = parentView?.nowTimelineX?() else { return nil }
+            let geometry = guideLayout.horizontal
+            let offset = geometry.logical(collectionView.contentOffset.x)
+            return now >= offset && now < offset + geometry.viewport ? now : nil
+        }
+
+        /// Whether native focus's Right from the plate goes where `focusNow` would: the same row's programme on now,
+        /// or, on a row without programmes, its one content cell.
+        private func landsOnNow(_ item: (any UIFocusItem)?, row index: Int) -> Bool {
+            guard let now = visibleNowX, let item, rowIndex(of: item) == index else { return false }
+            guard let range = timelineRange(of: item) else {
+                return parentView?.hasProgrammePlane(rowIDs[index]) == false && !isInLeadingColumn(item)
+            }
+            // A cell ends a gap before its slot does; the next slot starts where this one ends.
+            return range.lowerBound <= now + 0.5 && now < range.upperBound + PrototypeLayout.cellGap
+        }
+
+        /// The cell native focus is entering from the plate in place of `focusNow`: it lands without a reveal.
+        private weak var nativeNowEntry: AnyObject?
 
         func update(_ parent: PrototypeNativeGuideList, environment: EnvironmentValues) {
             parentView = parent
@@ -550,8 +604,32 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 pendingJump = request.offset
             }
             reconcileHorizontalGeometry()
+            updateEdgeFade()
             reportScroll()
         }
+
+        #if DEBUG
+        /// For tests: how many cells host each row's content live (stationary, scrolling), reuse-pool cells included.
+        var liveHostCounts: (stationary: [LiveTVGuideRowID: Int], scrolling: [LiveTVGuideRowID: Int]) {
+            var stationary: [LiveTVGuideRowID: Int] = [:], scrolling: [LiveTVGuideRowID: Int] = [:]
+            for case let cell as Cell in collectionView.subviews {
+                if let state = cell.stationaryState, state.isLive { stationary[state.id, default: 0] += 1 }
+                if let state = cell.scrollingState, state.isLive, !cell.scrollingClip.isHidden { scrolling[state.id, default: 0] += 1 }
+            }
+            return (stationary, scrolling)
+        }
+
+        /// For tests: every cell in the collection (reuse pool included) with the row it hosts and whether it hosts it live.
+        var hostedRows: [(cell: ObjectIdentifier, row: LiveTVGuideRowID, isLive: Bool)] {
+            collectionView.subviews.compactMap { view in
+                guard let cell = view as? Cell, let state = cell.stationaryState else { return nil }
+                return (ObjectIdentifier(cell), state.id, state.isLive)
+            }
+        }
+
+        /// For tests: how many times a cell gave up a row because another cell took it.
+        private(set) var releasedHostCount = 0
+        #endif
 
         private func attachScrollController() {
             guard collectionView.window != nil, let scroll = parentView?.scrollController else { return }
@@ -584,9 +662,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         /// The row at the top edge of the viewport and the distance below that row's top, from layout geometry alone.
         private func anchor(atOffset offset: CGFloat) -> PrototypeGuideListViewport? {
             guard !rowIDs.isEmpty else { return nil }
-            // Rows sit below a lead-in (the first at `smallGap`), and a list resting on a row edge starts that far above
+            // Rows sit below a lead-in (the first at `guideLead`), and a list resting on a row edge starts that far above
             // the row, inside the gap under the row before it: that row is off screen, so probe past the lead-in.
-            let probe = CGRect(x: 0, y: max(0, offset) + PrototypeLayout.smallGap, width: 1, height: 1)
+            let probe = CGRect(x: 0, y: max(0, offset) + guideLayout.lead, width: 1, height: 1)
             guard let first = guideLayout.layoutAttributesForElements(in: probe)?.first,
                   rowIDs.indices.contains(first.indexPath.item) else { return nil }
             return .init(row: rowIDs[first.indexPath.item], relativeOffset: offset - first.frame.minY)
@@ -638,9 +716,36 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             }
         }
 
+        /// The focused programme's frame in the collection's content coordinates (nil for the channel column and
+        /// anything outside the guide): the one cell that must never sit under a soft edge.
+        private var focusedContentFrame: CGRect?
+
+        private func refreshFocusedFrame() {
+            focusedContentFrame = isLeadingColumnFocused ? nil : NativeFocusRegion.frame(of: focusedItem, in: collectionView)
+        }
+
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             reconcileHorizontalGeometry()
+            refreshFocusedFrame()
+            updateEdgeFade()
+        }
+
+        /// Two comparisons per scroll callback; the mask is touched only when "more left/right" flips (or the
+        /// geometry changes). No per-frame writes, layout or SwiftUI invalidation.
+        private func updateEdgeFade(animated: Bool = false) {
+            let geometry = guideLayout.horizontal
+            // The focused cell's frame in content coordinates is fixed while it stays focused, so each scroll callback only
+            // shifts it by the offset (no lookup); `refreshFocusedFrame` re-measures it when focus or layout changes.
+            let offset = collectionView.contentOffset
+            let focused = focusedContentFrame?.offsetBy(dx: -offset.x, dy: -offset.y)
+            let fade = PrototypeGuideEdgeFade(
+                logicalOffset: geometry.logical(collectionView.contentOffset.x), maximumOffset: geometry.maximumOffset)
+            edgeFadeContainer.apply(fade, pinnedWidth: geometry.pinnedWidth,
+                                    trailingInset: geometry.maximumOffset > 0 ? PrototypeLayout.cellGap : 0,
+                                    isRTL: geometry.isRTL, focused: focused,
+                                    animated: animated && !UIAccessibility.isReduceMotionEnabled
+                                        && swiftUIEnvironment?.accessibilityReduceMotion != true)
         }
 
         private func reconcileHorizontalGeometry() {
@@ -675,6 +780,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         }
 
         override func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            updateEdgeFade(animated: true)
             reportScroll()
             if scrollView.contentOffset.y != settledY { scheduleRowEdgeSettle() }
             guard !ignoreHorizontalReports, pendingJump == nil, !horizontalReportScheduled,
@@ -715,6 +821,22 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             #if DEBUG
             GuideNavigationProfileHook.verticalRoute?("proposal heading=\(context.focusHeading.rawValue) handler=\(parentView?.focusAdjacentCurrent != nil) row=\(rowIndex(of: context.previouslyFocusedItem).map(String.init) ?? "nil")")
             #endif
+            // Up from the first row is the heading, whatever the x position: native focus would pick the menu-row button above.
+            if context.focusHeading == .up, parentView?.topExit != nil,
+               let epoch = DetailTransitionNavigation.navigationInputEpoch(in: collectionView),
+               let previous = context.previouslyFocusedItem, previous === focusedItem,
+               rowIndex(of: previous) == 0 {
+                guard !hasPendingTopExit else { return true }
+                hasPendingTopExit = true
+                DispatchQueue.main.async { [weak self, weak previous] in
+                    guard let self else { return }
+                    hasPendingTopExit = false
+                    guard let previous, focusedItem === previous, rowIndex(of: previous) == 0,
+                          DetailTransitionNavigation.navigationInputEpoch(in: collectionView) == epoch else { return }
+                    parentView?.topExit?()
+                }
+                return true
+            }
             // On the channel column, Up/Down stays there: native focus moves to the plate above or below. Only a
             // programme goes on to the adjacent row's current programme.
             guard !isLeadingColumnFocused else { return false }
@@ -755,7 +877,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                   let index = rowIndex(of: previous) else { return false }
             let forward = context.focusHeading == trailing
             let plate = isLeadingColumnFocused
+            nativeNowEntry = nil
             if oversizedStep(forward: forward) != nil { return true }
+            if plate, forward, landsOnNow(context.nextFocusedItem, row: index) {
+                nativeNowEntry = context.nextFocusedItem
+                return false
+            }
             let geometry = guideLayout.horizontal
             let offset = geometry.logical(collectionView.contentOffset.x)
             let atNow = !plate && !forward && parentView?.isAtNowBoundary?(rowIDs[index], offset) == true
@@ -812,6 +939,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
 
         override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
             super.didUpdateFocus(in: context, with: coordinator)
+            refreshFocusedFrame()
+            updateEdgeFade()
+            let entersNow = nativeNowEntry != nil && nativeNowEntry === context.nextFocusedItem
+            nativeNowEntry = nil
+            // Like `focusNow`'s move: the timeline stays, and the guide is not being browsed.
+            guard !entersNow else { return }
             guard context.focusHeading == .left || context.focusHeading == .right,
                   NativeFocusRegion.frame(of: context.previouslyFocusedItem, in: collectionView) != nil else { return }
             guard let range = timelineRange(of: context.nextFocusedItem) else { return }
@@ -830,6 +963,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
 
         private func configure(_ cell: Cell, row: LiveTVGuideRowID) {
             guard let parentView, let swiftUIEnvironment else { return }
+            claim(row, for: cell)
             let revision = parentView.revision(row)
             let environment = RowEnvironment(swiftUIEnvironment)
             if cell.stationaryState?.id != row || cell.revision != revision {
@@ -852,6 +986,28 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             }
         }
 
+        /// Makes `cell` the row's only host: another cell still hosting the row (from before a reload or a scroll) is released
+        /// now, before anything can ask for focus on the row.
+        private func claim(_ row: LiveTVGuideRowID, for cell: Cell) {
+            if let previous = cell.stationaryState?.id, previous != row, rowHosts[previous] === cell {
+                rowHosts[previous] = nil
+            }
+            if let other = rowHosts[row], other !== cell, other.stationaryState?.id == row {
+                #if DEBUG
+                releasedHostCount += 1
+                #endif
+                other.stationaryState?.isLive = false
+                other.scrollingState?.isLive = false
+                // Rebind if this cell is given the row again.
+                other.revision = nil
+                for host in other.hosts {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                }
+            }
+            rowHosts[row] = cell
+        }
+
         private func bind<Content: View>(
             _ host: UIHostingController<HostedRow<Content>>?, to state: inout RowState<Content>?,
             in container: UIView, row: LiveTVGuideRowID, content: Content, environment: RowEnvironment
@@ -859,6 +1015,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             if let host, let state, state.id == row {
                 state.content = content
                 state.environment = environment
+                state.isLive = true
                 return host
             }
             let next = RowState(id: row, content: content, environment: environment)

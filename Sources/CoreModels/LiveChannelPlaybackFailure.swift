@@ -107,6 +107,22 @@ public struct LiveChannelFailureReport: Equatable, Sendable {
            let message = diagnostic.format.nonVideoMessage {
             return message
         }
+        if case .engine(.invalidResponse) = failure,
+           let diagnostic, diagnostic.engineFailure == .nativeItemFailed,
+           diagnostic.evidence?.firstFrameReady == false,
+           let root = diagnostic.evidence?.delivery?.root,
+           root.method == .get, root.outcome == .complete, root.format == .html {
+            let status = diagnostic.httpStatus ?? root.status
+            if let message = PlaybackDiagnosticReport.providerMessage(
+                httpStatus: status, networkCode: diagnostic.domain == .url ? diagnostic.code : nil
+            ) {
+                return message
+            }
+            if status.map({ (200...299).contains($0) }) != false,
+               let message = root.format.nonVideoMessage {
+                return message
+            }
+        }
         return switch failure {
         case .engine(.conflict): failure.message
         case .engine:

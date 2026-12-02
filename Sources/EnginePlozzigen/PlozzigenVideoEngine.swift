@@ -1290,7 +1290,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private var liveSourceProbe: PlozzigenLiveSourceProbe?
 
     public var livePlaybackFailureDiagnostic: PlaybackFailureDiagnostic? {
-        liveFailureDiagnostic?.diagnostic ?? liveDeliveryFailure?.diagnostic
+        if case .ended = engine.playbackPhase, let attempt = liveFailureDiagnostic {
+            return attempt.makeEndSnapshot(evidence: .init(
+                route: .init(rawValue: Self.liveRoute(engine.videoRoute).rawValue),
+                firstFrameReady: engine.hasFirstFrameReadyForDisplay,
+                delivery: liveDeliveryFailure?.evidence
+            ))
+        }
+        return liveFailureDiagnostic?.diagnostic ?? liveDeliveryFailure?.diagnostic
     }
 
     public var isCapturingLiveFailureDiagnostic: Bool {

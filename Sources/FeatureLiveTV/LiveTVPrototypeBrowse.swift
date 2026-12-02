@@ -5,8 +5,11 @@ import SwiftUI
 
 typealias PrototypeBrowseFocus = LiveTVGuideFocusTarget
 
+/// What the menu row asks the guide to focus when focus leaves it downward (R4/R6).
 enum PrototypeGuidePlateRequest: Equatable {
-    case rememberedRow
+    /// The guide item focus came from if it is still on screen, else the first visible row's plate.
+    case lastFocusedItem
+    /// The first visible row's plate.
     case firstVisibleRow
 }
 
@@ -44,6 +47,8 @@ struct PrototypeBrowser: View {
     @Binding var focusedProgram: LiveTVPrototypeProgram?
     @Binding var hasFocus: Bool
     let topRequest: Int
+    /// False when a new top request must not take focus into the guide (a filter chosen from the list leaves it on the heading).
+    var topRequestMovesFocus = true
     let nowRequest: Int
     @Binding var guideOffset: TimeInterval
     @Binding var timeAnchor: Date
@@ -72,6 +77,8 @@ struct PrototypeBrowser: View {
     var loadLibraryGuide: ((Set<String>, DateInterval) -> Void)?
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
     var leadingExit: (() -> Void)?
+    /// Up from the list's first row: the menu row's heading (G4).
+    var topExit: (() -> Void)?
     var plateRequest: Binding<PrototypeGuidePlateRequest?>?
     var isEmbeddedInPlayer = false
     var previewChannel: ((LiveTVGuideRowID) -> Void)?
@@ -81,6 +88,8 @@ struct PrototypeBrowser: View {
     var onChannelSelect: ((LiveTVPrototypeChannel) -> Void)?
     /// Select held on a cell, with the cell's screen frame (`nil` programme on a gap).
     var onProgramHold: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram?, CGRect) -> Void)?
+    /// Select on a programme that starts later (G7): the viewer's reminder for it. Nil keeps Select opening the programme's details.
+    var onProgramRemind: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram) -> Void)?
     @State private var scrollID: LiveTVGuideRowID?
     @State private var pendingFocus: PrototypeBrowseFocus?
     @State private var restorationFallback: PrototypeBrowseFocus?
@@ -101,6 +110,14 @@ struct PrototypeBrowser: View {
     @State private var timelineJump: PrototypeGuideTimelineJump?
     @Environment(\.prototypeGuideSheetPlan) private var sheetPlan
     @ScaledMetric(relativeTo: .subheadline) private var nativeRowHeight = PrototypeLayout.rowHeight
+    @Environment(\.displayScale) private var displayScale
+
+    /// One row and the gap under it, as the list lays rows out. On the glass sheet it is the sheet's own pitch, so the
+    /// sheet and the list can never disagree about where a row ends.
+    private func rowPitch(width: CGFloat) -> CGFloat {
+        sheetPlan?.rowPitch ?? PrototypeLayout.pixelAligned(
+            PrototypeLayout.rowHeight(for: width, scaledHeight: nativeRowHeight), scale: displayScale) + PrototypeLayout.rowGap
+    }
     #endif
     @FocusState private var focused: PrototypeBrowseFocus?
     @FocusState private var recoveryFocused: Bool
@@ -197,8 +214,7 @@ struct PrototypeBrowser: View {
                         || isRestoringFocus || requiresContentFocusHandoff
                     PrototypeNativeGuideList(
                         rows: guideOpenTraced("browse.guideRowIDs") { model.guideRowIDs },
-                        rowHeight: PrototypeLayout.rowHeight(for: geometry.size.width, scaledHeight: nativeRowHeight)
-                            + PrototypeLayout.rowGap,
+                        rowHeight: rowPitch(width: geometry.size.width),
                         // The tvOS guide draws no section labels, so sections take no height.
                         sectionHeight: 0,
                         scrollController: nativeScroll,
@@ -231,11 +247,14 @@ struct PrototypeBrowser: View {
                                     selectionMarked: selectedChannelIDs.contains(row.channelID),
                                     canHide: hideChannel != nil,
                                     routesGlassPresentation: onChannelSelect != nil || onProgramHold != nil,
+                                    reminders: onProgramRemind == nil ? [] : model.reminders.programIDs(on: row.channelID),
                                     page: timeline.page)
                             }
                         },
                         leadingExit: !gatesFocus && !voiceOver ? leadingExit : nil,
+                        topExit: !gatesFocus && !voiceOver ? topExit : nil,
                         focusNow: plateRequest != nil && !gatesFocus && !voiceOver ? focusNowOnRow : nil,
+                        nowTimelineX: plateRequest != nil && !gatesFocus && !voiceOver ? nowTimelineX : nil,
                         isAtNowBoundary: plateRequest != nil && !gatesFocus && !voiceOver ? isAtNowBoundary : nil,
                         focusChannel: focusChannelPlate,
                         focusEarlierSlot: plateRequest != nil && !gatesFocus && !voiceOver ? focusEarlierSlot : nil,
@@ -269,11 +288,10 @@ struct PrototypeBrowser: View {
                     .frame(height: sheetPlan?.listHeight)
                     .modifier(PrototypeWholeGuideRows(
                         isActive: sheetPlan == nil,
-                        pitch: PrototypeLayout.rowHeight(for: geometry.size.width, scaledHeight: nativeRowHeight)
-                            + PrototypeLayout.rowGap,
+                        pitch: rowPitch(width: geometry.size.width),
                         gap: PrototypeLayout.rowGap))
                     .onChange(of: topRequest) { _, _ in
-                        goToTop(scrollTo: nativeScroll.scrollTo, movesFocus: !railActive)
+                        goToTop(scrollTo: nativeScroll.scrollTo, movesFocus: !railActive && topRequestMovesFocus)
                     }
                     .task(id: isPresented && isRestoringFocus ? restoreFocusRequest : -1) {
                         await restoreFocus(
@@ -374,14 +392,28 @@ struct PrototypeBrowser: View {
             guard let request else { return }
             plateRequest?.wrappedValue = nil
             guard isPresented, !isRestoringFocus, !railActive, !voiceOver else { return }
-            let row: LiveTVGuideRowID?
+            let firstVisible = nativeScroll.firstVisibleRow?()
             switch request {
-            case .rememberedRow:
-                row = selectedRowID.flatMap { model.guideEntry(for: $0)?.id } ?? nativeScroll.firstVisibleRow?()
+            case .lastFocusedItem:
+                let rememberedRow = lastFocused?.rowID
+                switch LiveTVMenuRowReturn.resolve(
+                    last: lastFocused,
+                    isAvailable: lastFocused?.isAvailable(in: model, from: guideStart, hours: guideHours) == true,
+                    isRowVisible: rememberedRow.map(nativeScroll.isVisible) == true,
+                    rowOnNow: rememberedRow.flatMap { row in
+                        model.guideEntry(for: row).map { _ in
+                            PrototypeBrowseFocus.defaultContent(in: model, row: row, from: guideStart, hours: guideHours)
+                        }
+                    },
+                    firstVisibleRow: firstVisible
+                ) {
+                case let .item(target): requestRowFocus(target)
+                case let .plate(row): focusChannelPlate(row)
+                case nil: break
+                }
             case .firstVisibleRow:
-                row = nativeScroll.firstVisibleRow?()
+                if let firstVisible { focusChannelPlate(firstVisible) }
             }
-            if let row { focusChannelPlate(row) }
         }
         .onExitCommand(perform: openToolbar.map { action in
             { if !isRestoringFocus, !TVBackConsumption.wasJustConsumed() { action() } }
@@ -538,6 +570,8 @@ struct PrototypeBrowser: View {
         let selectionMarked: Bool
         let canHide: Bool
         let routesGlassPresentation: Bool
+        /// The row's programmes that have a reminder (their cells draw a bell).
+        let reminders: Set<String>
         let page: Int
     }
 
@@ -555,6 +589,15 @@ struct PrototypeBrowser: View {
         revealCurrentTime(width: guideWidth)
         browsesTimeline = false
         requestRowFocus(horizontalNowTarget(on: row))
+    }
+
+    /// Where `focusNowOnRow` lands when all it does is focus the programme on now: nil while the timeline is being
+    /// browsed (it ends that) or when now is outside the guide (it goes to now).
+    private func nowTimelineX() -> CGFloat? {
+        guard !browsesTimeline, model.now >= guideStart, model.now < guideStart.addingTimeInterval(guideSpan) else {
+            return nil
+        }
+        return PrototypeLayout.timelineX(model.now.timeIntervalSince(guideStart), for: guideWidth)
     }
 
     private func isAtNowBoundary(_ row: LiveTVGuideRowID, offset: CGFloat) -> Bool {
@@ -676,7 +719,9 @@ struct PrototypeBrowser: View {
             selectedTarget: touchSelection,
             selectForPreview: previewChannel.map { action in { action(entry.id) } },
             onChannelSelect: onChannelSelect.map { action in { action(channel) } },
-            onProgramHold: onProgramHold.map { action in { program, frame in action(channel, program, frame) } }
+            onProgramHold: onProgramHold.map { action in { program, frame in action(channel, program, frame) } },
+            onProgramRemind: onProgramRemind.map { action in { program in action(channel, program) } },
+            reminderProgramIDs: onProgramRemind == nil ? [] : model.reminders.programIDs(on: channel.id)
         )
     }
 
@@ -761,10 +806,13 @@ struct PrototypeBrowser: View {
         return row.map { .defaultContent(in: model, row: $0, from: guideStart, hours: guideHours) }
     }
 
+    /// `LiveTVContentFocusHandoff`: only while the guide holds focus (a confirmed cell, also one that just left the guide).
     private var requiresContentFocusHandoff: Bool {
-        guard isPresented, !railActive, !isRestoringFocus, let lastFocused,
-              lastFocused.rowID == selectedRowID else { return false }
-        return !lastFocused.isAvailable(in: model, from: guideStart, hours: guideHours)
+        guard let lastFocused else { return false }
+        return LiveTVContentFocusHandoff.isRequired(
+            guideHoldsFocus: confirmedFocus != nil, isPresented: isPresented, railActive: railActive,
+            isRestoringFocus: isRestoringFocus, rememberedIsOnSelectedRow: lastFocused.rowID == selectedRowID,
+            rememberedIsAvailable: lastFocused.isAvailable(in: model, from: guideStart, hours: guideHours))
     }
 
     private var restorationTarget: PrototypeBrowseFocus? {
@@ -991,6 +1039,9 @@ struct PrototypeBrowser: View {
             railActive = false
             pendingFocus = .defaultContent(in: model, row: first.id, from: guideStart, hours: guideHours)
             focused = pendingFocus
+        } else {
+            // Down from the heading then lands on the first row's current programme, not the cell of the old list.
+            lastFocused = .defaultContent(in: model, row: first.id, from: guideStart, hours: guideHours)
         }
     }
 }
@@ -1153,12 +1204,21 @@ struct PrototypeTimeRuler: View {
         return calendar.isDate(leading, inSameDayAs: now) ? nil : leading
     }
 
-    private var horizontalFade: PrototypeScrollFade {
-        return PrototypeScrollFade(
+    /// The rows' leading-edge flag and width, so the first time label softens with the rows once the guide has paged.
+    /// The trailing edge is rows only: no ruler label sits there.
+    private var horizontalFade: (leading: CGFloat, trailing: CGFloat) {
+        #if !os(tvOS)
+        let continuous = PrototypeScrollFade(
             before: timelineOffset,
             after: PrototypeLayout.maximumTimelineOffset(for: width, span: span) - timelineOffset,
-            distance: PrototypeLayout.horizontalFade
-        )
+            distance: PrototypeLayout.horizontalFade)
+        return (continuous.leading, continuous.trailing)
+        #else
+        let fade = PrototypeGuideEdgeFade(
+            logicalOffset: timelineOffset,
+            maximumOffset: PrototypeLayout.maximumTimelineOffset(for: width, span: span))
+        return fade.rulerStrengths
+        #endif
     }
 }
 
@@ -1251,6 +1311,10 @@ struct PrototypeGuideRow: View {
     var selectForPreview: (() -> Void)?
     var onChannelSelect: (() -> Void)?
     var onProgramHold: ((LiveTVPrototypeProgram?, CGRect) -> Void)?
+    /// Select on a later programme (G7). Nil keeps Select opening its details.
+    var onProgramRemind: ((LiveTVPrototypeProgram) -> Void)?
+    /// The programmes of this row that have a reminder.
+    var reminderProgramIDs: Set<String> = []
     #if os(tvOS)
     /// Set once a hold fires, so the release that follows doesn't also act as a tap.
     @State private var holdConsumedSelect = false
@@ -1310,7 +1374,8 @@ struct PrototypeGuideRow: View {
                 sources: sources, guideTime: programs.isEmpty ? nil : guideTime, hide: hide,
                 selectionAction: selectionAction, selectionMarked: selectionMarked,
                 libraryItem: currentLibraryItem, openLibraryItem: openLibraryItem,
-                selectForPreview: selectForPreview, onSelect: onChannelSelect
+                selectForPreview: selectForPreview, onSelect: onChannelSelect,
+                onHold: onProgramHold.map { hold in { frame in hold(nil, frame) } }
             )
                 .frame(width: PrototypeLayout.stationWidth(for: width))
                 .focused(focus, equals: channelFocus)
@@ -1523,7 +1588,9 @@ struct PrototypeGuideRow: View {
             // A programme that began before the visible edge keeps its title on screen: it starts at the edge.
             PrototypeTimelineReader(timeline: timeline) { offset in
                 let lead = PrototypeGuideCellMetrics.titleLead(offset: offset, cellX: cellX(of: slot), cellWidth: cell)
-                PrototypeGuideCellTitle(program: program, now: now, cellWidth: cell - lead, channelIsPlaying: playing)
+                PrototypeGuideCellTitle(
+                    program: program, now: now, cellWidth: cell - lead, channelIsPlaying: playing,
+                    reminder: onProgramRemind == nil ? nil : .init(isSet: reminderProgramIDs.contains(program.id)))
                     .padding(.leading, lead)
             }
                 .padding(.horizontal, PrototypeLayout.cellInset)
@@ -1632,7 +1699,9 @@ struct PrototypeGuideRow: View {
     private func open(_ program: LiveTVPrototypeProgram) {
         switch LiveTVGuideCellSelection.action(for: program, now: now, picksChannel: selectionAction != nil) {
         case .tune: tune()
-        case .details: details(program)
+        case .details:
+            // G7: a programme that starts later is remembered (or its reminder removed) instead of opened.
+            if let onProgramRemind { onProgramRemind(program) } else { details(program) }
         case .nothing: break
         }
     }
@@ -1660,6 +1729,12 @@ struct PrototypeGuideStation: View {
     var selectForPreview: (() -> Void)?
     /// Select on the plate, when the presentation owner replaces the channel menu.
     var onSelect: (() -> Void)?
+    /// G9: Hold Select on the plate, when the presentation owner opens the filter list from anywhere in the guide.
+    var onHold: ((CGRect) -> Void)?
+    #if os(tvOS)
+    /// Set once a hold fires, so the release that follows doesn't also open the channel panel.
+    @State private var holdConsumedSelect = false
+    #endif
 
     var body: some View {
         Group {
@@ -1671,7 +1746,15 @@ struct PrototypeGuideStation: View {
                             primaryTitle: selectionAction ?? "Play channel", isSelection: true, channel: channel)
                     }
             } else if let onSelect {
-                Button(action: onSelect) { stationMark }
+                Button {
+                    #if os(tvOS)
+                    if holdConsumedSelect { holdConsumedSelect = false; return }
+                    #endif
+                    onSelect()
+                } label: { stationMark }
+                #if os(tvOS)
+                .holdsForPresentation(onHold, consumed: $holdConsumedSelect)
+                #endif
             } else if let selectForPreview {
                 Button {
                     focusChanged?(true)

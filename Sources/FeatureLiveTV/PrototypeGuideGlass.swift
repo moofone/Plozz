@@ -117,6 +117,37 @@ enum PrototypeGuideEqMetrics {
     static func width(fontSize: CGFloat) -> CGFloat { fontSize * (barWidth * 3 + barGap * 2) }
 }
 
+/// What a programme cell draws for a reminder (remote map: cell capsule and bell). Pure, so the rules are tested without a screen.
+enum PrototypeGuideReminderMark: Equatable {
+    /// Nothing: plates, on-now and ended programmes and gaps never show it, and an unfocused cell with no reminder shows nothing.
+    case none
+    /// The focused later programme: "Remind Me" (bell outline), or "Reminder Set" (filled bell) once it has one. Falls back to the
+    /// bell alone when the whole title and the label do not both fit.
+    case capsule(isSet: Bool)
+    /// An unfocused cell that has a reminder: the filled bell alone.
+    case bell
+
+    static func resolve(tone: PrototypeGuideTone, isFocused: Bool, isSet: Bool) -> Self {
+        guard tone == .upcoming else { return .none }
+        if isFocused { return .capsule(isSet: isSet) }
+        return isSet ? .bell : .none
+    }
+
+    var isSet: Bool {
+        switch self {
+        case let .capsule(isSet): isSet
+        case .bell: true
+        case .none: false
+        }
+    }
+
+    /// What the cell says about the reminder to VoiceOver.
+    static func accessibilityValue(tone: PrototypeGuideTone, isSet: Bool) -> String? {
+        guard tone == .upcoming, isSet else { return nil }
+        return String(localized: "Reminder set")
+    }
+}
+
 #if os(tvOS)
 /// Programme cell, drawn as Plozz's player chrome draws over video (mockup `.screen.pz`): a flat white fill (11%, finished or empty 6%) at
 /// rest; focus is a solid white card with black ink and a black 10% played track, switched on instantly (no lift, no glow, no scale).
@@ -204,8 +235,14 @@ struct PrototypeGuideCellTitle: View {
     let cellWidth: CGFloat
     /// This channel is the one playing: its current programme carries the playing indicator.
     var channelIsPlaying = false
+    /// Whether the cell offers a reminder (the glass guide wires Select on a later programme to one), and whether it has one.
+    var reminder: Reminder?
     @Environment(\.isFocused) private var focused
     @ScaledMetric(relativeTo: .subheadline) private var fontSize = PrototypeLayout.guideFontSize
+
+    struct Reminder: Equatable {
+        var isSet: Bool
+    }
 
     /// Black on the focused white card (a finished programme's at 45%); otherwise the tone's white.
     static func ink(tone: PrototypeGuideTone, focused: Bool) -> Color {
@@ -215,26 +252,14 @@ struct PrototypeGuideCellTitle: View {
 
     var body: some View {
         let tone = PrototypeGuideTone(program: program, now: now)
+        let mark = reminder.map { PrototypeGuideReminderMark.resolve(tone: tone, isFocused: focused, isSet: $0.isSet) } ?? .none
         Group {
             if PrototypeGuideCellMetrics.showsTitle(cellWidth: cellWidth) {
                 let ink = Self.ink(tone: tone, focused: focused)
-                HStack(spacing: fontSize * PrototypeGuideEqMetrics.titleGap) {
-                    if PrototypeGuideEqMetrics.isShown(
-                        channelIsPlaying: channelIsPlaying, phase: LiveTVProgramPhase(program: program, now: now)) {
-                        PrototypeGuideEqBars(fontSize: fontSize)
-                            .foregroundStyle(ink)
-                    }
-                    Text(program.title)
-                        .font(.system(size: fontSize, weight: focused ? .semibold : .medium))
-                        .foregroundStyle(ink)
-                        .lineLimit(1)
-                    if program.isContinuousLoop {
-                        Text(verbatim: LiveTVPrototypeProgram.loopTag)
-                            .font(.system(size: fontSize * 0.8, weight: .semibold))
-                            .foregroundStyle(ink.opacity(0.7))
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
+                if mark == .none {
+                    titleRow(ink: ink, truncates: true)
+                } else {
+                    withReminder(mark, ink: ink)
                 }
             } else {
                 Color.clear
@@ -245,11 +270,95 @@ struct PrototypeGuideCellTitle: View {
         #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(program.title))
-        .accessibilityValue(
-            program.isContinuousLoop
-                ? Text(verbatim: LiveTVPrototypeProgram.loopTag)
-                : Text("\(program.start, format: .dateTime.hour().minute()) to \(program.end, format: .dateTime.hour().minute())")
-        )
+        .accessibilityValue(accessibilityValue(tone: tone))
+    }
+
+    private func accessibilityValue(tone: PrototypeGuideTone) -> Text {
+        let times: Text = program.isContinuousLoop
+            ? Text(verbatim: LiveTVPrototypeProgram.loopTag)
+            : Text("\(program.start, format: .dateTime.hour().minute()) to \(program.end, format: .dateTime.hour().minute())")
+        guard let reminder, let words = PrototypeGuideReminderMark.accessibilityValue(tone: tone, isSet: reminder.isSet) else { return times }
+        return Text("\(times), \(words)")
+    }
+
+    /// The playing bars, the title and a 24/7 loop's tag. `truncates` lets the title give up its tail; otherwise it is measured whole
+    /// (so `ViewThatFits` can tell whether it fits beside the reminder).
+    private func titleRow(ink: Color, truncates: Bool) -> some View {
+        HStack(spacing: fontSize * PrototypeGuideEqMetrics.titleGap) {
+            if PrototypeGuideEqMetrics.isShown(
+                channelIsPlaying: channelIsPlaying, phase: LiveTVProgramPhase(program: program, now: now)) {
+                PrototypeGuideEqBars(fontSize: fontSize)
+                    .foregroundStyle(ink)
+            }
+            Text(program.title)
+                .font(.system(size: fontSize, weight: focused ? .semibold : .medium))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+                .fixedSize(horizontal: !truncates, vertical: false)
+            if program.isContinuousLoop {
+                Text(verbatim: LiveTVPrototypeProgram.loopTag)
+                    .font(.system(size: fontSize * 0.8, weight: .semibold))
+                    .foregroundStyle(ink.opacity(0.7))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+    }
+
+    /// The title with the reminder at the cell's trailing edge. The label ("Remind Me" / "Reminder Set") is kept only while the whole
+    /// title and the label both fit: it is decided by measuring (`ViewThatFits`), never by a fixed width. Otherwise the bell alone
+    /// stays, and the title gives up its tail last.
+    @ViewBuilder
+    private func withReminder(_ mark: PrototypeGuideReminderMark, ink: Color) -> some View {
+        if case .capsule = mark {
+            ViewThatFits(in: .horizontal) {
+                reminderRow(mark, ink: ink, label: true, truncates: false)
+                reminderRow(mark, ink: ink, label: false, truncates: false)
+                reminderRow(mark, ink: ink, label: false, truncates: true)
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                reminderRow(mark, ink: ink, label: false, truncates: false)
+                reminderRow(mark, ink: ink, label: false, truncates: true)
+            }
+        }
+    }
+
+    private func reminderRow(_ mark: PrototypeGuideReminderMark, ink: Color, label: Bool, truncates: Bool) -> some View {
+        HStack(spacing: fontSize * 0.6) {
+            titleRow(ink: ink, truncates: truncates)
+            Spacer(minLength: 0)
+            PrototypeGuideReminderCapsule(isSet: mark.isSet, showsLabel: label, isFocused: focused, fontSize: fontSize, ink: ink)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The reminder at a cell's trailing edge: a bell with its label on the focused card (a quiet capsule on the white), the bell alone
+/// when the title leaves no room, and just the filled bell on an unfocused cell that has one.
+struct PrototypeGuideReminderCapsule: View {
+    let isSet: Bool
+    let showsLabel: Bool
+    let isFocused: Bool
+    let fontSize: CGFloat
+    let ink: Color
+
+    var body: some View {
+        HStack(spacing: fontSize * 0.28) {
+            Image(systemName: isSet ? "bell.fill" : "bell")
+                .font(.system(size: fontSize * 0.8, weight: .semibold))
+            if showsLabel {
+                Text(isSet ? "Reminder Set" : "Remind Me")
+                    .font(.system(size: fontSize * 0.8, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .foregroundStyle(ink)
+        .padding(.horizontal, fontSize * (showsLabel ? 0.5 : 0.3))
+        .padding(.vertical, fontSize * 0.28)
+        .background { if isFocused { Capsule().fill(Color.black.opacity(0.08)) } }
+        .accessibilityHidden(true)
     }
 }
 
