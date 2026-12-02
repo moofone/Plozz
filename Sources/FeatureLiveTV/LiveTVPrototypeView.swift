@@ -2216,7 +2216,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var hidesAppNavigation: Bool {
         #if os(tvOS)
         if multiview.isEnabled { return isActive }
-        // A tray or context menu over playback is the bare picture and the popup: the shell rail hides through the same
+        // A tray or context menu over playback, and the guide's own pages (Favourite Filters, the filter editor, Set Up My Channels)
+        // always, leave only the picture (or the plain background) and the popup: the shell rail hides through the same
         // `onExpandedChange` path as full-screen playback and returns when the popup closes.
         if isActive, glassPresentation.hidesAppSidebar(isPlaying: isPlayingBehindGuide) { return true }
         return preview.suppressesNavigation(isActive: isActive, isSearching: isSearching)
@@ -2943,7 +2944,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         return true
     }
 
-    /// A popup is open over the playing picture: the guide chrome is not drawn (it stays mounted, so closing restores its focus).
+    /// A popup stands alone (`showsGuideChrome`): the guide chrome is not drawn (it stays mounted, so closing restores its focus).
     private var hidesGuideForPopup: Bool {
         #if os(tvOS)
         !glassPresentation.showsGuideChrome(isPlaying: isPlayingBehindGuide)

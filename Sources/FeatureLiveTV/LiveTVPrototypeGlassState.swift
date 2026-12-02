@@ -166,11 +166,14 @@ extension LiveTVPrototypeGlassPresentation {
     }
 
     /// Whether the guide, hero, heading, rail and playing-state scrims are drawn. While the tray, channel panel or context menu is open over a
-    /// playing picture the screen is the picture and the popup only; idle browsing keeps the guide behind its popups.
+    /// playing picture the screen is the picture and the popup only; idle browsing keeps the guide behind its popups. The guide's own pages
+    /// (Favourite Filters, the filter editor and Set Up My Channels) always stand alone: the page and the playing picture, or the page over
+    /// the plain background when nothing plays. The guide stays mounted behind them, so closing one restores it as it was left.
     func showsGuideChrome(isPlaying: Bool) -> Bool {
         switch self {
         case .quickMenu, .context, .rightPanel: !isPlaying
-        case .none, .rail, .favouriteFilters, .tagPicker, .lineup: true
+        case .favouriteFilters, .tagPicker, .lineup: false
+        case .none, .rail: true
         }
     }
 
