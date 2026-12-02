@@ -30,6 +30,9 @@ public protocol IPTVGuideIndexLoading: Sendable {
         url: URL, catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
         download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
     ) async throws -> Date?
+    /// The saved guide's stations and the programmes starting in the window, for the debug snapshot only
+    /// (`LiveTVGuideSnapshot`). Nil when nothing is saved.
+    func snapshotRecords(url: URL, from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]?
     /// The profile's automatic update interval; nil when automatic updates are off.
     var updateInterval: TimeInterval? { get }
     func invalidate() async
@@ -38,6 +41,8 @@ public protocol IPTVGuideIndexLoading: Sendable {
 
 public extension IPTVGuideIndexLoading {
     var updateInterval: TimeInterval? { nil }
+
+    func snapshotRecords(url: URL, from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]? { nil }
 
     func cachedProgrammes(
         url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,

@@ -690,6 +690,59 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    /// The stations a saved guide retains come from the matcher's rules, so a guide saved under other rules is read again once
+    /// (a parent had to delete the cache by hand to see call-sign matches).
+    func testAGuideSavedUnderOtherMatcherRulesIsIndexedAgainOnce() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let channels = [channel("a")]
+        let data = Data("""
+        <tv><programme channel="news" start="19700101" stop="1970010101"><title>Listing</title></programme></tv>
+        """.utf8)
+        func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
+        func projection(rules: String) throws -> String {
+            var hasher = SHA256()
+            hasher.update(data: try JSONEncoder().encode([
+                "account-xmltv-stations-v3", String(LiveTVXMLTVParser.cacheVersion), rules, nil
+            ] as [String?]))
+            for channel in channels {
+                hasher.update(data: try JSONEncoder().encode(
+                    [channel.id, channel.name, channel.guideID, channel.guideName, channel.country]
+                ))
+            }
+            return hex(hasher.finalize())
+        }
+        func save(rules: String, into cache: LiveTVIndexedCache) async throws {
+            let state = LiveTVGuideIndexState(
+                generation: UUID(), projection: try projection(rules: rules), digest: hex(SHA256.hash(data: Data("<tv/>".utf8))),
+                lowerBound: .distantPast, upperBound: .distantFuture, expiresAt: .distantFuture
+            )
+            _ = try await cache.importGuide(
+                data: Data("<tv/>".utf8), sourceID: LiveTVGuideIndex.sourceID(url), channels: channels,
+                provider: nil, now: now, sourceURL: url, preferredLanguage: nil, indexState: state
+            )
+        }
+        let current = LiveTVGuideStationIndex.rulesFingerprint
+        try await save(rules: current, into: fixture.cache)
+        let reused = LiveTVGuideIndex(cache: fixture.reopen(), preferredLanguage: nil)
+        let unchanged = DownloadCounter(response(data))
+        _ = try await reused.programs(from: url, catalog: channels, channels: channels, range: range, download: { await unchanged.get() })
+        let unchangedCount = await unchanged.count
+        XCTAssertEqual(unchangedCount, 0, "A guide saved under the current rules is reused")
+
+        try await save(rules: "an-older-rules-version", into: fixture.cache)
+        let stale = LiveTVGuideIndex(cache: fixture.reopen(), preferredLanguage: nil)
+        let changed = DownloadCounter(response(data))
+        let rows = try await stale.programs(from: url, catalog: channels, channels: channels, range: range, download: { await changed.get() })
+        XCTAssertEqual(rows.map(\.title), ["Listing"])
+        let changedCount = await changed.count
+        XCTAssertEqual(changedCount, 1, "A guide saved under other rules is downloaded and indexed again")
+        let again = DownloadCounter(response(data))
+        _ = try await stale.programs(from: url, catalog: channels, channels: channels, range: range, download: { await again.get() })
+        let againCount = await again.count
+        XCTAssertEqual(againCount, 0, "…and only once")
+    }
+
     func testIndexedQueryEnforcesLanguageEpisodeAndRatingTextBudget() async throws {
         let fixture = try CacheFixture()
         defer { fixture.removeOwnedFiles() }
