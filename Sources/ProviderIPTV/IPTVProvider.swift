@@ -297,7 +297,52 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             )
             if let due { next = min(next ?? due, due) }
         }
+        // The extras follow the same cadence; one failing never stops the provider's guide or another extra.
+        let credential = client.credential
+        for url in credential.extraGuideURLs {
+            try Task.checkCancellation()
+            do {
+                let due = try await guideIndex.updateSaved(
+                    url: url,
+                    catalog: { [client] in
+                        guard let channels = try await client.savedGuideChannels() else { throw AppError.notFound }
+                        return channels
+                    },
+                    download: { [client] previous in
+                        try await client.guideResponse(from: url, previous: previous, isExtra: true)
+                    }
+                )
+                if let due {
+                    next = min(next ?? due, due)
+                    IPTVExtraGuideStatusStore.shared.recordLoaded(url, source: credential.identity, channels: nil)
+                }
+            } catch {
+                try Task.checkCancellation()
+                IPTVExtraGuideStatusStore.shared.recordFailure(url, source: credential.identity)
+                PlozzLog.networking.info("IPTV_GUIDE event=extraGuideUpdateFailed")
+            }
+        }
         return next
+    }
+
+    public func liveTVExtraGuideSnapshotRecords(from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]? {
+        guard let guideIndex else { return nil }
+        let urls = client.credential.extraGuideURLs
+        var records: [LiveTVGuideSnapshot.GuideRecord] = []
+        for url in urls {
+            try Task.checkCancellation()
+            if let saved = try await guideIndex.snapshotRecords(url: url, from: from, to: to) { records += saved }
+        }
+        return urls.isEmpty ? nil : records
+    }
+
+    public func liveTVGuideSnapshotRecords(from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]? {
+        guard let guideIndex, let url = try await client.savedGuideURLs().first else { return nil }
+        return try await guideIndex.snapshotRecords(url: url, from: from, to: to)
+    }
+
+    public func liveTVEPGProbe(channelID: String, limit: Int) async -> LiveTVEPGProbeResult {
+        await client.shortEPGProbe(channelID: channelID, limit: limit)
     }
 
     public func completeLiveTVGuideDiscovery() async throws -> Bool? {
@@ -340,7 +385,85 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         }
     }
 
+    /// The provider's own guide first; the user's extra guides then fill the rows it has no listings for.
     private func retrieveGuide(
+        channelIDs: [String], from: Date, to: Date, diagnostics: IPTVGuideDiagnostics
+    ) async throws -> [ServerLiveTVProgramme] {
+        let credential = client.credential
+        guard !credential.extraGuideURLs.isEmpty, !channelIDs.isEmpty else {
+            return try await retrieveProviderGuide(channelIDs: channelIDs, from: from, to: to, diagnostics: diagnostics)
+        }
+        var programmes: [ServerLiveTVProgramme] = []
+        var providerFailure: (any Error)?
+        do {
+            programmes = try await retrieveProviderGuide(channelIDs: channelIDs, from: from, to: to, diagnostics: diagnostics)
+        } catch let partial as ServerLiveTVPartialGuideError {
+            programmes = partial.programmes
+            providerFailure = partial.failure
+        } catch {
+            try Task.checkCancellation()
+            guard Self.canIsolateGuideFailure(error) else { throw error }
+            providerFailure = error
+        }
+        let covered = Set(programmes.map(\.channelID))
+        var seen = Set<String>()
+        let gapIDs = channelIDs.filter { !covered.contains($0) && seen.insert($0).inserted }
+        programmes += try await extraGuideProgrammes(
+            channelIDs: gapIDs, credential: credential, from: from, to: to, diagnostics: diagnostics
+        )
+        if let providerFailure {
+            guard !programmes.isEmpty else { throw providerFailure }
+            throw ServerLiveTVPartialGuideError(programmes: programmes, failure: providerFailure)
+        }
+        return programmes
+    }
+
+    /// Listings from the extra guides for rows without any, matched by the same name-and-country rules as the provider's own guide
+    /// (`trustsGuideIDs`). A guide that cannot be read is recorded and skipped.
+    private func extraGuideProgrammes(
+        channelIDs: [String], credential: IPTVCredential, from: Date, to: Date, diagnostics: IPTVGuideDiagnostics
+    ) async throws -> [ServerLiveTVProgramme] {
+        guard !channelIDs.isEmpty else { return [] }
+        let catalog = guideIndex == nil ? nil : try await client.guideChannels()
+        var channels: [IPTVGuideChannel] = []
+        if let catalog {
+            let byID = Dictionary(catalog.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            channels = channelIDs.compactMap { byID[$0] }
+        } else {
+            for id in channelIDs {
+                let record = try await client.record(id)
+                channels.append(IPTVGuideChannel(
+                    id: id, name: record.item.title, guideID: record.guideID,
+                    guideName: record.guideName, country: record.guideCountry, groups: record.item.tags
+                ))
+            }
+        }
+        var result: [ServerLiveTVProgramme] = []
+        var covered = Set<String>()
+        for url in credential.extraGuideURLs {
+            let remaining = channels.filter { !covered.contains($0.id) }
+            if remaining.isEmpty { break }
+            try Task.checkCancellation()
+            do {
+                let programmes = try await loadXMLTVGuide(
+                    url: url, channels: remaining, from: from, to: to, loader: guideLoader,
+                    catalog: catalog, diagnostics: diagnostics, isExtra: true
+                )
+                let filled = Set(programmes.map(\.channelID))
+                result += programmes
+                covered.formUnion(filled)
+                IPTVExtraGuideStatusStore.shared.recordLoaded(url, source: credential.identity, channels: filled.count)
+            } catch {
+                try Task.checkCancellation()
+                IPTVExtraGuideStatusStore.shared.recordFailure(url, source: credential.identity)
+                PlozzLog.networking.info("IPTV_GUIDE event=extraGuideFailed")
+            }
+        }
+        diagnostics.extraGuide(channels: covered.count)
+        return result
+    }
+
+    private func retrieveProviderGuide(
         channelIDs: [String], from: Date, to: Date, diagnostics: IPTVGuideDiagnostics
     ) async throws -> [ServerLiveTVProgramme] {
         let credential = await client.credential
@@ -351,7 +474,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         guard let lineup = try await client.savedGuideLineup() else { return [] }
         var seen = Set<String>()
         let requestedIDs = channelIDs.filter { seen.insert($0).inserted }
-        let guided = requestedIDs.compactMap { lineup.guided[$0] }
+        // A row with no guide id of its own may still be read by name and country, so every requested row is asked for.
+        let guided = requestedIDs.compactMap { lineup.all[$0] }
         if let saved = try await indexedGuide(channels: guided, lineup: lineup, from: from, to: to, diagnostics: diagnostics) {
             return saved
         }
@@ -401,7 +525,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         do {
             guard let rows = try await guideIndex.cachedProgrammes(
                 url: url, channels: channels, from: from, to: to, trustsGuideIDs: true,
-                catalogRevision: lineup.revision, catalog: { Array(lineup.guided.values) }
+                catalogRevision: lineup.revision, catalog: { Array(lineup.all.values) }
             ) else { return nil }
             try Task.checkCancellation()
             guard lineup.revision == (try await client.guideCatalogRevision()) else { return nil }
@@ -437,7 +561,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 let record = try await client.record(id)
                 channels.append(IPTVGuideChannel(
                     id: id, name: record.item.title, guideID: record.guideID,
-                    guideName: record.guideName, country: record.guideCountry
+                    guideName: record.guideName, country: record.guideCountry, groups: record.item.tags
                 ))
             }
         }
@@ -523,7 +647,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     private func loadXMLTVGuide(
         url: URL, channels: [IPTVGuideChannel], from: Date, to: Date,
-        loader: IPTVGuideLoader?, catalog: [IPTVGuideChannel]?, diagnostics: IPTVGuideDiagnostics
+        loader: IPTVGuideLoader?, catalog: [IPTVGuideChannel]?, diagnostics: IPTVGuideDiagnostics,
+        isExtra: Bool = false
     ) async throws -> [ServerLiveTVProgramme] {
         try Task.checkCancellation()
         let request = IPTVGuideDiagnostics.Request()
@@ -532,15 +657,15 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 if let guideIndex, let catalog {
                     return try await guideIndex.programmes(
                         url: url, channels: channels, from: from, to: to,
-                        trustsGuideIDs: usesPerChannelLiveTVGuide, catalog: { catalog },
+                        trustsGuideIDs: isExtra || usesPerChannelLiveTVGuide, catalog: { catalog },
                         download: { [client] previous in
-                            let response = try await client.guideResponse(from: url, previous: previous)
+                            let response = try await client.guideResponse(from: url, previous: previous, isExtra: isExtra)
                             request.parsing()
                             return response
                         }
                     )
                 }
-                let data = try await client.guideData(from: url)
+                let data = try await client.guideData(from: url, isExtra: isExtra)
                 guard let loader else { throw ServerLiveTVError.unsupportedAPI }
                 request.parsing()
                 return try await loader(data, url, channels, from, to)
@@ -549,7 +674,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             diagnostics.record(request, endpoint: .xmltv, rows: programmes.count)
             return programmes
         } catch {
-            if let failure = error as? LiveTVSourceImportError,
+            if !isExtra, let failure = error as? LiveTVSourceImportError,
                failure == .invalidGuide || failure == .guideTooLarge {
                 await client.discardInvalidGuideData(from: url, failure: failure)
             }
@@ -564,8 +689,13 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         public let guideID: String?
         public let guideName: String?
         public let country: String?
+        /// The provider's group titles; with the name they tell which country a row belongs to.
+        public let groups: [String]
 
-        public init(id: String, name: String, guideID: String?, guideName: String? = nil, country: String? = nil) {
+        public init(
+            id: String, name: String, guideID: String?, guideName: String? = nil, country: String? = nil, groups: [String] = []
+        ) {
+            self.groups = groups
             self.id = id
             self.name = name
             self.guideID = guideID

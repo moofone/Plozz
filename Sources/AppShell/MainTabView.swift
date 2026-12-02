@@ -1852,6 +1852,19 @@ struct MainTabView: View {
                 }
             )
         }
+        #if DEBUG
+        .background {
+            LiveTVDebugRemoteOpenRouter {
+                guard activeNavigationDestinations.contains(.liveTV), isLiveTVProfileAuthorized() else { return false }
+                if navigationStyle == .tabBar {
+                    selectedTab.wrappedValue = .liveTV
+                } else {
+                    libraryNavigationSelection.wrappedValue = .liveTV
+                }
+                return true
+            }
+        }
+        #endif
         .background {
             HomeRequestDestinationRouter(
                 pendingPlay: homeRuntime.pendingPlay,
