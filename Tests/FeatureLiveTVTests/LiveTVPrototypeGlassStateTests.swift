@@ -362,7 +362,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertNil(Layout.returnFocusID(afterOpeningEntry: "search"))
     }
 
-    /// Over a playing picture the tray and the context menu leave only the picture and the popup; everything else is unchanged.
+    /// Over a playing picture the tray and the context menu leave only the picture and the popup; the guide's own pages are below.
     func testGuideChromeHidesOnlyForTrayAndContextOverPlayback() {
         XCTAssertFalse(Presentation.quickMenu.showsGuideChrome(isPlaying: true))
         XCTAssertFalse(Presentation.context(channelID: "a", programID: nil).showsGuideChrome(isPlaying: true))
@@ -371,9 +371,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertFalse(Presentation.rightPanel(channelID: "a").showsGuideChrome(isPlaying: true))
         XCTAssertTrue(Presentation.rightPanel(channelID: "a").showsGuideChrome(isPlaying: false))
         XCTAssertTrue(Presentation.none.showsGuideChrome(isPlaying: true))
-        XCTAssertTrue(Presentation.lineup.showsGuideChrome(isPlaying: true))
-        XCTAssertTrue(Presentation.tagPicker(editing: nil, origin: .tray).showsGuideChrome(isPlaying: true))
-        XCTAssertTrue(Presentation.favouriteFilters.showsGuideChrome(isPlaying: true))
+        XCTAssertTrue(Presentation.rail.showsGuideChrome(isPlaying: true))
         // Multiview is never "playing behind the guide", so it reads as not playing and keeps its chrome.
         XCTAssertTrue(Presentation.quickMenu.showsGuideChrome(isPlaying: false))
     }
@@ -391,5 +389,23 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertFalse(Presentation.quickMenu.hidesAppSidebar(isPlaying: false))
         XCTAssertFalse(Presentation.none.hidesAppSidebar(isPlaying: true))
         XCTAssertFalse(Presentation.rail.hidesAppSidebar(isPlaying: true))
+    }
+
+    /// The owner's rule for the guide's own pages: the Favourite Filters page, the filter editor (new and edit, from the tray or the
+    /// page) and Set Up My Channels leave only themselves and the playing picture, or the plain background when nothing plays. No
+    /// guide, hero, heading or app menu, whether or not something is playing.
+    func testFilterPagesEditorAndLineupShowOnlyThemselves() {
+        let pages: [Presentation] = [
+            .favouriteFilters, .lineup,
+            .tagPicker(editing: nil, origin: .tray), .tagPicker(editing: nil, origin: .filtersPage),
+            .tagPicker(editing: "f", origin: .tray), .tagPicker(editing: "f", origin: .filtersPage)
+        ]
+        for page in pages {
+            for playing in [true, false] {
+                XCTAssertFalse(page.showsGuideChrome(isPlaying: playing), "\(page) playing=\(playing) still draws the guide chrome")
+                XCTAssertTrue(page.hidesAppSidebar(isPlaying: playing), "\(page) playing=\(playing) keeps the app menu")
+                XCTAssertTrue(page.trapsFocus, "\(page) lets focus reach the hidden guide")
+            }
+        }
     }
 }
