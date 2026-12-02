@@ -8,6 +8,7 @@ public struct LiveTVProgramSearchView: View {
     private let imports: LiveTVPrototypeImportModel
     private let model: LiveTVPrototypeModel
     private let query: String
+    private let submittedRequestID: UUID?
     private let watch: @MainActor (LiveTVPrototypeChannel) -> Void
     private let showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)?
     private let excludedChannelIDs: Set<String>
@@ -19,13 +20,15 @@ public struct LiveTVProgramSearchView: View {
 
     public init(
         imports: LiveTVPrototypeImportModel, model: LiveTVPrototypeModel,
-        query: String, watch: @escaping @MainActor (LiveTVPrototypeChannel) -> Void,
+        query: String, submittedRequestID: UUID? = nil,
+        watch: @escaping @MainActor (LiveTVPrototypeChannel) -> Void,
         showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)? = nil,
         excludedChannelIDs: Set<String> = []
     ) {
         self.imports = imports
         self.model = model
         self.query = query
+        self.submittedRequestID = submittedRequestID
         self.watch = watch
         self.showDetails = showDetails
         self.excludedChannelIDs = excludedChannelIDs
@@ -71,7 +74,7 @@ public struct LiveTVProgramSearchView: View {
             loading = true
             defer { if !Task.isCancelled, request == searchRequest { loading = false } }
             do {
-                try await Task.sleep(for: .milliseconds(250))
+                if request.submittedRequestID == nil { try await Task.sleep(for: .milliseconds(250)) }
                 guard model.now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
                 // Do not use the channel-name query to narrow schedule-title results.
                 let matches = try await imports.searchPrograms(
@@ -122,6 +125,7 @@ public struct LiveTVProgramSearchView: View {
         let seconds = model.now.timeIntervalSince1970
         return LiveTVProgramSearchRequest(
             query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            submittedRequestID: submittedRequestID,
             channelIDs: model.programmeSearchChannelIDs.subtracting(excludedChannelIDs),
             enabledGuideIDs: imports.enabledSourceIDs,
             modelIdentity: ObjectIdentifier(model), importerIdentity: ObjectIdentifier(imports),
@@ -138,6 +142,7 @@ public struct LiveTVProgramSearchView: View {
 
 struct LiveTVProgramSearchRequest: Hashable {
     let query: String
+    var submittedRequestID: UUID? = nil
     let channelIDs: Set<String>
     let enabledGuideIDs: Set<String>
     let modelIdentity: ObjectIdentifier

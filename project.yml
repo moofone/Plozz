@@ -302,6 +302,8 @@ targets:
       - package: Plozz
         product: FeatureLiveTV
       - package: Plozz
+        product: FeatureLiveTVCore
+      - package: Plozz
         product: FeaturePlayback
       - package: Plozz
         product: EnginePlozzigen

@@ -8,6 +8,7 @@ import CrashReporting
 import FeatureHomeCore
 import FeatureHome
 import FeatureLiveTV
+import FeatureLiveTVCore
 import FeatureMusic
 import FeaturePlayback
 import MediaTransportCore
@@ -525,6 +526,7 @@ struct MainTabView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(LiveTVSearchInbox.self) private var liveTVSearchInbox: LiveTVSearchInbox?
 
     /// The selected root tab, persisted so it survives MainTabView being torn
     /// down and rebuilt — e.g. the add-server flow swaps the whole root out for
@@ -1799,6 +1801,12 @@ struct MainTabView: View {
         libraryNavigationEntryOverride = nil
     }
 
+    private var liveTVSearchNavigationRequest: UUID? {
+        guard scenePhase == .active, isLiveTVProfileAuthorized(),
+              activeNavigationDestinations.contains(.liveTV) else { return nil }
+        return liveTVSearchInbox?.pending?.id
+    }
+
     private var routedShell: some View {
         contentAwareShell
         .homeLiveTVScope(
@@ -1830,6 +1838,10 @@ struct MainTabView: View {
         }
         #if os(tvOS)
         .onContinueUserActivity(LiveTVGuideButton.activityType) { _ in openLiveTVGuide() }
+        .onChange(of: liveTVSearchNavigationRequest, initial: true) { _, request in
+            guard request != nil else { return }
+            openLiveTVGuide()
+        }
         #endif
         .background {
             // Switching tabs is `MainTabView`'s job, so the capture rig's tab

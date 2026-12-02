@@ -97,6 +97,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #endif
     #if os(tvOS)
     @State private var searchScope: PrototypeSearchScope = .channels
+    @State private var submittedProgramSearch: LiveTVSearchInbox.Request?
+    @Environment(LiveTVSearchInbox.self) private var liveTVSearchInbox: LiveTVSearchInbox?
     #endif
     @State private var searchFocusRequest = 0
     @State private var searchOrigin: PrototypeSearchBookmark?
@@ -1236,6 +1238,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         .onChange(of: isProfileAuthorized(), initial: true) { _, authorized in
             if !authorized {
+                #if os(tvOS)
+                if submittedProgramSearch != nil { closeSearch() }
+                #endif
                 enrollment.invalidate()
                 loadedRequest = nil
             }
@@ -1291,6 +1296,18 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             if previous > 1, current == 1 { finishSinglePictureMultiview() }
         }
         #if os(tvOS)
+        .onChange(of: readySystemSearchID, initial: true) { _, id in
+            guard let id, let request = liveTVSearchInbox?.take(
+                id: id, isAuthorized: isProfileAuthorized(), isVisible: canPresentSystemSearch
+            ) else { return }
+            pendingSearchCategory = nil
+            openSearch()
+            searchScope = .programs
+            submittedProgramSearch = request
+        }
+        .onChange(of: isSearching) { _, searching in
+            if !searching { submittedProgramSearch = nil }
+        }
         .onChange(of: multiview.isEnabled && isActive && isProfileAuthorized(), initial: true) { _, presented in
             workspace?.isPresented = presented
         }
@@ -1400,7 +1417,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         if isSearching {
             PrototypeGuidePlacement(frame: layout.bounds, canvasWidth: canvasWidth) {
                 PrototypeNativeSearch(
-                    query: $model.query, restoresGuideFocus: preview.isRestoringGuideFocus,
+                    query: nativeSearchQuery, restoresGuideFocus: preview.isRestoringGuideFocus,
                     isPresented: isActive && isGuidePresented && sheet == nil,
                     close: closeSearch, editing: { controlsActive = true }
                 ) { dismissSearch in
@@ -1967,6 +1984,25 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     #if os(tvOS)
+    private var canPresentSystemSearch: Bool {
+        isActive && scenePhase == .active && isGuidePresented && sheet == nil && isProfileAuthorized()
+    }
+
+    private var readySystemSearchID: UUID? {
+        guard canPresentSystemSearch else { return nil }
+        return liveTVSearchInbox?.pending?.id
+    }
+
+    private var nativeSearchQuery: Binding<String> {
+        Binding(
+            get: { submittedProgramSearch?.title ?? model.query },
+            set: { text in
+                submittedProgramSearch = nil
+                model.query = text
+            }
+        )
+    }
+
     private var searchScopePicker: some View {
         Picker("Search in", selection: $searchScope) {
             Text("Channels").tag(PrototypeSearchScope.channels)
@@ -1975,7 +2011,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .pickerStyle(.segmented)
         .frame(maxWidth: 640, alignment: .leading)
         .accessibilityIdentifier("live-tv-search-scope")
-        .onChange(of: searchScope) { _, _ in
+        .onChange(of: searchScope) { _, scope in
+            if scope == .channels, let request = submittedProgramSearch {
+                model.query = request.title
+                submittedProgramSearch = nil
+            }
             focusedProgram = nil
             playback.focus(nil)
         }
@@ -2014,7 +2054,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
                 guideBrowser(closeSearch: closeSearch)
             }
-        } else if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if submittedProgramSearch == nil && model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ContentUnavailableView {
                 Label("Search programs", systemImage: "magnifyingglass")
             } description: {
@@ -2023,7 +2063,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         } else {
             ScrollView {
                 LiveTVProgramSearchView(
-                    imports: imports, model: model, query: model.query,
+                    imports: imports, model: model, query: submittedProgramSearch?.title ?? model.query,
+                    submittedRequestID: submittedProgramSearch?.id,
                     watch: { tune($0.id) },
                     showDetails: { sheet = .program($0) }
                 )

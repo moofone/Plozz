@@ -4,6 +4,7 @@ import AppRuntime
 import CoreModels
 import CoreUI
 import FeatureSettings
+import FeatureLiveTVCore
 #if DEBUG
 import FeaturePlayback
 #endif
@@ -59,6 +60,7 @@ struct PlozzApp: App {
             }
             // Back must never quit the app just because focus hasn't settled —
             // see `TVBackButtonGuard`.
+            .environment(LiveTVSearchInbox.system)
             .tvBackButtonGuard()
             .diagnosticRecordingStatus()
         }

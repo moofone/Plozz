@@ -929,6 +929,7 @@ let package = Package(
                 "LastFmService",
                 "FeatureHome",
                 "FeatureLiveTV",
+                "FeatureLiveTVCore",
                 "FeaturePlayback",
                 "FeatureSearch",
                 "FeatureSettings",

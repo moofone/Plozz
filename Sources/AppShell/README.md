@@ -69,6 +69,12 @@ registry.
 
 ## Invariants
 
+- **System Live TV search follows the normal profile gate.** The tvOS search intent
+  queues one in-memory title in `LiveTVSearchInbox`. `MainTabView` uses the
+  existing Guide navigation route; only the visible, authorized Live TV guide
+  consumes the request. It opens Programs search without the typing debounce.
+  The intent does not tune, refresh a provider, or bypass the profile picker.
+
 - **Account setup stays above its originating Settings page.** Sidebar Settings
   uses a native full-screen cover, which owns the account-setup overlay while
   presented. The root relinquishes that overlay until the cover closes; there
