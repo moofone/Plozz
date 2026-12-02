@@ -1153,12 +1153,21 @@ struct PrototypeTimeRuler: View {
         return calendar.isDate(leading, inSameDayAs: now) ? nil : leading
     }
 
-    private var horizontalFade: PrototypeScrollFade {
-        return PrototypeScrollFade(
+    /// The rows' leading-edge flag and width, so the first time label softens with the rows once the guide has paged.
+    /// The trailing edge is rows only: no ruler label sits there.
+    private var horizontalFade: (leading: CGFloat, trailing: CGFloat) {
+        #if !os(tvOS)
+        let continuous = PrototypeScrollFade(
             before: timelineOffset,
             after: PrototypeLayout.maximumTimelineOffset(for: width, span: span) - timelineOffset,
-            distance: PrototypeLayout.horizontalFade
-        )
+            distance: PrototypeLayout.horizontalFade)
+        return (continuous.leading, continuous.trailing)
+        #else
+        let fade = PrototypeGuideEdgeFade(
+            logicalOffset: timelineOffset,
+            maximumOffset: PrototypeLayout.maximumTimelineOffset(for: width, span: span))
+        return fade.rulerStrengths
+        #endif
     }
 }
 

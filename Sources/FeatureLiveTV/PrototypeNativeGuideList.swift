@@ -415,10 +415,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         private lazy var positionedCollection = GuideCollectionView(frame: .zero, collectionViewLayout: guideLayout)
+        /// The non-scrolling parent that carries the soft edges' one static mask.
+        private lazy var edgeFadeContainer = GuideEdgeFadeContainer(content: positionedCollection)
 
         override func loadView() {
             collectionView = positionedCollection
-            view = positionedCollection
+            view = edgeFadeContainer
         }
 
         override func viewDidLoad() {
@@ -550,6 +552,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 pendingJump = request.offset
             }
             reconcileHorizontalGeometry()
+            updateEdgeFade()
             reportScroll()
         }
 
@@ -641,6 +644,18 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             reconcileHorizontalGeometry()
+            updateEdgeFade()
+        }
+
+        /// Two comparisons per scroll callback; the mask is touched only when "more left/right" flips (or the
+        /// geometry changes). No per-frame writes, layout or SwiftUI invalidation.
+        private func updateEdgeFade(animated: Bool = false) {
+            let geometry = guideLayout.horizontal
+            let fade = PrototypeGuideEdgeFade(
+                logicalOffset: geometry.logical(collectionView.contentOffset.x), maximumOffset: geometry.maximumOffset)
+            edgeFadeContainer.apply(fade, pinnedWidth: geometry.pinnedWidth, isRTL: geometry.isRTL,
+                                    animated: animated && !UIAccessibility.isReduceMotionEnabled
+                                        && swiftUIEnvironment?.accessibilityReduceMotion != true)
         }
 
         private func reconcileHorizontalGeometry() {
@@ -675,6 +690,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         }
 
         override func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            updateEdgeFade(animated: true)
             reportScroll()
             if scrollView.contentOffset.y != settledY { scheduleRowEdgeSettle() }
             guard !ignoreHorizontalReports, pendingJump == nil, !horizontalReportScheduled,
