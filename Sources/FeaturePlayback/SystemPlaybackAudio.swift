@@ -165,6 +165,9 @@ final class SystemPlaybackAudio {
     private(set) var state: SystemPlaybackAudioState
     private(set) var pending: Set<SystemPlaybackAudioSetting> = []
     var failure: Failure?
+    /// Settings a connected speaker already covers with a mode of its own. One
+    /// of these is offered only while it is on, so it can still be turned off.
+    var coveredBySpeaker: Set<SystemPlaybackAudioSetting> = []
 
     init(backend: any SystemPlaybackAudioControlling) {
         self.backend = backend
@@ -176,7 +179,10 @@ final class SystemPlaybackAudio {
     var dialogueLevel: SystemDialogueLevel? { state.dialogueLevel }
 
     var availableSettings: [SystemPlaybackAudioSetting] {
-        SystemPlaybackAudioSetting.allCases.filter { values[$0] != nil }
+        SystemPlaybackAudioSetting.allCases.filter { setting in
+            guard let isOn = values[setting] else { return false }
+            return isOn || !coveredBySpeaker.contains(setting)
+        }
     }
 
     /// Reveal, route-change and confirmation readers share one off-main read.
@@ -256,6 +262,23 @@ final class SystemPlaybackAudio {
     private func report(_ failure: Failure) {
         self.failure = failure
         PlozzLog.playback.error("System audio setting change failed: \(String(describing: failure))")
+    }
+}
+
+/// What the app tells the player about sound handled outside it.
+@MainActor
+public enum PlayerSystemAudio {
+    /// The connected speaker has a night mode of its own, which makes Apple TV's
+    /// Reduce Loud Sounds a second switch for the same job. While true, the
+    /// Audio menu leaves that row out unless it is on. Nothing is changed in tvOS.
+    public static var speakerHasNightMode: Bool {
+        get { SystemPlaybackAudio.shared.coveredBySpeaker.contains(.reduceLoudSounds) }
+        set {
+            let covered: Set<SystemPlaybackAudioSetting> = newValue ? [.reduceLoudSounds] : []
+            if SystemPlaybackAudio.shared.coveredBySpeaker != covered {
+                SystemPlaybackAudio.shared.coveredBySpeaker = covered
+            }
+        }
     }
 }
 

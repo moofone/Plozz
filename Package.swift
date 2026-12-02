@@ -36,6 +36,7 @@ let package = Package(
     products: [
         .library(name: "CoreModels", targets: ["CoreModels"]),
         .library(name: "CoreNetworking", targets: ["CoreNetworking"]),
+        .library(name: "SonosControl", targets: ["SonosControl"]),
         .library(name: "CoreUI", targets: ["CoreUI"]),
         .library(name: "MetadataKit", targets: ["MetadataKit"]),
         .library(name: "FeatureDiscoveryCore", targets: ["FeatureDiscoveryCore"]),
@@ -339,6 +340,16 @@ let package = Package(
             dependencies: ["CoreModels"]
         ),
 
+        // MARK: Sonos volume control (opt-in)
+        //
+        // Network-only control of a Sonos speaker's volume and a read of the
+        // input format it reports. Deliberately has NO dependencies: it must
+        // never reach into demux, decoding or audio output.
+        .target(
+            name: "SonosControl",
+            swiftSettings: [.unsafeFlags(["-strict-concurrency=complete"])]
+        ),
+
         // MARK: Shared UI (design system + reusable tvOS components)
         .target(
             name: "CoreUI",
@@ -508,7 +519,7 @@ let package = Package(
         ),
         .target(
             name: "FeatureSettings",
-            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "SeerService", "SimklService", "AniListService", "MALService", "LastFmService"]
+            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "SonosControl", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "SeerService", "SimklService", "AniListService", "MALService", "LastFmService"]
         ),
         .target(
             name: "FeatureProfiles",
@@ -893,6 +904,7 @@ let package = Package(
         .target(
             name: "AppShell",
             dependencies: [
+                "SonosControl",
                 "FeatureShareOnboarding",
                 "AppRuntime",
                 "CoreModels",
@@ -1014,6 +1026,10 @@ let package = Package(
         .testTarget(
             name: "CoreModelsTests",
             dependencies: ["CoreModels", "CoreUI", "TestSupportPerformance"]
+        ),
+        .testTarget(
+            name: "SonosControlTests",
+            dependencies: ["SonosControl"]
         ),
         .testTarget(
             name: "CrashReportingTests",

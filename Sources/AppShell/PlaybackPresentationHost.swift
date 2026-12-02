@@ -1,6 +1,9 @@
 import CoreModels
 import CoreUI
 import SwiftUI
+#if os(tvOS)
+import SonosControl
+#endif
 
 extension View {
     func playbackPresentation<Player: View>(
@@ -54,12 +57,29 @@ private struct PlaybackPresentationHost<Player: View>: ViewModifier {
         guard resumePrompt == nil, let playRequest else { return }
         presentedTraceID = playRequest.traceID
         presentedRequest = playRequest
+        #if os(tvOS)
+        // Opt-in Sonos sound settings; returns immediately, never delays playback.
+        SonosVolumeService.shared.playbackStarted(Self.sonosContent(for: playRequest.item.kind))
+        #endif
     }
+
+    #if os(tvOS)
+    private static func sonosContent(for kind: MediaItemKind) -> SonosContentCategory {
+        switch kind {
+        case .movie: .movies
+        case .episode, .series, .season: .tvShows
+        default: .otherVideo
+        }
+    }
+    #endif
 
     private func didDismiss() {
         // A dismissed cover owns only its request, never a newer queued link.
         if playRequest?.traceID == presentedTraceID { playRequest = nil }
         presentedTraceID = nil
+        #if os(tvOS)
+        SonosVolumeService.shared.playbackEnded()
+        #endif
         reconcile()
     }
 }

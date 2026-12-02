@@ -476,6 +476,10 @@ Live TV share one system-backed state, even with only one audio track.
 Adjustments appear above the track list, separated by the shared panel divider
 only when both groups are present. Long audio labels reuse the focus-driven player
 menu marquee, preserving localized `Text` and the Reduce Motion fallback.
+When the app reports a connected speaker with a night mode of its own
+(`PlayerSystemAudio.speakerHasNightMode`), **Reduce Loud Sounds** is left out of
+the menu, because both do the same job. It stays while it is on, so it can still
+be turned off; hiding it never changes the Apple TV setting.
 `SystemPlaybackAudio` uses the undocumented sound-preferences/distributed-
 notification bridge, fails closed when it is unavailable, and requires bounded
 state readback before showing a changed selection. Controls refresh while visible,

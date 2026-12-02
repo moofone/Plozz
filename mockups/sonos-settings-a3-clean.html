@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Plozz · Sonos settings · A3 · Clean</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0a0b0e;color:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+/* viewer chrome (not part of the TV UI) */
+.bar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 22px;background:rgba(10,11,14,.86);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,.06)}
+.bar h1{font-size:14px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+.bar h1 span{color:rgba(255,255,255,.42);font-weight:500}
+.seg{display:flex;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.06)}
+.seg a,.seg button{all:unset;cursor:pointer;padding:6px 13px;border-radius:999px;font-size:13px;font-weight:500;color:rgba(255,255,255,.62);white-space:nowrap}
+.seg a:hover,.seg button:hover{color:#fff}
+.seg a[aria-current=true],.seg button[aria-pressed=true]{background:rgba(255,255,255,.9);color:#0a0b0e}
+.hint{margin-left:auto;font-size:12px;color:rgba(255,255,255,.4);white-space:nowrap}
+main{padding:14px 22px 30px}
+.lede{font-size:13px;line-height:1.45;color:rgba(255,255,255,.55);margin:0 0 12px;max-width:1500px}
+.lede b{color:#fff;font-weight:600}
+.fit{position:relative;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 30px 80px rgba(0,0,0,.55)}
+/* ---------- the TV: same Liquid Glass as mockups/live-tv-liquid-glass.html ----------
+   One layer of glass pieces over the app's default background; no cards inside cards.
+   Resting glass is nearly clear, the selected piece is brighter glass, focus is the white plate. */
+.screen{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;overflow:hidden;background:#0e0f10;color:#fff;letter-spacing:-.01em;cursor:default;user-select:none}
+.wall{position:absolute;inset:0}
+.a{position:absolute}
+.sh{text-shadow:0 1px 10px rgba(0,0,0,.45),0 0 2px rgba(0,0,0,.25)}
+.t2{color:rgba(255,255,255,.7)}
+.t3{color:rgba(255,255,255,.46)}
+.caps{font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.tnum{font-variant-numeric:tabular-nums}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ic{display:inline-flex;align-items:center;justify-content:center;flex:none}
+.ic svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.lg{background:rgba(255,255,255,.05);-webkit-backdrop-filter:blur(34px) saturate(1.5) brightness(1.16);backdrop-filter:blur(34px) saturate(1.5) brightness(1.16);
+  box-shadow:inset 0 1px 0 rgba(170,185,205,.15),inset 0 0 0 1px rgba(170,185,205,.045)}
+.lg.on{background:rgba(255,255,255,.17);-webkit-backdrop-filter:blur(34px) saturate(1.5) brightness(1.22);backdrop-filter:blur(34px) saturate(1.5) brightness(1.22)}
+.screen.vid .lg{background:rgba(255,255,255,.06);-webkit-backdrop-filter:blur(30px) saturate(1.6) brightness(.72);backdrop-filter:blur(30px) saturate(1.6) brightness(.72)}
+.hl{transition:transform .2s,background .2s}
+/* focus: the white plate, as on every focused row and button in the app */
+.screen .hl.f{background:#f5f5f7;color:#0b0b0d;text-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;transform:scale(var(--fs,1.04));box-shadow:0 16px 34px -16px rgba(0,0,0,.85);z-index:6}
+.screen .hl.f .t2,.screen .hl.f .t3{color:rgba(0,0,0,.55)}
+/* floating glass (menus, popovers): rim light and a soft sheen */
+.qg{background:linear-gradient(180deg,rgba(255,255,255,.078),rgba(255,255,255,.056) 55%,rgba(255,255,255,.064));
+  -webkit-backdrop-filter:blur(30px) saturate(1.6) brightness(.6);backdrop-filter:blur(30px) saturate(1.6) brightness(.6);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.03),inset 0 0 26px rgba(255,255,255,.025),0 44px 96px -28px rgba(0,0,0,.95),0 14px 34px -14px rgba(0,0,0,.75)}
+.qg::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1;
+  background:radial-gradient(130% 70% at 18% -8%,rgba(255,255,255,.07),rgba(255,255,255,0) 58%),radial-gradient(90% 50% at 92% 112%,rgba(255,255,255,.03),rgba(255,255,255,0) 60%)}
+.qg::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1.4px;pointer-events:none;z-index:4;
+  background:linear-gradient(135deg,rgba(200,212,230,.5),rgba(200,212,230,.16) 18%,rgba(200,212,230,.06) 42%,rgba(200,212,230,.06) 60%,rgba(200,212,230,.12) 84%,rgba(200,212,230,.3));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+.ck{color:#4aa3ff}
+.hl.f .ck{color:#1a6fe0}
+/* shared adjuster: floating glass with one scale per setting; ▲ marks where the speaker is now */
+.pop{position:absolute;width:520px;border-radius:36px;padding:22px 28px 18px;z-index:30}
+.pop h3{font-size:17px;margin-bottom:6px}
+.ctl{padding:10px 16px 4px;border-radius:22px;margin:0 -16px}
+.ctl.f{background:rgba(255,255,255,.085)}
+.ctl .top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:24px;font-weight:500}
+.ctl .val{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}
+.ctl .val.unset{color:rgba(255,255,255,.5);font-weight:500;font-size:22px}
+.scale{position:relative;height:60px;margin-top:8px}
+.scale .trk{position:absolute;top:12px;height:6px;border-radius:3px;background:rgba(255,255,255,.11)}
+.scale .fill{position:absolute;top:12px;height:6px;border-radius:3px;background:rgba(255,255,255,.56)}
+.scale .tk{display:none}
+.scale .tl{position:absolute;top:36px;translate:-50% 0;font-size:16px;color:rgba(255,255,255,.46);white-space:nowrap}
+.scale .tl.is{color:#fff;font-weight:650}
+.scale .nowm{position:absolute;top:22px;margin-left:-5px;border:5px solid transparent;border-bottom-color:rgba(255,255,255,.6);width:0;height:0}
+.scale .knob{position:absolute;top:3px;width:34px;height:24px;margin-left:-17px;border-radius:12px;background:rgba(255,255,255,.13);
+  -webkit-backdrop-filter:blur(5px) brightness(1.18) saturate(1.5);backdrop-filter:blur(5px) brightness(1.18) saturate(1.5);
+  box-shadow:0 3px 10px rgba(0,0,0,.42),inset 0 0 0 1px rgba(255,255,255,.3),inset 0 1px 0 rgba(255,255,255,.5)}
+.scale .knob.hollow{background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.4)}
+.ctl.f .scale .knob:not(.hollow),.prow.f .scale .knob:not(.hollow){background:#f5f5f7;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 0 0 5px rgba(255,255,255,.1),0 6px 14px rgba(0,0,0,.5)}
+.keys{font-size:16px;margin-top:8px;display:flex;justify-content:space-between;gap:16px;white-space:nowrap}
+.keys span:only-child{margin-left:auto}
+.bare .bar,.bare .lede{display:none}
+.bare main{padding:0}
+.bare .fit{border-radius:0;box-shadow:none}
+
+/* clean speaker icons: flat front views. Resting = left alone, lit = changed by this profile, hot = in focus */
+.flat{position:absolute;overflow:visible;pointer-events:none;transition:opacity .25s}
+.flat .bd{fill:rgba(255,255,255,.1);transition:fill .25s}
+.flat .ln{fill:none;stroke:rgba(255,255,255,.2);stroke-width:2;vector-effect:non-scaling-stroke}
+.flat .dot{fill:rgba(255,255,255,.45)}
+.flat.lit .bd{fill:rgba(255,255,255,.27)}
+.flat.lit .ln{stroke:rgba(255,255,255,.3)}
+.flat.hot .bd{fill:rgba(245,245,247,.94)}
+.flat.hot .ln{stroke:rgba(0,0,0,.28)}
+.flat.hot .dot{fill:rgba(0,0,0,.5)}
+.flat.gone{opacity:.3}
+/* the Plozz illustrations, shown plainly */
+.art{position:absolute;pointer-events:none;filter:brightness(1.6) contrast(.93);transition:opacity .25s}
+.art.rest{opacity:.4}
+.art.gone{opacity:.25}
+
+/* ---------- A3 · Clean: the Arc Ultra, and under it one table of what this preset changes ---------- */
+.tabs{left:50%;translate:-50% 0;display:flex;gap:4px;padding:6px;border-radius:999px}
+.tab{padding:0 26px;height:56px;border-radius:999px;display:flex;align-items:center;gap:9px;font-size:25px;font-weight:500;color:rgba(255,255,255,.7);white-space:nowrap}
+.tab .ic{font-size:23px}
+.tab.on{background:rgba(255,255,255,.17);color:#fff;font-weight:600}
+.tab.f{--fs:1.06}
+.name{left:50%;translate:-50% 0;text-align:center;white-space:nowrap}
+.name b{display:block;font-size:52px;line-height:56px;font-weight:700;letter-spacing:-.02em}
+.name span{display:block;font-size:23px;line-height:28px;font-weight:500;margin-top:2px;color:rgba(255,255,255,.4)}
+.name.small span{font-size:26px;line-height:32px;font-weight:600;margin:0;color:rgba(255,255,255,.6)}
+.dimmed{opacity:.45}
+
+/* the table: one sheet of glass, as wide as the speaker above it */
+.stack{left:50%;translate:-50% 0;display:flex;flex-direction:column;align-items:center;gap:18px}
+.tbl{border-radius:32px;padding:10px;width:1240px}
+.tbl.c2{width:1340px}
+.g{width:54px;flex:none;display:flex;align-items:center;justify-content:center}
+.g .ic{font-size:27px;color:rgba(255,255,255,.78)}
+.g .flat,.g .art{position:static;flex:none}
+.g .art{filter:brightness(2.1) contrast(.9)}
+.g .flat .bd{fill:rgba(255,255,255,.78)}
+.f > .g .ic,.f .l1 .g .ic{color:#0b0b0d}
+.f .l1 .g .art{filter:none}
+.f .l1 .g .flat .bd{fill:rgba(11,11,13,.78)}
+/* first row: is this preset on */
+.hd{height:84px;border-radius:24px;padding:0 24px 0 12px;display:flex;align-items:center}
+.hd .tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.hd .tx b{font-size:26px;font-weight:650}
+.hd .tx span{font-size:19px}
+.hd .st{font-size:26px;font-weight:500;color:rgba(255,255,255,.6);min-width:48px;text-align:right}
+.hd.f{--fs:1.012}
+.hd.f .st{color:rgba(0,0,0,.55)}
+.hr{height:1px;margin:6px 24px 6px 66px;background:rgba(255,255,255,.075)}
+/* then one row per setting: name, where it sits against neutral, value */
+.body{transition:opacity .2s}
+.cols{display:flex;gap:24px}
+/* holding Select on a row: a small menu by its value, as tvOS does for a long press */
+.ctx{position:absolute;z-index:30;width:340px;padding:8px;border-radius:26px}
+.ctx .it{height:54px;padding:0 18px;border-radius:18px;display:flex;align-items:center;gap:14px;font-size:23px;font-weight:500}
+.ctx .it .ic{font-size:24px}
+.ctx .it.f{--fs:1}
+.ctx .it.f .ic{color:#0b0b0d}
+.r.held{background:rgba(255,255,255,.09)}
+/* a group of rows is named on the hairline that starts it. Only Night has groups: its schedule, and its settings */
+.sec{height:36px;display:flex;align-items:center;gap:16px;padding:0 24px 0 66px}
+.sec span{font-size:16px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:rgba(255,255,255,.46)}
+.sec i{flex:1;height:1px;background:rgba(255,255,255,.075)}
+.cols + .sec{margin-top:4px}
+.tbl.c2 .sec{height:24px;padding:0 18px 0 54px}
+.tbl.c2 .cols + .sec{margin-top:0}
+.col{flex:1;min-width:0;display:flex;flex-direction:column}
+.tbl.off .body{opacity:.42}
+.tbl.behind .body{opacity:0}
+.r{border-radius:20px;padding:0 24px 0 12px}
+.r .l1{height:56px;display:flex;align-items:center}
+.r .n{flex:1;min-width:0;font-size:24px;font-weight:500;color:rgba(255,255,255,.86);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r .v{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:10px;font-size:26px;white-space:nowrap;color:rgba(255,255,255,.6)}
+.r .v b{font-weight:500}
+.r .v .go{font-size:20px;color:rgba(255,255,255,.36)}
+.r.f .v{color:rgba(0,0,0,.58)}
+.r.f .v .go{color:rgba(0,0,0,.4)}
+/* open, or a reading: the value is the point, and it keeps its width so the groove beside it stays put */
+.r.on .v,.r.read .v{width:170px;color:#fff}
+.r.on .v b,.r.read .v b{font-weight:650}
+.r .v .ch{font-size:28px;line-height:1;font-weight:500;color:rgba(255,255,255,.6);margin-top:-3px}
+.r .v .ch.end{opacity:.25}
+.r.wide .v{width:auto}
+.r.wide .v span{font-weight:500}
+.r.f{--fs:1.012}
+.r.f .n{color:#0b0b0d}
+.r.on{background:rgba(255,255,255,.09)}
+.r.add .n,.r.quiet .n{color:rgba(255,255,255,.62)}
+.r.add.f .n,.r.quiet.f .n{color:#0b0b0d}
+.r .l2{height:40px;display:flex;align-items:flex-start;justify-content:space-between;padding-left:54px}
+.rm{height:34px;margin-left:-14px;padding:0 14px;border-radius:12px;display:flex;align-items:center;font-size:20px;font-weight:500;color:rgba(255,255,255,.62)}
+.rm.f{--fs:1}
+.cols.two .r{padding:0 18px 0 8px}
+.cols.two .r .l1{height:48px}
+.cols.two .g{width:46px}
+.cols.two .r .n{font-size:22px}
+.cols.two .r .v{font-size:23px;gap:6px}
+.cols.two .r.on .v{width:112px}
+.cols.two .r .l2{height:36px;padding-left:46px}
+.cols.two .rm{height:30px;font-size:18px}
+/* a slim, flat groove. A gap in it marks a point that matters: each level when there are only a few, or neutral when a setting goes both ways.
+   The fill runs from neutral to the value. The thumb is a bead of clear glass: the groove shows through it. No dots, no shine. */
+.sl{position:relative;height:28px;flex:none}
+.sl .gr{position:absolute;top:11px;height:6px;border-radius:1.5px;overflow:hidden;background:rgba(255,255,255,.11)}
+.sl .gr.s{border-top-left-radius:3px;border-bottom-left-radius:3px}
+.sl .gr.e{border-top-right-radius:3px;border-bottom-right-radius:3px}
+.sl .gr.far{background:rgba(255,255,255,.05)}
+.sl .fill{position:absolute;top:0;bottom:0;background:rgba(255,255,255,.56)}
+.sl .knob{position:absolute;top:3px;width:32px;height:22px;margin-left:-16px;border-radius:11px;background:rgba(255,255,255,.13);
+  -webkit-backdrop-filter:blur(5px) brightness(1.18) saturate(1.5);backdrop-filter:blur(5px) brightness(1.18) saturate(1.5);
+  box-shadow:0 3px 10px rgba(0,0,0,.42),inset 0 0 0 1px rgba(255,255,255,.3),inset 0 1px 0 rgba(255,255,255,.5)}
+.sl .lab{position:absolute;top:46px;translate:-50% 0;font-size:15px;color:rgba(255,255,255,.46);white-space:nowrap}
+.sl .lab.s{translate:0 0}
+.sl .lab.e{translate:-100% 0}
+.sl .lab.is{color:#fff;font-weight:650}
+.sl .now{position:absolute;top:25px;margin-left:-5px;border:5px solid transparent;border-bottom-color:rgba(255,255,255,.6);width:0;height:0}
+/* being changed: the bead grows and is the focus, so it takes the focus white. With the focus on the Remove line it goes back to glass */
+.r.on .sl .knob{top:-1px;width:44px;height:30px;margin-left:-22px;border-radius:15px;box-shadow:0 6px 16px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.34),inset 0 1px 0 rgba(255,255,255,.55)}
+.r.on.kf .sl .knob{background:#f5f5f7;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 0 0 6px rgba(255,255,255,.1),0 8px 18px rgba(0,0,0,.55)}
+/* on the white focus plate everything flips to dark */
+.r.f .sl .gr{background:rgba(0,0,0,.3)}
+.r.f .sl .gr.far{background:rgba(0,0,0,.13)}
+.r.f .sl .fill{background:#0b0b0d}
+.r.f .sl .knob{background:#0b0b0d;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 2px 6px rgba(0,0,0,.3)}
+.cols.two .sl .knob{top:6px;width:24px;height:16px;margin-left:-12px;border-radius:8px}
+.cols.two .r.on .sl .knob{top:2px;width:34px;height:24px;margin-left:-17px;border-radius:12px}
+.cols.two .sl .lab{top:40px;font-size:14px}
+.cap{font-size:20px;line-height:1.4;text-align:center}
+
+/* the list to add from: a menu the width of the table, over the rows, never over the switch or the speaker */
+.pal{padding:20px 34px 16px;border-radius:30px;display:flex;flex-direction:column}
+.pal .cols2{display:flex;gap:60px;margin-top:2px;flex:1}
+.pal .pc{flex:1;min-width:0}
+.pal h4{font-size:16px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:rgba(255,255,255,.46);margin:12px 0 5px}
+.pal .it{height:44px;padding:0 14px;margin:0 -14px;border-radius:14px;display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:22px;font-weight:500}
+.pal .it .t3{font-size:19px;font-weight:500}
+.pal .it.f{--fs:1}
+.pal .it.no{color:rgba(255,255,255,.4)}
+
+.acts{right:90px;bottom:50px;display:flex;gap:10px}
+/* on a setting row, the corner opposite Clear says what a long press does, as tvOS hints do */
+.hold{left:90px;bottom:50px;height:54px;display:flex;align-items:center;gap:12px;font-size:20px;font-weight:500;color:rgba(255,255,255,.5)}
+.hold .key{width:34px;height:34px;border-radius:50%;flex:none;background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.28);display:flex;align-items:center;justify-content:center}
+.hold.narrow{left:56px;width:222px;font-size:18px;line-height:1.25}          /* beside a wide table that reaches the bottom: two short lines */
+.hold .key i{width:10px;height:10px;border-radius:50%;background:rgba(255,255,255,.55)}
+.pill{height:54px;padding:0 24px;border-radius:999px;display:flex;align-items:center;gap:14px;font-size:23px;font-weight:500;white-space:nowrap;color:rgba(255,255,255,.86)}
+.pill.quiet{opacity:.5}
+</style></head><body>
+<script>
+const ART = {arc:"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MDAgOTAiIHdpZHRoPSI0MDAiIGhlaWdodD0iOTAiPgogIDwhLS0gT3JpZ2luYWwgUGxvenogaWxsdXN0cmF0aW9uOiBsb25nLCBsb3cgb3ZhbC1zZWN0aW9uIHNvdW5kYmFyIHdpdGggYSBwbGFpbiB0b3AsIDMvNCB2aWV3LiAtLT4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYm9keSIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0MDQxNDUiLz48c3RvcCBvZmZzZXQ9IjAuMTYiIHN0b3AtY29sb3I9IiMyYjJjMmYiLz48c3RvcCBvZmZzZXQ9IjAuNDIiIHN0b3AtY29sb3I9IiMxYjFjMWUiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjc1IiBzdG9wLWNvbG9yPSIjMTExMTEzIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDgwODBhIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPHJhZGlhbEdyYWRpZW50IGlkPSJlbmQiIGN4PSIwLjQiIGN5PSIwLjQiIHI9IjAuNyI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzE4MTkxYiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzA1MDUwNiIvPgogICAgPC9yYWRpYWxHcmFkaWVudD4KICAgIDxwYXR0ZXJuIGlkPSJnIiB3aWR0aD0iMy42IiBoZWlnaHQ9IjMuNiIgcGF0dGVyblVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxjaXJjbGUgY3g9IjEuOCIgY3k9IjEuOCIgcj0iMC43IiBmaWxsPSIjMDAwIiBmaWxsLW9wYWNpdHk9IjAuNTUiLz4KICAgIDwvcGF0dGVybj4KICA8L2RlZnM+CiAgPGVsbGlwc2UgY3g9IjIwNCIgY3k9IjcxIiByeD0iMTgwIiByeT0iNC41IiBmaWxsPSIjMDAwIiBmaWxsLW9wYWNpdHk9IjAuMjUiLz4KICA8IS0tIGJvZHk6IGxvdyBvdmFsIHR1YmUsIHJvdW5kZWQgZmFyIGVuZDsgdGhlIGdyaWxsZSB3cmFwcyB0aGUgZnJvbnQgYW5kIHN0b3BzIHNob3J0IG9mIHRoZSB0b3AgLS0+CiAgPHBhdGggZD0iTTI0IDE1IEgzNjcgQzM4MCAxNSAzODggMjYgMzg4IDM2IEMzODggNDYgMzgwIDU3IDM2NyA1NyBIMjQgWiIgZmlsbD0idXJsKCNib2R5KSIvPgogIDxwYXRoIGQ9Ik0yNCAyMyBIMzc5LjUgQzM4NSAyNyAzODggMzIgMzg4IDM2IEMzODggNDYgMzgwIDU3IDM2NyA1NyBIMjQgWiIgZmlsbD0idXJsKCNnKSIgb3BhY2l0eT0iMC45Ii8+CiAgPHBhdGggZD0iTTI0IDE1IEgzNjcgQzM4MCAxNSAzODggMjYgMzg4IDM2IEMzODggNDYgMzgwIDU3IDM2NyA1NyBIMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzBhMGEwYiIgc3Ryb2tlLXdpZHRoPSIwLjYiLz4KICA8IS0tIG9wZW4gb3ZhbCBlbmQsIG5lYXJlc3QgdGhlIHZpZXdlciAtLT4KICA8ZWxsaXBzZSBjeD0iMjQiIGN5PSIzNiIgcng9IjExLjUiIHJ5PSIyMSIgZmlsbD0iIzJhMmIyZSIvPgogIDxlbGxpcHNlIGN4PSIyNC44IiBjeT0iMzYiIHJ4PSI5IiByeT0iMTgiIGZpbGw9InVybCgjZW5kKSIvPgogIDxlbGxpcHNlIGN4PSIyNC44IiBjeT0iMzYiIHJ4PSI5IiByeT0iMTgiIGZpbGw9InVybCgjZykiLz4KICA8IS0tIHN0YXR1cyBsaWdodCAtLT4KICA8cmVjdCB4PSIyMDMiIHk9IjI0IiB3aWR0aD0iNCIgaGVpZ2h0PSIxLjUiIHJ4PSIwLjc1IiBmaWxsPSIjZWNlY2VjIi8+Cjwvc3ZnPgo=", era:"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMjAgMTcwIiB3aWR0aD0iMjIwIiBoZWlnaHQ9IjE3MCI+CiAgPCEtLSBPcmlnaW5hbCBQbG96eiBpbGx1c3RyYXRpb246IHdpZGUgb3ZhbC1mYWNlZCBzcGF0aWFsIHNwZWFrZXIgd2l0aCBhIHBpbmNoZWQgd2Fpc3QsIDMvNCB2aWV3LiAtLT4KICA8ZGVmcz4KICAgIDxyYWRpYWxHcmFkaWVudCBpZD0iZmFjZSIgY3g9IjAuMzYiIGN5PSIwLjMiIHI9IjAuOSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzJhMmIyZSIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzA5MDkwYSIvPgogICAgPC9yYWRpYWxHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0ibGlnaHQiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIiB4MT0iMTM4IiB5MT0iMjIiIHgyPSIxNjQiIHkyPSIxMzciPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNmZmYiIHN0b3Atb3BhY2l0eT0iMC4yIi8+PHN0b3Agb2Zmc2V0PSIwLjI4IiBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9IjAuMDQiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjUiIHN0b3AtY29sb3I9IiMwMDAiIHN0b3Atb3BhY2l0eT0iMC4wOCIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzAwMCIgc3RvcC1vcGFjaXR5PSIwLjYiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8cGF0dGVybiBpZD0iZyIgd2lkdGg9IjMuNiIgaGVpZ2h0PSIzLjYiIHBhdHRlcm5Vbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8Y2lyY2xlIGN4PSIxLjgiIGN5PSIxLjgiIHI9IjAuNyIgZmlsbD0iIzAwMCIgZmlsbC1vcGFjaXR5PSIwLjYiLz4KICAgIDwvcGF0dGVybj4KICA8L2RlZnM+CiAgPGVsbGlwc2UgY3g9IjExMyIgY3k9IjE0MSIgcng9Ijk5IiByeT0iNS41IiBmaWxsPSIjMDAwIiBmaWxsLW9wYWNpdHk9IjAuMjUiLz4KICA8IS0tIGJvZHksIGJhY2sgdG8gZnJvbnQgLS0+CiAgPGVsbGlwc2UgY3g9IjEzOC41IiBjeT0iNjguNSIgcng9IjcwLjIiIHJ5PSI0NC40IiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEzNy4xIiBjeT0iNjkuMCIgcng9IjcyLjAiIHJ5PSI0NS42IiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEzNS44IiBjeT0iNjkuNSIgcng9IjczLjciIHJ5PSI0Ni42IiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEzNC40IiBjeT0iNzAuMCIgcng9Ijc1LjEiIHJ5PSI0Ny41IiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEzMy4xIiBjeT0iNzAuNCIgcng9Ijc2LjQiIHJ5PSI0OC4zIiBmaWxsPSIjMDcwNzA4Ii8+CiAgPGVsbGlwc2UgY3g9IjEzMS43IiBjeT0iNzAuOSIgcng9Ijc3LjUiIHJ5PSI0OS4wIiBmaWxsPSIjMDgwODA5Ii8+CiAgPGVsbGlwc2UgY3g9IjEzMC40IiBjeT0iNzEuNCIgcng9Ijc4LjMiIHJ5PSI0OS41IiBmaWxsPSIjMGEwYTBhIi8+CiAgPGVsbGlwc2UgY3g9IjEyOS4wIiBjeT0iNzEuOSIgcng9Ijc5LjAiIHJ5PSI1MC4wIiBmaWxsPSIjMGMwYzBkIi8+CiAgPGVsbGlwc2UgY3g9IjEyNy43IiBjeT0iNzIuNCIgcng9Ijc5LjQiIHJ5PSI1MC4yIiBmaWxsPSIjMTAxMDEwIi8+CiAgPGVsbGlwc2UgY3g9IjEyNi4zIiBjeT0iNzIuOSIgcng9Ijc5LjUiIHJ5PSI1MC4zIiBmaWxsPSIjMTUxNTE2Ii8+CiAgPGVsbGlwc2UgY3g9IjEyNS4wIiBjeT0iNzMuNCIgcng9Ijc5LjQiIHJ5PSI1MC4yIiBmaWxsPSIjMTkxOTFhIi8+CiAgPGVsbGlwc2UgY3g9IjEyMy42IiBjeT0iNzMuOCIgcng9Ijc5LjEiIHJ5PSI1MC4xIiBmaWxsPSIjMWIxYzFkIi8+CiAgPGVsbGlwc2UgY3g9IjEyMi4zIiBjeT0iNzQuMyIgcng9Ijc4LjciIHJ5PSI0OS44IiBmaWxsPSIjMWUxZTIwIi8+CiAgPGVsbGlwc2UgY3g9IjEyMC45IiBjeT0iNzQuOCIgcng9Ijc4LjAiIHJ5PSI0OS4zIiBmaWxsPSIjMjAyMTIyIi8+CiAgPGVsbGlwc2UgY3g9IjExOS42IiBjeT0iNzUuMyIgcng9Ijc3LjEiIHJ5PSI0OC43IiBmaWxsPSIjMjIyMjI0Ii8+CiAgPGVsbGlwc2UgY3g9IjExOC4yIiBjeT0iNzUuOCIgcng9Ijc1LjkiIHJ5PSI0OC4wIiBmaWxsPSIjMjMyMzI1Ii8+CiAgPGVsbGlwc2UgY3g9IjExNi45IiBjeT0iNzYuMyIgcng9Ijc0LjUiIHJ5PSI0Ny4xIiBmaWxsPSIjMjMyMzI1Ii8+CiAgPGVsbGlwc2UgY3g9IjExNS41IiBjeT0iNzYuOCIgcng9IjczLjAiIHJ5PSI0Ni4yIiBmaWxsPSIjMjMyMzI1Ii8+CiAgPGVsbGlwc2UgY3g9IjExNC4xIiBjeT0iNzcuMiIgcng9IjcxLjUiIHJ5PSI0NS4yIiBmaWxsPSIjMjIyMjI0Ii8+CiAgPGVsbGlwc2UgY3g9IjExMi44IiBjeT0iNzcuNyIgcng9IjcwLjIiIHJ5PSI0NC40IiBmaWxsPSIjMjEyMTIyIi8+CiAgPGVsbGlwc2UgY3g9IjExMS40IiBjeT0iNzguMiIgcng9IjY5LjEiIHJ5PSI0My43IiBmaWxsPSIjMWUxZTFmIi8+CiAgPGVsbGlwc2UgY3g9IjExMC4xIiBjeT0iNzguNyIgcng9IjY4LjUiIHJ5PSI0My40IiBmaWxsPSIjMTcxNzE4Ii8+CiAgPGVsbGlwc2UgY3g9IjEwOC43IiBjeT0iNzkuMiIgcng9IjY4LjUiIHJ5PSI0My4zIiBmaWxsPSIjMGMwYzBjIi8+CiAgPGVsbGlwc2UgY3g9IjEwNy40IiBjeT0iNzkuNyIgcng9IjY5LjAiIHJ5PSI0My43IiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEwNi4wIiBjeT0iODAuMSIgcng9IjcwLjAiIHJ5PSI0NC4zIiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEwNC43IiBjeT0iODAuNiIgcng9IjcxLjUiIHJ5PSI0NS4yIiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEwMy4zIiBjeT0iODEuMSIgcng9IjczLjEiIHJ5PSI0Ni4zIiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEwMi4wIiBjeT0iODEuNiIgcng9Ijc0LjkiIHJ5PSI0Ny40IiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9IjEwMC42IiBjeT0iODIuMSIgcng9Ijc2LjYiIHJ5PSI0OC40IiBmaWxsPSIjMDcwNzA3Ii8+CiAgPGVsbGlwc2UgY3g9Ijk5LjMiIGN5PSI4Mi42IiByeD0iNzguMSIgcnk9IjQ5LjQiIGZpbGw9IiMwNzA3MDciLz4KICA8ZWxsaXBzZSBjeD0iOTcuOSIgY3k9IjgzLjEiIHJ4PSI3OS41IiByeT0iNTAuMyIgZmlsbD0iIzA3MDcwNyIvPgogIDxlbGxpcHNlIGN4PSI5Ni42IiBjeT0iODMuNSIgcng9IjgwLjUiIHJ5PSI1MC45IiBmaWxsPSIjMDgwODA4Ii8+CiAgPGVsbGlwc2UgY3g9Ijk1LjIiIGN5PSI4NC4wIiByeD0iODEuNCIgcnk9IjUxLjUiIGZpbGw9IiMwYTBhMGEiLz4KICA8ZWxsaXBzZSBjeD0iOTMuOSIgY3k9Ijg0LjUiIHJ4PSI4Mi4wIiByeT0iNTEuOSIgZmlsbD0iIzBjMGMwYyIvPgogIDxlbGxpcHNlIGN4PSI5Mi41IiBjeT0iODUuMCIgcng9IjgyLjUiIHJ5PSI1Mi4yIiBmaWxsPSIjMGUwZTBlIi8+CiAgPHBhdGggZD0iTTIwOC44IDc2LjhDMjA4LjMgNzkuMSAyMDcuNiA4MS40IDIwNi42IDgzLjZDMjA1LjcgODUuOCAyMDQuNCA4Ny45IDIwMy4xIDkwLjBDMjAxLjggOTIuMCAyMDAuMiA5My45IDE5OC42IDk1LjdDMTk3LjAgOTcuNSAxOTUuMyA5OS4yIDE5My41IDEwMC44QzE5MS43IDEwMi40IDE4OS44IDEwMy44IDE4Ny45IDEwNS4yQzE4Ni4xIDEwNi41IDE4NC4xIDEwNy43IDE4Mi4yIDEwOC45QzE4MC4zIDExMC4wIDE3OC40IDExMS4wIDE3Ni41IDExMi4wQzE3NC42IDExMi45IDE3Mi44IDExMy44IDE3MC45IDExNC41QzE2OS4xIDExNS4zIDE2Ny4zIDExNi4wIDE2NS41IDExNi42QzE2My44IDExNy4zIDE2Mi4wIDExNy44IDE2MC4zIDExOC40QzE1OC43IDExOC45IDE1Ni45IDExOS4yIDE1NS40IDExOS44QzE1My45IDEyMC4zIDE1Mi42IDEyMC45IDE1MS4zIDEyMS42QzE1MC4wIDEyMi4zIDE0OC44IDEyMy4xIDE0Ny42IDEyMy44QzE0Ni40IDEyNC41IDE0NS4xIDEyNS4yIDE0My44IDEyNS44QzE0Mi42IDEyNi41IDE0MS4zIDEyNy4xIDE0MC4wIDEyNy42QzEzOC43IDEyOC4yIDEzNy40IDEyOC44IDEzNi4xIDEyOS4zQzEzNC44IDEyOS44IDEzMy41IDEzMC4zIDEzMi4yIDEzMC43QzEzMC44IDEzMS4yIDEyOS41IDEzMS42IDEyOC4xIDEzMi4xQzEyNi44IDEzMi41IDEyNS40IDEzMi45IDEyNC4wIDEzMy4yQzEyMi42IDEzMy42IDEyMS4yIDEzMy45IDExOS44IDEzNC4yQzExOC40IDEzNC41IDExNy4wIDEzNC44IDExNS41IDEzNS4xQzExNC4wIDEzNS40IDExMi42IDEzNS42IDExMS4xIDEzNS44QzEwOS42IDEzNi4wIDEwOC4xIDEzNi4yIDEwNi41IDEzNi40QzEwNS4wIDEzNi42IDEwMy40IDEzNi43IDEwMS44IDEzNi44QzEwMC4yIDEzNy4wIDk4LjYgMTM3LjAgOTYuOSAxMzcuMUM5NS4yIDEzNy4yIDkzLjUgMTM3LjIgOTEuOCAxMzcuMkM5MC4xIDEzNy4yIDg4LjMgMTM3LjEgODYuNSAxMzcuMEM4NC43IDEzNi45IDgyLjggMTM2LjggODAuOSAxMzYuN0M3OS4wIDEzNi41IDc3LjEgMTM2LjMgNzUuMSAxMzYuMEM3My4xIDEzNS43IDcxLjEgMTM1LjQgNjkuMCAxMzUuMEM2Ny4wIDEzNC42IDY0LjkgMTM0LjIgNjIuNyAxMzMuNkM2MC42IDEzMy4xIDU4LjQgMTMyLjUgNTYuMSAxMzEuOEM1My45IDEzMS4xIDUxLjcgMTMwLjQgNDkuNCAxMjkuNUM0Ny4xIDEyOC42IDQ0LjggMTI3LjYgNDIuNSAxMjYuNUM0MC4yIDEyNS40IDM3LjkgMTI0LjIgMzUuNyAxMjIuOEMzMy41IDEyMS41IDMxLjIgMTIwLjAgMjkuMSAxMTguNEMyNy4wIDExNi43IDI0LjkgMTE1LjAgMjMuMCAxMTMuMUMyMS4xIDExMS4yIDE5LjIgMTA5LjEgMTcuNyAxMDYuOUMxNi4xIDEwNC44IDE0LjYgMTAyLjQgMTMuNSAxMDAuMEMxMi40IDk3LjYgMTEuNSA5NS4xIDEwLjkgOTIuNUMxMC4zIDkwLjAgMTAuMCA4Ny4zIDEwLjAgODQuN0MxMC4xIDgyLjAgMTAuNCA3OS4zIDExLjEgNzYuOEMxMS43IDc0LjIgMTIuNyA3MS42IDEzLjkgNjkuMUMxNS4xIDY2LjcgMTYuNyA2NC4zIDE4LjQgNjIuMUMyMC4xIDU5LjkgMjIuMCA1Ny44IDI0LjEgNTUuOUMyNi4xIDU0LjAgMjguMyA1Mi4yIDMwLjYgNTAuNUMzMi44IDQ4LjkgMzUuMiA0Ny41IDM3LjUgNDYuMUMzOS44IDQ0LjggNDIuMiA0My42IDQ0LjUgNDIuNkM0Ni44IDQxLjUgNDkuMiA0MC42IDUxLjQgMzkuOEM1My43IDM4LjkgNTUuOSAzOC4yIDU4LjEgMzcuNkM2MC4yIDM3LjAgNjIuMyAzNi40IDY0LjQgMzYuMEM2Ni40IDM1LjUgNjguNCAzNS4xIDcwLjIgMzQuOEM3Mi4xIDM0LjQgNzQuMiAzNC40IDc1LjcgMzMuOUM3Ny4zIDMzLjQgNzguNSAzMi42IDc5LjggMzIuMEM4MS4yIDMxLjQgODIuNSAzMC44IDgzLjggMzAuM0M4NS4yIDI5LjggODYuNSAyOS4zIDg3LjggMjguOEM4OS4yIDI4LjQgOTAuNSAyNy45IDkxLjggMjcuNUM5My4xIDI3LjEgOTQuNCAyNi43IDk1LjcgMjYuNEM5Ny4wIDI2LjAgOTguNCAyNS43IDk5LjcgMjUuNEMxMDEuMCAyNS4xIDEwMi4zIDI0LjggMTAzLjYgMjQuNUMxMDQuOSAyNC4zIDEwNi4yIDI0LjAgMTA3LjUgMjMuOEMxMDguOCAyMy42IDExMC4yIDIzLjQgMTExLjUgMjMuMkMxMTIuOCAyMy4wIDExNC4yIDIyLjggMTE1LjUgMjIuN0MxMTYuOCAyMi41IDExOC4yIDIyLjQgMTE5LjYgMjIuM0MxMjEuMCAyMi4yIDEyMi4zIDIyLjEgMTIzLjcgMjIuMEMxMjUuMiAyMi4wIDEyNi42IDIxLjkgMTI4LjAgMjEuOUMxMjkuNSAyMS45IDEzMC45IDIxLjkgMTMyLjQgMjEuOUMxMzMuOSAyMS45IDEzNS40IDIyLjAgMTM3LjAgMjIuMEMxMzguNSAyMi4xIDE0MC4xIDIyLjIgMTQxLjcgMjIuM0MxNDMuMyAyMi41IDE0NC45IDIyLjYgMTQ2LjYgMjIuOEMxNDguMyAyMy4wIDE1MC4wIDIzLjMgMTUxLjggMjMuNkMxNTMuNSAyMy45IDE1NS4zIDI0LjIgMTU3LjEgMjQuNkMxNTguOSAyNS4wIDE2MC44IDI1LjQgMTYyLjcgMjUuOUMxNjQuNiAyNi40IDE2Ni41IDI2LjkgMTY4LjUgMjcuNkMxNzAuNCAyOC4yIDE3Mi40IDI4LjkgMTc0LjUgMjkuN0MxNzYuNSAzMC41IDE3OC41IDMxLjQgMTgwLjUgMzIuNEMxODIuNSAzMy40IDE4NC42IDM0LjUgMTg2LjYgMzUuN0MxODguNiAzNi45IDE5MC42IDM4LjIgMTkyLjUgMzkuN0MxOTQuMyA0MS4xIDE5Ni4yIDQyLjcgMTk3LjkgNDQuNEMxOTkuNiA0Ni4xIDIwMS4yIDQ3LjkgMjAyLjYgNDkuOUMyMDQuMCA1MS44IDIwNS4zIDUzLjkgMjA2LjMgNTYuMEMyMDcuMyA1OC4yIDIwOC4yIDYwLjQgMjA4LjcgNjIuN0MyMDkuMiA2NS4wIDIwOS41IDY3LjQgMjA5LjYgNjkuN0MyMDkuNiA3Mi4wIDIwOS4zIDc0LjQgMjA4LjggNzYuOFoiIGZpbGw9InVybCgjbGlnaHQpIi8+CiAgPCEtLSBmcm9udCBncmlsbGUgZmFjZTogd2lkZXIgdGhhbiB0YWxsIC0tPgogIDxlbGxpcHNlIGN4PSI5Mi41IiBjeT0iODUuMCIgcng9IjgzLjAiIHJ5PSI1Mi41IiBmaWxsPSIjMzAzMTM0Ii8+CiAgPGVsbGlwc2UgY3g9IjkyLjUiIGN5PSI4NS4wIiByeD0iODEuOSIgcnk9IjUxLjQiIGZpbGw9InVybCgjZmFjZSkiLz4KICA8ZWxsaXBzZSBjeD0iOTIuNSIgY3k9Ijg1LjAiIHJ4PSI4MS45IiByeT0iNTEuNCIgZmlsbD0idXJsKCNnKSIvPgo8L3N2Zz4K", sub:"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjAwIiB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCI+CiAgPCEtLSBPcmlnaW5hbCBQbG96eiBpbGx1c3RyYXRpb246IGN1YmUgc3Vid29vZmVyIHdpdGggYSB2ZXJ0aWNhbCB0aHJvdWdoLW9wZW5pbmcsIDMvNCB2aWV3LiAtLT4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZnJvbnQiIHgxPSIwIiB5MT0iMCIgeDI9IjAuNCIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMyYjJjMmYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMwYzBjMGQiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InRvcCIgeDE9IjAiIHkxPSIxIiB4Mj0iMCIgeTI9IjAiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0YjRjNTAiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzNjM3M2EiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNpZGUiIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIwIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMWIxYzFlIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTIxMjE0Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJ3YWxsIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMCI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzJlMmYzMiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzA1MDUwNiIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGVsbGlwc2UgY3g9IjEwNCIgY3k9IjE4NCIgcng9Ijc4IiByeT0iNiIgZmlsbD0iIzAwMCIgZmlsbC1vcGFjaXR5PSIwLjI1Ii8+CiAgPCEtLSBib2R5OiB0b3AgYW5kIHJpZ2h0IHNpZGUgYmVoaW5kIHRoZSBmcm9udCBmYWNlIC0tPgogIDxwYXRoIGQ9Ik00NCA1NiBMNTggNDAgSDE2MCBDMTY4IDQwIDE3MiA0NCAxNzIgNTIgVjE0NiBDMTcyIDE1MiAxNzAgMTU2IDE2NiAxNjAgTDE1MiAxNzYgWiIgZmlsbD0idXJsKCNzaWRlKSIvPgogIDxwYXRoIGQ9Ik0zOCA2MCBMNTQgNDMgQzU2IDQxIDU4IDQwIDYyIDQwIEgxNjAgQzE2OCA0MCAxNzAgNDQgMTY2IDQ4IEwxNTAgNjIgWiIgZmlsbD0idXJsKCN0b3ApIi8+CiAgPCEtLSBmcm9udCBmYWNlIC0tPgogIDxyZWN0IHg9IjIyIiB5PSI1NiIgd2lkdGg9IjEzMiIgaGVpZ2h0PSIxMjIiIHJ4PSIyMCIgZmlsbD0idXJsKCNmcm9udCkiLz4KICA8cGF0aCBkPSJNMzQgNTggSDE0MiIgc3Ryb2tlPSIjNWM1ZDYxIiBzdHJva2Utd2lkdGg9IjEuMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPCEtLSB0aGUgb3BlbmluZzogb3V0ZXIgcmltLCBpbm5lciBsZWZ0IHdhbGwgYW5kIGZsb29yLCBmYXIgZW5kIC0tPgogIDxyZWN0IHg9IjczIiB5PSI3OCIgd2lkdGg9IjMwIiBoZWlnaHQ9IjgwIiByeD0iNyIgZmlsbD0iIzA1MDUwNiIvPgogIDxwYXRoIGQ9Ik03MyA4NSBDNzMgODEgNzYgNzggODAgNzggTDg0IDc0IFYxNDYgTDc2IDE1NiBDNzQgMTU0IDczIDE1MiA3MyAxNTAgWiIgZmlsbD0idXJsKCN3YWxsKSIvPgogIDxwYXRoIGQ9Ik03NyAxNTcgTDg1IDE0NyBIMTA0IEwxMDMgMTUxIEMxMDIgMTU1IDEwMCAxNTggOTYgMTU4IFoiIGZpbGw9IiMyNjI3MmEiLz4KICA8cmVjdCB4PSI4NCIgeT0iNzQiIHdpZHRoPSIyNiIgaGVpZ2h0PSI3MiIgcng9IjYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFkMWUyMCIgc3Ryb2tlLXdpZHRoPSIxIi8+CiAgPHJlY3QgeD0iNzMiIHk9Ijc4IiB3aWR0aD0iMzAiIGhlaWdodD0iODAiIHJ4PSI3IiBmaWxsPSJub25lIiBzdHJva2U9IiMzYTNiM2UiIHN0cm9rZS13aWR0aD0iMS4yIi8+CiAgPCEtLSBzdGF0dXMgbGlnaHQgYW5kIGpvaW4gYnV0dG9uIC0tPgogIDxjaXJjbGUgY3g9IjQwIiBjeT0iMTUwIiByPSIzLjIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzNkM2U0MSIgc3Ryb2tlLXdpZHRoPSIxIi8+CiAgPGNpcmNsZSBjeD0iNDAiIGN5PSIxNTAiIHI9IjEiIGZpbGw9IiNlY2VjZWMiLz4KPC9zdmc+Cg==", play5:"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMTQwIiB3aWR0aD0iMjAwIiBoZWlnaHQ9IjE0MCI+CiAgPCEtLSBPcmlnaW5hbCBQbG96eiBpbGx1c3RyYXRpb246IGxhcmdlIHN0ZXJlbyBzcGVha2VyLCBsYW5kc2NhcGUsIDMvNCB2aWV3LiAtLT4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZiIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMyYzJkMzAiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMwYzBjMGQiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNpZGUiIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIwIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMWExYjFkIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMmYzMDMzIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJ0IiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzRiNGM1MCIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzMwMzEzNCIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxwYXR0ZXJuIGlkPSJnIiB3aWR0aD0iNCIgaGVpZ2h0PSI0IiBwYXR0ZXJuVW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPGNpcmNsZSBjeD0iMiIgY3k9IjIiIHI9IjAuOCIgZmlsbD0iIzAwMCIgZmlsbC1vcGFjaXR5PSIwLjU1Ii8+CiAgICA8L3BhdHRlcm4+CiAgPC9kZWZzPgogIDxlbGxpcHNlIGN4PSI5NiIgY3k9IjEyNiIgcng9Ijg2IiByeT0iNSIgZmlsbD0iIzAwMCIgZmlsbC1vcGFjaXR5PSIwLjI1Ii8+CiAgPCEtLSB0b3AgLS0+CiAgPHBhdGggZD0iTTIyIDM0IEwzNiAyMiBIMTg0IEwxNzIgMzQgWiIgZmlsbD0idXJsKCN0KSIgc3Ryb2tlPSIjM2EzYjNlIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPCEtLSBzaWRlIC0tPgogIDxwYXRoIGQ9Ik0xNzIgMzQgTDE4NCAyMiBWMTA0IEwxNzIgMTE4IFoiIGZpbGw9InVybCgjc2lkZSkiLz4KICA8IS0tIGZyb250IHdpdGggZ3JpbGxlIC0tPgogIDxyZWN0IHg9IjE0IiB5PSIzNCIgd2lkdGg9IjE1OCIgaGVpZ2h0PSI4NCIgcng9IjEwIiBmaWxsPSJ1cmwoI2YpIi8+CiAgPHJlY3QgeD0iMjAiIHk9IjQwIiB3aWR0aD0iMTQ2IiBoZWlnaHQ9IjcyIiByeD0iNyIgZmlsbD0idXJsKCNnKSIvPgogIDxwYXRoIGQ9Ik0xOCAzNiBIMTY4IiBzdHJva2U9IiM1NTU2NWEiIHN0cm9rZS13aWR0aD0iMSIvPgogIDwhLS0gdG9wIGNvbnRyb2xzIC0tPgogIDxyZWN0IHg9Ijk0IiB5PSIyNSIgd2lkdGg9IjI2IiBoZWlnaHQ9IjQiIHJ4PSIyIiBmaWxsPSIjNjA2MTY1Ii8+CiAgPGNpcmNsZSBjeD0iODciIGN5PSIyNyIgcj0iMS42IiBmaWxsPSIjNjA2MTY1Ii8+PGNpcmNsZSBjeD0iMTI3IiBjeT0iMjciIHI9IjEuNiIgZmlsbD0iIzYwNjE2NSIvPgogIDxjaXJjbGUgY3g9IjE2MCIgY3k9IjQyIiByPSIxLjIiIGZpbGw9IiNlY2VjZWMiLz4KPC9zdmc+Cg=="};
+const PAGES = [["sonos-start.html","Start"],["sonos-settings-a2-room.html","A2 · Simpler room"],["sonos-settings-a3-clean.html","A3 · Clean"],["sonos-night-quick.html","Quick Night"]];
+const MESH = [[.196,.227,.251],[.188,.208,.235],[.212,.208,.220],[.192,.216,.231],[.165,.163,.165],[.190,.182,.176],[.165,.149,.114],[.129,.129,.118],[.149,.165,.149]].map(c => c.map(v => v*.32*255));
+function meshURL(){
+  const w = 192, h = 108, cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  const g = cv.getContext("2d"), im = g.createImageData(w, h), sm = t => t*t*(3 - 2*t);
+  for (let y = 0; y < h; y++){ const v = y/(h - 1)*2, r = Math.min(1, Math.floor(v)), fv = sm(v - r);
+    for (let x = 0; x < w; x++){ const u = x/(w - 1)*2, q = Math.min(1, Math.floor(u)), fu = sm(u - q), d = ((x*7 + y*13) % 8)/8 - .44, i = (y*w + x)*4;
+      for (let ch = 0; ch < 3; ch++){ const top = MESH[r*3 + q][ch]*(1 - fu) + MESH[r*3 + q + 1][ch]*fu, bot = MESH[(r + 1)*3 + q][ch]*(1 - fu) + MESH[(r + 1)*3 + q + 1][ch]*fu;
+        im.data[i + ch] = Math.round(top*(1 - fv) + bot*fv + d); }
+      im.data[i + 3] = 255; } }
+  g.putImageData(im, 0, 0); return cv.toDataURL();
+}
+function shell(title, lede, hint, extra = "", cls = ""){
+  const here = location.pathname.split("/").pop();
+  document.body.insertAdjacentHTML("afterbegin", `<div class="bar"><h1>Plozz · Sonos <span>· ${title}</span></h1><div class="seg">${PAGES.map(([f,l]) => `<a href="${f}" aria-current="${f===here}">${l}</a>`).join("")}</div>${extra}<span class="hint">${hint}</span></div><main><p class="lede" id="lede">${lede}</p><div class="fit"><div class="screen ${cls}" id="screen"><div class="wall" id="wall"></div><div id="ui"></div></div></div></main>`);
+  document.getElementById("wall").style.background = `url(${meshURL()}) 0 0/100% 100% no-repeat,#0e0f10`;
+  if (/[#&]bare=1/.test(location.hash)) document.body.classList.add("bare");
+  addEventListener("resize", fit); fit();
+}
+function fit(){
+  const bar = document.querySelector(".bar").offsetHeight, lede = document.querySelector(".lede").offsetHeight;
+  const s = document.body.classList.contains("bare") ? Math.min(innerWidth/1920, innerHeight/1080) : Math.max(.2, Math.min((innerWidth - 44)/1920, (innerHeight - bar - lede - 50)/1080));
+  const f = document.querySelector(".fit"); f.style.width = 1920*s + "px"; f.style.height = 1080*s + "px";
+  document.getElementById("screen").style.transform = `scale(${s})`;
+}
+const IC = {
+  moon:'<svg viewBox="0 0 24 24"><path d="M20 14.6A8 8 0 0 1 9.4 4 7.2 7.2 0 1 0 20 14.6z"/></svg>',
+  film:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7.5 5v14M16.5 5v14M3 9.7h4.5M3 14.3h4.5M16.5 9.7H21M16.5 14.3H21"/></svg>',
+  tv:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8.5 20.5h7"/></svg>',
+  play:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10.2 9.2v5.6l4.6-2.8z"/></svg>',
+  speaker:'<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.2l4.3 3.6V5.9L7.2 9.5z"/><path d="M15 9.2a4 4 0 0 1 0 5.6M17.6 6.8a7.4 7.4 0 0 1 0 10.4"/></svg>',
+  wave:'<svg viewBox="0 0 24 24"><path d="M4 10v4M8 6.5v11M12 3.5v17M16 7.5v9M20 10.5v3"/></svg>',
+  cc:'<svg viewBox="0 0 24 24"><path d="M4.5 5h15A1.5 1.5 0 0 1 21 6.500v9a1.5 1.5 0 0 1-1.5 1.5H11l-4 3v-3H4.5A1.5 1.5 0 0 1 3 15.5v-9A1.5 1.5 0 0 1 4.5 5z"/><path d="M7.500 9.800h3M7.500 12.800h2M13 9.800h3.500M12 12.800h4.500"/></svg>',
+  sliders:'<svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg>',
+  check:'<svg viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></svg>',
+  chevR:'<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
+  plus:'<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  minus:'<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
+  bubble:'<svg viewBox="0 0 24 24"><path d="M5 5.500h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6l-4.500 3.500v-3.500H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z"/></svg>',
+  warn:'<svg viewBox="0 0 24 24"><path d="M12 4.500l9 15.500H3z"/><path d="M12 10.500v4.200M12 17.600v.2"/></svg>',
+  ring:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/></svg>',
+  ringOn:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.500" fill="currentColor" stroke="none"/><path d="M7.500 12.300l3 3 6-6.300" stroke="#0b0b0d" stroke-width="2.200"/></svg>',
+  undo:'<svg viewBox="0 0 24 24"><path d="M8 8H14.500a4.500 4.500 0 0 1 0 9H7"/><path d="M11 4.500L7.500 8l3.500 3.500"/></svg>'
+};
+const ic = n => `<span class="ic">${IC[n]}</span>`;
+/* Clean speaker icons: each one seen from the front as a single flat shape. No shading, depth or shadow. */
+const rr = (x, y, w, h, r) => `M${x + r} ${y}h${w - 2*r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2*r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(w - 2*r)}a${r} ${r} 0 0 1 ${-r} ${-r}v${-(h - 2*r)}a${r} ${r} 0 0 1 ${r} ${-r}z`;
+const ICONS = {
+  arc:{w:900, h:70, d:rr(0, 0, 900, 70, 35), extra:`<path class="ln" d="M50 7a38 38 0 0 0 0 56M850 7a38 38 0 0 1 0 56"/><circle class="dot" cx="450" cy="13" r="2.8"/>`},
+  sub:{w:100, h:100, d:rr(0, 0, 100, 100, 23) + rr(40, 23, 20, 54, 10)},
+  era:{w:160, h:110, d:"M3 55C3 25 21 6 48 6c14 0 22 7 32 7s18-7 32-7c27 0 45 19 45 49s-18 49-45 49c-14 0-22-7-32-7s-18 7-32 7C21 104 3 85 3 55z"},
+  play5:{w:150, h:100, d:rr(0, 0, 150, 100, 17)}
+};
+/* A speaker picture centred on (cx, cy) and w wide. It is the Plozz illustration, shown plainly: no glow, no perspective.
+   Adding art=flat to the address swaps in the plain front-view shapes instead, to compare. */
+const FLAT = /[#&]art=flat/.test(location.hash);
+const ARTSIZE = {arc:[400, 90], era:[220, 170], sub:[200, 200], play5:[200, 140]};
+function speaker(kind, cx, cy, w, cls = ""){
+  if (FLAT) return icon(kind, cx, cy, w*(kind === "arc" ? .91 : .8), cls);
+  const [aw, ah] = ARTSIZE[kind], h = w*ah/aw;
+  return `<img class="art ${cls}" src="${ART[kind]}" style="${B(cx - w/2, cy - h/2, w, h)}">`;
+}
+/* the same picture small, in a line of text */
+function speakerInline(kind, w){
+  if (FLAT){ const i = ICONS[kind], fw = w*.74; return `<svg class="flat" width="${fw}" height="${fw*i.h/i.w}" viewBox="0 0 ${i.w} ${i.h}"><path class="bd" fill-rule="evenodd" d="${i.d}"/></svg>`; }
+  const [aw, ah] = ARTSIZE[kind];
+  return `<img class="art" src="${ART[kind]}" width="${w}" height="${w*ah/aw}">`;
+}
+function icon(kind, cx, cy, w, cls = ""){
+  const i = ICONS[kind], h = w*i.h/i.w;
+  return `<svg class="flat ${cls}" style="${B(cx - w/2, cy - h/2, w, h)}" viewBox="0 0 ${i.w} ${i.h}"><path class="bd" fill-rule="evenodd" d="${i.d}"/>${i.extra || ""}</svg>`;
+}
+const B = (x,y,w,h) => `left:${x}px;top:${y}px;${w!=null?`width:${w}px;`:""}${h!=null?`height:${h}px;`:""}`;
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+
+/* What the Arc Ultra reported when it was read (read-only probe); volume is the live value.
+   Trueplay is the exception: shown as tuned and on. Add tp=0 to the address to see a room with no tuning. */
+const TUNED = !/[#&]tp=0/.test(location.hash);
+const NOW = {vol:12, start:12, limit:12, speech:2, night:0, bass:0, treble:0, loud:1, trueplay:1, surrTV:0, surrMusic:0, musicMode:1, height:2, sub:2, sync:0};
+const CONTROLS = [
+  {id:"start", name:"Start volume", short:"Start", group:"Volume", min:0, max:100, cap:40},   // same 0–100 scale as the speaker; Plozz never raises it past 40
+  {id:"limit", name:"Volume limit", short:"Limit", group:"Volume", min:0, max:100},
+  {id:"speech", name:"Speech enhancement", short:"Speech", group:"Dialogue", choices:["Off","Low","Medium","High","Max"]},
+  {id:"night", name:"Night sound", short:"Night sound", group:"Dialogue", choices:["Off","On"], sw:true},
+  {id:"bass", name:"Bass", short:"Bass", group:"Tone", min:-10, max:10, signed:true},
+  {id:"treble", name:"Treble", short:"Treble", group:"Tone", min:-10, max:10, signed:true},
+  {id:"loud", name:"Loudness", short:"Loudness", group:"Tone", choices:["Off","On"], sw:true},
+  {id:"trueplay", name:"Trueplay", short:"Trueplay", group:"Tone", choices:["Off","On"], sw:true},
+  {id:"surrTV", name:"TV surround level", short:"TV level", group:"Surround", min:-15, max:15, signed:true},
+  {id:"surrMusic", name:"Music surround level", short:"Music level", group:"Surround", min:-15, max:15, signed:true},
+  {id:"musicMode", name:"Music surround playback", short:"Music mode", group:"Surround", choices:["Ambient","Full"], sw:true},
+  {id:"height", name:"Height level", short:"Height", group:"Height", min:-10, max:10, signed:true},
+  {id:"sub", name:"Sub level", short:"Sub", group:"Sub", min:-15, max:15, signed:true},
+  {id:"sync", name:"TV Dialog Sync", short:"Dialog Sync", group:"Sync", min:0, max:5}
+];
+const C = Object.fromEntries(CONTROLS.map(c => [c.id, c]));
+const PROFILES = {
+  movies:{name:"Movies", icon:"film", what:"a movie", on:true, v:{speech:3, sub:4, surrTV:3, start:25, limit:35}},
+  tv:{name:"TV shows", icon:"tv", what:"an episode", on:true, v:{speech:3, start:20}},
+  other:{name:"Other video", icon:"play", what:"other video", on:false, v:{}},
+  night:{name:"Night", icon:"moon", what:"", on:true, from:"22:00", to:"07:00", v:{night:1, sub:-4, limit:20}}
+};
+const lo = c => c.choices ? 0 : c.min, hi = c => c.choices ? c.choices.length - 1 : c.max;
+const fmt = (c, v) => c.choices ? c.choices[v] : c.signed ? (v > 0 ? "+" + v : v < 0 ? "−" + (-v) : "0") : String(v);
+/* "Don't change" is undefined. The first nudge starts from where the speaker is now. */
+const reach = c => c.cap ?? hi(c);                  // as far as a setting can be taken, which may be short of the end of its scale
+const nudge = (c, v, d) => clamp((v === undefined ? NOW[c.id] : v) + d, lo(c), reach(c));
+const frac = (c, v) => (v - lo(c)) / (hi(c) - lo(c));
+function scaleHTML(c, v, W){
+  const x1 = 14, x2 = W - 14, px = x => x1 + (x2 - x1)*frac(c, x), now = NOW[c.id] ?? NOW.vol;
+  let h = `<div class="scale" style="width:${W}px"><div class="trk" style="left:${x1}px;width:${x2 - x1}px"></div>`;
+  if (c.choices) c.choices.forEach((t, i) => h += `<i class="tk zero" style="left:${px(i)}px"></i><span class="tl${v === i ? " is" : ""}" style="left:${px(i)}px">${t}</span>`);
+  else { for (let k = c.min; k <= c.max; k++) if (k % 5 === 0) h += `<i class="tk${k === 0 && c.signed ? " zero" : ""}" style="left:${px(k)}px"></i>`;
+    for (const k of c.signed ? [c.min, 0, c.max] : [c.min, c.max]) h += `<span class="tl" style="left:${px(k)}px">${fmt(c, k)}</span>`; }
+  h += `<i class="nowm" style="left:${px(now)}px"></i>`;
+  if (v !== undefined){ const a = Math.min(px(now), px(v)), b = Math.max(px(now), px(v)); h += `<div class="fill" style="left:${a}px;width:${b - a}px"></div><i class="knob" style="left:${px(v)}px"></i>`; }
+  else h += `<i class="knob hollow" style="left:${px(now)}px"></i>`;
+  return h + `</div>`;
+}
+/* the adjuster's contents: one scale per setting, the focused one lifted */
+function adjusterHTML(title, ids, ci, get, keys = "← → change · Select clears · Back done"){
+  return `<h3 class="caps t3">${title}</h3>` + ids.map((id, i) => { const c = C[id], v = get(id);
+      return `<div class="ctl${i === ci ? " f" : ""}"><div class="top"><span>${c.name}</span>` + (v === undefined ? `<span class="val unset">Don’t change</span>` : `<span class="val">${fmt(c, v)}</span>`) + `</div>${scaleHTML(c, v, 468)}</div>`; }).join("")
+    + `<div class="keys t3"><span>${keys}</span></div>`;
+}
+/* where an element sits on the 1920×1080 screen, whatever the viewer's zoom */
+function boxOf(el){ const sc = document.getElementById("screen").getBoundingClientRect(), k = sc.width/1920, r = el.getBoundingClientRect();
+  return {x:(r.left - sc.left)/k, y:(r.top - sc.top)/k, w:r.width/k, h:r.height/k}; }
+function fixLimit(p, id){ if (p.v.start !== undefined && p.v.limit !== undefined){ if (id === "start") p.v.start = Math.min(p.v.start, p.v.limit); else p.v.start = Math.min(p.v.start, p.v.limit); } }
+
+shell("settings concept A3",
+  "<b>A3 · Clean.</b> The room is the page: its main speaker drawn large and plainly, and the room's name under it. Then the menu of presets, right above the one table it switches. The table's first row switches the preset on or off. Every row after that is one setting the preset changes, as plain as any other Plozz settings row: its name and its value. Select opens a row in place: a slim groove that fills from its neutral point shows how far and which way it moves, ← → change it, and holding Select on a row brings up its menu to remove it, as a long press does anywhere on tvOS. Select again closes it. A setting with only a few levels is cut into one piece per level; on/off settings just say On or Off. Settings the preset leaves alone are not listed. The last row adds a setting. Night keeps its two parts apart: its schedule, and the settings it changes. Sub and surround rows carry a small picture of that speaker. The two switches in the bar above try the title and the menu in other places.",
+  "arrows · Enter = Select · hold Enter = remove · Esc = Back · 1–5 preset", `<div class="seg" id="nm"></div><div class="seg" id="mn"></div>`);
+
+const S = {tab:"movies", zone:"rows", k:"speech", open:false, pi:0, ctx:null, pressing:false, adding:false, pc:0, pr:0, showVolume:true, format:0, name:"roomunder", menu:"under"};
+/* The title: which name is the large one, and whether it sits under the picture or above it. */
+const NAMES = {
+  roomunder:{label:"Living Room big", big:"Living Room", small:"Arc Ultra"},
+  under:{label:"Arc Ultra big", big:"Arc Ultra", small:"Living Room"},
+  room:{label:"Room above", big:"Living Room", small:"Arc Ultra", split:true},      // the room above the picture, the product under it
+  top:{label:"Arc Ultra above", big:"Arc Ultra", small:"Living Room", above:true}
+};
+/* The menu of presets: under the title, right above the table it switches, or at the top of the page. */
+const MENUS = {under:"Menu under title", top:"Menu on top"};
+/* Where each thing goes, worked out top to bottom. The speaker's picture shows from 97 above its centre to 40 below it;
+   the menu is 68 high, a large name 56, a large name with its small one 86, a small name alone 32. */
+function place(){
+  const N = NAMES[S.name], low = S.menu === "under", o = {};
+  let y = !low ? 60 : N.split ? 68 : 76;
+  if (!low){ o.tabs = y; y += 68 + (N.above || N.split ? 23 : 37); }
+  const pic = () => { o.arc = y + 97; y += 137; };
+  if (N.split){ o.name = y; y += 56 + 28; pic(); y += 17; o.small = y; y += 32 + (low ? 30 : 40); }
+  else if (N.above){ o.name = y; y += 86 + 26; pic(); y += low ? 44 : 53; }
+  else { pic(); y += 24; o.name = y; y += 86 + (low ? 44 : 48); }
+  if (low){ o.tabs = y; y += 68 + 24; }
+  o.stack = y;
+  return o;
+}
+const TABS = ["now","movies","tv","other","night"];
+const TABNAME = {now:"Now", movies:"Movies", tv:"TV shows", other:"Other video", night:"Night"};
+const FORMATS = ["When it changes","Always","Never"];
+/* the order rows are listed in, what each is called, and which speaker it belongs to */
+const SAY = ["speech","night","height","sync","bass","treble","loud","trueplay","sub","surrTV","surrMusic","musicMode","start","limit"];
+const ROWNAME = {speech:"Speech enhancement", night:"Night sound", height:"Height level", sync:"TV Dialog Sync", bass:"Bass", treble:"Treble", loud:"Loudness", trueplay:"Trueplay",
+  sub:"Sub level", surrTV:"Surround level", surrMusic:"Music surround level", musicMode:"Music in surrounds", start:"Start volume", limit:"Volume limit", from:"Starts", to:"Ends"};
+const ROWICON = {sub:["sub", 34], surrTV:["era", 44], surrMusic:["era", 44], musicMode:["era", 44]};
+const SECTIONS = [["Arc Ultra", ["speech","night","height","sync","bass","treble","loud","trueplay"]], ["Sub", ["sub"]], ["Surrounds", ["surrTV","surrMusic","musicMode"]], ["Volume", ["start","limit"]]];
+const HEAD = {movies:["Change the sound for movies","a movie starts"], tv:["Change the sound for TV shows","an episode starts"], other:["Change the sound for other video","other video starts"], night:["Change the sound at night",""]};
+/* Night's two hours are rows in a group of their own, on a line that runs noon to noon so the night sits in the middle */
+const TIME = {from:{id:"from", time:true}, to:{id:"to", time:true}};
+const hr = s => +s.slice(0, 2), hs = h => String(h).padStart(2, "0") + ":00";
+const P = () => PROFILES[S.tab];
+const isNow = () => S.tab === "now";
+const ctl = id => TIME[id] || C[id];
+const val = id => isNow() ? undefined : TIME[id] ? hr(P()[id]) : P().v[id];
+const isSet = id => !isNow() && P().v[id] !== undefined;
+const say = (id, v) => TIME[id] ? hs(v) : fmt(C[id], v);
+const untuned = id => id === "trueplay" && !TUNED;
+const canAdd = id => !isSet(id) && !untuned(id);
+const palCols = () => [SECTIONS[0][1].filter(canAdd), SECTIONS.slice(1).flatMap(s => s[1]).filter(canAdd)];
+const setIds = () => isNow() ? [] : SAY.filter(isSet);
+const rowIds = () => isNow() ? ["showVolume","format","restore"]
+  : [...(S.tab === "night" ? ["from","to"] : []), ...setIds(), ...(palCols().some(c => c.length) ? ["add"] : [])];
+/* The rows in groups. A preset is one group: one column while it fits, two when it changes more than that.
+   Night is two groups, because it is two different things: when it applies, and what it changes then.
+   With two columns its hours sit side by side, so the schedule is still one line. */
+const split = ids => { const n = Math.ceil(ids.length/2); return [ids.slice(0, n), ids.slice(n)]; };
+function sections(){
+  const ids = rowIds();
+  if (isNow() || S.tab !== "night") return [{cols: ids.length <= 7 ? [ids] : split(ids)}];
+  const rest = ids.slice(2), wide = rest.length > 4;
+  return [{label:"Schedule", cols: wide ? [["from"], ["to"]] : [["from", "to"]]}, {label:"Settings", cols: wide ? split(rest) : [rest]}];
+}
+const hasHead = () => !isNow();
+const hasFoot = () => setIds().length > 0;
+
+function setVal(id, v){
+  const p = P();
+  if (TIME[id]){ if (v !== hr(p[id === "from" ? "to" : "from"])) p[id] = hs(v); return; }   // the night can't start when it ends
+  p.v[id] = v; fixLimit(p, id);
+}
+function step(id, d){
+  const c = ctl(id), v = val(id);
+  if (!c.time) return setVal(id, clamp(v + d, lo(c), reach(c)));
+  let h = (v + d + 24) % 24; if (h === hr(P()[id === "from" ? "to" : "from"])) h = (h + d + 24) % 24;
+  setVal(id, h);
+}
+/* every row's groove is the same length, so neutral points line up down the table */
+function track(c, v, two, detail){
+  const W = two ? 168 : 480, pad = two ? 17 : 21, gap = two ? 20 : 26, cap = 13, n = c.time ? 24 : hi(c) - lo(c), w = W + 2*pad, x1 = pad, x2 = pad + W, g0 = x1 - cap, g1 = x2 + cap;
+  const few = n < 10;                                                       // a handful of levels: the groove is cut into one piece per level
+  const edge = i => Math.round(g0 + (g1 - g0)*i/n);
+  const at = i => few ? clamp(edge(i), x1, x2) : Math.round(x1 + W*i/n);    // where the thumb sits for step i, counted from the left end
+  const k = c.time ? x => (x + 12) % 24 : x => x - lo(c), px = x => at(k(x));
+  const zk = c.time ? 12 : c.signed ? -lo(c) : 0, zero = at(zk), here = px(v);
+  // which stretch is filled: the hours the night covers, or from neutral to the value
+  const spans = c.time ? (() => { const a = px(hr(P().from)), b = px(hr(P().to)); return a <= b ? [[a, b]] : [[a, g1], [g0, b]]; })()
+    : c.signed ? [[Math.min(zero, here), Math.max(zero, here)]] : [[g0, !few ? here : k(v) === n ? g1 : edge(k(v))]];
+  const stop = c.cap != null ? px(c.cap) : null;                            // as far as this one can be taken: the groove beyond it is fainter
+  const cuts = few ? Array.from({length:n - 1}, (_, i) => edge(i + 1)) : c.signed ? [zero] : stop != null ? [stop] : [];
+  const ends = [g0, ...cuts, g1], last = ends.length - 2, G = 4;
+  let h = `<div class="sl" style="width:${w}px;margin:0 ${gap}px" data-x1="${x1}" data-x2="${x2}">`;
+  for (let i = 0; i <= last; i++){ const a = ends[i] + (i ? G/2 : 0), b = ends[i + 1] - (i < last ? G/2 : 0);
+    h += `<div class="gr${i ? "" : " s"}${i === last ? " e" : ""}${stop != null && i === last ? " far" : ""}" style="left:${a}px;width:${b - a}px">`
+      + spans.map(([p, q]) => [Math.max(a, p), Math.min(b, q)]).filter(([p, q]) => q > p).map(([p, q]) => `<i class="fill" style="left:${p - a}px;width:${q - p}px"></i>`).join("") + `</div>`; }
+  if (detail){
+    if (c.choices) c.choices.forEach((t, i) => { const end = i === c.choices.length - 1;
+      h += `<span class="lab${i === 0 ? " s" : end ? " e" : ""}${v === i ? " is" : ""}" style="left:${i === 0 ? g0 : end ? g1 : at(i)}px">${t}</span>`; });
+    else if (c.time) h += `<span class="lab s" style="left:${g0}px">12:00</span><span class="lab" style="left:${zero}px">00:00</span><span class="lab e" style="left:${g1}px">12:00</span>`;
+    else h += `<span class="lab s" style="left:${g0}px">${fmt(c, c.min)}</span>` + (c.signed ? `<span class="lab" style="left:${zero}px">0</span>` : stop != null ? `<span class="lab" style="left:${stop}px">${c.cap} at most</span>` : "") + `<span class="lab e" style="left:${g1}px">${fmt(c, c.max)}</span>`;
+    if (NOW[c.id] !== undefined) h += `<i class="now" style="left:${px(NOW[c.id])}px"></i>`;
+  }
+  return h + `<i class="knob" style="left:${here}px"></i></div>`;
+}
+/* on/off and either/or settings have no line: they say their value, as every Plozz on/off row does */
+const plain = c => !!c.choices && c.choices.length === 2;
+/* At rest a row is a plain settings row: its name, its value and a chevron. Select opens it in place, on the same
+   line: the groove, and ← → to change it. Holding Select brings up the row's menu, as anywhere on tvOS: Remove. */
+function row(id, two){
+  const mine = S.zone === "rows" && S.k === id && !S.adding, ed = mine && S.open;
+  if (id === "add") return `<div class="r hl add${mine ? " f" : ""}" data-k="add"><div class="l1"><span class="g">${ic("plus")}</span><span class="n">Add a setting</span></div></div>`;
+  const c = ctl(id), v = val(id), icon = ROWICON[id], kf = ed && S.pi === 0;
+  const least = !c.time && v === lo(c), most = !c.time && v === reach(c);
+  return `<div class="r hl${mine && !ed && S.ctx !== id ? " f" : ""}${S.ctx === id ? " held" : ""}${ed ? " on" + (kf ? " kf" : "") : ""}" data-k="${id}"><div class="l1"><span class="g">${icon ? speakerInline(...icon) : ""}</span><span class="n">${ROWNAME[id]}</span>${ed && !plain(c) ? track(c, v, two, false) : ""}`
+    + `<span class="v tnum">${kf ? `<span class="ch${least ? " end" : ""}">‹</span>` : ""}<b>${say(id, v)}</b>${kf ? `<span class="ch${most ? " end" : ""}">›</span>` : ed ? "" : `<span class="ic go">${IC.chevR}</span>`}</span></div>`
+    + `</div>`;
+}
+function header(){
+  const p = P(), n = setIds().length, [title, when] = HEAD[S.tab];
+  const sub = !p.on ? (S.tab === "night" ? "Off. Nights are treated like any other time." : `Off. The speaker is left alone when ${when}.`)
+    : !n ? "Nothing is changed yet. Add a setting to begin."
+    : S.tab === "night" ? "During the schedule, on top of whatever is playing. Only the settings listed change."
+    : `Only what’s listed changes when ${when}. It goes back afterwards, unless you changed it yourself.`;
+  return `<div class="hd hl${S.zone === "head" ? " f" : ""}" data-head="switch"><span class="g">${ic(p.icon)}</span><div class="tx"><b>${title}</b><span class="t3 one">${sub}</span></div><span class="st">${p.on ? "On" : "Off"}</span></div>`;
+}
+/* Now: the same table, read from the speaker, with the three things Plozz shows on screen */
+function nowRows(){
+  const f = id => S.zone === "rows" && S.k === id ? " f" : "";
+  return `<div class="cols"><div class="col">`
+    + `<div class="r read"><div class="l1"><span class="g">${ic("speaker")}</span><span class="n">Volume</span>${track({id:"volNow", min:0, max:100}, NOW.vol, false, false)}<span class="v tnum"><b>${NOW.vol}</b></span></div></div>`
+    + `<div class="r wide read"><div class="l1"><span class="g">${ic("wave")}</span><span class="n">Receiving</span><span class="v"><b>Dolby Atmos</b><span class="t2">(MAT 2.0)</span></span></div></div>`
+    + `<div class="hr"></div>`
+    + `<div class="r hl${f("showVolume")}" data-k="showVolume"><div class="l1"><span class="g"></span><span class="n">Show the volume on screen</span><span class="v"><b>${S.showVolume ? "On" : "Off"}</b></span></div></div>`
+    + `<div class="r hl wide${f("format")}" data-k="format"><div class="l1"><span class="g"></span><span class="n">Show the format label</span><span class="v"><b>${FORMATS[S.format]}</b></span></div></div>`
+    + `<div class="r hl quiet${f("restore")}" data-k="restore"><div class="l1"><span class="g">${ic("undo")}</span><span class="n">Restore speaker now</span></div></div>`
+    + `</div></div>`;
+}
+function palette(){
+  const cols = palCols(), at = id => cols[S.pc][S.pr] === id ? " f" : "";
+  const sect = ([name, ids]) => { const rows = ids.filter(id => !isSet(id)); if (!rows.length) return "";
+    return `<h4>${name}</h4>` + rows.map(id => untuned(id) ? `<div class="it no"><span>${ROWNAME[id]}</span><span class="t3">not tuned yet</span></div>`
+      : `<div class="it hl${at(id)}" data-add="${id}"><span>${ROWNAME[id]}</span><span class="t3">now ${fmt(C[id], NOW[id])}</span></div>`).join(""); };
+  return `<div class="pop pal qg" id="pop"><h3 class="caps t3">Add to ${P().name}</h3><div class="cols2"><div class="pc">${sect(SECTIONS[0])}</div><div class="pc">${SECTIONS.slice(1).map(sect).join("")}</div></div>`
+    + `<div class="keys t3"><span>Each one starts where the speaker is now</span><span>Select adds · Back closes</span></div></div>`;
+}
+function render(){
+  const now = isNow(), p = now ? null : P(), off = !now && !p.on, secs = sections(), two = secs.some(g => g.cols.length > 1);
+  const L = place(), N = NAMES[S.name];
+  let h = `<div class="a tabs lg" style="top:${L.tabs}px">${TABS.map(t => `<div class="tab hl${S.tab === t ? " on" : ""}${S.zone === "tabs" && S.tab === t ? " f" : ""}" data-tab="${t}">${t === "night" ? ic("moon") : ""}${TABNAME[t]}</div>`).join("")}</div>`;
+  const nm = (y, inner, cls = "") => `<div class="a name${cls} sh${off ? " dimmed" : ""}" style="top:${y}px">${inner}</div>`;
+  h += speaker("arc", 960, L.arc, 1320, off ? "rest" : "lit")
+    + (N.split ? nm(L.name, `<b>${N.big}</b>`) + nm(L.small, `<span>${N.small}</span>`, " small") : nm(L.name, `<b>${N.big}</b><span>${N.small}</span>`));
+  document.getElementById("nm").innerHTML = Object.entries(NAMES).map(([id, l]) => `<button aria-pressed="${id === S.name}" data-nm="${id}">${l.label}</button>`).join("");
+  document.getElementById("mn").innerHTML = Object.entries(MENUS).map(([id, l]) => `<button aria-pressed="${id === S.menu}" data-mn="${id}">${l}</button>`).join("");
+  h += `<div class="a stack" style="top:${L.stack}px"><div class="tbl lg${two ? " c2" : ""}${off ? " off" : ""}${S.adding ? " behind" : ""}">`
+    + (now ? nowRows() : header() + (secs[0].label ? "" : `<div class="hr"></div>`) + `<div class="body">`
+      + secs.map(g => (g.label ? `<div class="sec"><span>${g.label}</span><i></i></div>` : "") + `<div class="cols${two ? " two" : ""}">${g.cols.map(ids => `<div class="col">${ids.map(id => row(id, two)).join("")}</div>`).join("")}</div>`).join("") + `</div>`)
+    + `</div>` + (now ? `<p class="cap t3 sh">Read from the speaker once a second while Plozz is open. Nothing on this tab changes it.</p>` : "") + `</div>`;
+  if (S.zone === "rows" && holdable(S.k) && !S.open && !S.ctx && !S.adding) h += `<div class="a hold sh${two ? " narrow" : ""}"><span class="key"><i></i></span>Hold Select to remove a setting</div>`;
+  if (hasFoot()) h += `<div class="a acts"><div class="pill lg hl quiet${S.zone === "foot" ? " f" : ""}" data-foot="clear">Clear ${p.name}</div></div>`;
+  const ui = document.getElementById("ui");
+  ui.innerHTML = h;
+  if (S.ctx){
+    ui.insertAdjacentHTML("beforeend", `<div class="ctx qg" id="ctx"><div class="it hl f" data-ctx="remove">${ic("minus")}<span>Remove from ${p.name}</span></div></div>`);
+    const ce = document.getElementById("ctx"), r = boxOf(ui.querySelector(`.r[data-k="${S.ctx}"]`)), below = r.y + r.h + 8;
+    ce.style.left = r.x + r.w - ce.offsetWidth + "px";
+    ce.style.top = (below + ce.offsetHeight <= 1060 ? below : r.y - 8 - ce.offsetHeight) + "px";   // under the row, or over it near the bottom
+  }
+  if (!S.adding) return;
+  // the list opens over the rows, and stops short of the switch above them
+  ui.insertAdjacentHTML("beforeend", palette());
+  const pe = document.getElementById("pop"), t = boxOf(ui.querySelector(".tbl")), b = boxOf(ui.querySelector(".tbl .body")), hd = boxOf(ui.querySelector(".hd"));
+  const top = Math.max(b.y - 2, hd.y + hd.h + 6);                               // always clear of the switch, with or without a hairline under it
+  pe.style.left = t.x + "px"; pe.style.width = t.w + "px"; pe.style.minHeight = t.y + t.h - top + "px";
+  pe.style.top = Math.min(top, 1040 - pe.offsetHeight) + "px";
+}
+/* keep the focus on something that exists */
+function settle(){
+  const ids = rowIds();
+  if (S.ctx && (S.zone !== "rows" || S.k !== S.ctx || !isSet(S.ctx) || S.open || S.adding)) S.ctx = null;
+  if (S.zone === "head" && !hasHead()) S.zone = "rows";
+  if (S.zone === "foot" && !hasFoot()) S.zone = "rows";
+  if (S.zone !== "rows") S.open = S.adding = false;
+  if (!ids.includes(S.k)){ S.open = S.adding = false; S.k = ids[ids.length - 1]; }
+  if (S.k !== "add") S.adding = false;
+  if (S.k === "add" || isNow()) S.open = false;
+  if (!S.open) S.pi = 0;
+  if (S.open && TIME[S.k]) S.pi = 0;
+  if (S.adding){ const cols = palCols(); if (!cols[S.pc].length) S.pc = 1 - S.pc; S.pr = clamp(S.pr, 0, cols[S.pc].length - 1); }
+}
+function setTab(t){ S.tab = t; S.open = S.adding = false; S.ctx = null; }
+function act(k){
+  const p = isNow() ? null : P();
+  if (k === "switch") p.on = !p.on;
+  if (k === "clear"){ p.v = {}; S.zone = "rows"; S.k = "add"; }
+  if (k === "showVolume") S.showVolume = !S.showVolume;
+  if (k === "format") S.format = (S.format + 1) % 3;
+}
+function add(id){ const p = P(); p.v[id] = NOW[id]; fixLimit(p, id); S.adding = false; S.k = id; S.open = true; S.pi = 0; }
+function remove(id){ const before = rowIds(), i = before.indexOf(id); delete P().v[id]; S.open = false; S.pi = 0; S.ctx = null; const after = rowIds(); S.k = after[Math.min(i, after.length - 1)]; }
+const holdable = id => isSet(id);                                            // the setting rows; not the hours, Add or Now
+addEventListener("keyup", e => { if (e.key !== "Enter" || !S.pressing) return; S.pressing = false; if (S.zone === "rows" && holdable(S.k) && !S.ctx){ S.open = true; S.pi = 0; } settle(); render(); });
+/* with a mouse: press and hold a row, or right-click it */
+let holdTimer = null, held = false;
+addEventListener("mousedown", e => { const r = e.target.closest(".tbl .r[data-k]"); held = false; clearTimeout(holdTimer);
+  if (r && holdable(r.dataset.k) && !e.target.closest(".r.on .sl")) holdTimer = setTimeout(() => { held = true; S.zone = "rows"; S.k = r.dataset.k; S.open = S.adding = false; S.ctx = r.dataset.k; render(); }, 500); });
+addEventListener("mouseup", () => clearTimeout(holdTimer));
+addEventListener("contextmenu", e => { const r = e.target.closest(".tbl .r[data-k]"); if (!r || !holdable(r.dataset.k)) return; e.preventDefault(); S.zone = "rows"; S.k = r.dataset.k; S.open = S.adding = false; S.ctx = r.dataset.k; render(); });
+function openAdd(){ S.open = false; S.adding = true; const cols = palCols(); S.pc = cols[0].length ? 0 : 1; S.pr = 0; }
+addEventListener("keydown", e => {
+  const k = e.key;
+  if (k.length === 1 && "12345".includes(k)){ setTab(TABS[+k - 1]); settle(); return render(); }
+  if (!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter","Escape","Backspace"].includes(k)) return;
+  e.preventDefault();
+  const back = k === "Escape" || k === "Backspace", dir = {ArrowUp:"u", ArrowDown:"d", ArrowLeft:"l", ArrowRight:"r"}[k];
+  const ids = rowIds(), secs = sections();
+  // the hold menu takes every key while it is up: Select removes, Back closes it, the rest do nothing
+  if (S.ctx){ if (k === "Enter" && !e.repeat) remove(S.ctx); if (back) S.ctx = null; settle(); return render(); }
+  if (k === "Enter" && e.repeat && !(S.zone === "rows" && !S.open && !S.adding && holdable(S.k))) return;   // only a setting row has anything for a long press
+  if (S.zone === "tabs"){
+    const i = TABS.indexOf(S.tab);
+    if (dir === "l") setTab(TABS[Math.max(0, i - 1)]);
+    if (dir === "r") setTab(TABS[Math.min(TABS.length - 1, i + 1)]);
+    if (dir === "d" || k === "Enter"){ if (hasHead()) S.zone = "head"; else { S.zone = "rows"; S.k = rowIds()[0]; } }
+  } else if (S.zone === "head"){
+    if (dir === "u" || back) S.zone = "tabs";
+    if (dir === "d"){ S.zone = "rows"; S.k = ids[0]; }
+    if (k === "Enter") act("switch");
+  } else if (S.zone === "rows"){
+    if (S.adding){
+      const pc = palCols();
+      if (dir === "u") S.pr--; if (dir === "d") S.pr++;
+      if ((dir === "l" || dir === "r") && pc[1 - S.pc].length) S.pc = 1 - S.pc;
+      S.pr = clamp(S.pr, 0, pc[S.pc].length - 1);
+      if (k === "Enter") add(pc[S.pc][S.pr]);
+      if (back) S.adding = false;
+    } else if (S.open){
+      const fixed = !!TIME[S.k];
+      if (e.repeat && k === "Enter") return;                                    // holding Select to close a row does nothing more
+      if (dir === "l" || dir === "r") step(S.k, dir === "r" ? 1 : -1);
+      if (dir === "u" || dir === "d" || k === "Enter" || back) S.open = false;   // Select is "done"; up, down and Back close it too
+    } else {
+      const si = secs.findIndex(g => g.cols.some(c => c.includes(S.k))), cols = secs[si].cols, ci = cols.findIndex(c => c.includes(S.k)), ri = cols[ci].indexOf(S.k);
+      const same = g => g.cols[Math.min(ci, g.cols.length - 1)];                // the column under or over this one in another group
+      if (k === "Enter" && holdable(S.k)){ if (!e.repeat) S.pressing = true; else if (S.pressing){ S.pressing = false; S.ctx = S.k; } return render(); }   // a press opens it on release; a hold brings up its menu
+      if (k === "Enter"){ if (e.repeat) return; if (S.k === "add") openAdd(); else if (isNow()) act(S.k); else { S.open = true; S.pi = 0; } }   // Select opens the row
+      else if (back) S.zone = "tabs";
+      else if (dir === "u"){ if (ri > 0) S.k = cols[ci][ri - 1]; else if (si > 0) S.k = same(secs[si - 1]).slice(-1)[0]; else S.zone = hasHead() ? "head" : "tabs"; }
+      else if (dir === "d"){ if (ri < cols[ci].length - 1) S.k = cols[ci][ri + 1]; else if (si < secs.length - 1) S.k = same(secs[si + 1])[0]; else if (hasFoot()) S.zone = "foot"; }
+      else if (cols.length > 1 && ((dir === "l" && ci === 1) || (dir === "r" && ci === 0))) S.k = cols[1 - ci][Math.min(ri, cols[1 - ci].length - 1)];
+    }
+  } else {
+    if (dir === "u"){ S.zone = "rows"; S.k = ids[ids.length - 1]; }
+    if (back) S.zone = "tabs";
+    if (k === "Enter") act("clear");
+  }
+  settle(); render();
+});
+document.addEventListener("click", e => {
+  const nb = e.target.closest("[data-nm]");
+  if (nb){ S.name = nb.dataset.nm; return render(); }
+  const mb = e.target.closest("[data-mn]");
+  if (mb){ S.menu = mb.dataset.mn; return render(); }
+  const sl = S.open && e.target.closest(".r.on .sl");
+  if (sl){ const c = ctl(S.k), r = sl.getBoundingClientRect(), z = r.width/sl.offsetWidth, x1 = +sl.dataset.x1, x2 = +sl.dataset.x2;
+    const f = clamp(((e.clientX - r.left)/z - x1)/(x2 - x1), 0, 1);
+    setVal(S.k, c.time ? (Math.round(f*24) + 12) % 24 : clamp(Math.round(lo(c) + f*(hi(c) - lo(c))), lo(c), reach(c))); S.pi = 0; return render(); }
+  if (held){ held = false; return; }                                            // the click that ends a hold
+  const t = e.target.closest("[data-tab],[data-ctx],[data-add],[data-k],[data-head],[data-foot]");
+  if (S.ctx && !t?.dataset.ctx){ S.ctx = null; return render(); }               // a click elsewhere closes the menu
+  if (!t){ if (!e.target.closest(".pop")) S.open = S.adding = false; settle(); return render(); }
+  if (t.dataset.tab){ S.zone = "tabs"; setTab(t.dataset.tab); }
+  else if (t.dataset.ctx){ remove(S.ctx); }
+  else if (t.dataset.add){ add(t.dataset.add); }
+  else if (t.dataset.k){ const k = t.dataset.k, same = S.zone === "rows" && S.k === k; S.zone = "rows"; S.k = k;
+    if (k === "add"){ if (same && S.adding) S.adding = false; else openAdd(); }
+    else if (isNow()) act(k);
+    else { S.adding = false; S.open = !(same && S.open); S.pi = 0; } }
+  else if (t.dataset.head){ S.zone = "head"; act("switch"); }
+  else if (t.dataset.foot){ S.zone = "foot"; act("clear"); }
+  settle(); render();
+});
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get("tab") && TABS.includes(q.get("tab"))) setTab(q.get("tab"));
+// for screenshots: set=trueplay:0,height:4 adds those to the preset being shown; on=0 switches it off
+if (q.get("set") && !isNow()) for (const kv of q.get("set").split(",")){ const [id, v] = kv.split(":"); if (C[id] && !untuned(id)) P().v[id] = +v; }
+if (q.get("on") === "0" && !isNow()) P().on = false;
+S.k = rowIds()[0];
+if (q.get("k")){ S.k = q.get("k"); S.open = q.get("e") === "1"; S.adding = q.get("add") === "1"; if (q.get("hold") === "1") S.ctx = S.k; }
+if (q.get("zone")) S.zone = q.get("zone");
+if (NAMES[q.get("name")]) S.name = q.get("name");
+if (MENUS[q.get("menu")]) S.menu = q.get("menu");
+settle(); render();
+</script></body></html>

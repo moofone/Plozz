@@ -1016,6 +1016,9 @@ public struct RootView: View {
             presenter: appState.transientStatusPresenter,
             palette: resolvedPalette
         )
+        #if os(tvOS)
+        .sonosOverlayPalette(resolvedPalette)
+        #endif
         // Resumes setup that was abandoned part-way — quit mid-flow, or synced
         // from a device where it was never finished. The gate is persisted, so a
         // profile left behind it would otherwise never import a watchlist at all.

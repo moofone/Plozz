@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+  <!-- Original Plozz illustration: generic compact speaker, used for any other model. -->
+  <defs>
+    <linearGradient id="b" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0e0e0f"/><stop offset="0.4" stop-color="#2a2b2e"/><stop offset="1" stop-color="#09090a"/>
+    </linearGradient>
+    <linearGradient id="t" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a4b4f"/><stop offset="1" stop-color="#2c2d30"/>
+    </linearGradient>
+    <pattern id="g" width="4" height="4" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.75" fill="#000" fill-opacity="0.6"/>
+    </pattern>
+    <clipPath id="s"><path d="M46 32 H114 C124 32 128 38 128 48 V124 C128 134 122 140 112 140 H48 C38 140 32 134 32 124 V48 C32 38 36 32 46 32 Z"/></clipPath>
+  </defs>
+  <ellipse cx="80" cy="146" rx="48" ry="4" fill="#000" fill-opacity="0.25"/>
+  <g clip-path="url(#s)">
+    <rect width="160" height="160" fill="url(#b)"/>
+    <rect y="44" width="160" height="116" fill="url(#g)"/>
+  </g>
+  <ellipse cx="80" cy="35" rx="44" ry="6" fill="url(#t)"/>
+  <rect x="68" y="32.5" width="24" height="4" rx="2" fill="#5c5d61"/>
+  <circle cx="80" cy="48" r="1.2" fill="#ececec"/>
+</svg>

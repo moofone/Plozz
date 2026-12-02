@@ -242,6 +242,9 @@ targets:
           # advertises this service so a configured phone/tablet can find it and
           # transfer setup over the local network.
           - ${PLOZZ_PAIRING_SERVICE_TYPE}
+          # Opt-in Sonos volume display: finds Sonos speakers to read their
+          # volume and input format (Settings → Playback → Sonos).
+          - _sonos._tcp
         # Jellyfin servers are user-controlled and frequently plain HTTP — on the
         # LAN, behind a reverse proxy, or over Tailscale (the 100.64.0.0/10 CGNAT
         # range, which is NOT covered by NSAllowsLocalNetworking). Since the user

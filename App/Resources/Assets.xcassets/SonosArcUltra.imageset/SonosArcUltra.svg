@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 90" width="400" height="90">
+  <!-- Original Plozz illustration: long, low oval-section soundbar with a plain top, 3/4 view. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#404145"/><stop offset="0.16" stop-color="#2b2c2f"/><stop offset="0.42" stop-color="#1b1c1e"/>
+      <stop offset="0.75" stop-color="#111113"/><stop offset="1" stop-color="#08080a"/>
+    </linearGradient>
+    <radialGradient id="end" cx="0.4" cy="0.4" r="0.7">
+      <stop offset="0" stop-color="#18191b"/><stop offset="1" stop-color="#050506"/>
+    </radialGradient>
+    <pattern id="g" width="3.6" height="3.6" patternUnits="userSpaceOnUse">
+      <circle cx="1.8" cy="1.8" r="0.7" fill="#000" fill-opacity="0.55"/>
+    </pattern>
+  </defs>
+  <ellipse cx="204" cy="71" rx="180" ry="4.5" fill="#000" fill-opacity="0.25"/>
+  <!-- body: low oval tube, rounded far end; the grille wraps the front and stops short of the top -->
+  <path d="M24 15 H367 C380 15 388 26 388 36 C388 46 380 57 367 57 H24 Z" fill="url(#body)"/>
+  <path d="M24 23 H379.5 C385 27 388 32 388 36 C388 46 380 57 367 57 H24 Z" fill="url(#g)" opacity="0.9"/>
+  <path d="M24 15 H367 C380 15 388 26 388 36 C388 46 380 57 367 57 H24" fill="none" stroke="#0a0a0b" stroke-width="0.6"/>
+  <!-- open oval end, nearest the viewer -->
+  <ellipse cx="24" cy="36" rx="11.5" ry="21" fill="#2a2b2e"/>
+  <ellipse cx="24.8" cy="36" rx="9" ry="18" fill="url(#end)"/>
+  <ellipse cx="24.8" cy="36" rx="9" ry="18" fill="url(#g)"/>
+  <!-- status light -->
+  <rect x="203" y="24" width="4" height="1.5" rx="0.75" fill="#ececec"/>
+</svg>

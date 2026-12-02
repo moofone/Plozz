@@ -104,6 +104,9 @@ struct PlayerPresentation: View {
                     themePalette: themePalette
                 )
                 .id(activeRequest.traceID)
+                #if os(tvOS)
+                .sonosPlaybackAudio(from: viewModel)
+                #endif
             } else if versionChoice.prompt == nil, !versionChoiceFailed {
                 ProgressView()
                     .tint(.white)

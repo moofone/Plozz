@@ -1,5 +1,8 @@
 #if canImport(SwiftUI)
 import SwiftUI
+#if os(tvOS)
+import SonosControl
+#endif
 import CoreModels
 import CoreUI
 
@@ -894,7 +897,7 @@ struct PlaybackDetailView: View {
                     .settingsSearchAnchor("identify-songs")
                 }
             }
-        ] + (AppReleaseChannel.current.isBeta ? [
+        ] + sonosRows + (AppReleaseChannel.current.isBeta ? [
             SettingsSplitRow(id: "dolby-vision-fel", title: "Video") {
                 SettingsDescribedControl {
                     Toggle("P7 FEL → P8.1 conversion", isOn: $playback.settings.dolbyVisionFELConversion)
@@ -903,6 +906,21 @@ struct PlaybackDetailView: View {
                 }
             }
         ] : [])
+    }
+
+    private var sonosRows: [SettingsSplitRow] {
+        #if os(tvOS)
+        [
+            SettingsSplitRow(id: "sonos-volume", title: "Sonos") {
+                SonosVolumeSettingsControl(service: .shared)
+            },
+            .page(id: "sonos-sound-profiles", title: "Sonos sound profiles") {
+                SonosSoundProfileRows.rows(service: .shared)
+            }
+        ]
+        #else
+        []
+        #endif
     }
 
     private var skipIntroRows: [SettingsSplitRow] {

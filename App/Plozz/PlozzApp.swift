@@ -61,6 +61,8 @@ struct PlozzApp: App {
             // see `TVBackButtonGuard`.
             .tvBackButtonGuard()
             .diagnosticRecordingStatus()
+            // Opt-in, off by default: shows the Sonos speaker's real volume.
+            .sonosVolumeOverlay()
         }
     }
 }

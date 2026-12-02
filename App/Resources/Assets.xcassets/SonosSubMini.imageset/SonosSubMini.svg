@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 200" width="160" height="200">
+  <!-- Original Plozz illustration: cylindrical compact subwoofer with a horizontal through-slot. -->
+  <defs>
+    <linearGradient id="b" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0c0c0d"/><stop offset="0.35" stop-color="#2c2d30"/><stop offset="1" stop-color="#08080a"/>
+    </linearGradient>
+    <linearGradient id="t" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4b4c50"/><stop offset="1" stop-color="#2e2f32"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="80" cy="184" rx="62" ry="6" fill="#000" fill-opacity="0.25"/>
+  <path d="M22 40 V164 C22 186 138 186 138 164 V40 Z" fill="url(#b)"/>
+  <ellipse cx="80" cy="40" rx="58" ry="16" fill="url(#t)"/>
+  <!-- slot through the middle -->
+  <path d="M22 98 C40 106 120 106 138 98 V112 C120 120 40 120 22 112 Z" fill="#050506"/>
+  <path d="M22 98 C40 106 120 106 138 98" stroke="#3a3b3e" stroke-width="1" fill="none"/>
+  <circle cx="80" cy="140" r="1.2" fill="#ececec"/>
+</svg>

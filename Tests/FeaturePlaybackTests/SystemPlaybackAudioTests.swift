@@ -135,6 +135,56 @@ final class SystemPlaybackAudioTests: XCTestCase {
         XCTAssertTrue(backend.writes.isEmpty)
     }
 
+    func testReduceLoudSoundsIsLeftOutWhenTheSpeakerHasItsOwnNightMode() async {
+        let backend = SystemAudioTestBackend()
+        backend.values = [.reduceLoudSounds: false, .enhanceDialogue: false]
+        let audio = SystemPlaybackAudio(backend: backend)
+        await audio.refresh().value
+        let model = PlayerControlsModel(systemAudio: audio)
+        audio.coveredBySpeaker = [.reduceLoudSounds]
+        XCTAssertEqual(PlayerOptionsPanel.audioRows(model: model, actions: .init()).map(\.id), [-101])
+
+        // Nothing else to offer: the Audio button goes too, for VOD and Live TV.
+        backend.values = [.reduceLoudSounds: false]
+        await audio.refresh().value
+        XCTAssertFalse(model.hasAudioControls)
+        XCTAssertFalse(LiveChannelOverlay.showsAudio(trackCount: 1, systemAudio: audio))
+
+        audio.coveredBySpeaker = []
+        XCTAssertEqual(PlayerOptionsPanel.audioRows(model: model, actions: .init()).map(\.id), [-100])
+        XCTAssertTrue(backend.writes.isEmpty, "Hiding the row must not change the Apple TV setting.")
+    }
+
+    func testReduceLoudSoundsLeftOnStaysReachableUntilItIsTurnedOff() async {
+        let backend = SystemAudioTestBackend()
+        backend.values = [.reduceLoudSounds: true]
+        let audio = SystemPlaybackAudio(backend: backend)
+        await audio.refresh().value
+        let model = PlayerControlsModel(systemAudio: audio)
+        audio.coveredBySpeaker = [.reduceLoudSounds]
+        let rows = PlayerOptionsPanel.audioRows(model: model, actions: .init())
+        XCTAssertEqual(rows.map(\.id), [-100])
+        XCTAssertTrue(rows[0].isSelected)
+        XCTAssertTrue(model.hasAudioControls)
+
+        await audio.setEnabled(false, for: .reduceLoudSounds)
+        XCTAssertNil(audio.failure)
+        XCTAssertEqual(backend.writes.map(\.1), [false])
+        XCTAssertTrue(PlayerOptionsPanel.audioRows(model: model, actions: .init()).isEmpty)
+        XCTAssertFalse(model.hasAudioControls)
+    }
+
+    func testTheAppSwitchesTheSharedPlayerStateOnly() {
+        let shared = PlayerControlsModel().systemAudio
+        let before = PlayerSystemAudio.speakerHasNightMode
+        defer { PlayerSystemAudio.speakerHasNightMode = before }
+        PlayerSystemAudio.speakerHasNightMode = true
+        XCTAssertEqual(shared.coveredBySpeaker, [.reduceLoudSounds])
+        XCTAssertTrue(PlayerSystemAudio.speakerHasNightMode)
+        PlayerSystemAudio.speakerHasNightMode = false
+        XCTAssertTrue(shared.coveredBySpeaker.isEmpty)
+    }
+
     func testTrackSelectionAndEngineEffectStaySeparateFromSystemEffects() async {
         let backend = SystemAudioTestBackend()
         backend.values = [.enhanceDialogue: true]
