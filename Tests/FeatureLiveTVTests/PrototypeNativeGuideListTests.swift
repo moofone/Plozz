@@ -133,5 +133,106 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         environment.layoutDirection = .rightToLeft
         XCTAssertNotEqual(baseline, Guide.RowEnvironment(environment))
     }
+
+    // MARK: Opening at a saved position
+
+    private func guide(
+        rows: [LiveTVGuideRowID], scroll: PrototypeGuideScrollController,
+        initial: PrototypeGuideListViewport?, reported: ((LiveTVGuideRowID, CGFloat) -> Void)? = nil
+    ) -> Guide {
+        Guide(
+            rows: rows, scrollController: scroll, scrolled: { _, _ in }, viewportChanged: reported,
+            initialViewport: initial, revision: { _ in 0 }
+        ) { Text($0.channelID) }
+    }
+
+    func testFirstFrameIsAlreadyAtTheSavedViewportWithoutAnyScrollCommand() throws {
+        let rows = (0..<5_000).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+        let scroll = PrototypeGuideScrollController()
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 720))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        var reported: [(LiveTVGuideRowID, CGFloat)] = []
+        let initial = PrototypeGuideListViewport(row: rows[3_000], relativeOffset: 37)
+        let list = guide(rows: rows, scroll: scroll, initial: initial) { reported.append(($0, $1)) }
+        controller.update(list, environment: EnvironmentValues())
+        XCTAssertTrue(controller.collectionView.visibleCells.isEmpty,
+                      "update must not force layout or render cells before the native pass")
+        XCTAssertEqual(scroll.scrollCommandCount, 0)
+        controller.view.layoutIfNeeded()
+        let collection = controller.collectionView!
+        let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 3_000, section: 0)))
+        XCTAssertEqual(cell.convert(cell.bounds, to: collection).minY - collection.bounds.minY, -37, accuracy: 0.5)
+        let visible = controller.collectionView.indexPathsForVisibleItems.map(\.item)
+        XCTAssertEqual(visible.min(), 3_000, "the first visible row is the saved anchor, not the top of the list")
+        XCTAssertFalse(visible.contains(0))
+        XCTAssertEqual(scroll.scrollCommandCount, 0)
+        XCTAssertTrue(scroll.isVisible(rows[3_000]))
+        XCTAssertFalse(scroll.isVisible(rows[0]))
+        let settled = expectation(description: "reported")
+        DispatchQueue.main.async { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+        XCTAssertEqual(reported.last?.0, rows[3_000])
+        XCTAssertEqual(try XCTUnwrap(reported.last?.1), 37, accuracy: 0.5)
+        XCTAssertEqual(scroll.scrollCommandCount, 0)
+    }
+
+    func testListWithoutASavedViewportOrWithAnUnknownAnchorStartsAtTheTop() {
+        let rows = (0..<500).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+        for initial in [nil, PrototypeGuideListViewport(row: .init(channelID: "removed"), relativeOffset: 12)] {
+            let scroll = PrototypeGuideScrollController()
+            let controller = Guide.Controller()
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 720))
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            controller.view.frame = window.bounds
+            controller.update(guide(rows: rows, scroll: scroll, initial: initial), environment: EnvironmentValues())
+            controller.view.layoutIfNeeded()
+            XCTAssertEqual(controller.collectionView.contentOffset.y, 0)
+            XCTAssertEqual(controller.collectionView.indexPathsForVisibleItems.map(\.item).min(), 0)
+            XCTAssertEqual(scroll.scrollCommandCount, 0)
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+    }
+
+    func testFullerLineupReplacingSavedRowsKeepsTheVisibleRowsInPlaceWithoutAScrollCommand() throws {
+        let all = (0..<5_000).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+        let saved = Array(all[2_980..<3_130])
+        let scroll = PrototypeGuideScrollController()
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 720))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        let initial = PrototypeGuideListViewport(row: all[3_000], relativeOffset: 37)
+        controller.update(guide(rows: saved, scroll: scroll, initial: initial), environment: EnvironmentValues())
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(controller.collectionView.indexPathsForVisibleItems.map(\.item).min(), 20)
+        let list = controller.collectionView!
+        let first = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 20, section: 0)))
+        let y = first.convert(first.bounds, to: list).minY - list.bounds.minY
+        XCTAssertEqual(y, -37, accuracy: 0.5)
+        // The provider's lineup arrives and the saved position is dropped, as it is when the saved rows are replaced.
+        controller.update(guide(rows: all, scroll: scroll, initial: nil), environment: EnvironmentValues())
+        controller.view.layoutIfNeeded()
+        let full = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 3_000, section: 0)))
+        XCTAssertEqual(full.convert(full.bounds, to: list).minY - list.bounds.minY, y, accuracy: 0.5)
+        XCTAssertEqual(controller.collectionView.indexPathsForVisibleItems.map(\.item).min(), 3_000)
+        XCTAssertEqual(scroll.scrollCommandCount, 0)
+        // Later replacements are ordinary: the offset is the viewer's, not held to an anchor.
+        controller.update(guide(rows: Array(all[0..<10]), scroll: scroll, initial: nil), environment: EnvironmentValues())
+        XCTAssertEqual(scroll.scrollCommandCount, 0)
+    }
 }
 #endif
