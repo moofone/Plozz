@@ -377,15 +377,75 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertFalse(Presentation.none.trapsFocus)
     }
 
-    /// Back and Apply from Set Up My Channels return to the tray with focus on the row that opened it.
-    func testTrayReturnsFocusToTheRowThatOpenedAPage() {
-        typealias Layout = LiveTVGlassQuickMenuLayout
-        XCTAssertEqual(Layout.returnFocusID(afterOpeningEntry: "manage"), "manage")
-        XCTAssertEqual(Layout.returnFocusID(afterOpeningEntry: "editFilters"), "editFilters")
-        XCTAssertNil(Layout.returnFocusID(afterOpeningEntry: "search"))
+    /// Back and Apply from Set Up My Channels, the tag picker and a deleted filter return to the list with focus on the row that
+    /// opened them; Search and a chosen filter leave the list for good.
+    func testListReturnsFocusToTheRowThatOpenedAPage() {
+        typealias List = LiveTVFilterList
+        XCTAssertEqual(List.returnFocusID(afterOpening: .myChannels), "all")
+        XCTAssertEqual(List.returnFocusID(afterOpening: .filter("f1")), "filter:f1")
+        XCTAssertEqual(List.returnFocusID(afterOpening: .newFilter), "newFilter")
+        XCTAssertNil(List.returnFocusID(afterOpening: .search))
     }
 
-    /// Over a playing picture the tray and the context menu leave only the picture and the popup; everything else is unchanged.
+    // MARK: Filter list: options and move (L6, O1, O2, M1, M2)
+
+    func testHoldOnAListRowOpensItsOptionsAndBackReturnsToTheList() {
+        let options = Presentation.filterOptions(rowID: "filter:f1")
+        XCTAssertEqual(Presentation.quickMenu.applying(.openFilterOptions(rowID: "filter:f1"), canPresent: true), options, "L6")
+        XCTAssertEqual(options.applying(.back, canPresent: true), .quickMenu, "O2 Back or Left returns to the list")
+        XCTAssertTrue(options.showsFilterList)
+        XCTAssertTrue(options.trapsFocus)
+        XCTAssertEqual(options.focusReturn, .heading)
+        XCTAssertEqual(options.dimming, .none)
+    }
+
+    func testOptionsOpenOnlyFromTheList() {
+        for state in [Presentation.none, .rail, .favouriteFilters, .lineup, .rightPanel(channelID: "a"),
+                      .context(channelID: "a", programID: nil), .tagPicker(editing: nil, origin: .tray),
+                      .filterOptions(rowID: "filter:f1"), .filterMove(rowID: "filter:f1")] {
+            XCTAssertNil(state.applying(.openFilterOptions(rowID: "filter:f1"), canPresent: true), "\(state)")
+        }
+    }
+
+    func testMoveStartsFromTheOptionsAndEveryEndReturnsToTheList() {
+        let options = Presentation.filterOptions(rowID: "filter:f1")
+        let moving = Presentation.filterMove(rowID: "filter:f1")
+        XCTAssertEqual(options.applying(.beginFilterMove, canPresent: true), moving, "O1 Move")
+        XCTAssertNil(Presentation.quickMenu.applying(.beginFilterMove, canPresent: true))
+        XCTAssertNil(moving.applying(.beginFilterMove, canPresent: true))
+        XCTAssertEqual(moving.applying(.back, canPresent: true), .quickMenu, "M2 Back, Select, Hold and Left end move mode")
+        XCTAssertTrue(moving.showsFilterList)
+        XCTAssertEqual(moving.focusReturn, .heading)
+    }
+
+    func testOptionsOfMyChannelsOpenTheLineupAndAFilterEditsInTheTagPicker() {
+        let options = Presentation.filterOptions(rowID: "all")
+        XCTAssertEqual(options.applying(.openLineup, canPresent: true), .lineup, "O1 Set Up My Channels")
+        XCTAssertEqual(Presentation.lineup.applying(.back, canPresent: true), .quickMenu)
+        XCTAssertEqual(options.applying(.openTagPicker(editing: "f1"), canPresent: true), .tagPicker(editing: "f1", origin: .tray), "O1 Edit")
+        XCTAssertEqual(Presentation.tagPicker(editing: "f1", origin: .tray).applying(.back, canPresent: true), .quickMenu)
+        XCTAssertNil(Presentation.filterMove(rowID: "all").applying(.openLineup, canPresent: true), "no page opens from move mode")
+        XCTAssertNil(Presentation.filterMove(rowID: "f").applying(.openTagPicker(editing: nil), canPresent: true))
+    }
+
+    func testListOptionsAndMoveCloseLikeTheListAndBackClosesInSteps() {
+        for state in [Presentation.filterOptions(rowID: "x"), .filterMove(rowID: "x")] {
+            for closing in [LiveTVPrototypeGlassEvent.close, .closeForSheet, .reset] {
+                XCTAssertEqual(state.applying(closing, canPresent: true), Presentation.none, "\(state) \(closing)")
+            }
+            XCTAssertNil(state.applying(.toggleQuickMenu, canPresent: true), "the list's heading cannot be toggled underneath")
+            XCTAssertNil(state.applying(.openRightPanel(channelID: "a"), canPresent: true))
+            XCTAssertTrue(state.handlesBack)
+            XCTAssertTrue(state.showsFilterList)
+        }
+        var state = Presentation.none
+        for event in [Event.toggleQuickMenu, .openFilterOptions(rowID: "filter:f1"), .beginFilterMove, .back, .back] {
+            state = state.applying(event, canPresent: true) ?? state
+        }
+        XCTAssertEqual(state, Presentation.none, "list, options, move, then Back to the list, then Back to the guide")
+    }
+
+    /// Over a playing picture the tray and the context menu leave only the picture and the popup; the guide's own pages are below.
     func testGuideChromeHidesOnlyForTrayAndContextOverPlayback() {
         XCTAssertFalse(Presentation.quickMenu.showsGuideChrome(isPlaying: true))
         XCTAssertFalse(Presentation.context(channelID: "a", programID: nil).showsGuideChrome(isPlaying: true))
@@ -394,9 +454,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertFalse(Presentation.rightPanel(channelID: "a").showsGuideChrome(isPlaying: true))
         XCTAssertTrue(Presentation.rightPanel(channelID: "a").showsGuideChrome(isPlaying: false))
         XCTAssertTrue(Presentation.none.showsGuideChrome(isPlaying: true))
-        XCTAssertTrue(Presentation.lineup.showsGuideChrome(isPlaying: true))
-        XCTAssertTrue(Presentation.tagPicker(editing: nil, origin: .tray).showsGuideChrome(isPlaying: true))
-        XCTAssertTrue(Presentation.favouriteFilters.showsGuideChrome(isPlaying: true))
+        XCTAssertTrue(Presentation.rail.showsGuideChrome(isPlaying: true))
         // Multiview is never "playing behind the guide", so it reads as not playing and keeps its chrome.
         XCTAssertTrue(Presentation.quickMenu.showsGuideChrome(isPlaying: false))
     }
@@ -439,5 +497,23 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         // Nothing asked for full screen, or multiview owns the picture.
         XCTAssertFalse(holds(expanded: false))
         XCTAssertFalse(holds(multiview: true))
+    }
+
+    /// The owner's rule for the guide's own pages: the Favourite Filters page, the filter editor (new and edit, from the tray or the
+    /// page) and Set Up My Channels leave only themselves and the playing picture, or the plain background when nothing plays. No
+    /// guide, hero, heading or app menu, whether or not something is playing.
+    func testFilterPagesEditorAndLineupShowOnlyThemselves() {
+        let pages: [Presentation] = [
+            .favouriteFilters, .lineup,
+            .tagPicker(editing: nil, origin: .tray), .tagPicker(editing: nil, origin: .filtersPage),
+            .tagPicker(editing: "f", origin: .tray), .tagPicker(editing: "f", origin: .filtersPage)
+        ]
+        for page in pages {
+            for playing in [true, false] {
+                XCTAssertFalse(page.showsGuideChrome(isPlaying: playing), "\(page) playing=\(playing) still draws the guide chrome")
+                XCTAssertTrue(page.hidesAppSidebar(isPlaying: playing), "\(page) playing=\(playing) keeps the app menu")
+                XCTAssertTrue(page.trapsFocus, "\(page) lets focus reach the hidden guide")
+            }
+        }
     }
 }
