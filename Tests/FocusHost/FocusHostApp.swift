@@ -193,6 +193,8 @@ struct FocusHostApp: App {
                 PosterCaptionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--cast-focus-fixture") {
                 CastFocusFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--live-tv-remote-nav") {
+                LiveTVRemoteNavigationShellFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--guide-navigation-fixture") {
                 if ProcessInfo.processInfo.arguments.contains("--guide-horizontal-route") {
                     GuideHorizontalRouteFixture()

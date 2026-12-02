@@ -365,6 +365,10 @@ public struct LiveTVBrowseCategory: Identifiable, Equatable, Sendable {
 @MainActor
 @Observable
 public final class LiveTVPrototypeModel {
+    /// The guide's reminders: UI state for this session only (never persisted, never scheduled). Its own observable facet, so the
+    /// model's tracked state does not grow with it.
+    public let reminders = LiveTVReminderSession()
+
     public var favoriteMultiviews: [LiveTVMultiviewFavorite] { preferences.favoriteMultiviews }
 
     @discardableResult
@@ -495,6 +499,8 @@ public final class LiveTVPrototypeModel {
         let categories: [String]
         var categoryCounts: [String: Int] = [:]
         var totalCount = 0
+        /// The whole My Channels lineup: unhidden, non-event channels, whatever filter, category or search is selected.
+        var lineupCount = 0
         var activeEventCount = 0
         /// How many channels the last filter pass looked at (for a query: those whose text contains it).
         var candidatesExamined = 0
@@ -508,6 +514,9 @@ public final class LiveTVPrototypeModel {
     var filterCandidatesExamined: Int { filteredCatalog.candidatesExamined }
     var filterCountPassesOnMainActor: Int { favoriteFilters.mainActorCountPasses }
     public var visibleChannels: [LiveTVPrototypeChannel] { filteredCatalog.channels }
+    /// The size of the whole My Channels lineup (unhidden channels, no event slots), independent of the selected favourite filter,
+    /// category or search. Counted with the category counts, so reading it costs nothing.
+    public var myChannelsLineupCount: Int { filteredCatalog.lineupCount }
     public var matchingCategories: [String] { filteredCatalog.categories }
     public var browsingCategories: [LiveTVBrowseCategory] {
         let summary = provisionalBrowse ?? browseSummary
@@ -2403,12 +2412,14 @@ public final class LiveTVPrototypeModel {
 
         var counts = previous.categoryCounts
         var total = previous.totalCount
+        var lineup = previous.lineupCount
         var activeEvents = previous.activeEventCount
         if refreshCategoryCounts {
             activeEvents = 0
             var normalizedCounts: [String: Int] = [:]
             var eligibleCategories = Set<String>()
             total = 0
+            lineup = 0
             // A large lineup repeats a few hundred category names; fold each one once.
             var normalizedNames: [String: String] = [:]
             func normalizedName(_ category: String) -> String {
@@ -2417,7 +2428,9 @@ public final class LiveTVPrototypeModel {
                 normalizedNames[category] = value
                 return value
             }
-            for channel in channels where isEligibleIgnoringEvents(channel) {
+            for channel in channels where !hiddenChannelIDs.contains(channel.id) {
+                if channel.eventSlot == nil { lineup += 1 }
+                guard isEligibleIgnoringEvents(channel) else { continue }
                 if let slot = channel.eventSlot {
                     if !slot.isIdle { activeEvents += 1 }
                     continue
@@ -2517,7 +2530,7 @@ public final class LiveTVPrototypeModel {
         return FilteredCatalog(
             channels: visibleChannels,
             categories: categoryMatches.filter { visibleCategoryMatches.contains($0) },
-            categoryCounts: counts, totalCount: total,
+            categoryCounts: counts, totalCount: total, lineupCount: lineup,
             activeEventCount: activeEvents, candidatesExamined: candidates.count
         )
     }

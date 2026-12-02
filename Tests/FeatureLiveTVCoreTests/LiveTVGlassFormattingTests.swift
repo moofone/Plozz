@@ -13,6 +13,8 @@ final class LiveTVGlassFormattingTests: XCTestCase {
         XCTAssertEqual(LiveTVGlassFormatting.shortCount(4_000), "4.0k")
         XCTAssertEqual(LiveTVGlassFormatting.shortCount(14_835), "14.8k")
         XCTAssertEqual(LiveTVGlassFormatting.shortCount(99_999), "99.9k")
+        XCTAssertEqual(LiveTVGlassFormatting.shortCount(9_612), "9.6k", "the owner's My Channels example")
+        XCTAssertEqual(LiveTVGlassFormatting.shortCount(12_480), "12.4k")
     }
 
     func testShortCountDropsTheDecimalFromOneHundredThousand() {
