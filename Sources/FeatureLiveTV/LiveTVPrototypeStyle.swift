@@ -4,30 +4,46 @@ import FeatureLiveTVCore
 import SwiftUI
 
 enum PrototypeLayout {
-    static let sidebarAnimation = Animation.easeInOut(duration: 0.28)
     static let gap = PlozzTheme.Spacing.medium
     static let smallGap = PlozzTheme.Spacing.xSmall
     static let radius = PlozzTheme.Metrics.cornerRadius
     static let sectionGap = PlozzTheme.Spacing.large
+    #if os(tvOS)
+    /// Liquid Glass guide: programmes sit 12 pt apart.
+    static var cellGap: CGFloat { LiveTVGlassLayout.active.cellGap }
+    #else
     static let cellGap = PlozzTheme.Spacing.xSmall
-    static let columnGap = cellGap
+    #endif
+    // On touch the grid is one even mesh: rows, the logo column and programmes
+    // all sit a programme-gap apart. The TV keeps wider row and column gaps.
     #if os(iOS)
     static let rowGap = cellGap
+    static let columnGap = cellGap
+    #elseif os(tvOS)
+    static var rowGap: CGFloat { LiveTVGlassLayout.active.rowGap }
+    /// The plate-to-programmes gap is the mockup's `cg`, the same as the gap between programmes.
+    static var columnGap: CGFloat { LiveTVGlassLayout.active.cellGap }
     #else
     static let rowGap = PlozzTheme.Spacing.medium
+    static let columnGap = PlozzTheme.Spacing.small
     #endif
     static let rowInset = PlozzTheme.Spacing.medium
     static let logoRadius = PlozzTheme.Metrics.Radius.content
-    /// Compact TV and phone rows use smaller corners; tablet rows retain
-    /// their concentric logo-plate inset.
+    /// Concentric with the logo plate on a TV and a tablet. A phone's short
+    /// rows (`compactRowHeight`) turned that radius into a full capsule, so
+    /// its cells get the TV's proportion instead: squarer, like the tvOS grid.
     static var rowRadius: CGFloat {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone ? 14 : logoRadius + rowInset
+        #elseif os(tvOS)
+        LiveTVGlassLayout.active.cellRadius
         #else
-        PlozzTheme.Metrics.Radius.content
+        logoRadius + rowInset
         #endif
     }
     static let programInset: CGFloat = 0
+    /// The narrowest programme cell the tvOS guide draws; a shorter slot is absorbed by a neighbour.
+    static let minimumCellWidth: CGFloat = 64
     static var programRadius: CGFloat { rowRadius - programInset }
     static let horizontalFade = PlozzTheme.Spacing.large
     static let verticalFade = PlozzTheme.Spacing.xLarge
@@ -43,26 +59,32 @@ enum PrototypeLayout {
     static let inset = PlozzTheme.Spacing.xLarge
     static let stationSize: CGFloat = 96
     static let controlHeight: CGFloat = 56
-    static let guideFontSize: CGFloat = 26
+    static var guideFontSize: CGFloat { LiveTVGlassLayout.active.cellFontSize }
     static let sectionFontSize: CGFloat = 22
-    static let rowTextVerticalInset: CGFloat = 20
-    static let rowHeight = ceil(UIFont.systemFont(ofSize: guideFontSize).lineHeight) + rowTextVerticalInset * 2
     #else
     static let inset = PlozzTheme.Spacing.medium
     static let stationSize: CGFloat = 80
     static let controlHeight: CGFloat = 44
     static let guideFontSize: CGFloat = 16
     static let sectionFontSize: CGFloat = 14
-    static let rowHeight = stationSize + rowInset * 2
     #endif
     #if os(tvOS)
-    static let stationColumnWidth: CGFloat = 140
-    static let guideStationArtworkInset: CGFloat = 4
-    static let guideStationHorizontalArtworkInset: CGFloat? = 20
+    // The Liquid Glass guide: 82 pt rows and a 252 pt channel plate.
+    static var rowHeight: CGFloat { LiveTVGlassLayout.active.rowHeight }
+    static var stationColumnWidth: CGFloat { LiveTVGlassLayout.active.plateWidth }
+    /// The plate's channel-number column, its leading inset, and the ruler label metrics.
+    /// Fits five tabular digits at 25 pt after shrinking to 0.8 (about 61 pt), so a number never truncates.
+    static var plateNumberWidth: CGFloat { LiveTVGlassLayout.active.plateNumberWidth }
+    static var plateLeadingInset: CGFloat { LiveTVGlassLayout.active.plateLeadingInset }
+    static var plateLogoTrailingInset: CGFloat { LiveTVGlassLayout.active.plateLogoTrailingInset }
+    static let cellInset: CGFloat = 24
+    static var rulerFontSize: CGFloat { LiveTVGlassLayout.active.rulerFontSize }
+    static let rulerLabelInset: CGFloat = 6
     #else
+    static let rowHeight = stationSize + rowInset * 2
     static let stationColumnWidth = stationSize * 1.75 + rowInset * 2
-    static let guideStationArtworkInset = stationArtworkInset
-    static let guideStationHorizontalArtworkInset: CGFloat? = nil
+    /// Programme text inset inside a cell.
+    static let cellInset = rowInset
     #endif
     static var guideShape: UnevenRoundedRectangle {
         #if os(tvOS)
@@ -95,10 +117,17 @@ enum PrototypeLayout {
     static let rulerGap: CGFloat = 4
     #else
     static let sectionLabelHeight: CGFloat = 44
-    static let rulerHeight: CGFloat = 44
     static let sectionLabelGap: CGFloat = rowGap
     static let toolbarGuideGap: CGFloat = sectionGap
+    #if os(tvOS)
+    // The ruler is 52 pt tall (50 × 0.75 at 4K) and the first row starts `rulerRowGap` (14, 4K 10.5) under it: the
+    // list's own 8 pt lead-in (`smallGap`) plus this 6 pt gap.
+    static var rulerHeight: CGFloat { LiveTVGlassLayout.active.rulerHeight }
+    static var rulerGap: CGFloat { LiveTVGlassLayout.active.rulerRowGap - smallGap }
+    #else
+    static let rulerHeight: CGFloat = 44
     static let rulerGap: CGFloat = gap
+    #endif
     #endif
     static let compactStationWidth: CGFloat = 88
     static let compactRowHeight: CGFloat = 64
@@ -138,7 +167,12 @@ enum PrototypeLayout {
     /// How much programme time the visible timeline spans: two half-hour slots
     /// on a phone, four elsewhere.
     static func viewportSeconds(for width: CGFloat) -> TimeInterval {
-        isCompact(width) ? 3_600 : 7_200
+        if isCompact(width) { return 3_600 }
+        #if os(tvOS)
+        return LiveTVGlassLayout.active.windowSeconds
+        #else
+        return 7_200
+        #endif
     }
 
     /// The scrollable guide starts with six hours whatever the viewport, and
@@ -234,30 +268,136 @@ extension LiveTVPrototypeSort {
 
 struct PrototypeStationMark: View {
     let channel: LiveTVPrototypeChannel
+    /// Supplies the user's or TMDB's logo in place of the provider's, when the host provides a model.
+    @Environment(LiveTVPrototypeModel.self) private var logoModel: LiveTVPrototypeModel?
     var size: CGFloat = PrototypeLayout.stationSize
     var plateSize: CGSize? = nil
     var cornerRadius: CGFloat = PrototypeLayout.logoRadius
-    var contentInset: CGFloat? = nil
-    var horizontalContentInset: CGFloat? = nil
-    var usesControlBackground = false
+    /// The guide's channel column draws the provider logo straight on the row.
+    var usesBareLogo = false
+    /// The 4K word beside the logo's top-right corner.
+    var qualityBadge: String?
+    /// The IPTV guide row: the identity, theme and glyph come from what the sync writer committed, read from memory only.
+    var usesSyncedMarks = false
+    @Environment(\.liveTVGuideStationMarks) private var stationMarks
 
     private var dimensions: CGSize {
         plateSize ?? CGSize(width: size * 1.75, height: size)
     }
 
     private var artworkInset: CGFloat {
-        contentInset ?? (plateSize == nil ? 6 : PrototypeLayout.stationArtworkInset)
+        plateSize == nil ? 6 : PrototypeLayout.stationArtworkInset
     }
 
     var body: some View {
+        let synced = usesSyncedMarks ? stationMarks.read(channel) : .unsynced
+        if synced != .unsynced {
+            syncedMark(synced)
+        } else {
+            modelMark
+        }
+    }
+
+    /// No effective-logo lookup, placeholder screening, sports parsing, loader or disk: a miss draws the channel name.
+    @ViewBuilder
+    private func syncedMark(_ read: LiveTVGuideStationMarkRead) -> some View {
+        switch read {
+        case .glyph(let symbol):
+            PrototypeSportsGlyph(symbol: symbol, size: dimensions, cornerRadius: cornerRadius, bare: usesBareLogo)
+        case .logo(let identity, let regionLabel):
+            ChannelLogoArtwork(
+                name: channel.name, logoURL: identity.url, size: dimensions,
+                cornerRadius: cornerRadius, artworkInset: artworkInset,
+                style: usesBareLogo ? .bare(qualityBadge: qualityBadge) : .plate,
+                logoNeedsDarkBackground: identity.providerRequestsDarkBackground,
+                regionLabel: usesBareLogo && qualityBadge == nil ? regionLabel : nil,
+                preparedArtworkCache: stationMarks.cache
+            )
+        case .name, .unsynced:
+            Text(verbatim: channel.name)
+                .font(.system(size: max(10, dimensions.height * 0.23), weight: .semibold))
+                .foregroundStyle(.white.opacity(0.88))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 6)
+                .frame(width: dimensions.width, height: dimensions.height)
+        }
+    }
+
+    @ViewBuilder
+    private var modelMark: some View {
+        switch logoModel?.sportsComposition(for: channel) {
+        case .twoCrests?, .oneCrest?:
+            // The crests are drawn by the channel panel's matchup card; the plate keeps the league badge.
+            artwork
+        case .broadcaster(_, let glyph)?:
+            artwork.overlay(alignment: .bottomTrailing) {
+                if let glyph { PrototypeSportsGlyphChip(symbol: glyph.symbolName, plateHeight: dimensions.height) }
+            }
+        case .leagueBadge?, .glyph?:
+            if let symbol = logoModel?.sportsGlyphSymbol(for: channel) {
+                PrototypeSportsGlyph(symbol: symbol, size: dimensions, cornerRadius: cornerRadius, bare: usesBareLogo)
+            } else {
+                artwork
+            }
+        case .text?, nil:
+            artwork
+        }
+    }
+
+    private var artwork: some View {
         ChannelLogoArtwork(
-            name: channel.name, logoURL: channel.logoURL, size: dimensions,
+            name: channel.name,
+            logoURL: logoModel.map { $0.effectiveLogoURL(for: channel) } ?? channel.displayedLogoURL, size: dimensions,
             cornerRadius: cornerRadius, artworkInset: artworkInset,
-            horizontalArtworkInset: horizontalContentInset,
             plozzChannelID: channel.source == .plozz ? channel.id : nil,
             plozzChannelMood: channel.plozzChannelMood,
-            usesControlBackground: usesControlBackground
+            style: usesBareLogo ? .bare(qualityBadge: qualityBadge) : .plate,
+            logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
+            placeholderScreeningKey: logoModel?.placeholderScreeningKey(for: channel),
+            regionLabel: usesBareLogo && qualityBadge == nil ? logoModel?.regionLabel(for: channel) : nil
         )
+    }
+}
+
+/// A sport symbol drawn white and fitted, never stretched, for an event channel with no logo.
+struct PrototypeSportsGlyph: View {
+    let symbol: String
+    let size: CGSize
+    let cornerRadius: CGFloat
+    let bare: Bool
+
+    var body: some View {
+        Image(systemName: symbol)
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(.white)
+            .padding(min(size.width, size.height) * 0.18)
+            .frame(width: size.width, height: size.height)
+            .background {
+                if !bare {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(.white.opacity(0.12))
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The sport glyph in the corner of a broadcaster's logo (composition "broadcaster logo + sport glyph").
+struct PrototypeSportsGlyphChip: View {
+    let symbol: String
+    let plateHeight: CGFloat
+
+    var body: some View {
+        Image(systemName: symbol)
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(.white)
+            .padding(plateHeight * 0.06)
+            .frame(width: plateHeight * 0.36, height: plateHeight * 0.36)
+            .background(Circle().fill(.black.opacity(0.55)))
+            .accessibilityHidden(true)
     }
 }
 
@@ -287,99 +427,6 @@ struct PrototypeButtonStyle: ButtonStyle {
             configuration: configuration, selected: selected, padded: padded,
             surface: surface, focusChanged: focusChanged
         )
-    }
-}
-
-struct PrototypeGuideButtonStyle: PrimitiveButtonStyle {
-    var selected = false
-    var surface: PrototypeButtonSurface = .guide
-    var focusChanged: ((Bool) -> Void)?
-    @Environment(\.plozzCardFocusStyle) private var focusStyle
-
-    @ViewBuilder
-    func makeBody(configuration: Configuration) -> some View {
-        #if os(tvOS)
-        if focusStyle.usesSystemEffect {
-            PrototypeNativeGuideButton(
-                configuration: configuration, surface: surface, focusChanged: focusChanged
-            )
-        } else {
-            fallback(configuration)
-        }
-        #else
-        fallback(configuration)
-        #endif
-    }
-
-    private func fallback(_ configuration: Configuration) -> some View {
-        Button(role: configuration.role, action: configuration.trigger) {
-            configuration.label
-        }
-        .buttonStyle(PrototypeButtonStyle(
-            selected: selected, padded: false, surface: surface, focusChanged: focusChanged
-        ))
-        .focusEffectDisabled()
-    }
-}
-
-#if os(tvOS)
-private struct PrototypeNativeGuideButton: View {
-    let configuration: PrimitiveButtonStyleConfiguration
-    let surface: PrototypeButtonSurface
-    let focusChanged: ((Bool) -> Void)?
-    var body: some View {
-        Button(role: configuration.role, action: configuration.trigger) {
-            PrototypeNativeGuideLabel(content: configuration.label, surface: surface, focusChanged: focusChanged)
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-    }
-}
-
-struct PrototypeNativeGuideLabel<Content: View>: View {
-    let content: Content
-    let surface: PrototypeButtonSurface
-    let focusChanged: ((Bool) -> Void)?
-    @Environment(\.isFocused) private var focused
-    @Environment(\.themePalette) private var palette
-    @Environment(\.plozzReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        content
-            .foregroundStyle(focused ? palette.onAccent : palette.primaryText)
-            .background {
-                if focused {
-                    palette.accent
-                } else if surface == .program {
-                    palette.fillSubtle.opacity(reduceTransparency || contrast == .increased ? 1 : 0.45)
-                }
-            }
-            .transaction {
-                $0.animation = nil
-                $0.disablesAnimations = true
-            }
-            // Observe the native label, without introducing another focus binding.
-            .onChange(of: focused, initial: true) { _, value in focusChanged?(value) }
-    }
-}
-#endif
-
-struct PrototypeGuideStationStyle: ViewModifier {
-    let focusChanged: ((Bool) -> Void)?
-    @Environment(\.plozzCardFocusStyle) private var focusStyle
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        #if os(tvOS)
-        if focusStyle.usesSystemEffect {
-            content.buttonStyle(.plain).focusEffectDisabled()
-        } else {
-            content.buttonStyle(PrototypeGuideButtonStyle(surface: .station, focusChanged: focusChanged))
-        }
-        #else
-        content.buttonStyle(PrototypeGuideButtonStyle(surface: .station, focusChanged: focusChanged))
-        #endif
     }
 }
 
@@ -474,12 +521,22 @@ struct PrototypeGuideSurface: View {
     @Environment(\.themePalette) private var palette
     @Environment(\.gradientBackgroundsEnabled) private var gradientEnabled
 
+    /// The tvOS guide sits flat on the app background; only the accessibility
+    /// fallback below gets a surface.
+    private static var isFlat: Bool {
+        #if os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         Group {
             if reduceTransparency || contrast == .increased {
                 Color.clear.plozzSurface(.raised, cornerRadius: 0)
                     .clipShape(PrototypeLayout.guideShape)
-            } else if gradientEnabled {
+            } else if gradientEnabled || Self.isFlat {
                 Color.clear
             } else {
                 PrototypeLayout.guideShape
@@ -520,10 +577,23 @@ struct PrototypeControlSurface: View {
     }
 }
 
+private struct ChangeChannelLogoKey: EnvironmentKey {
+    static let defaultValue: ((LiveTVPrototypeChannel) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Opens the Change Logo sheet for a channel; `nil` where the host offers none.
+    var changeChannelLogo: ((LiveTVPrototypeChannel) -> Void)? {
+        get { self[ChangeChannelLogoKey.self] }
+        set { self[ChangeChannelLogoKey.self] = newValue }
+    }
+}
+
 enum PrototypeSheet: Identifiable {
     case filters, sources, guideTime, addSource, addPlaylist, serverSetup, multiviewFavorites, organization
     case program(LiveTVPrototypeProgram)
     case diagnostics(PlaybackDiagnosticReport)
+    case changeLogo(LiveTVPrototypeChannel)
 
     var id: String {
         switch self {
@@ -537,6 +607,8 @@ enum PrototypeSheet: Identifiable {
         case .multiviewFavorites: "multiview-favorites"
         case .program(let program): program.id
         case .diagnostics: "diagnostics"
+        case .changeLogo(let channel): "change-logo-\(channel.id)"
         }
     }
 }
+

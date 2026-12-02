@@ -189,7 +189,8 @@ struct PrototypeBrowseSourceMenu: View {
                 Image(systemName: "chevron.down").font(.caption.weight(.semibold))
             }
             #if os(tvOS)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: PrototypeLayout.controlHeight, alignment: .leading)
+            .padding(.horizontal, PrototypeLayout.gap)
             #else
             .frame(maxWidth: sizeClass == .compact ? 160 : 220)
             .fixedSize(horizontal: false, vertical: true)
@@ -484,6 +485,8 @@ struct PrototypeSheetContent: View {
                     PlaybackDiagnosticDetailsView(report: report)
                 case .multiviewFavorites:
                     LiveTVMultiviewFavoritesView(model: model, open: openMultiview, isPortrait: isPortrait)
+                case .changeLogo(let channel):
+                    LiveTVChangeLogoView(model: model, channel: channel)
                 case .filters:
                     PrototypeFilterForm(model: model, imports: imports, canMutate: canMutate)
                         #if os(iOS)

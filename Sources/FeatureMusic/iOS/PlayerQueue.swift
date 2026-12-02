@@ -858,7 +858,7 @@ struct PlayerQueuePanel<Card: View, Controls: View>: View {
                 onSelect(orderPosition)
             } label: {
                 HStack(spacing: 12) {
-                    ArtworkView(track: track,
+                    ArtworkView(artwork: track.artwork,
                                 seed: track.albumTitle ?? track.title,
                                 size: 44, cornerRadius: 6)
                     VStack(alignment: .leading, spacing: 2) {

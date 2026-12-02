@@ -62,7 +62,7 @@ struct PlozziOSPlayerControlsOverlay: View {
     }
 
     private var isScrubbing: Bool { viewModel.controls.isScrubbing }
-    private var nativeMenuPresented: Bool { menuPresentation.isBusy || viewModel.showsDiscVideos }
+    private var nativeMenuPresented: Bool { menuPresentation.isBusy }
     private var menuSourceID: [String?] {
         let item = viewModel.currentPlaybackItem
         return [item?.sourceAccountID, item?.id, item?.selectedVersionID]
@@ -84,7 +84,7 @@ struct PlozziOSPlayerControlsOverlay: View {
                 onSkip: touchSkip,
                 onBoostChanged: touchBoostChanged,
                 onZoom: { fillsScreen in
-                    viewModel.controls.videoZoom.setPinchZoom(fillsScreen: fillsScreen)
+                    viewModel.controls.videoZoom.settings.mode = fillsScreen ? .fill : .fit
                 },
                 onGestureStarted: beginTouchInteraction
             )
@@ -123,7 +123,6 @@ struct PlozziOSPlayerControlsOverlay: View {
                             },
                             onClose: onClose
                         )
-                        .playerCameraSafeRow()
                     }
                     Spacer(minLength: 0)
                     PlozziOSPlayerTransport(
@@ -181,7 +180,7 @@ struct PlozziOSPlayerControlsOverlay: View {
                         availableSize: availableSize
                     )
                 }
-                .modifier(PlayerTouchChromePadding(clearsCameraByRow: true))
+                .modifier(PlayerTouchChromePadding())
             }
 
             if controlsVisible && !isScrubbing && !isCardOpen && !showsUpNext {
@@ -298,9 +297,6 @@ struct PlozziOSPlayerControlsOverlay: View {
         .onChange(of: versionsPresented) { _, presented in
             if presented { cancelAutoHide() } else { scheduleAutoHide() }
         }
-        .onChange(of: viewModel.showsDiscVideos) { _, presented in
-            if presented { cancelAutoHide() } else { noteInteraction() }
-        }
         .plozzSheet(item: $presentedSheet, onDismiss: scheduleAutoHide) { sheet in
             switch sheet {
             case .speed:
@@ -316,14 +312,6 @@ struct PlozziOSPlayerControlsOverlay: View {
             case .quality:
                 PlozziOSStreamingQualitySheet(viewModel: viewModel)
             }
-        }
-        .alert("Couldn't change upscaling", isPresented: Binding(
-            get: { viewModel.controls.upscaling.error != nil },
-            set: { if !$0 { viewModel.controls.upscaling.error = nil } }
-        )) {
-            Button("OK", role: .cancel) { viewModel.controls.upscaling.error = nil }
-        } message: {
-            if let error = viewModel.controls.upscaling.error { Text(error) }
         }
         .ignoresSafeArea()
     }
@@ -343,13 +331,6 @@ struct PlozziOSPlayerControlsOverlay: View {
         case .zoom: presentedSheet = .zoom
         case .quality: presentedSheet = .quality
         case .versions: onShowVersions()
-        case .discMenu: viewModel.videoEngine.discMenu?.openMenu()
-        case .discVideos: viewModel.showsDiscVideos = true
-        case .playVideo: viewModel.playVideoWithoutMenus()
-        case .discRegion:
-            if let state = viewModel.videoEngine.discMenu {
-                viewModel.retryDiscMenu(region: state.region == 1 ? 2 : state.region == 2 ? 4 : 1)
-            }
         case .multiview:
             PlozzLog.playback.error("VOD menu requested unavailable multiview destination.")
         }
@@ -758,6 +739,7 @@ struct PlozziOSPlayerTransport<PlaybackControls: View>: View {
     let supportsVideoZoom: Bool
     let hasVersions: Bool
     let menuPresentation: PlayerMenuPresentation
+    @State private var discPresentationOwner = UUID()
     @Binding var isCardOpen: Bool
     let onInteraction: () -> Void
     /// The full player bounds, not this bottom cluster's intrinsic size.
@@ -834,7 +816,6 @@ struct PlozziOSPlayerTransport<PlaybackControls: View>: View {
                     )
             }
             .foregroundStyle(.white)
-            .playerCameraSafeRow()
             .playerTouchChromeHidden(isCardOpen || timelineOnly || !showsTransport)
 
             PlozziOSPlayerTimeline(
@@ -858,7 +839,6 @@ struct PlozziOSPlayerTransport<PlaybackControls: View>: View {
                         .padding(.bottom, PlayerTouchLayout.timelineRowHeight + 12)
                 }
             }
-            .playerCameraSafeTimeline()
 
             // Info / Cast tabs sit BELOW the scrubber, matching tvOS, and the
             // card grows upward out of them.
@@ -901,18 +881,28 @@ struct PlozziOSPlayerTransport<PlaybackControls: View>: View {
 
     private var trackControlGroup: some View {
         let item = viewModel.currentPlaybackItem
-        return PlayerMoreMenuButton(
-            model: viewModel.controls,
-            availability: .init(
-                maximumSpeed: viewModel.maximumPlaybackSpeed, video: supportsVideoZoom,
-                quality: viewModel.streamingQualityAvailable ? viewModel.streamingOptions?.quality : nil,
-                qualitySupport: viewModel.streamingQualitySupport,
-                versions: hasVersions, disc: .init(player: viewModel)
-            ),
-            presentation: menuPresentation,
-            layout: .init(size: availableSize),
-            actions: menuActions(for: item)
-        )
+        return PlayerGlassControlGroup {
+            HStack(spacing: 0) {
+                if viewModel.isDiscMenuPlayback || viewModel.hasDiscVideos {
+                    PlayerDiscControlsButton(
+                        model: viewModel, onInteraction: onInteraction,
+                        onPresentationChanged: {
+                            menuPresentation.setPresented($0, owner: discPresentationOwner)
+                        }
+                    )
+                }
+                PlayerMoreMenuButton(
+                    model: viewModel.controls,
+                    availability: .init(
+                        maximumSpeed: viewModel.maximumPlaybackSpeed, video: supportsVideoZoom,
+                        quality: viewModel.streamingQualityAvailable, versions: hasVersions
+                    ),
+                    presentation: menuPresentation,
+                    layout: .init(size: availableSize),
+                    actions: menuActions(for: item)
+                )
+            }
+        }
         .accessibilityIdentifier("player-track-controls")
     }
 
@@ -927,15 +917,7 @@ struct PlozziOSPlayerTransport<PlaybackControls: View>: View {
         actions.selectSubtitle = { viewModel.selectSubtitleOption(id: $0); onInteraction() }
         actions.setDialogueEnhancement = { viewModel.setDialogEnhanceEnabled($0); onInteraction() }
         actions.setSpeed = { viewModel.setPlaybackSpeed($0); onInteraction() }
-        actions.setQuality = { quality in
-            guard viewModel.streamingQualityAvailable, var options = viewModel.streamingOptions,
-                  viewModel.streamingQualitySupport.validationMessage(for: quality) == nil else { return }
-            options.quality = quality
-            viewModel.changeStreamingOptions(options)
-            onInteraction()
-        }
         actions.setDolbyVisionFELConversion = { viewModel.setDolbyVisionFELConversion($0); onInteraction() }
-        actions.setVideoUpscaling = { viewModel.setVideoUpscaling($0); onInteraction() }
         return actions
     }
 
@@ -1333,40 +1315,27 @@ private struct PlozziOSPlaybackSyncControls: View {
     let viewModel: PlayerViewModel
     var includesAudio = true
     var includesSubtitles = true
-    private var audioAdjustment: PlayerAudioSyncEditor { viewModel.controls.audioSyncAdjustment }
-
-    private var audioDelay: TimeInterval { audioAdjustment.value ?? viewModel.controls.audioDelaySeconds }
 
     var body: some View {
         Group {
             if includesAudio, viewModel.controls.engineCapabilities.contains(.audioDelay) {
                 Section("Audio Delay") {
-                    Stepper(
+                    Slider(
                         value: Binding(
-                            get: { audioDelay },
-                            set: changeAudioDelay
+                            get: { viewModel.controls.audioDelaySeconds },
+                            set: { viewModel.setAudioDelay($0) }
                         ),
-                        in: PlayerControlsModel.audioDelayRange,
-                        step: PlayerAudioSyncAdjustment.step,
-                        onEditingChanged: { editing in
-                            if editing { audioAdjustment.beginEditing() }
-                            else { audioAdjustment.endEditing(commit: viewModel.setAudioDelay) }
-                        }
-                    ) {
-                        Text(audioDelay,
-                             format: .number.precision(.fractionLength(2)))
-                            + Text(" s")
-                    }
+                        in: -2...2,
+                        step: 0.05
+                    )
                     .accessibilityLabel("Audio Delay")
                     .accessibilityIdentifier("player-audio-delay")
-                    Text(PlayerControlsModel.audioSyncHint(for: audioDelay)).plozzForeground(.secondary)
-                    Button("Reset") {
-                        audioAdjustment.cancel()
-                        changeAudioDelay(0)
-                    }
-                        .disabled(audioDelay == 0)
+                    Text(
+                        viewModel.controls.audioDelaySeconds,
+                        format: .number.precision(.fractionLength(2))
+                    )
+                    .plozzForeground(.secondary)
                 }
-                .onDisappear { audioAdjustment.cancel() }
             }
 
             if includesSubtitles, viewModel.controls.subtitleDelayAdjustable {
@@ -1389,16 +1358,6 @@ private struct PlozziOSPlaybackSyncControls: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            audioAdjustment.cancel()
-        }
-        .onChange(of: viewModel.controls.infoCard.sourceItemID) { _, _ in audioAdjustment.cancel() }
-        .onChange(of: viewModel.controls.infoCard.sourceAccountID) { _, _ in audioAdjustment.cancel() }
-    }
-
-    private func changeAudioDelay(_ value: TimeInterval) {
-        audioAdjustment.change(to: value, current: viewModel.controls.audioDelaySeconds,
-                               applyLive: viewModel.setAudioDelayLive, commit: viewModel.setAudioDelay)
     }
 }
 

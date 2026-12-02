@@ -1,0 +1,85 @@
+# Network aliases: data only, no logic. One line per spelling of a network's name, mapping it to the network (family) it belongs to.
+#
+# Columns (tab separated): stem, network title, verified countries, source.
+#   stem       a name as the lineup spells it, lower case, accents and punctuation ignored, words separated by spaces.
+#   network    the title shown on the Network chip. All stems naming one network give the same title.
+#   verified   ISO 3166 country codes (";"-separated) where that network is a real broadcaster/service, so a single channel of it earns a
+#              chip there. Blank: the network needs two channels in the country, like any other.
+#   source     the public page the spelling comes from. Names only: no logos, no descriptions.
+#
+# An alias maps a stem to a network. It never matches a channel to a guide station, a logo or a region.
+# A stem of two letters or fewer matches only a whole name; a longer one also matches the start of a longer name ("tva" for "TVA Sports 2").
+#
+# Sources: Wikidata (https://www.wikidata.org, CC0 1.0 Universal), read through its public API on 2026-11-19, item labels and "also known
+# as" names. The CityNews and Vu! lines name the facts only; the public page is cited as where the fact was found, no text is copied.
+# The CRTC's public lists of Canadian television services (Open Government Licence - Canada) were the intended cross-check for
+# verified broadcasters; this file carries only what the Wikidata items state.
+stem	network	verified	source
+ici	ICI	CA	https://www.wikidata.org/wiki/Q986985
+ici radio canada	ICI	CA	https://www.wikidata.org/wiki/Q986985
+ici radio canada tele	ICI	CA	https://www.wikidata.org/wiki/Q986985
+ici tele	ICI	CA	https://www.wikidata.org/wiki/Q986985
+src	ICI	CA	https://www.wikidata.org/wiki/Q986985
+radio canada	ICI	CA	https://www.wikidata.org/wiki/Q986985
+radio canada television	ICI	CA	https://www.wikidata.org/wiki/Q986985
+television de radio canada	ICI	CA	https://www.wikidata.org/wiki/Q986985
+rdi	ICI		https://www.wikidata.org/wiki/Q3456752
+ici rdi	ICI		https://www.wikidata.org/wiki/Q3456752
+reseau de l information	ICI		https://www.wikidata.org/wiki/Q3456752
+artv	ICI		https://www.wikidata.org/wiki/Q691631
+ici artv	ICI		https://www.wikidata.org/wiki/Q691631
+explora	ICI		https://www.wikidata.org/wiki/Q520931
+ici explora	ICI		https://www.wikidata.org/wiki/Q520931
+explora tv	ICI		https://www.wikidata.org/wiki/Q520931
+noovo	Noovo	CA	https://www.wikidata.org/wiki/Q98754535
+v	Noovo	CA	https://www.wikidata.org/wiki/Q98754535
+v tele	Noovo	CA	https://www.wikidata.org/wiki/Q98754535
+v tv	Noovo	CA	https://www.wikidata.org/wiki/Q98754535
+crave	Crave	CA	https://www.wikidata.org/wiki/Q1325985
+crave tv	Crave	CA	https://www.wikidata.org/wiki/Q1325985
+cravetv	Crave	CA	https://www.wikidata.org/wiki/Q1325985
+tmn	Crave	CA	https://www.wikidata.org/wiki/Q1325985
+the movie network	Crave	CA	https://www.wikidata.org/wiki/Q1325985
+citytv	Citytv	CA	https://www.wikidata.org/wiki/Q1532871
+city tv	Citytv	CA	https://www.wikidata.org/wiki/Q1532871
+city	Citytv	CA	https://www.wikidata.org/wiki/Q1532871
+city television	Citytv	CA	https://www.wikidata.org/wiki/Q1532871
+citynews	Citytv		https://en.wikipedia.org/wiki/CityNews
+city news	Citytv		https://en.wikipedia.org/wiki/CityNews
+global	Global	CA	https://www.wikidata.org/wiki/Q1142327
+global tv	Global	CA	https://www.wikidata.org/wiki/Q1142327
+global television	Global	CA	https://www.wikidata.org/wiki/Q1142327
+global television network	Global	CA	https://www.wikidata.org/wiki/Q1142327
+tva	TVA	CA	https://www.wikidata.org/wiki/Q1188923
+reseau tva	TVA	CA	https://www.wikidata.org/wiki/Q1188923
+cbc	CBC	CA	https://www.wikidata.org/wiki/Q461761
+cbc television	CBC	CA	https://www.wikidata.org/wiki/Q461761
+tsn	TSN	CA	https://www.wikidata.org/wiki/Q617903
+the sports network	TSN	CA	https://www.wikidata.org/wiki/Q617903
+sportsnet	Sportsnet	CA	https://www.wikidata.org/wiki/Q1629768
+rogers sportsnet	Sportsnet	CA	https://www.wikidata.org/wiki/Q1629768
+chch	CHCH	CA	https://www.wikidata.org/wiki/Q2407543
+chch dt	CHCH	CA	https://www.wikidata.org/wiki/Q2407543
+tvo	TVO	CA	https://www.wikidata.org/wiki/Q3512565
+tvontario	TVO	CA	https://www.wikidata.org/wiki/Q3512565
+knowledge	Knowledge	CA	https://www.wikidata.org/wiki/Q6423313
+knowledge network	Knowledge	CA	https://www.wikidata.org/wiki/Q6423313
+ntv	NTV	CA	https://www.wikidata.org/wiki/Q5012157
+cjon	NTV	CA	https://www.wikidata.org/wiki/Q5012157
+cjon dt	NTV	CA	https://www.wikidata.org/wiki/Q5012157
+atn	ATN	CA	https://www.wikidata.org/wiki/Q4806753
+asian television network	ATN	CA	https://www.wikidata.org/wiki/Q4806753
+onesoccer	OneSoccer	CA	https://www.wikidata.org/wiki/Q86750506
+fx	FX		https://www.wikidata.org/wiki/Q651228
+fxx	FX		https://www.wikidata.org/wiki/Q651228
+fx network	FX		https://www.wikidata.org/wiki/Q651228
+disney	Disney		https://www.wikidata.org/wiki/Q19956010
+disney channel	Disney		https://www.wikidata.org/wiki/Q19956010
+disney junior	Disney		https://www.wikidata.org/wiki/Q19956010
+disney jr	Disney		https://www.wikidata.org/wiki/Q19956010
+disney xd	Disney		https://www.wikidata.org/wiki/Q19956010
+paramount network	Paramount Network		https://www.wikidata.org/wiki/Q47460738
+spike	Paramount Network		https://www.wikidata.org/wiki/Q47460738
+spike tv	Paramount Network		https://www.wikidata.org/wiki/Q47460738
+paramount	Paramount Network		https://www.wikidata.org/wiki/Q47460738
+vu	Vu!	CA	https://en.wikipedia.org/wiki/Vu!

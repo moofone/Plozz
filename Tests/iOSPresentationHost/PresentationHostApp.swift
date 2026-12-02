@@ -218,11 +218,6 @@ struct PresentationHostApp: App {
             _ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?
         ) -> UIInterfaceOrientationMask {
             let arguments = ProcessInfo.processInfo.arguments
-            // This fixture renders the controls directly, without the production player's orientation owner.
-            if arguments.contains("--player-layout-fixture") {
-                if arguments.contains("--capture-player-landscape-left") { return .landscapeLeft }
-                return arguments.contains("--capture-player-landscape") ? .landscapeRight : .all
-            }
             if arguments.contains("--continue-watching-player-fixture") { return .all }
             if arguments.contains("--disc-touch-fixture") { return .allButUpsideDown }
             if let index = arguments.firstIndex(of: "--disc-review-fixture"),
@@ -773,10 +768,6 @@ private struct SettingsInteractionFixture: View {
                 .task {
                     let arguments = ProcessInfo.processInfo.arguments
                     do {
-                        if arguments.contains("--custom-zoom-fixture") {
-                            appModel.settings.playback.settings.videoZoom[.current] =
-                                .init(mode: .custom, customPercent: 117)
-                        }
                         if let index = arguments.firstIndex(of: "--playback-scroll-offset"),
                            arguments.indices.contains(index + 1),
                            let offset = Double(arguments[index + 1]) {

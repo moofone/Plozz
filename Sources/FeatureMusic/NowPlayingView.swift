@@ -544,7 +544,7 @@ public struct NowPlayingView: View {
                 cornerRadius: 16,
                 showsMediaEdge: false,
                 asyncFallbackURL: trackFallback(controller.currentTrack),
-                pinIdentity: controller.currentTrack.map(MusicArtworkFallback.trackIdentity)
+                pinIdentity: controller.currentTrack?.id
             )
                 .frame(width: 420, height: 420)
                 .shadow(radius: 30)

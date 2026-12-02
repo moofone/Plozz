@@ -18,19 +18,12 @@ struct PlaybackReadAheadFixture: View {
             PlaybackReadAheadStore().save(.default)
             LivePlaybackBufferStore().save(.default)
         }
-        let models = ProfileSettingsModel(namespace: "read-ahead-fixture")
-        if ProcessInfo.processInfo.arguments.contains("--zoom-settings-fixture") {
-            models.playbackModel.settings.videoZoom.television = .init(
-                mode: ProcessInfo.processInfo.arguments.contains("--custom-zoom-fixture") ? .custom : .picture,
-                customPercent: 117
-            )
-        }
-        _models = State(initialValue: models)
+        _models = State(initialValue: ProfileSettingsModel(namespace: "read-ahead-fixture"))
     }
 
     var body: some View {
         NavigationStack {
-            let page = PlaybackDetailView(
+            PlaybackDetailView(
                 playback: models.playbackModel,
                 subtitleBehavior: models.subtitleBehaviorModel,
                 subtitleStyle: models.subtitleStyleModel,
@@ -39,15 +32,6 @@ struct PlaybackReadAheadFixture: View {
                 canDownloadSubtitles: false,
                 section: subtitleWorkspace ? .subtitles : .playback
             )
-            Group {
-                if ProcessInfo.processInfo.arguments.contains("--zoom-settings-fixture") {
-                    SettingsSearchLanding(targetID: "default-video-zoom") {
-                        page
-                    }
-                } else {
-                    page
-                }
-            }
             .environment(\.settingsInWorkspace, inWorkspace)
             .frame(maxWidth: inWorkspace ? SettingsFormMetrics.pageWidth : .infinity)
         }
@@ -57,13 +41,11 @@ struct PlaybackReadAheadFixture: View {
         .environment(\.colorScheme, .dark)
         .environment(\.locale, Locale(identifier: "en_US"))
         .overlay(alignment: .bottomLeading) {
-            if !ProcessInfo.processInfo.arguments.contains("--zoom-settings-fixture") {
-                VStack(alignment: .leading) {
-                    Text(verbatim: selection.rawValue)
-                        .accessibilityIdentifier("read-ahead-saved")
-                    Text(verbatim: liveSelection.rawValue)
-                        .accessibilityIdentifier("live-buffer-saved")
-                }
+            VStack(alignment: .leading) {
+                Text(verbatim: selection.rawValue)
+                    .accessibilityIdentifier("read-ahead-saved")
+                Text(verbatim: liveSelection.rawValue)
+                    .accessibilityIdentifier("live-buffer-saved")
             }
         }
     }

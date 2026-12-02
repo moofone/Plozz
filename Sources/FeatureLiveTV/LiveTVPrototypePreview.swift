@@ -16,12 +16,17 @@ struct PrototypePreviewLayout {
     /// the gaps tighten, or the guide below it shows barely a row.
     let short: Bool
     let hidesSidebar: Bool
-    let sidebarLeadingFadeWidth: CGFloat
     /// How far the phone's guide reaches past the content margins on each
     /// side, halving the dead space beside the logos and the trailing fade.
     /// Nothing where the edge is a notch or rounded-corner inset.
     let guideSideBleed: CGFloat
+    #if os(tvOS)
+    /// Beside the shell rail the guide sits on the mockup's screen edges (144 / 80) and stops there.
+    let guideIsScreenAligned: Bool
+    #endif
     private let isSearching: Bool
+    /// The Liquid Glass tokens this layout was computed with (the screen's display class).
+    let glass: LiveTVGlassLayout
 
     var videoReflectionHeight: CGFloat {
         #if os(iOS)
@@ -54,6 +59,15 @@ struct PrototypePreviewLayout {
         let height = max(0, min(heroHeight - PrototypeLayout.smallGap, compact ? 92 : 220))
         return CGSize(width: (height * 16 / 9).rounded(), height: height.rounded())
     }
+
+    #if os(tvOS)
+    /// Where the guide's ruler starts on the 1080p canvas: the hero block's bottom plus its gap (330 + 28; 4K 297 + 25.5).
+    var guideScreenTop: CGFloat { glass.guideTop }
+    /// Screen x of the guide's channel plates beside the rail (mockup `LX`).
+    var guideScreenLeading: CGFloat { glass.leadingInset }
+    /// Gap from the guide's trailing edge to the screen edge (mockup `PX`).
+    var guideScreenTrailingInset: CGFloat { glass.trailingInset }
+    #endif
 
     var heroAlignment: Alignment {
         #if os(tvOS)
@@ -110,7 +124,7 @@ struct PrototypePreviewLayout {
 
     var guideTrailingExtension: CGFloat {
         #if os(tvOS)
-        max(0, bounds.maxX - contentFrame.maxX)
+        guideIsScreenAligned ? 0 : max(0, bounds.maxX - contentFrame.maxX)
         #else
         guideSideBleed
         #endif
@@ -130,14 +144,14 @@ struct PrototypePreviewLayout {
         topNavigationInsets: EdgeInsets = EdgeInsets(),
         largeText: Bool = false, isSearching: Bool = false,
         hidesSidebar: Bool = false, showsCategories: Bool = false,
-        showsVideoPreview: Bool = false, toolbarControlsBottom: CGFloat? = nil
+        showsVideoPreview: Bool = false, toolbarControlsBottom: CGFloat? = nil,
+        glass: LiveTVGlassLayout = .active
     ) {
+        self.glass = glass
         #if os(tvOS)
         self.hidesSidebar = hidesSidebar
-        sidebarLeadingFadeWidth = navigationInset > 0 ? PrototypeLayout.inset : 0
         #else
         self.hidesSidebar = isSearching
-        sidebarLeadingFadeWidth = 0
         #endif
         bounds = CGRect(
             x: -safeAreaInsets.leading, y: -safeAreaInsets.top,
@@ -146,11 +160,16 @@ struct PrototypePreviewLayout {
         )
         compact = bounds.width < 650
         #if os(tvOS)
-        let side: CGFloat = topNavigationInsets.top > 0 ? topNavigationInsets.trailing : 32
+        let alignsToScreen = topNavigationInsets.top == 0 && navigationInset > 0
+        guideIsScreenAligned = alignsToScreen
+        let side: CGFloat = topNavigationInsets.top > 0 ? topNavigationInsets.trailing
+            : (alignsToScreen ? glass.trailingInset : 32)
         // The rail and guide share physical-screen coordinates. Title-safe insets
         // can change during mounting and must not move or resize the pinned guide.
-        let leading = (topNavigationInsets.top > 0 ? topNavigationInsets.leading : 32)
-            + (navigationInset > 0 ? PrototypeLayout.inset : 0)
+        // Beside the rail the guide's leading edge is `guideScreenLeading` on screen,
+        // whatever the shell's own content inset is.
+        let leading = topNavigationInsets.top > 0 ? topNavigationInsets.leading
+            : (alignsToScreen ? max(0, glass.leadingInset - navigationInset) : 32)
         let top = max(32, topNavigationInsets.top > 0 ? topNavigationInsets.top : safeAreaInsets.top)
             + (nativeNavigation || topNavigationInsets.top > 0 ? 16 : 0)
         let bottom: CGFloat = 20
@@ -185,9 +204,16 @@ struct PrototypePreviewLayout {
         #if os(tvOS)
         let videoLeading = bounds.minX
         let videoWidth = bounds.width
+        // Browsing: the guide's top lands on `guideScreenTop`, whatever the safe area did
+        // to the content frame, so the hero is whatever height reaches it.
+        // The cap only matters on a canvas smaller than any Apple TV, where the guide must keep its room.
+        let hero = min(
+            max(0, glass.guideTop - PrototypeLayout.sectionGap - (contentFrame.minY - bounds.minY)),
+            contentFrame.height * 0.45
+        )
         heroHeight = isSearching
             ? min(browsingHeroHeight, largeText ? 230 : (compact ? 140 : 180))
-            : browsingHeroHeight
+            : hero
         #else
         let categoryWidth = Self.categorySidebarWidth(contentFrame.size)
         let videoLeading = categoryWidth > 0
@@ -293,7 +319,6 @@ struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
     @ViewBuilder let sidebar: () -> Sidebar
     @ViewBuilder let guide: () -> Guide
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         #if os(tvOS)
@@ -305,7 +330,7 @@ struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
             }
             .frame(width: layout.guideWidth)
         }
-        .animation(reduceMotion ? nil : PrototypeLayout.sidebarAnimation, value: layout.hidesSidebar)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: layout.hidesSidebar)
         #else
         HStack(alignment: .top, spacing: layout.sidebarWidth > 0 ? PrototypeLayout.sectionGap : 0) {
             sidebarSlot
@@ -323,32 +348,18 @@ struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
     @ViewBuilder private var sidebarSlot: some View {
         if layout.availableSidebarWidth > 0 {
             ZStack(alignment: .topLeading) {
-                #if os(tvOS)
-                // Keep the native scroll view and its viewport intact while the pane is hidden.
-                sidebar()
-                    .frame(width: layout.availableSidebarWidth)
-                    .geometryGroup()
-                    .offset(x: layout.hidesSidebar
-                        ? layout.availableSidebarWidth * (layoutDirection == .rightToLeft ? 1 : -1) : 0)
-                    .opacity(layout.hidesSidebar ? 0 : 1)
-                    .allowsHitTesting(!layout.hidesSidebar)
-                    .accessibilityHidden(layout.hidesSidebar)
-                #else
                 if layout.sidebarWidth > 0 {
                     sidebar()
                         .frame(width: layout.availableSidebarWidth)
+                        #if os(tvOS)
+                        // Button focus styling cancels leaf animations; move and fade the pane as one unit.
+                        .geometryGroup()
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                        #endif
                 }
-                #endif
             }
             .frame(width: layout.sidebarWidth, alignment: .leading)
-            #if os(tvOS)
-            .modifier(PrototypeSidebarViewport(
-                sidebarWidth: layout.availableSidebarWidth,
-                fadeWidth: layout.sidebarLeadingFadeWidth
-            ))
-            #else
             .clipped()
-            #endif
         }
     }
 
@@ -363,31 +374,6 @@ struct PrototypeBrowseLayout<Header: View, Sidebar: View, Guide: View>: View {
     private var leadingExtension: CGFloat { extendsGuideToEdges ? layout.guideLeadingExtension : 0 }
     private var trailingExtension: CGFloat { extendsGuideToEdges ? layout.guideTrailingExtension : 0 }
 }
-
-#if os(tvOS)
-struct PrototypeSidebarViewport: ViewModifier {
-    let sidebarWidth: CGFloat
-    let fadeWidth: CGFloat
-
-    func body(content: Content) -> some View {
-        let shadowRoom = PrototypeLayout.inset
-        let leadingRoom = fadeWidth > 0 ? fadeWidth : shadowRoom
-        content
-            .padding(.leading, leadingRoom)
-            .padding(.trailing, shadowRoom)
-            .padding(.vertical, shadowRoom)
-            .clipped()
-            .mask(alignment: .leading) {
-                // Keep the feather stationary in the extra content inset, clear of the nav icons.
-                LeadingEdgeFadeMask(fadeWidth: fadeWidth)
-                    .frame(width: sidebarWidth + leadingRoom + shadowRoom)
-            }
-            .padding(.vertical, -shadowRoom)
-            .padding(.trailing, -shadowRoom)
-            .padding(.leading, -leadingRoom)
-    }
-}
-#endif
 
 #if os(iOS)
 private struct PrototypeScrollTopBoundaryKey: EnvironmentKey {
@@ -509,11 +495,38 @@ struct PrototypePreviewHero: View {
     let watch: () -> Void
     var watchTitle: LocalizedStringResource?
     var isLoading = false
-    var activityLabel: LocalizedStringResource?
+    #if os(tvOS)
+    var glass: PrototypeGlassHeroInputs?
+    #endif
     @Environment(\.themePalette) private var palette
     @Environment(\.locale) private var locale
 
     var body: some View {
+        Group {
+            #if os(tvOS)
+            if isLoading {
+                PrototypePreviewHeroSkeleton(layout: layout)
+            } else if let glass {
+                PrototypeGlassHero(
+                    channel: channel, program: program, layout: layout, inputs: glass,
+                    watch: watch, watchTitle: watchTitle)
+            } else {
+                legacyBody
+            }
+            #else
+            legacyBody
+            #endif
+        }
+        .frame(width: layout.heroWidth, height: layout.heroHeight, alignment: layout.heroAlignment)
+        #if !os(tvOS)
+        .clipped()
+        #endif
+        #if DEBUG
+        .modifier(PrototypeHeroLayoutObservation(phase: isLoading ? "loading" : "content"))
+        #endif
+    }
+
+    @ViewBuilder private var legacyBody: some View {
         Group {
             if isLoading {
                 PrototypePreviewHeroSkeleton(layout: layout)
@@ -550,11 +563,6 @@ struct PrototypePreviewHero: View {
                 .frame(width: layout.metadataWidth, alignment: .leading)
             }
         }
-        .frame(width: layout.heroWidth, height: layout.heroHeight, alignment: layout.heroAlignment)
-        .clipped()
-        #if DEBUG
-        .modifier(PrototypeHeroLayoutObservation(phase: isLoading ? "loading" : "content"))
-        #endif
     }
 
     /// The TV's info bar squeezed into a phone's landscape strip: art, then
@@ -667,16 +675,6 @@ struct PrototypePreviewHero: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
-                #if os(tvOS)
-                .padding(.trailing, 44)
-                .overlay(alignment: .trailing) {
-                    if let activityLabel {
-                        ProgressView().controlSize(.small)
-                            .accessibilityLabel(Text(activityLabel))
-                            .allowsHitTesting(false)
-                    }
-                }
-                #endif
             Text(program?.title ?? channel.name)
                 .font((layout.compact ? Font.headline : Font.title3).weight(.semibold))
                 .lineLimit(1)

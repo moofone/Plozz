@@ -1041,7 +1041,16 @@ final class IPTVIntegrationTests: XCTestCase {
         func cancel() {}
     }
 
-    func testXtreamReadsSavedGuideThenBatchAndRequestsOnlyMissingChannels() async throws {
+    /// The provider's `epg_channel_id` must reach the lineup the Live TV catalogue is built from.
+    func testXtreamLineupCarriesTheProviderGuideIDs() async throws {
+        IPTVFixture.state.handler = Self.twoChannelXtream
+        let provider = try await makeXtreamGuideProvider(guideIndex: SavedGuideIndex(saved: [])) { _, _, _, _, _ in [] }
+        let channels = try await provider.liveTVChannels()
+        XCTAssertEqual(channels.map(\.guideID), ["news", "sports"])
+        await provider.teardown()
+    }
+
+    func testXtreamReadsSavedGuideThenBatchWithoutChannelRequests() async throws {
         IPTVFixture.state.handler = Self.twoChannelXtream
         let from = Date(timeIntervalSince1970: 100), to = Date(timeIntervalSince1970: 500)
         let index = SavedGuideIndex(saved: [
@@ -1053,7 +1062,7 @@ final class IPTVIntegrationTests: XCTestCase {
         }
         let first = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11"], from: from, to: to)
         XCTAssertEqual(first.map(\.title), ["Saved"])
-        XCTAssertEqual(listingRequests(), ["11"], "Only the channel absent from the saved guide needs a native request")
+        XCTAssertEqual(listingRequests(), [], "A saved guide answers; no channel is asked for one by one")
         var downloads = await index.downloadsFor
         XCTAssertEqual(downloads, [], "A saved guide that answered is neither re-read nor downloaded")
         XCTAssertFalse(IPTVFixture.state.requests.contains { $0.url?.path == "/prefix/xmltv.php" })
@@ -1062,32 +1071,28 @@ final class IPTVIntegrationTests: XCTestCase {
         await provider.invalidateLiveTVGuideCache()
         await index.forget()
         _ = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11"], from: from, to: to)
-        XCTAssertEqual(listingRequests(), ["11", "10", "11"])
+        XCTAssertEqual(listingRequests(), [])
         downloads = await index.downloadsFor
         XCTAssertEqual(downloads, [["live:10", "live:11"]])
     }
 
-    func testSuccessfulEmptyXtreamBatchStillRequestsStreamsWithoutGuideIDs() async throws {
+    func testSuccessfulXtreamBatchFiltersUnguidedChannelsWithoutNativeRequests() async throws {
         IPTVFixture.state.handler = { request in
             let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
             if query?.first(where: { $0.name == "action" })?.value == "get_live_streams" {
                 return (200, [:], Data(#"[{"stream_id":10,"name":"News","epg_channel_id":"news"},{"stream_id":12,"name":"Event 1","epg_channel_id":""},{"stream_id":13,"name":"Event 2"}]"#.utf8))
             }
-            if query?.first(where: { $0.name == "action" })?.value == "get_simple_data_table" {
-                return try Self.xtream(request)
-            }
             return try Self.twoChannelXtream(request)
         }
         let from = Date(timeIntervalSince1970: 100), to = Date(timeIntervalSince1970: 500)
         let provider = try await makeXtreamGuideProvider { _, _, channels, _, _ in
-            XCTAssertEqual(channels.map(\.id), ["live:10"], "Only XMLTV identities belong in the batch projection")
-            XCTAssertEqual(channels.map(\.guideID), ["news"])
+            XCTAssertEqual(channels.map(\.id), ["live:12", "live:10", "live:13"], "A row without a guide ID is read by name and country")
+            XCTAssertEqual(channels.map(\.guideID), [nil, "news", nil])
             return []
         }
         let rows = try await provider.liveTVGuide(channelIDs: ["live:12", "live:10", "live:13"], from: from, to: to)
-        XCTAssertEqual(rows.map(\.channelID), ["live:12", "live:10", "live:13"])
-        XCTAssertEqual(rows.map(\.title), ["News", "News", "News"])
-        XCTAssertEqual(listingRequests(), ["12", "10", "13"])
+        XCTAssertTrue(rows.isEmpty, "A successful empty batch is authoritative, including unguided channels")
+        XCTAssertEqual(listingRequests(), [])
         XCTAssertEqual(IPTVFixture.state.requests.filter { $0.url?.path == "/prefix/xmltv.php" }.count, 1)
     }
 
@@ -1166,44 +1171,6 @@ final class IPTVIntegrationTests: XCTestCase {
         XCTAssertEqual(IPTVFixture.state.requests.count, requests)
     }
 
-    func testAutomaticGuideUpdateIncludesCommittedPlaylistDeclarationsWithoutReloadingPlaylist() async throws {
-        let guides = ["https://provider.test/guide.xml", "https://cdn.test/other.xml"]
-        IPTVFixture.state.handler = { request in
-            XCTAssertEqual(request.url?.path, "/list")
-            return (200, [:], Data("""
-            #EXTM3U x-tvg-url="\(guides.joined(separator: ","))"
-            #EXTINF:-1 tvg-id="news",News
-            https://provider.test/news.ts
-            """.utf8))
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        addTeardownBlock { try FileManager.default.removeItem(at: root) }
-        let credential = try IPTVCredential(
-            mode: .playlist, address: XCTUnwrap(URL(string: "https://provider.test/list"))
-        )
-        let session = try await IPTVProvider.signIn(
-            credential: credential, name: "Guide", deviceID: "fixture",
-            cacheDirectory: root, configuration: configuration()
-        )
-        let index = SavedGuideIndex(saved: nil, updateInterval: 43_200)
-        let provider = try IPTVProvider(
-            context: .init(
-                session: session, accountID: "guide", credentialRevision: .init(),
-                localMediaContext: .init(accountID: "guide", profileID: "viewer", profileNamespace: nil)
-            ),
-            cacheDirectory: root, configuration: configuration(), guideIndex: index
-        )
-        addTeardownBlock { await provider.teardown() }
-        let requests = IPTVFixture.state.requests.count
-
-        let due = try await provider.updateSavedLiveTVGuide()
-
-        let updates = await index.updates
-        XCTAssertEqual(updates.map(\.absoluteString), guides)
-        XCTAssertEqual(due, Date(timeIntervalSince1970: 9_000))
-        XCTAssertEqual(IPTVFixture.state.requests.count, requests)
-    }
-
     func testSavedLineupIsRefreshedByTheAutomaticUpdateAndNotByReadingIt() async throws {
         IPTVFixture.state.handler = Self.twoChannelXtream
         func lineupRequests() -> Int {
@@ -1270,7 +1237,7 @@ final class IPTVIntegrationTests: XCTestCase {
         IPTVFixture.state.requests.filter { $0.url?.query?.contains("action=get_simple_data_table") == true }
     }
 
-    func testFreshSavedGuideIndexRequestsOnlyUncoveredChannelsIncludingMissingGuideIDs() async throws {
+    func testFreshSavedGuideIndexAnswersWithoutProviderRequestsIncludingGaps() async throws {
         IPTVFixture.state.handler = { request in
             if request.url?.path == "/prefix/xmltv.php" {
                 XCTFail("A saved index must not be downloaded again.")
@@ -1294,8 +1261,8 @@ final class IPTVIntegrationTests: XCTestCase {
         XCTAssertTrue(Self.nativeGuideRequests().isEmpty, "Covered channels need no provider request.")
 
         let mixed = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11", "live:12"], from: from, to: to)
-        XCTAssertEqual(Set(mixed.map(\.channelID)), ["live:10", "live:11", "live:12"])
-        XCTAssertEqual(listingRequests(), ["11", "12"])
+        XCTAssertEqual(Set(mixed.map(\.channelID)), ["live:10"])
+        XCTAssertTrue(Self.nativeGuideRequests().isEmpty)
         XCTAssertFalse(IPTVFixture.state.requests.contains { $0.url?.path == "/prefix/xmltv.php" })
         let loads = await index.loads
         XCTAssertEqual(loads, 0)
@@ -1321,7 +1288,7 @@ final class IPTVIntegrationTests: XCTestCase {
         XCTAssertEqual(Self.nativeGuideRequests().count, 1)
     }
 
-    func testSavedIndexCoveringOnlyPartOfTheWindowUsesNativeListingsWithoutDuplicates() async throws {
+    func testSavedIndexCoveringOnlyPartOfTheWindowNeverAsksNativeAPI() async throws {
         IPTVFixture.state.handler = { request in
             if request.url?.path == "/prefix/xmltv.php" {
                 XCTFail("A saved index must not be downloaded again.")
@@ -1348,18 +1315,18 @@ final class IPTVIntegrationTests: XCTestCase {
         }
         let programmes = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11"], from: from, to: to)
         XCTAssertEqual(programmes.filter { $0.channelID == "live:10" }.map(\.title), ["Whole 1", "Whole 2"])
-        XCTAssertEqual(programmes.filter { $0.channelID == "live:11" }.map(\.title), ["Early", "Late"])
-        XCTAssertEqual(listingRequests(), ["11"])
+        XCTAssertEqual(programmes.filter { $0.channelID == "live:11" }.map(\.title), ["Saved first half"])
+        XCTAssertTrue(Self.nativeGuideRequests().isEmpty)
         let loads = await index.loads
         XCTAssertEqual(loads, 0)
         let report = PlozzLog.recentEntries(limit: 500).last {
             $0.message.hasPrefix("IPTV_GUIDE ") && $0.message.contains("event=complete")
         }?.message
-        XCTAssertEqual(report?.contains(" indexed=1 "), true, "Only fully covered channels count as indexed.")
+        XCTAssertEqual(report?.contains(" indexed=2 "), true, "Both saved channels count as indexed.")
     }
 
-    func testPartlySavedListingsSurviveEmptyUnavailableAndFailedNativeRequests() async throws {
-        for status in [200, 404, 405, 501, 503] {
+    func testPartlySavedListingsAreKeptWithoutNativeRequests() async throws {
+        for status in [200, 503] {
             IPTVFixture.state.reset()
             IPTVFixture.state.handler = { request in
                 if request.url?.query?.contains("action=get_live_streams") == true {
@@ -1381,20 +1348,20 @@ final class IPTVIntegrationTests: XCTestCase {
             }
             do {
                 let programmes = try await provider.liveTVGuide(channelIDs: ["live:10"], from: from, to: to)
-                XCTAssertNotEqual(status, 503, "A failed native request must remain an incomplete result")
+                XCTAssertTrue(Self.nativeGuideRequests().isEmpty)
                 XCTAssertEqual(programmes.map(\.title), ["Saved first half"])
             } catch {
                 let partial = try XCTUnwrap(error as? ServerLiveTVPartialGuideError, "HTTP \(status): \(error)")
                 XCTAssertEqual(partial.programmes.map(\.title), ["Saved first half"])
                 XCTAssertEqual(partial.failure as? IPTVError, .httpStatus(503))
             }
-            XCTAssertEqual(Self.nativeGuideRequests().count, 1)
+            XCTAssertEqual(Self.nativeGuideRequests().count, 0)
             XCTAssertFalse(IPTVFixture.state.requests.contains { $0.url?.path == "/prefix/xmltv.php" })
             await provider.teardown()
         }
     }
 
-    func testSavedIndexRowsSurviveMissingChannelFailureAndBackoff() async throws {
+    func testSavedIndexRowsDoNotProbeNativeEndpointForMissingChannels() async throws {
         IPTVFixture.state.handler = { request in
             if request.url?.query?.contains("action=get_live_streams") == true {
                 return (200, [:], Data(Self.mixedLineup.utf8))
@@ -1409,19 +1376,9 @@ final class IPTVIntegrationTests: XCTestCase {
             .init(id: "saved", channelID: "live:10", title: "Saved", startDate: from, endDate: to)
         ])
         let provider = try await makeXtreamGuideProvider(guideIndex: index) { _, _, _, _, _ in [] }
-        for _ in 0..<2 {
-            do {
-                _ = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11"], from: from, to: to)
-                XCTFail("Missing channel failures must remain retryable")
-            } catch {
-                let partial = try XCTUnwrap(error as? ServerLiveTVPartialGuideError)
-                XCTAssertEqual(partial.programmes.map(\.title), ["Saved"])
-                XCTAssertEqual(partial.failure as? IPTVError, .httpStatus(502))
-            }
-        }
-        XCTAssertEqual(listingRequests(), ["11"], "The second attempt honors provider backoff")
-        let covered = try await provider.liveTVGuide(channelIDs: ["live:10"], from: from, to: to)
-        XCTAssertEqual(covered.map(\.title), ["Saved"], "Backoff does not prevent fully cached answers")
+        let rows = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11"], from: from, to: to)
+        XCTAssertEqual(rows.map(\.title), ["Saved"])
+        XCTAssertTrue(Self.nativeGuideRequests().isEmpty)
         XCTAssertFalse(IPTVFixture.state.requests.contains { $0.url?.path == "/prefix/xmltv.php" })
         let loads = await index.loads
         XCTAssertEqual(loads, 0)
@@ -1440,40 +1397,10 @@ final class IPTVIntegrationTests: XCTestCase {
         let programmes = try await provider.liveTVGuide(
             channelIDs: ["live:10"], from: Date(timeIntervalSince1970: 100), to: Date(timeIntervalSince1970: 500)
         )
-        XCTAssertEqual(programmes.map(\.title), ["News"])
-        XCTAssertEqual(Self.nativeGuideRequests().count, 1)
+        XCTAssertEqual(programmes.map(\.title), [])
+        XCTAssertEqual(Self.nativeGuideRequests().count, 0)
         let loads = await index.loads
         XCTAssertEqual(loads, 1)
-    }
-
-    func testFreshBatchFillsInternalGapsAndMissingChannelsWithoutRefetchingCoveredOrDuplicateStreams() async throws {
-        IPTVFixture.state.handler = { request in
-            if request.url?.query?.contains("action=get_live_streams") == true {
-                return (200, [:], Data(Self.mixedLineup.utf8))
-            }
-            if request.url?.query?.contains("action=get_simple_data_table") == true {
-                return (200, [:], Data(#"{"epg_listings":[{"id":"native","title":"TmF0aXZl","start_timestamp":"100","stop_timestamp":"500"}]}"#.utf8))
-            }
-            return try Self.twoChannelXtream(request)
-        }
-        let from = Date(timeIntervalSince1970: 100), to = Date(timeIntervalSince1970: 500)
-        let provider = try await makeXtreamGuideProvider { _, _, channels, _, _ in
-            XCTAssertEqual(channels.map(\.id), ["live:10", "live:11"])
-            return [
-                .init(id: "covered", channelID: "live:10", title: "Covered", startDate: from, endDate: to),
-                .init(id: "before", channelID: "live:11", title: "Before gap", startDate: from,
-                      endDate: Date(timeIntervalSince1970: 200)),
-                .init(id: "after", channelID: "live:11", title: "After gap",
-                      startDate: Date(timeIntervalSince1970: 300), endDate: to)
-            ]
-        }
-        let rows = try await provider.liveTVGuide(
-            channelIDs: ["live:10", "live:11", "live:12", "live:11"], from: from, to: to
-        )
-        XCTAssertEqual(rows.map(\.channelID), ["live:10", "live:11", "live:12"])
-        XCTAssertEqual(rows.map(\.title), ["Covered", "Native", "Native"])
-        XCTAssertEqual(listingRequests(), ["11", "12"])
-        XCTAssertEqual(IPTVFixture.state.requests.filter { $0.url?.path == "/prefix/xmltv.php" }.count, 1)
     }
 
     func testMalformedNativeAnswerSkipsChannelAndUnavailableEndpointReturnsGatheredListings() async throws {
@@ -2509,8 +2436,10 @@ final class IPTVIntegrationTests: XCTestCase {
             XCTAssertEqual(IPTVFixture.state.requests.filter { $0.url?.path == "/prefix/xmltv.php" }.count, 1)
             let cached = await index.cachedRequests
             let downloads = await index.downloadsFor
-            XCTAssertEqual(cached, [[], []], "Saved XMLTV lookup excludes blank and missing guide IDs")
-            XCTAssertEqual(downloads, [[]], "Even an empty XMLTV projection must discover the unavailable batch")
+            XCTAssertEqual(
+                cached, [["live:13", "live:10", "live:12"], ["live:13", "live:10", "live:12"]],
+                "Saved XMLTV lookup asks for every requested row: one with a blank or missing guide ID is read by name and country")
+            XCTAssertEqual(downloads, [["live:13", "live:10", "live:12"]], "Even an empty XMLTV projection must discover the unavailable batch")
             await provider.teardown()
         }
     }
@@ -2539,8 +2468,8 @@ final class IPTVIntegrationTests: XCTestCase {
             XCTAssertEqual(listingRequests(), unguidedOnly ? ["12"] : ["12", "10"], "Unrequested guided stream 11 must never be fetched")
             let cached = await index.cachedRequests
             let downloads = await index.downloadsFor
-            XCTAssertEqual(cached, unguidedOnly ? [[]] : [["live:10"]])
-            XCTAssertEqual(downloads, unguidedOnly ? [[]] : [["live:10"]])
+            XCTAssertEqual(cached, unguidedOnly ? [["live:12"]] : [["live:12", "live:10"]])
+            XCTAssertEqual(downloads, unguidedOnly ? [["live:12"]] : [["live:12", "live:10"]])
             XCTAssertEqual(IPTVFixture.state.requests.filter { $0.url?.path == "/prefix/xmltv.php" }.count, 1)
             await provider.teardown()
         }
@@ -2560,7 +2489,7 @@ final class IPTVIntegrationTests: XCTestCase {
         XCTAssertTrue(listingRequests().isEmpty)
     }
 
-    func testSavedGuideUnguidedRequestUsesNativeListingsWithoutXMLTVDownload() async throws {
+    func testSavedGuideUnguidedRequestChecksUsabilityWithoutReadingListings() async throws {
         IPTVFixture.state.handler = { request in
             if request.url?.query?.contains("action=get_live_streams") == true { return (200, [:], Data(Self.mixedLineup.utf8)) }
             return try Self.xtream(request)
@@ -2569,12 +2498,10 @@ final class IPTVIntegrationTests: XCTestCase {
         let provider = try await makeXtreamGuideProvider(guideIndex: index) { _, _, _, _, _ in [] }
         let before = IPTVFixture.state.requests.count
         let rows = try await provider.liveTVGuide(channelIDs: ["live:12"], from: Date(timeIntervalSince1970: 100), to: Date(timeIntervalSince1970: 500))
-        XCTAssertEqual(rows.map(\.title), ["News"])
+        XCTAssertTrue(rows.isEmpty)
         let requests = await index.cachedRequests
-        XCTAssertEqual(requests, [[]])
-        XCTAssertEqual(IPTVFixture.state.requests.count, before + 1)
-        XCTAssertEqual(listingRequests(), ["12"])
-        XCTAssertFalse(IPTVFixture.state.requests.contains { $0.url?.path == "/prefix/xmltv.php" })
+        XCTAssertEqual(requests, [["live:12"]], "The row is offered to the saved guide, which reads it by name and country")
+        XCTAssertEqual(IPTVFixture.state.requests.count, before)
     }
 
     private func makeXtreamGuideProvider(

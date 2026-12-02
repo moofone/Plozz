@@ -33,8 +33,7 @@ struct SimklClient: Sendable {
             method: .get,
             path: "/oauth/pin",
             queryItems: [URLQueryItem(name: "client_id", value: config.clientID ?? "")],
-            headers: headers(),
-            allowsRequestCoalescing: false
+            headers: headers()
         )
         return try await http.decode(SimklDeviceCode.self, from: endpoint, baseURL: baseURL)
     }
@@ -46,8 +45,7 @@ struct SimklClient: Sendable {
             method: .get,
             path: "/oauth/pin/\(userCode)",
             queryItems: [URLQueryItem(name: "client_id", value: config.clientID ?? "")],
-            headers: headers(),
-            allowsRequestCoalescing: false
+            headers: headers()
         )
         let (data, _) = try await http.send(endpoint, baseURL: baseURL)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]

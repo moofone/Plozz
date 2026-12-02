@@ -112,7 +112,7 @@ public struct ContentRefreshProfile: Sendable, Equatable {
 
     public static let tvOS = ContentRefreshProfile(
         home: .init(
-            foregroundAfter: 0,
+            foregroundAfter: 15,
             surfaceReturnAfter: 15,
             action: .reloadHome
         ),

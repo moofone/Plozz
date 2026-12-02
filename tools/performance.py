@@ -272,23 +272,6 @@ SCENARIOS = {
         "description": "Load 21 unique cards from 2, 8 and 32 sources of 100,000 titles, with bounded parallel requests.",
         "counters": ["items", "requests", "fetched", "maximumConcurrent"],
     },
-    **{
-        f"home-network-{name}": {
-            "suite": "network", "target": "AppRuntimeTests",
-            "test": f"MultiServerNetworkPerformanceTests/testPerformance{method}",
-            "file": "Tests/AppRuntimeTests/MultiServerNetworkPerformanceTests.swift",
-            "description": "Production Home aggregation, navigation discovery and overlapping detail reads against independent loopback Jellyfin/Emby origins; all owned listeners stop after each sample.",
-            "counters": [
-                "servers", "libraries", "items", "failedAccounts", "wireRequests", "responseBytes",
-                "peakServerRequests", "detailTransfers", "firstContentMicroseconds", "allContentMicroseconds",
-                "detailMicroseconds", "maximumMainActorGapMicroseconds", "sampledPeakFootprintBytes",
-            ],
-        }
-        for name, method in [
-            ("one", "OneServer"), ("three", "ThreeServers"), ("ten", "TenServers"),
-            ("twenty", "TwentyServers"), ("large", "LargeResponses"), ("adverse", "AdverseServers"),
-        ]
-    },
     "home-overlapping-source-browse": {
         "suite": "core", "target": "FeatureHomeCoreTests",
         "test": "HomeContentPagerTests/testPerformanceOverlappingSourcesBrowse",
@@ -557,14 +540,6 @@ SCENARIOS = {
         "description": "The same 24 loading cards with implicit animations disabled; verify stable pixels before measuring idle CPU.",
         "counters": ["placeholders", "observationMilliseconds"], "timing": ["cpuMilliseconds"],
     },
-    "artwork-first-paint": {
-        "suite": "ui", "explicitOnly": True,
-        "test": "ArtworkStabilityHostedTests/testPerformanceFirstPaintAndLateMetadata",
-        "file": "Tests/PerformancePresentationSupport/ArtworkStabilityHostedTests.swift",
-        "description": "Mount production artwork with a 150-ms preferred-source lookup and twelve late candidate updates; local generated images, not live provider latency.",
-        "counters": ["mountedImages", "metadataUpdates", "sourceLookups", "distinctSelections", "firstPaintMicroseconds"],
-        "timing": ["wallMilliseconds", "cpuMilliseconds"],
-    },
     "cards-idle": {
         "suite": "ui", "test": "CardPerformanceTests/testPerformanceIdle",
         "file": "Tests/PerformancePresentationSupport/CardPerformanceTests.swift",
@@ -629,13 +604,6 @@ SCENARIOS = {
         "file": "Tests/PerformancePresentationSupport/HomeMetadataPerformanceTests.swift",
         "description": "Four complete identity passes over 408 metadata-bearing movie/episode artwork sources; no network or rendering.",
         "counters": ["items", "identities", "identityBytes"],
-    },
-    "home-continue-watching-refresh": {
-        "suite": "ui", "test": "HomeMetadataPerformanceTests/testPerformanceContinueWatchingRefresh",
-        "file": "Tests/PerformancePresentationSupport/HomeMetadataPerformanceTests.swift",
-        "description": "Revalidate eight Continue Watching titles while Recently Added takes 400 ms; measure model publication and complete all requests.",
-        "counters": ["providerRequests", "continueWatchingItems", "continueWatchingMicroseconds",
-                     "allContentMicroseconds"],
     },
     "home-metadata-publication": {
         "suite": "ui", "test": "HomeMetadataPerformanceTests/testPerformanceHomeMetadataPublication",
@@ -712,9 +680,7 @@ SCENARIOS = {
                      "loadingScrollTargets", "finishedRowsWhileScrolling", "maxMainActorGapMicroseconds",
                      "scrollCPUTimeMicroseconds", "scrollWallMicroseconds",
                      "firstRowMicroseconds", "allRowsMicroseconds", "scrollableDistancePoints"],
-    } for count, method in [
-        ("one", "OneServerLoads"), ("three", "ThreeServersLoad"), ("ten", "TenServersLoad")
-    ]},
+    } for count, method in [("one", "OneServerLoads"), ("three", "ThreeServersLoad")]},
     "mobile-home-multi-server-startup-scroll": {
         "suite": "ui", "platforms": ["iOS"],
         "test": "HomeMultiServerLoadingTests/testPerformanceScrollingWhileTwentyServersLoad",

@@ -55,9 +55,9 @@ final class LiveTVGuideIndexTests: XCTestCase {
         )
     }
 
-    private func document(title: String = "Bulletin") -> Data {
+    private func document(title: String = "Bulletin", newsName: String = "News") -> Data {
         Data("""
-        <tv><channel id="news"><display-name>News</display-name></channel>
+        <tv><channel id="news"><display-name>\(newsName)</display-name></channel>
         <programme channel="news" start="19700101000140 +0000" stop="19700101000820 +0000">
         <title>\(title)</title><desc>Synopsis</desc></programme>
         <channel id="sport"><display-name>Sport</display-name></channel>
@@ -80,8 +80,10 @@ final class LiveTVGuideIndexTests: XCTestCase {
         )
     }
 
-    private func httpDocument(_ metadata: XMLTVGuideCacheMetadata, title: String = "Bulletin") -> XMLTVDownloadedDocument {
-        .init(data: document(title: title), expiresAt: metadata.expiresAt,
+    private func httpDocument(
+        _ metadata: XMLTVGuideCacheMetadata, title: String = "Bulletin", newsName: String = "News"
+    ) -> XMLTVDownloadedDocument {
+        .init(data: document(title: title, newsName: newsName), expiresAt: metadata.expiresAt,
               permitsPersistence: metadata.permitsPersistence, cacheMetadata: metadata)
     }
 
@@ -204,15 +206,64 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertEqual(due, checked.addingTimeInterval(3_600))
     }
 
-    func testTemporarilyEmptyFeedRetriesOnDemandAcrossRestorationAndRevalidation() async throws {
-        for status in [200, 304] {
-            for lifetime: TimeInterval in [30, 60] {
-                try await verifyEmptyFeedRecovery(status: status, lifetime: lifetime)
-            }
+    func testManualRefreshBypassesOnlyTheDueGateOfASavedGuide() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let clock = Mutex(now)
+        let interval = Mutex<TimeInterval?>(3_600)
+        let index = LiveTVGuideIndex(
+            cache: fixture.cache, clock: { clock.withLock { $0 } }, updateInterval: { interval.withLock { $0 } }
+        )
+        let channels = [channel("a")]
+        let url = url
+        let neverSaved = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { _ in
+            XCTFail("A guide that was never saved is not downloaded by a manual refresh")
+            throw URLError(.badServerResponse)
         }
+        XCTAssertEqual(neverSaved, SavedGuideRefreshReport(nextDue: nil, transferredGuides: 0))
+
+        let original = try httpMetadata()
+        let firstDocument = httpDocument(original)
+        _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { firstDocument }
+        // Not due: the scheduled trigger leaves it alone, the manual one asks the server once.
+        let scheduled = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .scheduled) { _ in
+            XCTFail("A guide that is not due is left alone by the timer")
+            throw URLError(.badServerResponse)
+        }
+        XCTAssertEqual(scheduled.transferredGuides, 0)
+        let manualAt = now.addingTimeInterval(60)
+        clock.withLock { $0 = manualAt }
+        let attempts = Mutex(0)
+        let confirmed = try httpMetadata(status: 304, previous: original, at: manualAt)
+        let manual = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { previous in
+            XCTAssertEqual(previous, original)
+            attempts.withLock { $0 += 1 }
+            return .notModified(confirmed)
+        }
+        XCTAssertEqual(attempts.withLock { $0 }, 1)
+        XCTAssertEqual(manual, SavedGuideRefreshReport(nextDue: manualAt.addingTimeInterval(3_600), transferredGuides: 1))
+
+        // Automatic updates off: the timer does nothing, a manual refresh still validates and reports no due date.
+        interval.withLock { $0 = nil }
+        clock.withLock { $0 = now.addingTimeInterval(7_200) }
+        let off = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .scheduled) { _ in
+            XCTFail("Automatic updates are off")
+            throw URLError(.badServerResponse)
+        }
+        XCTAssertEqual(off, SavedGuideRefreshReport(nextDue: nil, transferredGuides: 0))
+        let offAt = now.addingTimeInterval(7_200)
+        let offConfirmed = try httpMetadata(status: 304, previous: confirmed, at: offAt)
+        let offManual = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { previous in
+            attempts.withLock { $0 += 1 }
+            XCTAssertEqual(previous, confirmed)
+            return .notModified(offConfirmed)
+        }
+        XCTAssertEqual(attempts.withLock { $0 }, 2)
+        XCTAssertEqual(offManual, SavedGuideRefreshReport(nextDue: nil, transferredGuides: 1))
+        XCTAssertNil(interval.withLock { $0 }, "A manual refresh never changes the interval")
     }
 
-    func testAutomaticAndOnDemandRefreshShareOneDownloadAndFreshnessState() async throws {
+    func testCommittedInputsAreEmptyForUnchangedValidationAndNameThePersistedChangeOnce() async throws {
         let fixture = try CacheFixture()
         defer { fixture.removeOwnedFiles() }
         let clock = Mutex(now)
@@ -221,38 +272,118 @@ final class LiveTVGuideIndexTests: XCTestCase {
         )
         let channels = [channel("a")]
         let url = url
-        let range = range
-        let original = httpDocument(try httpMetadata())
-        _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { original }
+        let original = try httpMetadata()
+        let first = httpDocument(original)
+        _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { first }
+        // The first foreground import is a committed input nobody has been told about yet: a not-due pass delivers it once.
+        let seed = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .scheduled) { _ in
+            XCTFail("Not due")
+            throw URLError(.badServerResponse)
+        }
+        XCTAssertEqual(seed.committedInputs.guideChanges.count, 1)
 
-        let checked = now.addingTimeInterval(7_200)
-        clock.withLock { $0 = checked }
-        let refreshed = httpDocument(
-            try httpMetadata(headers: ["ETag": "\"v2\""], at: checked), title: "Updated"
+        // 304: nothing changed, and nothing is pending any more.
+        clock.withLock { $0 = now.addingTimeInterval(60) }
+        let confirmed = try httpMetadata(status: 304, previous: original, at: now.addingTimeInterval(60))
+        let notModified = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { _ in
+            .notModified(confirmed)
+        }
+        XCTAssertEqual(notModified.transferredGuides, 1)
+        XCTAssertTrue(notModified.committedInputs.isEmpty)
+
+        // 200 with a byte-identical body: nothing changed.
+        clock.withLock { $0 = now.addingTimeInterval(120) }
+        let identicalDocument = httpDocument(
+            try httpMetadata(headers: ["ETag": "\"v2\""], at: now.addingTimeInterval(120))
         )
-        let download = HeldDownload(refreshed)
-        let periodic = Task {
-            try await index.updateSaved(from: url, catalog: { channels }) { _ in
-                .document(try await download.get())
+        let identical = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { _ in
+            .document(identicalDocument)
+        }
+        XCTAssertEqual(identical.transferredGuides, 1)
+        XCTAssertTrue(identical.committedInputs.isEmpty)
+
+        // 200 with only a programme changed: reported with a new revision and no station change.
+        clock.withLock { $0 = now.addingTimeInterval(180) }
+        let programmeDocument = httpDocument(
+            try httpMetadata(headers: ["ETag": "\"v3\""], at: now.addingTimeInterval(180)), title: "Late Bulletin"
+        )
+        let programme = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { _ in
+            .document(programmeDocument)
+        }
+        let programmeChange = try XCTUnwrap(programme.committedInputs.guideChanges.first)
+        XCTAssertEqual(programme.committedInputs.guideChanges.count, 1)
+        XCTAssertTrue(programmeChange.changedStationIDs.isEmpty)
+        XCTAssertEqual(programmeChange.sourceKey, LiveTVGuideIndex.sourceID(url))
+        XCTAssertFalse(programmeChange.sourceKey.contains("fixture"))
+
+        // 200 with a renamed station: the station is named, and it is reported once.
+        clock.withLock { $0 = now.addingTimeInterval(240) }
+        let renamedMetadata = try httpMetadata(headers: ["ETag": "\"v4\""], at: now.addingTimeInterval(240))
+        let renamedDocument = httpDocument(renamedMetadata, title: "Late Bulletin", newsName: "News HD")
+        let renamed = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { _ in
+            .document(renamedDocument)
+        }
+        let renamedChange = try XCTUnwrap(renamed.committedInputs.guideChanges.first)
+        XCTAssertEqual(renamedChange.changedStationIDs, ["news"])
+        XCTAssertNotEqual(renamedChange.contentRevision, programmeChange.contentRevision)
+
+        // A later unchanged validation reports nothing: the receipt is not replayed.
+        clock.withLock { $0 = now.addingTimeInterval(300) }
+        let again = try httpMetadata(status: 304, previous: renamedMetadata, at: now.addingTimeInterval(300))
+        let replay = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { _ in
+            .notModified(again)
+        }
+        XCTAssertTrue(replay.committedInputs.isEmpty)
+    }
+
+    func testFailedRefreshDoesNotReportAndForegroundImportIsReportedByTheNextRefresh() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let clock = Mutex(now)
+        let index = LiveTVGuideIndex(
+            cache: fixture.cache, clock: { clock.withLock { $0 } }, updateInterval: { 3_600 }
+        )
+        let channels = [channel("a")]
+        let url = url
+        let original = try httpMetadata()
+        let first = httpDocument(original)
+        _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range) { first }
+        let firstChange = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .scheduled) { _ in
+            XCTFail("Not due")
+            throw URLError(.badServerResponse)
+        }
+        // The first foreground import is a committed input nobody has been told about yet.
+        XCTAssertEqual(firstChange.committedInputs.guideChanges.count, 1)
+
+        clock.withLock { $0 = now.addingTimeInterval(60) }
+        do {
+            _ = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .manual) { _ in
+                throw URLError(.timedOut)
+            }
+            XCTFail("A failed refresh must not return a report")
+        } catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
+
+        // A foreground request commits a changed guide; the scheduled gate then reports it without a transfer.
+        clock.withLock { $0 = now.addingTimeInterval(120) }
+        let changedMetadata = try httpMetadata(headers: ["ETag": "\"v2\""], at: now.addingTimeInterval(120))
+        let changed = httpDocument(changedMetadata, newsName: "News HD")
+        _ = try await index.programs(from: url, catalog: channels, channels: channels, range: range, trustsGuideIDs: false, forcing: true) { _ in
+            .document(changed)
+        }
+        let report = try await index.refreshSaved(from: url, catalog: { channels }, trigger: .scheduled) { _ in
+            XCTFail("Not due")
+            throw URLError(.badServerResponse)
+        }
+        XCTAssertEqual(report.transferredGuides, 0)
+        XCTAssertEqual(report.committedInputs.guideChanges.first?.changedStationIDs, ["news"])
+    }
+
+    func testTemporarilyEmptyFeedRetriesOnDemandAcrossRestorationAndRevalidation() async throws {
+        for status in [200, 304] {
+            for lifetime: TimeInterval in [30, 60] {
+                try await verifyEmptyFeedRecovery(status: status, lifetime: lifetime)
             }
         }
-        await download.waitUntilStarted()
-        let onDemand = Task {
-            try await index.programs(from: url, catalog: channels, channels: channels, range: range) { _ in
-                XCTFail("Opening Live TV must join the periodic refresh, not download again")
-                return .document(try await download.get())
-            }
-        }
-        await index.waitForWaitersForTesting(2)
-        await download.release()
-        let nextUpdate = try await periodic.value
-        let rows = try await onDemand.value
-        XCTAssertEqual(nextUpdate, checked.addingTimeInterval(3_600))
-        XCTAssertEqual(rows.map(\.title), ["Updated"])
-        let count = await download.count
-        XCTAssertEqual(count, 1)
-        let cached = try await index.cachedPrograms(from: url, channels: channels, range: range) { channels }
-        XCTAssertEqual(cached?.map(\.title), ["Updated"])
     }
 
     private func verifyEmptyFeedRecovery(status: Int, lifetime: TimeInterval) async throws {
@@ -731,6 +862,59 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertEqual(programs.first?.end, Date(timeIntervalSince1970: 3_600))
         let count = await download.count
         XCTAssertEqual(count, 1)
+    }
+
+    /// The stations a saved guide retains come from the matcher's rules, so a guide saved under other rules is read again once
+    /// (a parent had to delete the cache by hand to see call-sign matches).
+    func testAGuideSavedUnderOtherMatcherRulesIsIndexedAgainOnce() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let channels = [channel("a")]
+        let data = Data("""
+        <tv><programme channel="news" start="19700101" stop="1970010101"><title>Listing</title></programme></tv>
+        """.utf8)
+        func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
+        func projection(rules: String) throws -> String {
+            var hasher = SHA256()
+            hasher.update(data: try JSONEncoder().encode([
+                "account-xmltv-stations-v3", String(LiveTVXMLTVParser.cacheVersion), rules, nil
+            ] as [String?]))
+            for channel in channels {
+                hasher.update(data: try JSONEncoder().encode(
+                    [channel.id, channel.name, channel.guideID, channel.guideName, channel.country]
+                ))
+            }
+            return hex(hasher.finalize())
+        }
+        func save(rules: String, into cache: LiveTVIndexedCache) async throws {
+            let state = LiveTVGuideIndexState(
+                generation: UUID(), projection: try projection(rules: rules), digest: hex(SHA256.hash(data: Data("<tv/>".utf8))),
+                lowerBound: .distantPast, upperBound: .distantFuture, expiresAt: .distantFuture
+            )
+            _ = try await cache.importGuide(
+                data: Data("<tv/>".utf8), sourceID: LiveTVGuideIndex.sourceID(url), channels: channels,
+                provider: nil, now: now, sourceURL: url, preferredLanguage: nil, indexState: state
+            )
+        }
+        let current = LiveTVGuideStationIndex.rulesFingerprint
+        try await save(rules: current, into: fixture.cache)
+        let reused = LiveTVGuideIndex(cache: fixture.reopen(), preferredLanguage: nil)
+        let unchanged = DownloadCounter(response(data))
+        _ = try await reused.programs(from: url, catalog: channels, channels: channels, range: range, download: { await unchanged.get() })
+        let unchangedCount = await unchanged.count
+        XCTAssertEqual(unchangedCount, 0, "A guide saved under the current rules is reused")
+
+        try await save(rules: "an-older-rules-version", into: fixture.cache)
+        let stale = LiveTVGuideIndex(cache: fixture.reopen(), preferredLanguage: nil)
+        let changed = DownloadCounter(response(data))
+        let rows = try await stale.programs(from: url, catalog: channels, channels: channels, range: range, download: { await changed.get() })
+        XCTAssertEqual(rows.map(\.title), ["Listing"])
+        let changedCount = await changed.count
+        XCTAssertEqual(changedCount, 1, "A guide saved under other rules is downloaded and indexed again")
+        let again = DownloadCounter(response(data))
+        _ = try await stale.programs(from: url, catalog: channels, channels: channels, range: range, download: { await again.get() })
+        let againCount = await again.count
+        XCTAssertEqual(againCount, 0, "…and only once")
     }
 
     func testIndexedQueryEnforcesLanguageEpisodeAndRatingTextBudget() async throws {

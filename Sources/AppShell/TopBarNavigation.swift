@@ -112,12 +112,8 @@ private struct TopBarNavigationContent: View {
     }
 
     var body: some View {
-        let holdsPageFocus = destinationFocus.isWaiting || (isNavigating && contentRequest == nil && !hasEnteredContent)
         ZStack(alignment: .top) {
             pages
-                // While the top bar owns focus, keep the guide's native controls at their resting brightness.
-                .allowsHitTesting(current != .liveTV || !holdsPageFocus)
-                .accessibilityHidden(current == .liveTV && holdsPageFocus)
                 .background {
                     NavigationContentFocusRequester(
                         request: contentRequest, onCompleted: contentFocused,
@@ -139,7 +135,7 @@ private struct TopBarNavigationContent: View {
                         onPresented: destinationPresented
                     )
                 }
-                .disabled(current != .liveTV && holdsPageFocus)
+                .disabled(destinationFocus.isWaiting || (isNavigating && contentRequest == nil && !hasEnteredContent))
                 .environment(\.plozzTopNavigationContentInsets, contentInsets)
                 .environment(\.plozzTopNavigationScroll, scroll)
             TopBarNavigationBar(

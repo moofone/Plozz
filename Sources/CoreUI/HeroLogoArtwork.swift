@@ -262,30 +262,26 @@ public struct HeroLogoArtwork<TextFallback: View>: View {
 
     public var body: some View {
         #if canImport(UIKit)
-        ArtworkPolicyReader(policy: nil) { policy, sourceReady in
-            let logoPolicy = policy.forPlacement(.logo)
-            if sourceReady {
-                LoadedLogo(
-                    references: references,
-                    asyncFallbackURL: asyncFallbackURL?.localized(to: logoPolicy.logoLanguage),
-                    prefersOnlineArtwork: logoPolicy.prefersOnlineArtwork,
-                    providerPolicyIdentity: logoPolicy.identity,
-                    backgroundSample: backgroundSample,
-                    displayedArtworkID: displayedArtworkID,
-                    maxWidth: maxWidth,
-                    maxHeight: maxHeight,
-                    constrainsToBounds: constrainsToBounds,
-                    presentationPolicy: presentationPolicy,
-                    alignment: alignment,
-                    haloStyle: haloStyle,
-                    logoNeedsHelp: logoNeedsHelp,
-                    onResolve: onResolve,
-                    textFallback: textFallback
-                )
-                .id(logoPolicy.identity)
-            } else {
-                textFallback().opacity(presentationPolicy.showsTextWhileLoading ? 1 : 0)
-            }
+        ArtworkPolicyReader(policy: nil) { policy in
+        let logoPolicy = policy.forPlacement(.logo)
+        LoadedLogo(
+            references: references,
+            asyncFallbackURL: asyncFallbackURL?.localized(to: logoPolicy.logoLanguage),
+            prefersOnlineArtwork: logoPolicy.prefersOnlineArtwork,
+            providerPolicyIdentity: logoPolicy.identity,
+            backgroundSample: backgroundSample,
+            displayedArtworkID: displayedArtworkID,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight,
+            constrainsToBounds: constrainsToBounds,
+            presentationPolicy: presentationPolicy,
+            alignment: alignment,
+            haloStyle: haloStyle,
+            logoNeedsHelp: logoNeedsHelp,
+            onResolve: onResolve,
+            textFallback: textFallback
+        )
+        .id(logoPolicy.identity)
         }
         #else
         textFallback()
@@ -310,14 +306,13 @@ enum HeroLogoMemo {
         let fallback: HeroLogoFallback.Identity?
         let prefersOnlineArtwork: Bool
         let providerPolicyIdentity: String
-        let displayIdentity: ArtworkDisplayIdentity
 
-        /// Compatible enrichment must not replace a painted logo.
+        /// A richer request for the same subject may keep its visible logo while
+        /// resolving. Corrections, account changes and artwork preferences cannot.
         func canRetainImage(from previous: Self) -> Bool {
             if self == previous { return true }
             guard prefersOnlineArtwork == previous.prefersOnlineArtwork,
                   providerPolicyIdentity == previous.providerPolicyIdentity,
-                  displayIdentity == previous.displayIdentity,
                   let next = fallback, let old = previous.fallback,
                   next.itemID == old.itemID, next.sourceAccountID == old.sourceAccountID else {
                 return false
@@ -325,6 +320,7 @@ enum HeroLogoMemo {
             let query = next.query
             let prior = old.query
             // Genres can change metadata routing without changing the subject.
+            // The exact request still resolves again; its visible logo stays.
             guard query.artworkLanguage == prior.artworkLanguage,
                   query.kind == prior.kind,
                   query.title == prior.title, query.alternateTitle == prior.alternateTitle,
@@ -352,10 +348,7 @@ enum HeroLogoMemo {
             references: references.map(\.privacySafeIdentity),
             fallback: fallback?.identity,
             prefersOnlineArtwork: fallback != nil && prefersOnlineArtwork,
-            providerPolicyIdentity: providerPolicyIdentity,
-            displayIdentity: ArtworkDisplayIdentity(
-                subject: "logo", policy: providerPolicyIdentity, references: references, variant: .original
-            )
+            providerPolicyIdentity: providerPolicyIdentity
         )
     }
 
@@ -412,7 +405,7 @@ private struct LoadedLogo<TextFallback: View>: View {
         // rebuild drew the styled title for at least one frame, because the
         // pipeline is an actor and even a cache hit costs a suspension.
         let retained = resolvedKey.map { taskKey.canRetainImage(from: $0) } == true ? image : nil
-        let cached = retained ?? HeroLogoMemo.value(for: taskKey)
+        let cached = HeroLogoMemo.value(for: taskKey) ?? retained
         let shown = cached.map { processed in
             guard let displayedArtworkID else { return processed }
             return HeroLogoAnalysis.refine(processed, backgroundSample: displayedArtwork?.sample(for: displayedArtworkID))
@@ -543,9 +536,6 @@ private struct LoadedLogo<TextFallback: View>: View {
         // Keep a visible logo during compatible enrichment, but never carry it
         // into another subject or artwork policy while the new request resolves.
         let key = taskKey
-        if image != nil, resolvedKey.map({ key.canRetainImage(from: $0) }) == true {
-            return
-        }
         if resolvedKey.map({ key.canRetainImage(from: $0) }) != true { image = nil }
         if let cached = HeroLogoMemo.value(for: key) {
             resolvedKey = key
@@ -1297,7 +1287,7 @@ private extension UIImage {
     /// visible content, and measures the logo's luminance (used to pick and gate
     /// the contrast halo). Returns `nil` when nothing usable remains (no decodable
     /// image, or removal erased essentially everything).
-    func preparedAsHeroLogo() -> PreparedLogo? {
+    internal func preparedAsHeroLogo() -> PreparedLogo? {
         guard let cg = cgImage, cg.width > 0, cg.height > 0 else {
             return PreparedLogo(image: self, luminance: 0.0)
         }
@@ -1471,9 +1461,13 @@ private extension UIImage {
 
         // Sample the border ring to estimate the background colour and confirm it
         // is opaque + uniform enough to be a deliberate plate rather than artwork.
-        var rSum = 0, gSum = 0, bSum = 0, aSum = 0, count = 0
+        // Rounded corners and anti-aliased box edges leave a few see-through ring samples:
+        // they are skipped, and a ring with more than a tenth of them is no plate.
+        var rSum = 0, gSum = 0, bSum = 0, aSum = 0, count = 0, ringCount = 0
         func sample(_ x: Int, _ y: Int) {
             let i = y * bytesPerRow + x * bpp
+            ringCount += 1
+            guard data[i + 3] > 0 else { return }
             rSum += Int(data[i]); gSum += Int(data[i + 1]); bSum += Int(data[i + 2]); aSum += Int(data[i + 3])
             count += 1
         }
@@ -1485,7 +1479,7 @@ private extension UIImage {
             sample(minX, y)
             sample(maxX, y)
         }
-        guard count > 0 else { return nil }
+        guard count > 0, count * 10 >= ringCount * 9 else { return nil }
 
         let avgA = aSum / count
         // A transparent or semi-transparent border means there is no solid plate.
@@ -1499,16 +1493,14 @@ private extension UIImage {
         // Reject non-uniform borders (real artwork) by checking spread against the
         // mean: if any sampled border pixel is far from the average, bail out.
         var maxDev = 0.0
-        var outliers = 0
         func dev(_ x: Int, _ y: Int) {
             let i = y * bytesPerRow + x * bpp
             let a = Double(data[i + 3]) / 255.0
-            guard a > 0 else { maxDev = .greatestFiniteMagnitude; return }
+            guard a > 0 else { return }
             let r = Double(data[i]) / 255.0 / a * 255.0
             let g = Double(data[i + 1]) / 255.0 / a * 255.0
             let b = Double(data[i + 2]) / 255.0 / a * 255.0
             let d = max(abs(r - bgR), max(abs(g - bgG), abs(b - bgB)))
-            if d > 26 { outliers += 1 }
             if d > maxDev { maxDev = d }
         }
         for x in stride(from: minX, through: maxX, by: max(1, sampleWidth / 64)) {
@@ -1519,10 +1511,7 @@ private extension UIImage {
         }
         // Tolerance for "the border is one flat colour". Loose enough to absorb
         // JPEG noise, tight enough to spare gradient/photographic backgrounds.
-        // A few compression artifacts on an otherwise flat brand-colour edge
-        // should not leave a smaller coloured box inside the channel plate.
-        let chromatic = max(bgR, bgG, bgB) - min(bgR, bgG, bgB) > 48
-        guard maxDev <= 26 || (maxDev.isFinite && maxDev < 100 && chromatic && outliers * 50 <= count) else { return nil }
+        guard maxDev <= 26 else { return nil }
 
         return PlateColor(red: bgR, green: bgG, blue: bgB)
     }

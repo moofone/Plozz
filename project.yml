@@ -52,8 +52,10 @@ settings:
   configs:
     Debug:
       PLOZZ_DEV_FEATURE: "$(PLOZZ_DEV_FEATURE_LABEL)"
+      PLOZZ_DEBUG_URL_SCHEME: plozz-debug
     Release:
       PLOZZ_DEV_FEATURE: ""
+      PLOZZ_DEBUG_URL_SCHEME: ${PLOZZ_URL_SCHEME}
 
 # Local Swift package providing all modular feature/code libraries.
 packages:
@@ -258,6 +260,8 @@ targets:
             CFBundleURLSchemes:
               - ${PLOZZ_URL_SCHEME}
               - "$(PRODUCT_BUNDLE_IDENTIFIER).external-player"
+              # DEBUG-only Live TV URL remote (plozz-debug://livetv/…): Release repeats the app scheme, so it adds nothing.
+              - "$(PLOZZ_DEBUG_URL_SCHEME)"
         LSApplicationQueriesSchemes:
           - nativeplayer
           - infuse
@@ -501,8 +505,6 @@ targets:
       - path: Tests/PlaybackPresentationSupport/DiscReviewFixture.swift
       - path: Tests/LiveTVPresentationSupport/IPTVOrganizationFixture.swift
       - path: Tests/LiveTVPresentationSupport/LiveTVCategorySearchFixture.swift
-      - path: Tests/SubtitlePresentationSupport/Fixtures/live-continuity.mp4
-        buildPhase: resources
       - path: Tests/AuthPresentationSupport/IPTVSetupFixture.swift
       - path: Tests/AuthPresentationSupport/ServerAddressNavigationFixture.swift
       - path: Tests/AuthPresentationSupport/PlexHomeOnboardingFixture.swift
@@ -630,6 +632,7 @@ targets:
       - path: Tests/CoreModelsTests/ProfileLockPresentationTests.swift
       - path: Tests/FeaturePlaybackTests/SubtitleOverlayGeometryTests.swift
       - path: Tests/FocusIntegrationTests/LiveTVSourcesRuntimeHostedTests.swift
+      - path: Tests/FocusIntegrationTests/LiveTVGlassQuickMenuHostedTests.swift
       - path: Tests/FocusIntegrationTests/DiagnosticRecordingStatusHostedTests.swift
       - path: Tests/FocusIntegrationTests/PINRequirementPresentationTests.swift
       - path: Tests/HomePresentationSupport
@@ -711,7 +714,6 @@ targets:
       - path: Tests/CoreModelsTests/ContinueWatchingInPlayerSettingsTests.swift
       - path: Tests/FeaturePlaybackTests/ContinueWatchingSelectionTests.swift
       - path: Tests/CoreUITests/DetailInformationPreviewTests.swift
-      - path: Tests/CoreUITests/ChannelLogoArtworkTests.swift
       - path: Tests/EnginePlozzigenTests/SpatialAudioLayoutPreferenceTests.swift
       - path: Tests/HomePresentationSupport
         excludes: ["ContentRefreshReturnFixture.swift", "ContentRefreshReturnInteractionTests.swift", "DetailSelectionFixture.swift", "DetailSelectionInteractionTests.swift"]
@@ -719,8 +721,6 @@ targets:
       - path: Tests/PerformancePresentationSupport
       - path: Tests/ProviderIPTVTests/IPTVTestHTTPServer.swift
       - path: Tests/FeatureLiveTVTests/LiveTVGuideFocusTests.swift
-      - path: Tests/FeatureLiveTVTests/LiveTVGuideRowLayoutTests.swift
-      - path: Tests/FeatureLiveTVCoreTests/LiveTVPreviewControllerTests.swift
       - path: Tests/AppearancePresentationSupport
       - path: Tests/CoreUITests/DialogSurfaceTests.swift
       - path: Tests/AuthPresentationSupport

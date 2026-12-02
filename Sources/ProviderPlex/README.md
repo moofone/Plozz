@@ -25,13 +25,6 @@ first-class backends; co-equal with `ProviderJellyfin`.
 
 ## Invariants
 
-- HTTP sharing defaults off. Library sections and the
-  stream-enriched browse helper explicitly opt in at their request definitions.
-  Item/batch metadata, watched, rating, progress/timeline and transcode-session
-  GET operations remain independent. An older response still in flight cannot
-  stand in for a later write or session action, even when their URLs match. Metadata also authorizes
-  queued resets and must observe newer playback independently of pending reads.
-  Address retry is unchanged.
 - Manually verified alternate addresses supplement, rather than replace, Plex's
   advertised local/remote/relay candidates. Discovery refresh retains the manual
   set, and removed aliases cannot be resurrected by a last-reachable seed.
@@ -157,9 +150,6 @@ when the suggested movie or person changes; ordinary genre/collection IDs remain
 server-authored. The shared library key scopes both forms to their account.
 Explicit row choices can include person or sparse shelves that legacy Home
 excluded. The library Recommended view retains `libraryHubs` behavior.
-An explicitly added library Recently Added row follows the library's native
-Recently Added hub, including its paging key. In TV libraries this preserves
-Plex's choice of episode, season or show rather than sorting shows by `addedAt`.
 Home continues to use the canonical Continue Watching feed rather than
 duplicating a resume/on-deck hub inside each library.
 

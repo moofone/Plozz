@@ -36,47 +36,6 @@ add an inline progress block or resize the guide. It briefly shows
 the outcome. Dismissal hides only that request's notification; loading continues
 and its final result remains in Sources. Unrelated transient messages
 take priority. Ordinary background refreshes stay quiet.
-Guide rows do not repeat source refresh failures as subtitles or accessibility
-values. Failures remain available in Sources. Nearby channel/time windows still
-load in the background.
-On Apple TV, a standard guide row is one unchanged 26-point text line plus
-20 points above and below (about 72 points total), rather than 128 points.
-Row gaps remain 16 points, and rows still grow with
-Dynamic Type. Long channel names can wrap; moving focus never adds a status line.
-The logo-to-timeline gutter matches the programme gutter. A channel without
-listings retains a full-width focus highlight, with progress measured from the
-timeline edge rather than from the native button's inset label.
-TV rows use the shared 16-point content corners rather than the old 32-point
-radius. With System card focus selected, each channel-logo action, channel-name
-button and programme keeps a native control as its focus owner.
-Each control's rendering stays inside its own cell, including focused content;
-no focus effect may cover a neighboring logo, programme or row. Custom focus
-preferences retain the existing fallback. Row heights and font sizes are unchanged.
-Guide labels read native focus directly to switch their neutral highlight and
-contrasting text together, without glass or a focus animation. Resting controls
-retain their lightweight tile fills. Sidebar controls keep native Liquid Glass.
-Focused elapsed time keeps the highlight brightness; a translucent dark
-shading behind the label dims only the remaining time. It follows the time
-direction in RTL, clamps to the cell, and does not invent progress for future
-programmes. Resting progress shading and custom-focus styles are unchanged.
-Time labels start at
-their tick, flush with the corresponding cell edge. While a TV preview connects
-or buffers, its player supplies a small activity indicator beside the matching
-channel's header metadata, without resizing the title or guide.
-The TV logo column is 140 points wide. Artwork has 20-point side
-clearance and four-point vertical clearance, giving compact marks more height
-without letting wide marks crowd the edges. Stacked wordmarks fit within the
-same area as a square logo, leaving space above and below their lettering.
-Compact marks on a detected source background have extra vertical clearance;
-the background itself still fills the tile.
-Logo labels retain their original
-full-tile backgrounds, using cached source-background colours or a restrained
-brand tint. Only the plate becomes partly translucent on focus, allowing the
-native control to illuminate it without a white replacement or small nested
-contrast patches. Artwork and text stay opaque with their original contrast
-treatment, including lightening near-black monochrome ink on dark plates.
-Large preview artwork, mobile logo sizing,
-and custom-focus backing treatments keep their existing presentation.
 
 Source details offers **Refresh guide**, which revalidates the guide without
 refreshing the playlist or interrupting playback. Existing listings survive a
@@ -130,6 +89,42 @@ For the reliability-first hardening priorities and explicitly deferred feature
 gaps, see [Live TV reliability](live-tv-reliability.md). It records finite
 provider cooldowns, safe connection-limit errors, controlled rolling-playback
 results, and remaining real-provider/long-session coverage gaps.
+
+## Channel logo sources
+
+A channel can have two logo sources. The provider playlist logo (`tvg-logo`, or the
+Xtream `stream_icon`) is `LiveTVPrototypeChannel.logoURL`. The matched XMLTV guide
+declares an optional icon on its `<channel>` element, kept as
+`LiveTVPrototypeChannel.guideLogoURL`.
+
+- The XMLTV parser reads `<channel><icon src>` in its metadata pass, with the same
+  validation as programme icons: http or https only, no user name or password, and
+  at most 4,096 characters. The first valid icon for a guide channel ID is kept, and
+  its bytes count toward the retained-text limit. Programme icons are unchanged and
+  stay programme artwork.
+- The icons are stored with the guide summary (`LiveTVGuideImport.guideIcons`) in the
+  indexed cache. Guide caches written before this field decode without icons, and the
+  parser cache version was raised so the next refresh fetches them. A refresh that
+  fails keeps the last good guide, as before.
+- Matching is unchanged. When the catalog is published, a channel matched to a guide
+  channel gains that guide channel's icon; unmatched channels do not.
+- The playlist provider's logo is never drawn, so Live TV does not read it: the M3U import
+  (`LiveTVPlaylistParser`, `readsLogos: false`) skips `tvg-logo`, and the server-source import
+  skips the channel image, so `logoURL` is `nil` for imported channels. Nothing is downloaded,
+  decoded, hashed or screened. What a channel draws, in order: the user's choice,
+  a TMDB match, a Wikidata/Commons match, the guide icon only when it is not a placeholder and
+  is measured crisp at the largest size Live TV draws (a vector, or at least 702 x 248 px along
+  its limiting axis; `LiveTVGuideIconMeasurer` downloads each icon once per session), else the
+  channel's name. A Plozz channel keeps its own artwork. `preferredLogoURL` (no model, nothing
+  measured) is therefore only a Plozz channel's artwork.
+
+Debug builds can check what a guide provides. Launch with `-PlozzDumpGuideIcons 1`
+(off by default); after a guide is published the app writes
+`<tmp>/guide-icons/summary.json` with the guide channel count, how many have icons,
+the icon hosts (never full URLs), how many matched channels gained an icon and how
+many of those use the playlist logo's URL. For up to 20 matched `CA|`/`US|` channels it
+also saves `<name>.guide.<ext>` and `<name>.playlist.<ext>` with pixel size, format,
+alpha and whether the two files are byte-identical.
 
 ## Diagnosing disappearing sources
 
@@ -249,26 +244,11 @@ are contextual actions in **More**; Live TV has no separate profile button.
 Other pages' profile shortcuts are unchanged. Category tiles use
 shorter minimum heights while retaining channel counts and Dynamic Type growth.
 On Apple TV, the categories sidebar places the same source menu above
-**Search**, with icon-only **Multiviews** and **Manage channels** buttons beside
-Search. These use the same native Liquid Glass treatment as detail-page actions,
-with native regular sizing and the detail actions' 30-point icons in 38-point
-labels. Both control rows span the same width as the categories. The viewport
-leaves room outside those bounds for native shadows while the leading fade
-still ends before pinned navigation icons. There is no second custom background or focus outline,
-and accessible names and help text are retained.
-Directional handling belongs to the originating control, not a parent reading
-the newly focused control. Focus moves across the action row before entering
-the guide, and mirrors in RTL. Down from Manage channels enters the category
-list without selecting a filter. Focus handoffs do not dim controls, including
-on first arrival while the top navigation still owns focus.
-Ordinary sidebar-to-guide handoff does not hide
-app navigation or change its content insets; fullscreen playback return and
-Search retain their separate navigation suppression.
-The source menu shows the current source, supports **All**, and opens the existing
+**Search**. It shows the current source, supports **All**, and opens the existing
 **Add Source** choices. Source filtering shares the mobile authorization and
 category-retention behavior without changing connected sources or active playback.
 Closing the menu returns focus to its button; entering the sidebar from the guide
-returns to its last focused control, with the selected category as a fallback.
+still lands on the selected category.
 
 On every platform, a single enabled source shows its name on the button and in
 the menu alongside **Add Source**, without a redundant **All** option. Disabled
@@ -407,38 +387,15 @@ replacement, including when the saved playlist has no channels.
 
 Search and the active-channel artwork stay aligned, with an additional 16-point
 clearance below native navigation. Pinned navigation keeps its existing inset.
-The full-height source/Search/categories pane collapses when focus enters the TV
-guide and returns on a leading-edge move. The pane slides and fades as one unit
-over 0.28 seconds while the guide resizes; Reduce Motion suppresses the animation.
-The reveal interceptor is active only while the pane is collapsed; the same
-leading-edge press must restore the pane's last focused control, not merely open
-the pane while the guide continues intercepting focus exits.
-With pinned navigation, category entry requests focus after the opening layout
-commits, while the pane is still sliding and fading in. The shared native owner
-contains both the sidebar and the guide's collection-view host; a SwiftUI focus
-binding alone can leave focus inside that nested guide. Hosts without that
-native owner retain the reveal-completion fallback. Once the target has focus,
-ordinary navigation is available immediately and animation completion must not
-replay the request.
-The request is cancelled when its control is disabled or detached and is not
-replayed by later scrolling/layout. Restoring a retained category sends no scroll
-command; only initial entry or an unavailable-category fallback reveals a row.
-Leaving categories for pinned navigation does not rearm the completed request;
-navigation owns focus until the viewer returns. New-page entry prefers the
-first category over the source switcher, while closing navigation restores the
-actual control from which it was opened. The remembered control is also the
-entry preference if navigation interrupts the opening before its moving native
-focus item can be captured.
-With pinned navigation, the moving pane fades through the extra content inset,
-reaching full transparency before the navigation icons. The stationary feather
-does not dim the resting controls or leave a translucent copy behind the rail.
+The full-height Search/categories pane remains beside the guide during TV
+browsing. Moving focus between panes does not move or resize the guide.
 The category list remains lazy; no per-row animation timers or rasterized
 snapshots are used. Mobile layouts choose the sidebar or category directory
 from the available window dimensions, not the device name.
 Native guide row hosts accept both growing and shrinking widths with leading
 alignment, so explicit-width programme timelines do not recenter independently
 of channels without listings during the sidebar transition.
-Native-menu round trips, sidebar focus restoration, and preview-session
+Native-menu round trips, selected-category restoration, and preview-session
 identity have remote regressions; hosted rendered-pixel tests cover synchronized
 Search/Multiviews/category movement, mixed-source guide rows, guide travel, and
 rapid reversal.
@@ -686,22 +643,20 @@ lifetime, honoring shorter HTTP freshness, including after restoration and
 in the requested window retains normal source freshness: an empty viewport is
 not a reason to repeatedly download the whole feed. Legacy zero-row indexes
 without a source programme count require one full rebuild to distinguish these
-cases. Negative-cache expiry does not itself schedule polling.
+cases. There is no new polling timer.
 
 For Xtream accounts without an explicit XMLTV URL, a guide request first ensures
 that a committed live lineup exists, then reads the saved `xmltv.php` index when
 it can answer without a guide download: indexed for the current lineup and window,
-within its reuse limit, and not awaiting an explicit refresh. Otherwise the request
-tries the whole-guide `xmltv.php` endpoint before native listings. Channels whose
-listings cover the complete requested window need no native request. Missing or
-partly covered channels use `get_simple_data_table`, including streams without
-XMLTV guide IDs. Nonempty native listings replace that channel's incomplete batch
-listings; empty, malformed or unavailable native answers retain the batch listings.
-A transient native failure stops further requests and preserves retrieved listings
-as an explicitly incomplete result; authentication and cancellation remain terminal.
-An unavailable batch endpoint (HTTP 404, 405 or 501) is remembered in memory until
-guide invalidation, so later requests can skip the missing batch. Batch authentication,
-overload, transport and parsing failures do not trigger native recovery requests.
+within its reuse limit, and not awaiting an explicit refresh. A usable saved index
+answers the whole request, including gaps and empty results; it does not trigger
+`get_simple_data_table` requests. Otherwise the request tries the whole-guide
+`xmltv.php` endpoint before native listings. Only an unavailable batch endpoint
+(HTTP 404, 405 or 501) permits native fallback; that discovery is remembered in
+memory until guide invalidation, so later requests can skip the missing batch.
+Authentication, overload, transport and parsing failures do not enable native
+fallback. A successful batch response, even with no matching listings, also does
+not enable it.
 
 Native fallback uses stream IDs, not guide IDs (`epg_channel_id`): it sequentially
 requests each distinct caller-requested channel, including channels without guide
@@ -712,7 +667,7 @@ outside the requested window does not create that suppression.
 The saved XMLTV index's matching projection contains only lineup channels with
 guide IDs; it cannot supply XMLTV listings for channels without them. Renaming
 such channels does not change that projection. Native fallback can still supply
-their listings even when the batch endpoint succeeds. The lookup retains the
+their listings when the batch endpoint is unavailable. The lookup retains the
 prepared lineup, its digest, the decoded station document and normalised station
 names between requests.
 
@@ -748,16 +703,14 @@ the window. Playlists and explicit guide
 addresses keep the stricter matcher, where channels sharing an ID must also share a
 name, because there the ID and the guide come from different parties.
 
-Settings > Live TV > Guide preferences > **Refresh while open** (Off, or
+Settings > Live TV > Guide preferences > **Update guide automatically** (Off, or
 every 1, 3, 6, 12 or 24 hours; 12 by default; profile-scoped) sets how long a saved
 account guide is reused. A chosen interval can outlast the built-in 12-hour default
 but never a lifetime the server stated. While the app is in the foreground and the
 profile may use Live TV, a low-priority task brings guides that are *already saved*
 up to date once they are older than the interval: one conditional whole-guide
 request per interval and account, never per-channel requests, and never a first
-download for a profile that has not loaded that guide. Playlist-declared guide
-URLs are read from the committed catalog without refreshing the playlist;
-explicit guide overrides retain precedence. An Xtream account's saved
+download for a profile that has not loaded that guide. An Xtream account's saved
 live lineup is refreshed by the same task on the same interval. Independently,
 reading a saved Xtream live lineup can start a background refresh once it is at
 least 24 hours old, while returning the committed channels immediately. Off
@@ -1254,9 +1207,7 @@ is no prior in-memory history to migrate on the first updated launch.
   right-hand programme/channel-name area plays directly; long-press actions
   remain available there.
   Hidden channels are excluded from Search and every guide section for this
-  profile. Restore them in Settings > Live TV > Hidden channels. Returning to the
-  guide applies restored visibility to rows and categories even when the lineup
-  and browse filters have not changed. Hiding retains
+  profile. Restore them in Settings > Live TV > Hidden channels. Hiding retains
   their favorite/recent metadata and source data, and does not end deliberate
   playback. After hiding, focus goes to the next remaining row, or the previous
   row when the hidden row was last; another occurrence of that channel is not
@@ -1348,24 +1299,17 @@ is no prior in-memory history to migrate on the first updated launch.
   200, 224, or 272 points according to available width.
   Its sidebar runs the full content height, beside both the channel details and
   guide. Loading and loaded layouts use the same two-column container.
-  The category panel collapses when native focus enters the TV guide;
-  channel details and the same mounted guide expand into its space without
-  resetting the channel, vertical position, or time. A leading-edge move out of
-  the guide reveals the panel and restores its last focused control or category,
-  even when that category is not the selected filter. The collapsed TV pane keeps
-  its native scroll view mounted, disabled, and hidden from accessibility, preserving
-  the exact category viewport. Returning focus does not center an already-visible
-  category; it stays at the same vertical position. Unavailable controls fall back
-  to the selected category, scrolling only as far as needed to reveal it.
-  Back closes Search and restores its sidebar Search control; the next Back
-  belongs to native app navigation. Internal
+  The category panel remains visible when native focus enters the TV guide;
+  channel details and the mounted guide keep their geometry, channel,
+  vertical position, and time. A leading-edge move out of the guide focuses the
+  selected category. Back belongs to native app navigation. Internal
   programme-to-programme moves keep their normal timeline behavior.
   Once a category-entry focus request completes, transient focus loss during
   native fast scrolling must not re-arm its eligibility gate. Only a new
   entry request or a real native focus departure to another region may gate
   the other controls; otherwise an offscreen selected category can leave every
-  visible category disabled. Real menu round trips restore the remembered
-  control before releasing that gate.
+  visible category disabled. Real menu round trips still restore the selected
+  category before releasing that gate.
   Left/Right continues across the guide normally. Exactly one leading press
   from the far-left channel column (far-right in RTL) must enter categories,
   without entering them early or also opening app navigation.
@@ -1412,28 +1356,27 @@ is no prior in-memory history to migrate on the first updated launch.
   uses the app's standard Settings controls.
 - The guide sits in one rounded tray with roomier channel rows and
   quieter programme tiles. Logo plates, channel tiles and the outer tray use
-  shared content radii. Standard TV rows are about 72 points tall, with
-  140-point logo columns and 16-point row spacing.
+  concentric radii derived from their insets. TV rows are 128 points tall,
+  with full-height 200 x 128-point logo plates and 16-point row spacing.
   On first entry, focus moves to the first available channel's current programme
   to the right of its logo. With no guide data, the channel-name area remains
   separately focusable and playable. Missing-listing gaps have their own focus
   identities rather than pretending to be programmes. Subsequent playback/Search
   returns keep their remembered row; an explicit visit to a logo is still
   preserved when returning from browsing controls.
-  Native glass illuminates the focused station plate; resting plates have no glass.
-  Artwork fits without stretching, with 20-point side and four-point vertical padding.
+  The backing fills the complete station focus bounds, with the same corner
+  radius and no outside gutter. Artwork fits inside without stretching, with
+  eight additional points of inner padding; the full-height plate stays unchanged.
   Guide, Search, preview metadata and the player use the same `ChannelLogoArtwork`
-  component. Every logo keeps its full-tile plate, including native-focus controls.
+  component. Solid logo plates replace the gradients that faded into the page.
   Detected source backings are extended unchanged, including white boxes inside
   transparent margins. Otherwise a restrained, desaturated brand tint sits over
   a light or charcoal plate; even a small bright wordmark can require charcoal.
   A quiet perimeter stroke keeps
-  the standalone plate boundary visible. Native controls let the system focus
-  surface show through the plate without dimming the artwork or adding an outline.
-  Boxed source colours remain intact.
+  the plate boundary visible. Brand pixels are not recoloured or haloed.
   The existing shared hero preparation cache and synchronous memo resolve the
   logo and its backing together, so a warmed guide logo appears immediately in
-  the player without another fetch. Hero/search/player sizes and plates remain
+  the player with the same appearance. Hero/search/player sizes remain
   independent of the full-row guide treatment.
   Plozz library channels without supplied artwork use the locally rendered Byline:
   a prominent, original-case channel name above a small pixel-mascot and Plozz
@@ -1477,10 +1420,8 @@ is no prior in-memory history to migrate on the first updated launch.
   with a small shadow for contrast rather than a line through the channel rows.
   A subtle fill marks elapsed time inside programme cells, no-guide rows and
   gaps between listings, staying aligned with the pointer when the timeline
-  scrolls or categories open or close. The pointer uses the rows’ time scale
-  and scroll offset without a second position animation during the 280 ms reveal.
-  It disappears when the current time is outside the visible window. Wide
-  guides retain the time ruler and pointer even when
+  scrolls. The pointer disappears when the current time is outside the visible
+  window. Wide guides retain the time ruler and pointer even when
   no channel has listings. On no-guide rows this indicates elapsed clock time,
   not a known programme duration; channel names remain stationary. Compact
   channel-only layouts without a time ruler do not imply programme progress.
@@ -2690,7 +2631,39 @@ It exercises native sidebar/top-bar presentation, actual dismissal, focus
 ownership, in-flight startup, channel changes and reuse of the engine's output
 view. It does not substitute for a physical Siri Remote usability pass.
 
+## Channel logos
+
+A channel's logo is the first of: the user's choice, the matched TMDB network, the
+provider's `logoURL`. TMDB wins over the provider whenever it matches.
+
+- **Network list.** `TMDbNetworkDirectory` (MetadataKit) keeps TMDB's keyless daily
+  `tv_network_ids_MM_DD_YYYY.json.gz` export in Application Support. It is refreshed
+  when older than 30 days (stepping back up to seven days when today's file is not
+  published) and a failed refresh keeps the last copy. The sheet's search needs no key.
+- **Matching.** `LiveTVTMDbLogoMatcher` ports the exploration rules: exact name, a
+  small alias table, then the name with city and feed words removed. A channel is
+  matched only above a confidence threshold with a clear lead, and the country of the
+  channel (`CA|` group, `CA EN:` prefix or declared country) filters TMDB's origin
+  country. Only IPTV channels are matched. TMDB network details and logos are
+  requested through the existing TMDB access (proxy, bundled token or the key in
+  Settings › Metadata) at most once per network, and stored.
+- **Storage.** `LiveTVChannelLogoStore` writes versioned JSON in Application Support,
+  keyed by playlist source and channel ID, shared by all profiles. Removing a source
+  removes its entries. A "no match" is forgotten when the list refreshes or TMDB access
+  is turned on; a TMDB failure stores nothing so the channel is tried again.
+- **Images.** `LiveTVLogoImageStore` keeps downloaded logo bytes in Application Support
+  (200 MB, least recently used first) so each logo is downloaded once.
+- **Change Logo…** In a channel's context menu opens a sheet to search TMDB networks
+  with previews, enter an image URL, or reset to automatic. Where the app has no
+  TMDB access the sheet simply omits the TMDB search, like other metadata; there is no
+  Live TV key prompt. Logos are never stretched.
+
 The [native Live TV regression fixture](../Tests/FeatureLiveTVRemoteTests/README.md)
 provides that scene-backed host, actual remote Search traversal and isolated
 source-onboarding navigation. Its independent project and inputs are committed;
 it does not require a configured server or download a channel feed.
+
+### Logo sync and the keyless Wikidata layer
+
+- **iCloud.** Logo overrides and resolved matches (TMDB and Wikidata, including "no match" results) sync across a household through the `liveTVLogosV1` channel. It uses the deployed non-secret `PlozzMediaStateV1Record` type in its own zone (`PlozzLiveTVLogosV1Zone`) on the one existing sync engine, so no schema deploy is needed. It is not per profile, follows the device's iCloud Sync setting (off means local only), and carries data only — never image bytes. A record is `logo:<source>:<channel>` (base64url parts), the newer `modifiedAt` wins, and Reset to Automatic deletes the record. Removing a source removes its records.
+- **Wikidata.** Without a TMDB key, or where TMDB has no match, channels in Canada and the US are matched by name against Wikidata items that have a Commons logo (P154). One SPARQL query per country, stored permanently in Application Support and refreshed every 30 days, paced at one request per 5 s with the Wikimedia User-Agent; a 429 waits 60 s and retries once. Each matched file's licence is read once from Commons and kept with the list. TMDB still wins when both match.

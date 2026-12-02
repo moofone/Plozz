@@ -1,15 +1,5 @@
 # CoreUI
 
-`SettingsAdjustmentFocusScope` optionally reports `onEditingEnded(cancelled:)`.
-Arrow release commits an adjustment; focus loss, disappearance, app deactivation
-and recognizer cancellation discard pending input. Swipes default to one step;
-`SettingsStepper.swipeToAdjust` opts into continuous distance-based adjustment.
-The same native input owner tracks the gesture through lift or cancellation,
-including the final sample of a fast flick. The control accumulates whole steps
-and clamps each update, allowing immediate reversal at either bound. Its editing
-callback begins before the first value update and ends only on lift/cancellation.
-Existing immediate settings adjustments do not need the callbacks.
-
 `ProfileSettingsCategory.localizedTitle` contains app copy only. Branded categories
 such as Seerr have no localized title; their platform rows render the name verbatim.
 
@@ -28,17 +18,6 @@ On iOS, `PosterCardView` supplies the card visuals, not a tap handler. Callers
 must wrap it in a native button or navigation link; `MediaArtworkZoomButton`
 supports closure-driven selection with the shared artwork transition. tvOS
 selection remains owned by the card's focus control.
-
-`MediaRowScroll` owns the horizontal lazy stack, shared card spacing, and unclipped
-focus-lift clearance for Home rails and TV Upcoming date rails. Its callers apply
-the shared rail clearance offsets to preserve heading and inter-row spacing.
-Upcoming retains release identities rather than deduplicating by media identity,
-so different releases of the same series keep their own cards and captions.
-
-`mediaRowRefreshStatus` opts a rail heading into a reserved, subtle refresh/status
-indicator. Both native TV and mobile headings use the same control; card content
-does not inherit it. Failures open recovery details only on selection, never an
-automatic alert. Reduce Motion uses a static refresh symbol.
 
 `PlozziOSPageHeader` owns the mobile scrolling header's 20-point horizontal
 insets, 44-point minimum height and 12-point action spacing. Callers must not
@@ -408,11 +387,7 @@ Keep it in the header's full-width focus section and scroll the header with the
 page; do not add a separate action strip or shrink the native button.
 
 `SettingsStepper` retains every adjustment stop while limiting dense range tracks
-to 21 visual ticks. `onDirectionalAdjustment` lets a caller own TV hold acceleration
-and release/cancellation handling while retaining the stepper's single native focus
-target and input scope. Dense numeric values can reserve width using representative
-extremes through `reservingValueWidth(for:)` rather than hidden labels for every stop.
-`ThemeMusicPreviewControlling` is the Settings-to-runtime
+to 21 visual ticks. `ThemeMusicPreviewControlling` is the Settings-to-runtime
 preview seam; it carries ownership, availability, and errors without coupling
 Settings to the Home feature or a concrete audio player.
 The shared TV adjustment scope defaults to its standard hold-repeat speed.
@@ -425,16 +400,20 @@ layout: a name-first title and inset pixel-mascot signature. Its optional
 Category tint blends over `themePalette.cardOpaqueSurface`, so Light, Dark,
 and Black keep their own brightness and foreground contrast. Supplied logos
 always retain precedence; external channels keep the ordinary name fallback.
-Native guide controls opt into `usesControlBackground` so native focus can
-illuminate the original full-tile plate. The plate stays opaque at rest and
-becomes partly translucent on focus; artwork and text stay opaque with their
-existing contrast treatment. The shared cached logo analysis supplies source
-background colours or a restrained brand tint, without additional image work.
-Generated Plozz wordmarks use the same backdrop behavior. Standalone artwork
-keeps its existing plate and colours by default.
-Independent `horizontalArtworkInset` lets dense guide cells reserve side clearance
-for wide marks without reducing the height available to square or tall marks.
-Stacked marks also respect a square logo's area budget; the backing plate is unchanged.
+
+`ChannelLogoArtwork` defaults to the themed plate (`ChannelLogoStyle.plate`). The Live
+TV guide's channel column opts into `ChannelLogoStyle.bare`, which draws only the
+provider-supplied logo (`logoURL`) straight on the row, with no plate. `ChannelLogoExtraction`
+decodes the provider image at its natural size (above 1024 px a side it is downsampled
+first), trims pixels with alpha at or below 12, and fits the trimmed aspect to an equal-area
+box scaled from the 1080p guide design (164 × 52 pt in a 252 × 82 pt cell). A logo whose
+sampled opaque pixels (every fourth, alpha above 128) average below 0.28 luminance, or one
+the provider marks `logoNeedsDarkBackground`, is drawn as a 90% white silhouette; other logos
+keep their colours. An optional quality badge such as "4K" sits beside the logo's top-right
+corner and shrinks the logo to leave room for it. No logo is bundled, looked up by name,
+or substituted: a channel without a loadable `logoURL` keeps the ordinary name fallback.
+Bytes arrive through `ArtworkSession`; results are memoized per URL. Hero logos and the
+plate styles are unchanged.
 
 `PlozzStartupLogo` starts from a smile and rotates through wink, delight, and
 surprise on successive cold launches. The device-local choice is saved once per
@@ -644,39 +623,15 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
 
   Detail title artwork stays attached to the page's root title, not its Play
   episode, on both compact and regular-width mobile layouts. A visible logo
-  remains unchanged during additive metadata or artwork-reference enrichment,
-  including genre or added-ID enrichment that changes metadata routing.
-  Richer requests are available to later presentations, not replacements for
-  an already painted logo. Changed subjects, accounts, languages, artwork policies or
+  remains while additive metadata or artwork references for the same subject
+  resolve, including genre or added-ID enrichment that changes its metadata
+  routing (for example, TV to anime); the full request still keys resolution and
+  memoization. Changed subjects, accounts, languages, artwork policies or
   conflicting lookup facts clear the old logo immediately. A completed miss
   returns to the text fallback.
   Detail pages on iOS/iPadOS and tvOS keep that text invisible during the initial
   logo lookup and decoding, rather than flashing it before the logo arrives.
   Titles with no logo sources show text immediately; cached logos also paint immediately.
-
-  `ArtworkPresentationPolicy` and `MediaArtworkSource` own source ordering;
-  `MediaArtworkSource.heroFallback` supplies the same placement-aware online
-  chooser and last-resort library poster to both platform heroes. Episode stills explicitly use the Episodes
-  preference. Placements can intentionally choose different pictures.
-  `ItemDetailViewModel.artworkSourceIsReady` releases the hero's
-  `plozzArtworkSourceReady` gate after native hydration or discovery ownership
-  settles, before request status, children, ratings or trailers. List/snapshot seeds must not
-  establish a preferred source prematurely; recoverable offline failures may
-  release an already usable cached detail instead.
-  TV transition prefetches are reusable work, not permission to paint. The
-  transition cover receives its image only from the ready destination renderer.
-  `ArtworkDisplayIdentity` separates the visible subject/policy from changing
-  candidates in SwiftUI and native TV cells. Once a preferred-source result
-  paints, only that asset's resolution may improve. New subjects, account scopes,
-  policies, shapes, spoiler protection or network credential revisions start a fresh selection.
-  Prepared cache entries remain exact-request-qualified; cache warmth never
-  selects a different provisional image. Stable lookup identities qualify
-  metadata-dependent prepared results; per-appearance shared-work identities
-  group concurrent requests without preventing prepared-cache reuse.
-  Detail and playback data loading remain independent of artwork, as do native
-  navigation and Play. A cold preferred source can keep a placeholder visible
-  longer. The optional TV zoom cover waits for the destination's artwork-ready
-  or artwork-unavailable signal instead of choosing its own image.
 
 - **Setup presentation** — `ConnectionCodeView` shares the readable monospaced
   code panel across server sign-in and device pairing. `SetupCodeComparisonView`
