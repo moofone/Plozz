@@ -17,7 +17,7 @@ final class HomeLiveTVCatalogProjectionTests: XCTestCase {
             LiveTVPrototypeChannel(
                 id: "channel-\(index)", number: index, name: "Channel \(index)",
                 category: "TV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
-                logoURL: URL(string: "https://example.test/logo?token=artwork-credential"),
+                logoURL: URL(string: "https://example.test/logo/\(index)?token=artwork-credential"),
                 streamURL: URL(string: "https://example.test/stream?password=must-not-reach-home"),
                 configuredSourceID: source.id
             )

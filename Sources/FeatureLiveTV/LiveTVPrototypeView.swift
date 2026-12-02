@@ -145,6 +145,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var scanBinding: LiveTVScanCatalogBinding
     @State private var showsScanSources = false
     @State private var pendingScanOfferSourceID: String?
+    /// What the glass browse screen presents above the guide (tvOS).
+    @State private var glassPresentation = LiveTVPrototypeGlassPresentation.none
+    /// Screen frame of the guide cell the context menu was opened from.
+    @State private var glassCellFrame = CGRect.zero
     /// Settings › Live TV › Preview after watching.
     @State private var previewAfterWatching = true
     @Environment(\.themePalette) private var palette
@@ -295,7 +299,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         let model = LiveTVPrototypeModel(
             now: Date(), scenario: .noGuide,
             isLargeCatalog: isLargeCatalog,
-            channels: [], preferencesStore: preferencesStore
+            channels: [], preferencesStore: preferencesStore,
+            logoService: LiveTVChannelLogoService.shared
         )
         _model = State(initialValue: model)
         if startsWithCategories { model.category = nil }
@@ -388,7 +393,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 nativeNavigation: usesNativeFullscreen && !isMultiviewWorkspace,
                 topNavigationInsets: isMultiviewWorkspace ? EdgeInsets() : topNavigationInsets,
                 largeText: typeSize.isAccessibilitySize,
-                isSearching: isSearching, showsCategories: showsCategoryDirectory,
+                isSearching: isSearching, hidesSidebar: Self.hidesCategorySidebar,
+                showsCategories: showsCategoryDirectory,
                 showsVideoPreview: playback.preparation.current != nil || playback.pendingWatchChannelID != nil,
                 toolbarControlsBottom: toolbarControlsBottom.map { $0 - geometry.frame(in: .global).minY }
             )
@@ -541,13 +547,16 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                             ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
                         y: layout.bounds.midY
                     )
-                    .opacity(expanded || model.channels.isEmpty ? 0 : 1)
+                    .opacity(expanded || model.channels.isEmpty || !hasMountedPicture ? 0 : 1)
                     .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
                 #endif
 
                 guideContent(layout, canvasWidth: geometry.size.width)
                 #if os(tvOS)
                 .focusSection()
+                .modifier(LiveTVPrototypeGlassDimmingModifier(
+                    dimming: glassPresentation.dimming, reduceTransparency: reduceTransparency))
+                .onExitCommand(perform: glassPresentation.handlesBack ? { glassPresentation = .none } : nil)
                 #else
                 .environment(\.prototypeScrollTopBoundary, geometry.frame(in: .global).minY + layout.bounds.minY)
                 #endif
@@ -569,6 +578,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 .accessibilityHidden(expanded || !isActive || showsPreviewIntroduction)
                 .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isSearching)
+                #if os(tvOS)
+                glassPresentationLayer(canvas: geometry.size)
+                    .zIndex(1)
+                #endif
                 if showingMultiview {
                     LiveTVMultiviewOverlay(
                         coordinator: multiview,
@@ -813,7 +826,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             ordered = (model.channel(id: channelID).map { [$0] } ?? []) + lineup
         }
         return ordered.prefix(Self.onNowLimit).map { channel in
-            channel.playerItem(program: model.currentProgram(for: channel.id)?.playerInfo)
+            channel.playerItem(
+                program: model.currentProgram(for: channel.id)?.playerInfo,
+                resolvedLogoURL: model.effectiveLogoURL(for: channel)
+            )
         }
     }
 
@@ -882,6 +898,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var sheetContent: some View {
         playerAndGuideSurface
+        .environment(model)
+        .environment(\.changeChannelLogo, { sheet = .changeLogo($0) })
         .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width } action: { isPortraitCanvas = $0 }
         .modifier(PrototypeSheetPresentation(selection: $sheet, onDismiss: {
             if let item = pendingLibraryNavigation {
@@ -929,6 +947,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 },
                 canMutate: { isActive && isProfileAuthorized() }
             )
+            .environment(model)
             .environment(\.themePalette, palette)
             .tint(palette.accent)
         })
@@ -1064,6 +1083,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .onChange(of: model.favoriteOrder) { _, _ in publishHomeSnapshot() }
         .onChange(of: model.hiddenChannels) { _, _ in publishHomeSnapshot() }
         .onChange(of: model.preferencesIssue) { _, _ in publishHomeSnapshot() }
+        .onChange(of: model.logoRevision) { _, _ in publishHomeSnapshot() }
         .onChange(of: homeModel?.pendingRequest, initial: true) { _, _ in
             updatePreviewAvailability()
             handleHomeSelection()
@@ -1769,7 +1789,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 } else {
                     guideBrowser(
                         closeSearch: closeSearch,
-                        leadingExit: layout.availableSidebarWidth > 0 ? revealCategories : nil
+                        leadingExit: layout.sidebarWidth > 0 ? revealCategories : nil
                     )
                     .disabled(usesNativeFullscreen && controlsActive)
                 }
@@ -1821,7 +1841,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 channel: heroChannel, program: heroProgram, layout: layout,
                 watch: { if let id = heroChannel?.id { tune(id) } },
                 watchTitle: multiviewSelection?.title,
-                isLoading: isInitialCatalogLoading
+                isLoading: isInitialCatalogLoading,
+                glass: glassHeroInputs
             )
             .opacity(isSearching ? 0 : 1)
             .allowsHitTesting(!isSearching)
@@ -1911,9 +1932,27 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             loadLibraryGuide: publishLibraryGuide,
             openLibraryItem: onOpenTitle == nil ? nil : openLibraryItem,
             leadingExit: leadingExit,
-            previewChannel: previewChannelSelection
+            previewChannel: previewChannelSelection,
+            onChannelSelect: glassChannelSelect,
+            onProgramHold: glassProgramHold
         )
     }
+
+    #if os(tvOS)
+    private var glassChannelSelect: ((LiveTVPrototypeChannel) -> Void)? {
+        { channel in glassPresentation = .rightPanel(channelID: channel.id) }
+    }
+
+    private var glassProgramHold: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram?, CGRect) -> Void)? {
+        { channel, program, frame in
+            glassCellFrame = frame
+            glassPresentation = .context(channelID: channel.id, programID: program?.id)
+        }
+    }
+    #else
+    private var glassChannelSelect: ((LiveTVPrototypeChannel) -> Void)? { nil }
+    private var glassProgramHold: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram?, CGRect) -> Void)? { nil }
+    #endif
 
     private var previewChannelSelection: ((LiveTVGuideRowID) -> Void)? {
         #if os(iOS)
@@ -2087,6 +2126,218 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         controlsActive = false
         #endif
     }
+
+    /// The category sidebar has no place on the tvOS glass screen: the guide takes the full width.
+    private static var hidesCategorySidebar: Bool {
+        #if os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
+    /// A video picture is mounted under the guide (a preview, a pending Watch or multiview).
+    private var hasMountedPicture: Bool {
+        playback.preparation.current != nil || playback.pendingWatchChannelID != nil
+            || multiview.panes.contains { $0.preparation.current != nil }
+    }
+
+    #if os(tvOS)
+    private var glassHeroInputs: PrototypeGlassHeroInputs {
+        let channelID = heroChannel?.id
+        return PrototypeGlassHeroInputs(
+            headingTitle: glassHeadingTitle,
+            headingCount: LiveTVGlassFormatting.shortCount(model.visibleChannels.count),
+            isHeadingOpen: glassPresentation == .quickMenu,
+            openHeading: {
+                glassPresentation = glassPresentation == .quickMenu ? .none : .quickMenu
+            },
+            isPlaying: channelID != nil && channelID == model.playingChannelID,
+            isFavorite: channelID.map { model.favoriteIDs.contains($0) } ?? false,
+            toggleFavorite: { if let channelID { model.toggleFavoriteWithFeedback(channelID) } },
+            multiview: multiviewSelection == nil ? { sheet = .multiviewFavorites } : nil,
+            info: {
+                if let channelID { glassPresentation = .rightPanel(channelID: channelID) }
+            }
+        )
+    }
+
+    /// The panels above the guide: tray, right channel panel and context menu.
+    /// Pure views; this screen owns what they present and what their entries do.
+    @ViewBuilder
+    private func glassPresentationLayer(canvas: CGSize) -> some View {
+        switch glassPresentation {
+        case .none, .rail:
+            EmptyView()
+        case .quickMenu:
+            LiveTVGlassQuickMenu(
+                entries: glassQuickMenuEntries,
+                headingWidth: 200,
+                onSelect: selectGlassQuickMenuEntry,
+                onClose: { glassPresentation = .none }
+            )
+            .position(x: 114 + glassQuickMenuSize.width / 2, y: 275.5 + glassQuickMenuSize.height / 2)
+            .frame(width: canvas.width, height: canvas.height)
+        case let .rightPanel(channelID):
+            if let content = glassChannelPanelContent(channelID) {
+                LiveTVGlassChannelPanel(
+                    content: content,
+                    canvasHeight: canvas.height,
+                    onWatch: { glassPresentation = .none; tune(channelID) },
+                    onMultiview: { glassPresentation = .none; sheet = .multiviewFavorites },
+                    onToggleFavorite: { model.toggleFavoriteWithFeedback(channelID) },
+                    onClose: { glassPresentation = .none }
+                )
+                .padding(.trailing, LiveTVGlassChannelPanelLayout.trailingMargin)
+                .padding(.top, LiveTVGlassChannelPanelLayout.topMargin)
+                .frame(width: canvas.width, height: canvas.height, alignment: .topTrailing)
+            }
+        case let .context(channelID, programID):
+            let entries = glassContextEntries(channelID)
+            let origin = LiveTVGlassContextMenuGeometry.origin(
+                forCellFrame: glassCellFrame, canvas: canvas, entryCount: entries.count)
+            LiveTVGlassContextMenu(
+                entries: entries,
+                onSelect: { selectGlassContextEntry($0, channelID: channelID, programID: programID) },
+                onClose: { glassPresentation = .none }
+            )
+            .fixedSize()
+            .position(x: origin.x + LiveTVGlassListMetrics.contextMenu.width / 2,
+                      y: origin.y + LiveTVGlassContextMenuGeometry.height(entryCount: entries.count) / 2)
+            .frame(width: canvas.width, height: canvas.height)
+        }
+    }
+
+    private var glassQuickMenuSize: CGSize {
+        let layout = LiveTVGlassQuickMenuLayout(entries: glassQuickMenuEntries, headingWidth: 200)
+        return CGSize(width: layout.width, height: layout.height)
+    }
+
+    /// Phase 1 data only: All Channels, Search and Multiview (SPEC D12).
+    private var glassQuickMenuEntries: [LiveTVGlassQuickMenuEntry] {
+        var entries = [LiveTVGlassQuickMenuEntry(
+            id: "all", kind: .allChannels, title: String(localized: "All Channels"),
+            count: LiveTVGlassFormatting.shortCount(model.visibleChannels.count),
+            isSelected: model.category == nil)]
+        entries.append(.init(id: "search", kind: .tool, title: String(localized: "Search"), icon: "magnifyingglass"))
+        if multiviewSelection == nil {
+            entries.append(.init(id: "multiview", kind: .tool, title: String(localized: "Multiview"),
+                                 icon: "square.grid.2x2"))
+        }
+        return entries
+    }
+
+    private func selectGlassQuickMenuEntry(_ id: String) {
+        glassPresentation = .none
+        switch id {
+        case "all": showCategory(nil)
+        case "search": openSearch()
+        case "multiview": sheet = .multiviewFavorites
+        default: break
+        }
+    }
+
+    private func glassChannelPanelContent(_ channelID: String) -> LiveTVGlassChannelPanelContent? {
+        guard let channel = model.channel(id: channelID) else { return nil }
+        let now = model.now
+        let current = model.currentProgram(for: channelID)
+        let upcoming = model.programs(for: channelID, from: now, hours: 24)
+            .filter { $0.start > now }
+            .sorted { $0.start < $1.start }
+        let calendar = Calendar.current
+        let nowContent = current.map { program in
+            LiveTVGlassChannelPanelContent.Now(
+                title: program.title,
+                meta: LiveTVGlassFormatting.leftLong(remaining: program.end.timeIntervalSince(now))
+                    .map { String(localized: $0) } ?? "",
+                progress: program.end > program.start
+                    ? now.timeIntervalSince(program.start) / program.end.timeIntervalSince(program.start) : nil,
+                description: program.details?.description)
+        }
+        let matchup = model.sportsMatchup(for: channel).map { matchup in
+            LiveTVGlassMatchup(
+                leftTeam: matchup.leftTeam, rightTeam: matchup.rightTeam, crests: model.sportsCrests(for: channel),
+                leagueBadgeURL: model.effectiveLogoURL(for: channel), glyphSymbol: matchup.league.glyphSymbolName,
+                hasAwayHome: matchup.hasAwayHome, isLive: current != nil,
+                startText: current == nil ? upcoming.first.map { $0.start.formatted(date: .omitted, time: .shortened) } : nil)
+        }
+        return LiveTVGlassChannelPanelContent(
+            channelName: channel.name, matchup: matchup, logoURL: model.effectiveLogoURL(for: channel),
+            logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
+            placeholderScreeningKey: model.placeholderScreeningKey(for: channel),
+            qualityBadge: nil,
+            numberText: String(channel.number),
+            providersLine: nil,
+            now: nowContent,
+            isFavorite: model.favoriteIDs.contains(channelID),
+            watchTitle: channelID == model.playingChannelID ? String(localized: "Resume") : String(localized: "Watch"),
+            upcoming: upcoming.prefix(LiveTVGlassChannelPanelLayout.maxUpcoming).map { program in
+                LiveTVGlassUpcomingProgram(
+                    id: program.id, title: program.title,
+                    timeText: program.start.formatted(date: .omitted, time: .shortened),
+                    startsTomorrow: !calendar.isDate(program.start, inSameDayAs: now))
+            })
+    }
+
+    private func glassContextEntries(_ channelID: String) -> [LiveTVGlassContextEntry] {
+        var entries = [LiveTVGlassContextEntry(
+            id: "watch",
+            title: channelID == model.playingChannelID ? String(localized: "Resume") : String(localized: "Watch"),
+            icon: "play.fill")]
+        if multiviewSelection == nil {
+            entries.append(.init(id: "multiview", title: String(localized: "Add to Multiview"),
+                                 icon: "square.grid.2x2"))
+        }
+        let isFavorite = model.favoriteIDs.contains(channelID)
+        entries.append(.init(
+            id: "favorite",
+            title: isFavorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites"),
+            icon: isFavorite ? "star.slash" : "star"))
+        entries.append(.init(id: "details", title: String(localized: "Channel Details"), icon: "info.circle"))
+        if let channel = model.channel(id: channelID), model.canChangeLogo(of: channel) {
+            entries.append(.init(id: "logo", title: String(localized: "Change Logo…"), icon: "photo"))
+        }
+        return entries
+    }
+
+    private func selectGlassContextEntry(_ id: String, channelID: String, programID: String?) {
+        glassPresentation = .none
+        switch id {
+        case "watch": tune(channelID, origin: model.guideRow(for: channelID))
+        case "multiview": sheet = .multiviewFavorites
+        case "favorite": model.toggleFavoriteWithFeedback(channelID)
+        case "logo":
+            if let channel = model.channel(id: channelID) { sheet = .changeLogo(channel) }
+        case "details":
+            if let program = programID.flatMap({ id in
+                model.programs(for: channelID, from: model.now.addingTimeInterval(-6 * 3_600), hours: 36)
+                    .first { $0.id == id }
+            }) {
+                sheet = .program(program)
+            } else {
+                glassPresentation = .rightPanel(channelID: channelID)
+            }
+        default: break
+        }
+    }
+
+    /// The guide's heading: the category (or All Channels) and the filters in effect.
+    private var glassHeadingTitle: String {
+        var parts = [model.category ?? String(localized: "All Channels")]
+        if let source = model.source {
+            switch source {
+            case .iptv: parts.append("IPTV")
+            case .jellyfin: parts.append("Jellyfin")
+            case .plex: parts.append("Plex")
+            case .emby: parts.append("Emby")
+            case .plozz: parts.append(String(localized: "Plozz channels"))
+            }
+        }
+        if let language = model.language { parts.append(language) }
+        if let country = model.country { parts.append(country) }
+        return parts.joined(separator: " · ")
+    }
+    #endif
 
     private var heroChannel: LiveTVPrototypeChannel? {
         (selectedChannelID ?? model.playingChannelID).flatMap { model.channel(id: $0) }

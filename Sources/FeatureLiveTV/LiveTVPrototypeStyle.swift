@@ -8,12 +8,20 @@ enum PrototypeLayout {
     static let smallGap = PlozzTheme.Spacing.xSmall
     static let radius = PlozzTheme.Metrics.cornerRadius
     static let sectionGap = PlozzTheme.Spacing.large
+    #if os(tvOS)
+    /// Liquid Glass guide: programmes sit 12 pt apart.
+    static let cellGap: CGFloat = 12
+    #else
     static let cellGap = PlozzTheme.Spacing.xSmall
+    #endif
     // On touch the grid is one even mesh: rows, the logo column and programmes
     // all sit a programme-gap apart. The TV keeps wider row and column gaps.
     #if os(iOS)
     static let rowGap = cellGap
     static let columnGap = cellGap
+    #elseif os(tvOS)
+    static let rowGap: CGFloat = 10
+    static let columnGap = PlozzTheme.Spacing.small
     #else
     static let rowGap = PlozzTheme.Spacing.medium
     static let columnGap = PlozzTheme.Spacing.small
@@ -26,6 +34,8 @@ enum PrototypeLayout {
     static var rowRadius: CGFloat {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone ? 14 : logoRadius + rowInset
+        #elseif os(tvOS)
+        24
         #else
         logoRadius + rowInset
         #endif
@@ -46,7 +56,7 @@ enum PrototypeLayout {
     static let inset = PlozzTheme.Spacing.xLarge
     static let stationSize: CGFloat = 96
     static let controlHeight: CGFloat = 56
-    static let guideFontSize: CGFloat = 26
+    static let guideFontSize: CGFloat = 27
     static let sectionFontSize: CGFloat = 22
     #else
     static let inset = PlozzTheme.Spacing.medium
@@ -55,8 +65,23 @@ enum PrototypeLayout {
     static let guideFontSize: CGFloat = 16
     static let sectionFontSize: CGFloat = 14
     #endif
+    #if os(tvOS)
+    // The Liquid Glass guide: 82 pt rows and a 252 pt channel plate.
+    static let rowHeight: CGFloat = 82
+    static let stationColumnWidth: CGFloat = 252
+    /// The plate's channel-number column, its leading inset, and the ruler label metrics.
+    static let plateNumberWidth: CGFloat = 52
+    static let plateLeadingInset: CGFloat = 8
+    static let plateLogoTrailingInset: CGFloat = 30
+    static let cellInset: CGFloat = 24
+    static let rulerFontSize: CGFloat = 22
+    static let rulerLabelInset: CGFloat = 6
+    #else
     static let rowHeight = stationSize + rowInset * 2
     static let stationColumnWidth = stationSize * 1.75 + rowInset * 2
+    /// Programme text inset inside a cell.
+    static let cellInset = rowInset
+    #endif
     static var guideShape: UnevenRoundedRectangle {
         #if os(tvOS)
         let bottom: CGFloat = 0
@@ -88,10 +113,17 @@ enum PrototypeLayout {
     static let rulerGap: CGFloat = 4
     #else
     static let sectionLabelHeight: CGFloat = 44
-    static let rulerHeight: CGFloat = 44
     static let sectionLabelGap: CGFloat = rowGap
     static let toolbarGuideGap: CGFloat = sectionGap
+    #if os(tvOS)
+    // The ruler is 52 pt tall and the first row starts 14 pt under it: the
+    // list's own 12 pt lead-in plus this 2 pt gap.
+    static let rulerHeight: CGFloat = 52
+    static let rulerGap: CGFloat = 2
+    #else
+    static let rulerHeight: CGFloat = 44
     static let rulerGap: CGFloat = gap
+    #endif
     #endif
     static let compactStationWidth: CGFloat = 88
     static let compactRowHeight: CGFloat = 64
@@ -227,9 +259,15 @@ extension LiveTVPrototypeSort {
 
 struct PrototypeStationMark: View {
     let channel: LiveTVPrototypeChannel
+    /// Supplies the user's or TMDB's logo in place of the provider's, when the host provides a model.
+    @Environment(LiveTVPrototypeModel.self) private var logoModel: LiveTVPrototypeModel?
     var size: CGFloat = PrototypeLayout.stationSize
     var plateSize: CGSize? = nil
     var cornerRadius: CGFloat = PrototypeLayout.logoRadius
+    /// The guide's channel column draws the provider logo straight on the row.
+    var usesBareLogo = false
+    /// A provider quality mark such as "4K"; nil until a source supplies one.
+    var qualityBadge: String? = nil
 
     private var dimensions: CGSize {
         plateSize ?? CGSize(width: size * 1.75, height: size)
@@ -240,12 +278,83 @@ struct PrototypeStationMark: View {
     }
 
     var body: some View {
+        switch logoModel?.sportsComposition(for: channel) {
+        case .twoCrests?, .oneCrest?:
+            #if DEBUG
+            if let art = logoModel?.sportsArt(for: channel) {
+                PrototypeSportsArtMark(art: art, size: dimensions, cornerRadius: cornerRadius, bare: usesBareLogo)
+            } else {
+                artwork
+            }
+            #else
+            artwork
+            #endif
+        case .broadcaster(_, let glyph)?:
+            artwork.overlay(alignment: .bottomTrailing) {
+                if let glyph { PrototypeSportsGlyphChip(symbol: glyph.symbolName, plateHeight: dimensions.height) }
+            }
+        case .leagueBadge?, .glyph?:
+            if let symbol = logoModel?.sportsGlyphSymbol(for: channel) {
+                PrototypeSportsGlyph(symbol: symbol, size: dimensions, cornerRadius: cornerRadius, bare: usesBareLogo)
+            } else {
+                artwork
+            }
+        case .text?, nil:
+            artwork
+        }
+    }
+
+    private var artwork: some View {
         ChannelLogoArtwork(
-            name: channel.name, logoURL: channel.logoURL, size: dimensions,
+            name: logoModel == nil ? channel.name : LiveTVPrototypeModel.fallbackLogoName(for: channel),
+            logoURL: logoModel.map { $0.effectiveLogoURL(for: channel) } ?? channel.logoURL, size: dimensions,
             cornerRadius: cornerRadius, artworkInset: artworkInset,
             plozzChannelID: channel.source == .plozz ? channel.id : nil,
-            plozzChannelMood: channel.plozzChannelMood
+            plozzChannelMood: channel.plozzChannelMood,
+            style: usesBareLogo ? .bare(qualityBadge: qualityBadge) : .plate,
+            logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
+            placeholderScreeningKey: logoModel?.placeholderScreeningKey(for: channel)
         )
+    }
+}
+
+/// A sport symbol drawn white and fitted, never stretched, for an event channel with no logo.
+struct PrototypeSportsGlyph: View {
+    let symbol: String
+    let size: CGSize
+    let cornerRadius: CGFloat
+    let bare: Bool
+
+    var body: some View {
+        Image(systemName: symbol)
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(.white)
+            .padding(min(size.width, size.height) * 0.18)
+            .frame(width: size.width, height: size.height)
+            .background {
+                if !bare {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(.white.opacity(0.12))
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The sport glyph in the corner of a broadcaster's logo (composition "broadcaster logo + sport glyph").
+struct PrototypeSportsGlyphChip: View {
+    let symbol: String
+    let plateHeight: CGFloat
+
+    var body: some View {
+        Image(systemName: symbol)
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(.white)
+            .padding(plateHeight * 0.06)
+            .frame(width: plateHeight * 0.36, height: plateHeight * 0.36)
+            .background(Circle().fill(.black.opacity(0.55)))
+            .accessibilityHidden(true)
     }
 }
 
@@ -369,12 +478,22 @@ struct PrototypeGuideSurface: View {
     @Environment(\.themePalette) private var palette
     @Environment(\.gradientBackgroundsEnabled) private var gradientEnabled
 
+    /// The tvOS guide sits flat on the app background; only the accessibility
+    /// fallback below gets a surface.
+    private static var isFlat: Bool {
+        #if os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         Group {
             if reduceTransparency || contrast == .increased {
                 Color.clear.plozzSurface(.raised, cornerRadius: 0)
                     .clipShape(PrototypeLayout.guideShape)
-            } else if gradientEnabled {
+            } else if gradientEnabled || Self.isFlat {
                 Color.clear
             } else {
                 PrototypeLayout.guideShape
@@ -415,10 +534,23 @@ struct PrototypeControlSurface: View {
     }
 }
 
+private struct ChangeChannelLogoKey: EnvironmentKey {
+    static let defaultValue: ((LiveTVPrototypeChannel) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Opens the Change Logo sheet for a channel; `nil` where the host offers none.
+    var changeChannelLogo: ((LiveTVPrototypeChannel) -> Void)? {
+        get { self[ChangeChannelLogoKey.self] }
+        set { self[ChangeChannelLogoKey.self] = newValue }
+    }
+}
+
 enum PrototypeSheet: Identifiable {
     case filters, sources, guideTime, addSource, addPlaylist, serverSetup, multiviewFavorites, organization
     case program(LiveTVPrototypeProgram)
     case diagnostics(PlaybackDiagnosticReport)
+    case changeLogo(LiveTVPrototypeChannel)
 
     var id: String {
         switch self {
@@ -432,6 +564,99 @@ enum PrototypeSheet: Identifiable {
         case .multiviewFavorites: "multiview-favorites"
         case .program(let program): program.id
         case .diagnostics: "diagnostics"
+        case .changeLogo(let channel): "change-logo-\(channel.id)"
         }
     }
 }
+
+/// The three sports plate designs from `REPORT-sports-design.md`. Switching the design is changing `current`.
+enum LiveTVSportsDesign {
+    /// Design 1: large crests, the league badge small in the corner.
+    case clean
+    /// Design 2: the league badge leads and is the larger mark; crests follow.
+    case leagueLed
+    /// Design 3 (the parent's default): a score bug. The league reads at the left of every pill, then the crests in equal cells.
+    case scoreBug
+
+    static let current: LiveTVSportsDesign = .scoreBug
+
+    /// Crests are never smaller than this on a 1080p canvas (the minimum the sports design asks for).
+    static let minimumCrestSide: CGFloat = 40
+}
+
+#if DEBUG
+/// The TheSportsDB composition for an event channel in the current `LiveTVSportsDesign`: the league badge and one or two crests.
+/// Each image is fitted inside its own cell and never stretched; crests are scaled uniformly, so a tall and a wide crest take the
+/// same cell. Debug builds with `-PlozzLiveTVSportsArt thesportsdb` only.
+struct PrototypeSportsArtMark: View {
+    let art: LiveTVSportsArt
+    let size: CGSize
+    let cornerRadius: CGFloat
+    let bare: Bool
+
+    private var inset: CGFloat { min(size.width, size.height) * 0.08 }
+    private var side: CGFloat { size.height }
+
+    var body: some View {
+        ZStack {
+            switch LiveTVSportsDesign.current {
+            case .scoreBug: scoreBug
+            case .clean: clean
+            case .leagueLed: leagueLed
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .background {
+            if !bare {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(.white.opacity(0.12))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Badge cell on a darker ground, then a cell per crest, a hairline between cells.
+    private var scoreBug: some View {
+        let cell = max(side, 1)
+        let crestWidth = min(cell, (size.width - cell) / CGFloat(max(art.crests.count, 1)))
+        return HStack(spacing: 0) {
+            image(art.leagueBadge, in: CGSize(width: cell, height: size.height))
+                .background(.black.opacity(0.35))
+            ForEach(Array(art.crests.enumerated()), id: \.offset) { _, crest in
+                Rectangle().fill(.white.opacity(0.18)).frame(width: 1)
+                image(crest, in: CGSize(width: crestWidth, height: size.height))
+            }
+        }
+    }
+
+    private var clean: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                ForEach(Array(art.crests.enumerated()), id: \.offset) { _, crest in
+                    image(crest, in: CGSize(width: size.width / CGFloat(max(art.crests.count, 1)), height: size.height))
+                }
+            }
+            if let badge = art.leagueBadge {
+                image(badge, in: CGSize(width: side * 0.4, height: side * 0.4))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            }
+        }
+    }
+
+    private var leagueLed: some View {
+        HStack(spacing: 0) {
+            image(art.leagueBadge, in: CGSize(width: side * 1.3, height: size.height))
+            ForEach(Array(art.crests.enumerated()), id: \.offset) { _, crest in
+                image(crest, in: CGSize(width: side * 0.7, height: size.height * 0.7))
+            }
+        }
+    }
+
+    private func image(_ url: URL?, in area: CGSize) -> some View {
+        ChannelLogoArtwork(
+            name: "", logoURL: url, size: area, cornerRadius: 0, artworkInset: inset, style: .bare()
+        )
+        .frame(width: area.width, height: area.height)
+    }
+}
+#endif

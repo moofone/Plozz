@@ -1,5 +1,6 @@
 import CoreModels
 import Foundation
+import MetadataKit
 import Observation
 
 public enum LiveTVPrototypeSource: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -156,10 +157,20 @@ public struct LiveTVPrototypeProgram: Codable, Identifiable, Equatable, Sendable
 }
 
 extension LiveTVPrototypeChannel {
-    /// The channel as the player lists it.
-    public func playerItem(program: LiveChannelProgramInfo?) -> LiveChannelOnNowItem {
+    /// The channel as the player lists it, with exactly `resolvedLogoURL` (nil draws the name).
+    public func playerItem(program: LiveChannelProgramInfo?, resolvedLogoURL: URL?) -> LiveChannelOnNowItem {
         LiveChannelOnNowItem(
-            channelID: id, channelName: name, number: number, logoURL: logoURL,
+            channelID: id, channelName: name, number: number, logoURL: resolvedLogoURL,
+            plozzChannelID: source == .plozz ? id : nil,
+            plozzChannelMood: source == .plozz ? plozzChannelMood : nil, program: program
+        )
+    }
+
+    /// The channel as the player lists it.
+    /// `logoURL` replaces the provider's, such as the user's or TMDB's choice.
+    public func playerItem(program: LiveChannelProgramInfo?, logoURL: URL? = nil) -> LiveChannelOnNowItem {
+        LiveChannelOnNowItem(
+            channelID: id, channelName: name, number: number, logoURL: logoURL ?? self.logoURL,
             plozzChannelID: source == .plozz ? id : nil,
             plozzChannelMood: source == .plozz ? plozzChannelMood : nil, program: program
         )
@@ -233,6 +244,19 @@ private final class LiveTVPrototypeGuideState {
     var programs: [String: [LiveTVPrototypeProgram]] = [:]
     var knownChannelIDs: Set<String> = []
     var pendingChannelIDs: Set<String> = []
+}
+
+@MainActor
+@Observable
+private final class LiveTVPrototypeLogoState {
+    /// Logos that replace the provider's: the user's choices and TMDB matches.
+    var urls: [LiveTVChannelLogoKey: URL] = [:]
+    /// Changes whenever ``urls`` does, for observers that cannot watch the dictionary.
+    var revision = 0
+    #if DEBUG
+    /// TheSportsDB art for league-tagged event channels; debug builds with the launch argument only.
+    var sports: [LiveTVChannelLogoKey: LiveTVSportsArt] = [:]
+    #endif
 }
 
 private struct LiveTVCatalogIndex<Entry: Identifiable> {
@@ -586,7 +610,11 @@ public final class LiveTVPrototypeModel {
     @ObservationIgnored private var channelsByID = LiveTVCatalogIndex<LiveTVPrototypeChannel>()
     @ObservationIgnored private var categoryChannelIndices: [String: [Int]] = [:]
     @ObservationIgnored private var isBatchingFilterChanges = false
-    @ObservationIgnored private var suppliedChannels: [LiveTVPrototypeChannel]?
+    @ObservationIgnored private var suppliedChannels: [LiveTVPrototypeChannel]? {
+        didSet { placeholderLogos = LiveTVLogoPlaceholders.placeholders(in: suppliedChannels ?? []) }
+    }
+    /// Provider logo URLs shared by three or more brands in one source; never drawn as a channel logo.
+    @ObservationIgnored private var placeholderLogos: Set<LiveTVPlaceholderLogo> = []
     @ObservationIgnored private var preparedBuild: CatalogBuild?
     /// What the lists now published were derived from, when that is fully described by inputs.
     @ObservationIgnored private var installedInputs: CatalogInputs?
@@ -597,6 +625,14 @@ public final class LiveTVPrototypeModel {
     @ObservationIgnored private var pendingPreferences: LiveTVPreferences?
     @ObservationIgnored private var savedBrowse = LiveTVBrowsePreferences()
     private let guideState = LiveTVPrototypeGuideState()
+    private let logoState = LiveTVPrototypeLogoState()
+    @ObservationIgnored private let logoService: LiveTVChannelLogoService?
+    @ObservationIgnored private var logoTask: Task<Void, Never>?
+    @ObservationIgnored private var isResolvingLogos = false
+    @ObservationIgnored private var reprioritiseTask: Task<Void, Never>?
+    @ObservationIgnored private var remoteLogoObserver: NSObjectProtocol?
+    /// Counts catalogs, so results computed for a replaced catalog are ignored.
+    @ObservationIgnored private var logoGeneration = 0
     private var importedPrograms: [String: [LiveTVPrototypeProgram]] {
         get { guideState.programs }
         set { guideState.programs = newValue }
@@ -614,30 +650,51 @@ public final class LiveTVPrototypeModel {
         scenario: LiveTVPrototypeScenario = .mixedGuide,
         isLargeCatalog: Bool = false,
         channels: [LiveTVPrototypeChannel]? = nil,
-        preferencesStore: (any LiveTVPreferencesStoring)? = nil
+        preferencesStore: (any LiveTVPreferencesStoring)? = nil,
+        logoService: LiveTVChannelLogoService? = nil
     ) {
+        self.logoService = logoService
         self.now = now
         self.scenario = scenario
         self.isLargeCatalog = isLargeCatalog
         self.preferencesStore = preferencesStore
         #if DEBUG
         suppliedChannels = channels
+        placeholderLogos = LiveTVLogoPlaceholders.placeholders(in: channels ?? [])
         favoriteIDs = channels == nil && preferencesStore == nil ? Set((1...5).map(Self.channelID)) : []
         #else
         suppliedChannels = channels ?? []
+        placeholderLogos = LiveTVLogoPlaceholders.placeholders(in: channels ?? [])
         #endif
         if preferencesStore != nil { loadPreferences() }
         rebuildCatalog()
+        resolveLogos()
+        if let logoService {
+            // Choices that arrive from another device apply to the channels on screen.
+            remoteLogoObserver = NotificationCenter.default.addObserver(
+                forName: LiveTVChannelLogoStore.didApplyRemoteChangesNotification,
+                object: logoService.store, queue: nil
+            ) { [weak self] _ in
+                Task { @MainActor in self?.resolveLogos() }
+            }
+        }
+    }
+
+    deinit {
+        logoTask?.cancel()
+        if let remoteLogoObserver { NotificationCenter.default.removeObserver(remoteLogoObserver) }
     }
 
     public func replaceChannels(_ channels: [LiveTVPrototypeChannel]) throws {
         guard Set(channels.map(\.id)).count == channels.count else {
             throw LiveTVPrototypeDataError.duplicateChannelID
         }
+        let changed = suppliedChannels != channels
         suppliedChannels = channels
         let ids = Set(channels.map(\.id))
         importedPrograms = importedPrograms.filter { ids.contains($0.key) }
         rebuildCatalog()
+        if changed { resolveLogos() }
     }
 
     public func replacePrograms(_ programs: [LiveTVPrototypeProgram]) throws {
@@ -687,6 +744,7 @@ public final class LiveTVPrototypeModel {
             $0.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
         }
         rebuildCatalog()
+        resolveLogos()
     }
 
     public func synchronizeClock(to date: Date = Date()) {
@@ -710,6 +768,232 @@ public final class LiveTVPrototypeModel {
 
     public func channel(id: String) -> LiveTVPrototypeChannel? {
         channelsByID[id]
+    }
+
+    // MARK: Channel logos
+
+    /// The logo to draw for a channel: the user's choice, then the TMDB network match,
+    /// then the provider's own. Views observe this, so a late match redraws the logo.
+    public func effectiveLogoURL(for channel: LiveTVPrototypeChannel) -> URL? {
+        logoState.urls[LiveTVChannelLogoKey(channel: channel)] ?? providerLogoURL(for: channel)
+    }
+
+    /// The provider's own logo, unless many unrelated channels share it (a flag or brand placeholder).
+    /// `nil` makes the channel draw its name instead.
+    public func providerLogoURL(for channel: LiveTVPrototypeChannel) -> URL? {
+        guard let url = channel.logoURL else { return nil }
+        let logo = LiveTVPlaceholderLogo(sourceID: channel.playlistSourceID ?? channel.source.rawValue, url: url)
+        return placeholderLogos.contains(logo) ? nil : url
+    }
+
+    /// The brand key to screen the drawn image against, or `nil` when the drawn logo is the user's
+    /// or an automatic match (those are never screened) or there is no logo.
+    public func placeholderScreeningKey(for channel: LiveTVPrototypeChannel) -> String? {
+        guard channel.source != .plozz, logoState.urls[LiveTVChannelLogoKey(channel: channel)] == nil,
+              providerLogoURL(for: channel) != nil else { return nil }
+        return LiveTVLogoPlaceholders.brandKey(channel.name)
+    }
+
+    /// The name drawn when there is no logo: the channel name without its prefix and quality words.
+    public static func fallbackLogoName(for channel: LiveTVPrototypeChannel) -> String {
+        let cleaned = LiveTVTMDbLogoMatcher.primaryKey(channel.name)
+        return cleaned.isEmpty ? channel.name : cleaned
+    }
+
+    /// How an event channel's plate is composed, or `nil` for a channel that is not an event and for an event whose logo the user
+    /// chose. An event with no league and no sport still gets `.text` (its name). The broadcaster's logo counts as available when
+    /// the resolver stored one for the channel.
+    public func sportsComposition(for channel: LiveTVPrototypeChannel) -> LiveTVSportsComposition? {
+        let groups = channel.groups ?? []
+        guard channel.source != .plozz, !hasLogoOverride(channel),
+              LiveTVChannelKind.isEvent(name: channel.name, groups: groups) else { return nil }
+        var crestCount = 0
+        #if DEBUG
+        crestCount = logoState.sports[LiveTVChannelLogoKey(channel: channel)]?.crests.count ?? 0
+        #endif
+        return LiveTVSportsComposition.compose(
+            name: channel.name, groups: groups, crestCount: crestCount,
+            broadcasterLogoAvailable: logoState.urls[LiveTVChannelLogoKey(channel: channel)] != nil
+        )
+    }
+
+    /// The two teams of a league event, for the matchup card. `nil` when the title does not name exactly two teams.
+    public func sportsMatchup(for channel: LiveTVPrototypeChannel) -> LiveTVSportsMatchup? {
+        guard sportsComposition(for: channel) != nil else { return nil }
+        return LiveTVSportsMatchup.matchup(name: channel.name, groups: channel.groups ?? [])
+    }
+
+    /// Team crests found for an event channel, in the order the title names the teams. Empty in Release builds, where crests stay off
+    /// until TheSportsDB permission arrives.
+    public func sportsCrests(for channel: LiveTVPrototypeChannel) -> [URL] {
+        #if DEBUG
+        logoState.sports[LiveTVChannelLogoKey(channel: channel)]?.crests ?? []
+        #else
+        []
+        #endif
+    }
+
+    /// The sport glyph for an event channel that has no league badge and no broadcaster logo.
+    public func sportsGlyphSymbol(for channel: LiveTVPrototypeChannel) -> String? {
+        switch sportsComposition(for: channel) {
+        case .glyph(let glyph)?: glyph.symbolName
+        case .leagueBadge(let league)? where logoState.urls[LiveTVChannelLogoKey(channel: channel)] == nil: league.glyphSymbolName
+        default: nil
+        }
+    }
+
+    public var canChangeLogos: Bool { logoService != nil }
+    public var isTMDbLogoAccessEnabled: Bool { logoService?.isTMDbEnabled ?? false }
+
+    public func canChangeLogo(of channel: LiveTVPrototypeChannel) -> Bool {
+        logoService != nil && channel.source != .plozz
+    }
+
+    public func hasLogoOverride(_ channel: LiveTVPrototypeChannel) -> Bool {
+        logoService?.store.hasOverride(LiveTVChannelLogoKey(channel: channel)) ?? false
+    }
+
+    /// Matches channels to TMDB networks in the background and publishes each batch.
+    /// A new call replaces the previous run, and results for an older catalog are dropped.
+    public func resolveLogos() {
+        logoTask?.cancel()
+        logoGeneration &+= 1
+        guard let logoService, let channels = suppliedChannels, !channels.isEmpty else {
+            logoTask = nil
+            isResolvingLogos = false
+            return
+        }
+        let generation = logoGeneration
+        let requests = Self.logoPriorityOrder(channels: channels, visible: visibleChannels, favoriteIDs: favoriteIDs)
+            .filter { $0.source != .plozz }.map(LiveTVLogoRequest.init(channel:))
+        isResolvingLogos = true
+        // Stored choices are applied at once so a logo never flashes the provider's first.
+        setLogoURLs(logoService.storedLogoURLs(for: requests.map(\.identity)))
+        #if DEBUG
+        let events: [(LiveTVChannelLogoKey, LiveTVSportsEvent)] = LiveTVSportsArtService.shared == nil ? [] :
+            channels.compactMap { channel in
+                channel.source == .plozz ? nil
+                    : LiveTVSportsEventParser.parse(channel.name, groups: channel.groups ?? []).map { (LiveTVChannelLogoKey(channel: channel), $0) }
+            }
+        #endif
+        logoTask = Task(priority: .utility) { [weak self] in
+            await logoService.resolve(requests) { urls in
+                await self?.applyLogos(urls, generation: generation)
+            }
+            await self?.finishResolvingLogos(generation: generation)
+            #if DEBUG
+            guard let sportsService = LiveTVSportsArtService.shared else { return }
+            for (key, event) in events {
+                if Task.isCancelled { return }
+                let art = await sportsService.art(for: event)
+                await self?.applySportsArt(art, for: key, generation: generation)
+            }
+            #endif
+        }
+    }
+
+    private func finishResolvingLogos(generation: Int) {
+        if generation == logoGeneration { isResolvingLogos = false }
+    }
+
+    /// Channels in the order logos are looked up: the current filter in guide order, then favourites, then the rest.
+    nonisolated static func logoPriorityOrder(
+        channels: [LiveTVPrototypeChannel], visible: [LiveTVPrototypeChannel], favoriteIDs: Set<String>
+    ) -> [LiveTVPrototypeChannel] {
+        var seen = Set<String>()
+        var ordered: [LiveTVPrototypeChannel] = []
+        ordered.reserveCapacity(channels.count)
+        for channel in visible where seen.insert(channel.id).inserted { ordered.append(channel) }
+        for channel in channels where favoriteIDs.contains(channel.id) && seen.insert(channel.id).inserted {
+            ordered.append(channel)
+        }
+        for channel in channels where seen.insert(channel.id).inserted { ordered.append(channel) }
+        return ordered
+    }
+
+    /// A changed filter moves the visible channels to the front of an unfinished lookup.
+    /// Waits for typing to pause; lookups already done are kept.
+    private func reprioritiseLogos() {
+        guard isResolvingLogos else { return }
+        reprioritiseTask?.cancel()
+        reprioritiseTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.isResolvingLogos else { return }
+            self.resolveLogos()
+        }
+    }
+
+    #if DEBUG
+    private func applySportsArt(_ art: LiveTVSportsArt, for key: LiveTVChannelLogoKey, generation: Int) {
+        guard generation == logoGeneration, !Task.isCancelled, logoState.sports[key] != art else { return }
+        logoState.sports[key] = art
+        logoState.revision &+= 1
+    }
+
+    /// League badge and team crests for an event channel. They layer on top of the keyless Wikidata league
+    /// badge, but never replace a logo the user chose.
+    public func sportsArt(for channel: LiveTVPrototypeChannel) -> LiveTVSportsArt? {
+        let key = LiveTVChannelLogoKey(channel: channel)
+        guard !hasLogoOverride(channel), let art = logoState.sports[key], !art.isEmpty else { return nil }
+        return art
+    }
+    #endif
+
+    private func applyLogos(_ urls: [LiveTVChannelLogoKey: URL], generation: Int) {
+        guard generation == logoGeneration, !Task.isCancelled else { return }
+        var merged = logoState.urls
+        merged.merge(urls) { _, new in new }
+        setLogoURLs(merged)
+    }
+
+    private func setLogoURLs(_ urls: [LiveTVChannelLogoKey: URL]) {
+        guard urls != logoState.urls else { return }
+        logoState.urls = urls
+        logoState.revision &+= 1
+    }
+
+    private func setLogoURL(_ url: URL?, for key: LiveTVChannelLogoKey) {
+        var urls = logoState.urls
+        urls[key] = url
+        setLogoURLs(urls)
+    }
+
+    /// Changes when any channel's logo changes.
+    public var logoRevision: Int { logoState.revision }
+
+    /// Searches TMDB's network list; needs no key.
+    public func searchLogoNetworks(_ query: String) async -> [LiveTVLogoNetworkResult] {
+        await logoService?.searchNetworks(query) ?? []
+    }
+
+    public func logoNetwork(id: Int) async -> TMDbNetworkLogo? {
+        await logoService?.networkLogo(id: id)
+    }
+
+    /// Uses a TMDB network's logo for the channel. `false` when TMDB cannot supply one.
+    public func chooseLogoNetwork(_ id: Int, for channel: LiveTVPrototypeChannel) async -> Bool {
+        guard let logoService, channel.source != .plozz else { return false }
+        let key = LiveTVChannelLogoKey(channel: channel)
+        guard let url = await logoService.chooseNetwork(id: id, for: key) else { return false }
+        setLogoURL(url, for: key)
+        return true
+    }
+
+    /// Uses an image URL for the channel. `false` when the URL is not an acceptable http(s) URL.
+    public func chooseLogoURL(_ text: String, for channel: LiveTVPrototypeChannel) -> Bool {
+        guard let logoService, channel.source != .plozz else { return false }
+        let key = LiveTVChannelLogoKey(channel: channel)
+        guard let url = logoService.chooseURL(text, for: key) else { return false }
+        setLogoURL(url, for: key)
+        return true
+    }
+
+    /// Removes the user's choice; the channel goes back to its TMDB match or the provider's logo.
+    public func resetLogo(for channel: LiveTVPrototypeChannel) {
+        guard let logoService else { return }
+        let identity = LiveTVChannelLogoIdentity(channel: channel)
+        setLogoURL(logoService.resetOverride(for: identity), for: identity.key)
+        resolveLogos()
     }
 
     public func guideRow(for channelID: String, preferring section: LiveTVGuideSection? = nil) -> LiveTVGuideRowID? {
@@ -1341,6 +1625,7 @@ public final class LiveTVPrototypeModel {
             refreshCategoryCounts: refreshCategoryCounts, hasGuide: { hasGuide(for: $0) }
         )
         refreshGuideChannels()
+        reprioritiseLogos()
     }
 
     private nonisolated static func filteredCatalog(
@@ -1364,8 +1649,10 @@ public final class LiveTVPrototypeModel {
         let guideOnly = filter.guideOnly
         let sort = filter.sort
 
+        let debugPrefixes = LiveTVDebugCountryPrefixFilter.prefixes
         func isEligible(_ channel: LiveTVPrototypeChannel) -> Bool {
-            !hiddenChannelIDs.contains(channel.id)
+            LiveTVDebugCountryPrefixFilter.matches(channel, prefixes: debugPrefixes)
+                && !hiddenChannelIDs.contains(channel.id)
                 && (source == nil || channel.source == source)
                 && (language == nil || channel.languages.contains(where: { Self.normalized($0) == language }))
                 && (country == nil || channel.countries.contains(where: { Self.normalized($0) == country }))

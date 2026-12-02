@@ -1287,7 +1287,7 @@ private extension UIImage {
     /// visible content, and measures the logo's luminance (used to pick and gate
     /// the contrast halo). Returns `nil` when nothing usable remains (no decodable
     /// image, or removal erased essentially everything).
-    func preparedAsHeroLogo() -> PreparedLogo? {
+    internal func preparedAsHeroLogo() -> PreparedLogo? {
         guard let cg = cgImage, cg.width > 0, cg.height > 0 else {
             return PreparedLogo(image: self, luminance: 0.0)
         }

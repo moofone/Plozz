@@ -186,7 +186,7 @@ struct LiveTVShellDestination: View {
                 channelID: playback.channel.id,
                 title: playback.channel.name,
                 input: playback.input,
-                logoURL: playback.channel.logoURL,
+                logoURL: LiveTVChannelLogoService.shared.effectiveLogoURL(for: playback.channel),
                 plozzChannelMood: playback.channel.plozzChannelMood,
                 makeEngine: {
                     library.makeEngine(

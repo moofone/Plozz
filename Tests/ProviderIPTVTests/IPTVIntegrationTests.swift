@@ -1041,6 +1041,15 @@ final class IPTVIntegrationTests: XCTestCase {
         func cancel() {}
     }
 
+    /// The provider's `epg_channel_id` must reach the lineup the Live TV catalogue is built from.
+    func testXtreamLineupCarriesTheProviderGuideIDs() async throws {
+        IPTVFixture.state.handler = Self.twoChannelXtream
+        let provider = try await makeXtreamGuideProvider(guideIndex: SavedGuideIndex(saved: [])) { _, _, _, _, _ in [] }
+        let channels = try await provider.liveTVChannels()
+        XCTAssertEqual(channels.map(\.guideID), ["news", "sports"])
+        await provider.teardown()
+    }
+
     func testXtreamReadsSavedGuideThenBatchWithoutChannelRequests() async throws {
         IPTVFixture.state.handler = Self.twoChannelXtream
         let from = Date(timeIntervalSince1970: 100), to = Date(timeIntervalSince1970: 500)

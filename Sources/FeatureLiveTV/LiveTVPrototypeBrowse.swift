@@ -43,6 +43,12 @@ struct PrototypeBrowser: View {
     var leadingExit: (() -> Void)?
     var isEmbeddedInPlayer = false
     var previewChannel: ((LiveTVGuideRowID) -> Void)?
+    /// tvOS Liquid Glass presentation hooks. With either set, the plate's `Menu`
+    /// and the cells' `.contextMenu` are not attached; nil keeps them.
+    /// Plate Select.
+    var onChannelSelect: ((LiveTVPrototypeChannel) -> Void)?
+    /// Select held on a cell, with the cell's screen frame (`nil` programme on a gap).
+    var onProgramHold: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram?, CGRect) -> Void)?
     @State private var scrollID: LiveTVGuideRowID?
     @State private var pendingFocus: PrototypeBrowseFocus?
     @State private var restorationFallback: PrototypeBrowseFocus?
@@ -183,7 +189,8 @@ struct PrototypeBrowser: View {
                                     selectionAction: selectionAction,
                                     selectionMarked: selectedChannelIDs.contains(row.channelID),
                                     canHide: hideChannel != nil,
-                                    focusPolicy: rowFocusPolicy(for: row))
+                                    focusPolicy: rowFocusPolicy(for: row),
+                                    routesGlassPresentation: onChannelSelect != nil || onProgramHold != nil)
                             }
                         },
                         horizontalNavigation: useNativeNavigation,
@@ -281,26 +288,22 @@ struct PrototypeBrowser: View {
                 timeline.offset = value
             }
         }
-        .padding(.leading, PrototypeLayout.guideInset)
-        #if os(iOS)
-        .padding(.top, isEmbeddedInPlayer ? 0 : PrototypeLayout.guideInset)
-        #else
-        .padding(.top, PrototypeLayout.guideInset)
-        #endif
-        .padding(.trailing, PrototypeLayout.guideTrailingInset)
-        .background {
-            #if os(iOS)
-            if !isEmbeddedInPlayer { PrototypeGuideSurface() }
-            #else
-            PrototypeGuideSurface()
-            #endif
-        }
-        .clipShape(PrototypeLayout.guideShape)
         #if os(tvOS)
+        // The Liquid Glass guide fills its container edge to edge (plate at its
+        // leading edge, ruler at its top) and sits flat on the app background.
+        .background { PrototypeGuideSurface() }
         .focusSection()
         .onExitCommand(perform: openToolbar.map { action in
             { if !isRestoringFocus { action() } }
         })
+        #else
+        .padding(.leading, PrototypeLayout.guideInset)
+        .padding(.top, isEmbeddedInPlayer ? 0 : PrototypeLayout.guideInset)
+        .padding(.trailing, PrototypeLayout.guideTrailingInset)
+        .background {
+            if !isEmbeddedInPlayer { PrototypeGuideSurface() }
+        }
+        .clipShape(PrototypeLayout.guideShape)
         #endif
         .onChange(of: confirmedFocus, initial: true) { _, target in
             hasFocus = target != nil
@@ -435,6 +438,7 @@ struct PrototypeBrowser: View {
         let selectionMarked: Bool
         let canHide: Bool
         let focusPolicy: LiveTVGuideRowFocusPolicy
+        let routesGlassPresentation: Bool
     }
 
     private func rowFocusPolicy(for row: LiveTVGuideRowID) -> LiveTVGuideRowFocusPolicy {
@@ -495,7 +499,9 @@ struct PrototypeBrowser: View {
                 focusPolicy: rowFocusPolicy(for: entry.id),
                 horizontalNavigation: useNativeNavigation,
                 selectedTarget: touchSelection,
-                selectForPreview: previewChannel.map { action in { action(entry.id) } }
+                selectForPreview: previewChannel.map { action in { action(entry.id) } },
+                onChannelSelect: onChannelSelect.map { action in { action(channel) } },
+                onProgramHold: onProgramHold.map { action in { program, frame in action(channel, program, frame) } }
             )
         }
         .id(entry.id)
@@ -794,6 +800,10 @@ struct PrototypeTimeRuler: View {
     var body: some View {
         HStack(alignment: .center, spacing: PrototypeLayout.columnGap) {
             Group {
+                #if os(tvOS)
+                // The channel heading is drawn above the guide; this cell stays empty.
+                Color.clear.frame(height: height)
+                #else
                 if isLoading {
                     PrototypeSkeletonText(font: .caption, fraction: 0.6)
                         .padding(.horizontal, PrototypeLayout.rowInset)
@@ -801,6 +811,7 @@ struct PrototypeTimeRuler: View {
                 } else {
                     PrototypeGuideSectionLabel(section: section)
                 }
+                #endif
             }
             .frame(width: PrototypeLayout.stationWidth(for: width), alignment: .leading)
             GeometryReader { geometry in
@@ -817,7 +828,14 @@ struct PrototypeTimeRuler: View {
                             : .dateTime.hour().minute())
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
+                            #if os(tvOS)
+                            .font(.system(size: PrototypeLayout.rulerFontSize, weight: .medium).monospacedDigit())
+                            .foregroundStyle(palette.primaryText.opacity(
+                                PrototypeGuideCellMetrics.isGone(tickStart: time, now: now) ? 0.34 : 0.70))
+                            .padding(.leading, PrototypeLayout.rulerLabelInset)
+                            #else
                             .padding(.leading, PrototypeLayout.rowInset)
+                            #endif
                             .frame(width: tickWidth, alignment: .leading)
                     }
                 }
@@ -844,7 +862,8 @@ struct PrototypeTimeRuler: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if showsNowMarker {
+                // Apple-style tvOS shows "now" by the focused programme's fill instead.
+                if showsNowMarker && Self.drawsNowMarker {
                     PrototypeNowMarker(
                         start: start, now: now, timelineOffset: timelineOffset,
                         viewportSeconds: PrototypeLayout.viewportSeconds(for: width)
@@ -855,6 +874,14 @@ struct PrototypeTimeRuler: View {
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(palette.primaryText)
+    }
+
+    private static var drawsNowMarker: Bool {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
     }
 
     /// Half-hour ticks from a screen before the visible time to a screen after it.
@@ -972,6 +999,12 @@ struct PrototypeGuideRow: View {
     /// What the viewer picked by touch, which has no focus to show it with.
     var selectedTarget: PrototypeBrowseFocus?
     var selectForPreview: (() -> Void)?
+    var onChannelSelect: (() -> Void)?
+    var onProgramHold: ((LiveTVPrototypeProgram?, CGRect) -> Void)?
+    #if os(tvOS)
+    /// Set once a hold fires, so the release that follows doesn't also act as a tap.
+    @State private var holdConsumedSelect = false
+    #endif
     @ScaledMetric(relativeTo: .subheadline) private var scaledRowHeight: CGFloat = PrototypeLayout.rowHeight
 
     private var rowHeight: CGFloat {
@@ -1007,7 +1040,7 @@ struct PrototypeGuideRow: View {
                 sources: sources, guideTime: programs.isEmpty ? nil : guideTime, hide: hide,
                 selectionAction: selectionAction, selectionMarked: selectionMarked,
                 libraryItem: currentLibraryItem, openLibraryItem: openLibraryItem,
-                selectForPreview: selectForPreview
+                selectForPreview: selectForPreview, onSelect: onChannelSelect
             )
                 .frame(width: PrototypeLayout.stationWidth(for: width))
                 .focused(focus, equals: channelFocus)
@@ -1018,6 +1051,9 @@ struct PrototypeGuideRow: View {
                     followsTimeline: true
                 )
                     .frame(maxWidth: .infinity)
+                    #if os(tvOS)
+                    .padding(.trailing, PrototypeLayout.cellGap)
+                    #endif
             } else {
                 PrototypeSynchronizedTimeline(
                     timeline: timeline,
@@ -1032,64 +1068,17 @@ struct PrototypeGuideRow: View {
                         ForEach(timelineItems) { item in
                             if let slot = item.slot {
                                 if let program = slot.program {
-                                    Button { activate(program) } label: {
-                                        PrototypeProgramLabel(
-                                            program: program, now: now,
-                                            availableWidth: max(0, cellWidth(slot) - PrototypeLayout.rowInset * 2)
-                                        )
-                                        .padding(.horizontal, min(PrototypeLayout.rowInset, slotWidth(slot) / 4))
-                                        .frame(
-                                            width: cellWidth(slot),
-                                            height: PrototypeLayout.programHeight(in: rowHeight),
-                                            alignment: .leading
-                                        )
-                                        .clipped()
-                                        .background {
-                                            PrototypeElapsedProgramFill(
-                                                elapsedWidth: timelineWidth * now.timeIntervalSince(slot.start) / viewportSeconds
-                                            )
-                                        }
-                                    }
-                                    .buttonStyle(PrototypeButtonStyle(
-                                        selected: selectedTarget == programFocus(program.id),
-                                        padded: false, surface: .program,
-                                        focusChanged: { focusChanged(programFocus(program.id), $0) }
-                                    ))
-                                    .focusEffectDisabled()
-                                    .padding(.vertical, PrototypeLayout.programInset)
-                                    .padding(.trailing, min(PrototypeLayout.cellGap, slotWidth(slot) / 4))
-                                    .frame(width: slotWidth(slot), height: rowHeight)
-                                    .clipped()
-                                    .focused(focus, equals: programFocus(program.id))
-                                    .disabled(isFocusDisabled(programFocus(program.id)))
-                                    .contextMenu {
-                                        Button("Program details", systemImage: "info.circle") { details(program) }
-                                        PrototypeChannelActions(
-                                            favorite: favorite, play: tune, toggleFavorite: toggleFavorite, hide: hide,
-                                            primaryTitle: selectionAction ?? "Play channel", isSelection: selectionAction != nil,
-                                            libraryItem: channel.source == .plozz ? program.libraryItem : nil,
-                                            openLibraryItem: openLibraryItem)
-                                        Button("Search channels", systemImage: "magnifyingglass", action: controls)
-                                        Button(action: sources) {
-                                            Label {
-                                                Text(SettingsCopy.tvSources)
-                                            } icon: {
-                                                Image(systemName: "antenna.radiowaves.left.and.right")
-                                            }
-                                        }
-                                        Button("Guide time", systemImage: "calendar", action: guideTime)
-                                        Button("Back to top", systemImage: "arrow.up.to.line", action: top)
-                                        Button("Now", systemImage: "clock", action: goToNow)
-                                    }
+                                    programCell(program, slot: slot)
                                 } else {
                                     channelContent(
                                         slotID: slot.id,
-                                        elapsedWidth: timelineWidth * now.timeIntervalSince(slot.start) / viewportSeconds
+                                        elapsedWidth: timelineWidth * now.timeIntervalSince(slot.start) / viewportSeconds,
+                                        cellWidth: cellWidth(slot)
                                     )
                                         .frame(width: cellWidth(slot))
                                         .padding(.trailing, min(PrototypeLayout.cellGap, slotWidth(slot) / 4))
                                         .frame(width: slotWidth(slot), height: rowHeight)
-                                        .clipped()
+                                        .programSlotClip()
                                 }
                             } else {
                                 Color.clear.frame(width: item.width, height: rowHeight)
@@ -1149,7 +1138,8 @@ struct PrototypeGuideRow: View {
     }
 
     private func channelContent(
-        slotID: String? = nil, elapsedWidth: CGFloat = 0, followsTimeline: Bool = false
+        slotID: String? = nil, elapsedWidth: CGFloat = 0, followsTimeline: Bool = false,
+        cellWidth: CGFloat? = nil
     ) -> some View {
         let target = PrototypeBrowseFocus.channelContent(channel.id, slotID: slotID, section: section)
         return Button {
@@ -1158,14 +1148,17 @@ struct PrototypeGuideRow: View {
             if selectionAction != nil { tune() }
             else { selectForPreview?() }
             #else
+            if consumeHold() { return }
             tune()
             #endif
         } label: {
             PrototypeGuideGap(
                 channelName: channel.name, height: rowHeight,
-                state: guideGapState, showsStatus: focus.wrappedValue?.rowID == channelFocus.rowID
+                state: guideGapState, showsStatus: focus.wrappedValue?.rowID == channelFocus.rowID,
+                cellWidth: cellWidth
             )
                 .frame(maxWidth: .infinity)
+                #if !os(tvOS)
                 .background {
                     if followsTimeline {
                         PrototypeTimelineReader(timeline: timeline) {
@@ -1175,12 +1168,20 @@ struct PrototypeGuideRow: View {
                         PrototypeElapsedProgramFill(elapsedWidth: elapsedWidth)
                     }
                 }
+                #endif
                 .contentShape(Rectangle())
         }
+        #if os(tvOS)
+        .buttonStyle(PrototypeGuideCellStyle(
+            tone: .noData, cellWidth: cellWidth ?? timelineWidth, elapsedWidth: 0,
+            focusChanged: { focusChanged(target, $0) }))
+        .holdsForPresentation(onProgramHold.map { hold in { frame in hold(nil, frame) } }, consumed: $holdConsumedSelect)
+        #else
         .buttonStyle(PrototypeButtonStyle(
             selected: selectedTarget == target,
             padded: false, surface: .guide, focusChanged: { focusChanged(target, $0) }
         ))
+        #endif
         .focusEffectDisabled()
         .focused(focus, equals: target)
         .disabled(isFocusDisabled(target))
@@ -1189,11 +1190,11 @@ struct PrototypeGuideRow: View {
         .accessibilityHint(Text(selectionAction ?? "Play channel"))
         .accessibilityAddTraits(selectionMarked ? .isSelected : [])
         .accessibilityIdentifier("live-tv-channel-content-\(section.rawValue)-\(channel.number)-\(slotID ?? "whole")")
-        .contextMenu {
+        .optionalContextMenu(isAttached: onProgramHold == nil) {
             PrototypeChannelActions(
                 favorite: favorite, play: tune, toggleFavorite: toggleFavorite, hide: hide,
                 primaryTitle: selectionAction ?? "Play channel", isSelection: selectionAction != nil,
-                libraryItem: currentLibraryItem, openLibraryItem: openLibraryItem)
+                libraryItem: currentLibraryItem, openLibraryItem: openLibraryItem, channel: channel)
             Button("Search channels", systemImage: "magnifyingglass", action: controls)
             Button(action: sources) {
                 Label {
@@ -1204,6 +1205,89 @@ struct PrototypeGuideRow: View {
             }
             Button("Back to top", systemImage: "arrow.up.to.line", action: top)
         }
+    }
+
+    /// One programme cell. Touch and the classic TV guide keep the outlined,
+    /// padded button; the tvOS Liquid Glass guide tones the cell by the clock.
+    private func programCell(_ program: LiveTVPrototypeProgram, slot: LiveTVGuideSlot) -> some View {
+        let cell = cellWidth(slot)
+        let elapsed = timelineWidth * now.timeIntervalSince(slot.start) / viewportSeconds
+        return Button {
+            #if os(tvOS)
+            if consumeHold() { return }
+            #endif
+            activate(program)
+        } label: {
+            #if os(tvOS)
+            PrototypeGuideCellTitle(program: program, now: now, cellWidth: cell)
+                .padding(.horizontal, PrototypeLayout.cellInset)
+                .frame(width: cell, height: PrototypeLayout.programHeight(in: rowHeight), alignment: .leading)
+            #else
+            PrototypeProgramLabel(
+                program: program, now: now,
+                availableWidth: max(0, cell - PrototypeLayout.rowInset * 2)
+            )
+            .padding(.horizontal, min(PrototypeLayout.rowInset, slotWidth(slot) / 4))
+            .frame(
+                width: cell,
+                height: PrototypeLayout.programHeight(in: rowHeight),
+                alignment: .leading
+            )
+            .clipped()
+            .background {
+                PrototypeElapsedProgramFill(elapsedWidth: elapsed)
+            }
+            #endif
+        }
+        #if os(tvOS)
+        .buttonStyle(PrototypeGuideCellStyle(
+            tone: PrototypeGuideTone(program: program, now: now), cellWidth: cell, elapsedWidth: elapsed,
+            focusChanged: { focusChanged(programFocus(program.id), $0) }))
+        .holdsForPresentation(onProgramHold.map { hold in { frame in hold(program, frame) } }, consumed: $holdConsumedSelect)
+        #else
+        .buttonStyle(PrototypeButtonStyle(
+            selected: selectedTarget == programFocus(program.id),
+            padded: false, surface: .program,
+            focusChanged: { focusChanged(programFocus(program.id), $0) }
+        ))
+        #endif
+        .focusEffectDisabled()
+        .padding(.vertical, PrototypeLayout.programInset)
+        .padding(.trailing, min(PrototypeLayout.cellGap, slotWidth(slot) / 4))
+        .frame(width: slotWidth(slot), height: rowHeight)
+        .programSlotClip()
+        .focused(focus, equals: programFocus(program.id))
+        .disabled(isFocusDisabled(programFocus(program.id)))
+        .optionalContextMenu(isAttached: onProgramHold == nil) {
+            Button("Program details", systemImage: "info.circle") { details(program) }
+            PrototypeChannelActions(
+                favorite: favorite, play: tune, toggleFavorite: toggleFavorite, hide: hide,
+                primaryTitle: selectionAction ?? "Play channel", isSelection: selectionAction != nil,
+                libraryItem: channel.source == .plozz ? program.libraryItem : nil,
+                openLibraryItem: openLibraryItem, channel: channel)
+            Button("Search channels", systemImage: "magnifyingglass", action: controls)
+            Button(action: sources) {
+                Label {
+                    Text(SettingsCopy.tvSources)
+                } icon: {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                }
+            }
+            Button("Guide time", systemImage: "calendar", action: guideTime)
+            Button("Back to top", systemImage: "arrow.up.to.line", action: top)
+            Button("Now", systemImage: "clock", action: goToNow)
+        }
+    }
+
+    /// True once when a hold has already handled this Select press.
+    private func consumeHold() -> Bool {
+        #if os(tvOS)
+        guard holdConsumedSelect else { return false }
+        holdConsumedSelect = false
+        return true
+        #else
+        return false
+        #endif
     }
 
     private func slotWidth(_ slot: LiveTVGuideSlot) -> CGFloat {
@@ -1258,6 +1342,8 @@ struct PrototypeGuideStation: View {
     var libraryItem: LibraryChannelItem?
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
     var selectForPreview: (() -> Void)?
+    /// Select on the plate, when the presentation owner replaces the channel menu.
+    var onSelect: (() -> Void)?
 
     var body: some View {
         Group {
@@ -1266,8 +1352,10 @@ struct PrototypeGuideStation: View {
                     .contextMenu {
                         PrototypeChannelActions(
                             favorite: favorite, play: tune, toggleFavorite: toggleFavorite, hide: hide,
-                            primaryTitle: selectionAction ?? "Play channel", isSelection: true)
+                            primaryTitle: selectionAction ?? "Play channel", isSelection: true, channel: channel)
                     }
+            } else if let onSelect {
+                Button(action: onSelect) { stationMark }
             } else if let selectForPreview {
                 Button {
                     focusChanged?(true)
@@ -1284,7 +1372,11 @@ struct PrototypeGuideStation: View {
                 }
             }
         }
+        #if os(tvOS)
+        .buttonStyle(PrototypeGuidePlateStyle(focusChanged: focusChanged))
+        #else
         .buttonStyle(PrototypeButtonStyle(padded: false, surface: .station, focusChanged: focusChanged))
+        #endif
         .focusEffectDisabled()
         .accessibilityLabel(Text(channel.name))
         .accessibilityValue(Text("Channel \(channel.number)"))
@@ -1297,7 +1389,7 @@ struct PrototypeGuideStation: View {
         Group {
             PrototypeChannelActions(
                 favorite: favorite, play: tune, toggleFavorite: toggleFavorite, hide: hide,
-                libraryItem: libraryItem, openLibraryItem: openLibraryItem
+                libraryItem: libraryItem, openLibraryItem: openLibraryItem, channel: channel
             )
             Divider()
             Button("Search channels", systemImage: "magnifyingglass", action: controls)
@@ -1315,24 +1407,39 @@ struct PrototypeGuideStation: View {
         }
     }
 
+    @ViewBuilder
     private var stationMark: some View {
+        #if os(tvOS)
+        PrototypeGuidePlateContent(
+            channel: channel,
+            size: CGSize(
+                width: width ?? PrototypeLayout.stationColumnWidth, height: height ?? PrototypeLayout.rowHeight),
+            qualityBadge: nil
+        )
+        .overlay(alignment: .topTrailing) { selectionBadge }
+        #else
         PrototypeStationMark(
             channel: channel,
             plateSize: CGSize(
                 width: width ?? PrototypeLayout.stationColumnWidth, height: height ?? PrototypeLayout.rowHeight
             ),
-            cornerRadius: PrototypeLayout.rowRadius
+            cornerRadius: PrototypeLayout.rowRadius,
+            usesBareLogo: true
         )
         .clipped()
-        .overlay(alignment: .topTrailing) {
-            if selectionMarked {
-                Image(systemName: "checkmark.circle.fill")
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .black.opacity(0.8))
-                    .padding(10)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+        .overlay(alignment: .topTrailing) { selectionBadge }
+        #endif
+    }
+
+    @ViewBuilder
+    private var selectionBadge: some View {
+        if selectionMarked {
+            Image(systemName: "checkmark.circle.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .black.opacity(0.8))
+                .padding(10)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -1346,6 +1453,10 @@ private struct PrototypeChannelActions: View {
     var isSelection = false
     var libraryItem: LibraryChannelItem?
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
+    /// The channel the menu is for; "Change Logo…" is offered when the host can change it.
+    var channel: LiveTVPrototypeChannel?
+    @Environment(\.changeChannelLogo) private var changeLogo
+    @Environment(LiveTVPrototypeModel.self) private var logoModel: LiveTVPrototypeModel?
 
     var body: some View {
         Button(action: play) {
@@ -1361,6 +1472,9 @@ private struct PrototypeChannelActions: View {
         )
         if !isSelection, let libraryItem, let openLibraryItem {
             LibraryChannelNavigationButton(item: libraryItem, action: openLibraryItem)
+        }
+        if !isSelection, let channel, let changeLogo, logoModel?.canChangeLogo(of: channel) == true {
+            Button("Change Logo…", systemImage: "photo") { changeLogo(channel) }
         }
         if let hide {
             Button("Hide channel", systemImage: "eye.slash", action: hide)
@@ -1406,14 +1520,25 @@ struct PrototypeGuideGap: View {
     let height: CGFloat
     var state: LiveTVGuideGapState?
     var showsStatus = false
+    /// The tvOS cell's width; the "No guide information" title hides below 110 pt.
+    var cellWidth: CGFloat?
     @Environment(\.themePalette) private var palette
     @ScaledMetric(relativeTo: .subheadline) private var fontSize = PrototypeLayout.guideFontSize
     var body: some View {
         VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
+            #if os(tvOS)
+            if PrototypeGuideCellMetrics.showsTitle(cellWidth: cellWidth ?? .infinity) {
+                Text("No guide information")
+                    .font(.system(size: fontSize, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(PrototypeGuideTone.noData.inkOpacity))
+                    .lineLimit(1)
+            }
+            #else
             Text(channelName)
                 .font(.system(size: fontSize))
                 .foregroundStyle(palette.primaryText.opacity(0.8))
                 .lineLimit(2)
+            #endif
             if showsStatus, let state, state == .loading || state == .failed || state == .unrequested {
                 Text(state.title)
                     .font(.caption)
@@ -1421,7 +1546,7 @@ struct PrototypeGuideGap: View {
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, PrototypeLayout.rowInset)
+        .padding(.horizontal, PrototypeLayout.cellInset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: height)
         .accessibilityHint("No program listing for this time.")
@@ -1515,6 +1640,10 @@ private struct PrototypeSynchronizedTimeline<Content: View>: View {
             content()
         }
         .scrollIndicators(.hidden)
+        #if os(tvOS)
+        // A focused cell grows and casts its shadow past the row.
+        .scrollClipDisabled()
+        #endif
         .modifier(PrototypeTimelineEdgeFade(timeline: timeline, maximumOffset: maximumOffset))
         .scrollPosition($position)
         .onScrollPhaseChange { _, phase in
@@ -1573,8 +1702,18 @@ private struct PrototypeTimelineEdgeFade: ViewModifier {
         )
         content.horizontalEdgeFadeMask(
             fadeWidth: PrototypeLayout.horizontalFade,
+            verticalOverhang: PrototypeTimelineEdgeFade.verticalOverhang,
             leadingStrength: fade.leading,
             trailingStrength: fade.trailing
         )
+    }
+
+    private static var verticalOverhang: CGFloat {
+        #if os(tvOS)
+        // Room for a focused cell's scale and shadow above and below the row.
+        PrototypeLayout.rowGap * 3
+        #else
+        0
+        #endif
     }
 }

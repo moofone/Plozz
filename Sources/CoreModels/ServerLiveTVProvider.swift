@@ -136,6 +136,10 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
     public let isRadio: Bool
     public let groups: [String]
     public let currentProgramme: ServerLiveTVProgramme?
+    /// The provider's own guide identity (`epg_channel_id` / `tvg-id`), name and country, when it sends them.
+    public let guideID: String?
+    public let guideName: String?
+    public let guideCountry: String?
 
     public init(
         id: String,
@@ -144,8 +148,14 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
         imageURL: URL? = nil,
         isRadio: Bool = false,
         groups: [String] = [],
-        currentProgramme: ServerLiveTVProgramme? = nil
+        currentProgramme: ServerLiveTVProgramme? = nil,
+        guideID: String? = nil,
+        guideName: String? = nil,
+        guideCountry: String? = nil
     ) {
+        self.guideID = guideID
+        self.guideName = guideName
+        self.guideCountry = guideCountry
         self.id = id
         self.name = name
         self.number = number
