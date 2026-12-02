@@ -520,13 +520,19 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         let timelineWidth = PrototypeLayout.timelineWidth(for: width)
         let lineX = width - timelineWidth + timelineWidth / 4
         for programs in [[], [program("Later", from: 3_600, to: 21_600)]] {
+            #if os(tvOS)
+            let rowY = PrototypeLayout.smallGap
+            #else
+            let rowY: CGFloat = 0
+            #endif
             let samples = try await hostedAlphaSamples(
-                GuideRowFixture(programs: programs, start: start, nowOffset: 1_800, width: width)
+                GuideRowFixture(programs: programs, start: start, nowOffset: 1_800, width: width,
+                                usesHostedTimeline: true)
                     .environment(\.plozzCardFocusStyle, .system)
                     .environment(\.themePalette, ThemePalette.dark),
-                size: CGSize(width: width, height: PrototypeLayout.rowHeight),
-                points: [(Int(lineX - 4), Int(PrototypeLayout.rowHeight - 20)),
-                         (Int(lineX + 4), Int(PrototypeLayout.rowHeight - 20))]
+                size: CGSize(width: width, height: PrototypeLayout.rowHeight + rowY),
+                points: [(Int(lineX - 4), Int(rowY + PrototypeLayout.rowHeight - 20)),
+                         (Int(lineX + 4), Int(rowY + PrototypeLayout.rowHeight - 20))]
             )
             XCTAssertEqual(samples.map { $0 > 0 }, [true, false], "\(samples), listings: \(programs.count)")
         }
@@ -1001,6 +1007,10 @@ private struct GuideRowFixture: View {
     var nowOffset: TimeInterval = 2_500
     var width: CGFloat = 1_400
     var timelineOffset: CGFloat = 0
+    var usesHostedTimeline = false
+    #if os(tvOS)
+    @State private var scroll = PrototypeGuideScrollController()
+    #endif
     @FocusState private var focus: PrototypeBrowseFocus?
 
     private let channel = LiveTVPrototypeChannel(
@@ -1008,7 +1018,7 @@ private struct GuideRowFixture: View {
         symbol: "tv", accent: 0, source: .iptv, tagline: ""
     )
 
-    var body: some View {
+    private var row: PrototypeGuideRow {
         PrototypeGuideRow(
             channel: channel, programs: programs, start: start,
             now: start.addingTimeInterval(nowOffset), width: width,
@@ -1017,6 +1027,30 @@ private struct GuideRowFixture: View {
             toggleFavorite: {}, tune: {}, details: { _ in },
             controls: {}, top: {}, goToNow: {}
         )
+    }
+
+    var body: some View {
+        #if os(tvOS)
+        if usesHostedTimeline {
+            PrototypeNativeGuideList(
+                rows: [.init(channelID: channel.id)], scrollController: scroll,
+                scrolled: { _, _ in }, revision: { _ in 0 },
+                timelineWidth: PrototypeLayout.timelineContentWidth(for: width),
+                pinnedWidth: PrototypeLayout.stationWidth(for: width) + PrototypeLayout.columnGap,
+                initialTimelineOffset: timelineOffset
+            ) { _ in
+                row.inPlane(.stationary).frame(maxHeight: .infinity, alignment: .top)
+            } scrollingContent: { _ in
+                row.inPlane(.programmes).frame(maxHeight: .infinity, alignment: .top)
+            }
+        } else if programs.isEmpty {
+            row.inPlane(.stationary)
+        } else {
+            row.inPlane(.programmes)
+        }
+        #else
+        row
+        #endif
     }
 }
 

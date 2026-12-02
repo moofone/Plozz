@@ -140,7 +140,9 @@ struct FocusHostApp: App {
             } else if ProcessInfo.processInfo.arguments.contains("--cast-focus-fixture") {
                 CastFocusFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--guide-navigation-fixture") {
-                GuideNavigationFixture()
+                GuideNavigationFixture(
+                    showsLongProgramme: ProcessInfo.processInfo.arguments.contains("--guide-long-programme")
+                )
             } else if ProcessInfo.processInfo.arguments.contains("--channel-identity-fixture") {
                 PlozzChannelIdentityFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--library-channel-actions") {

@@ -8,7 +8,94 @@ import XCTest
 
 @MainActor
 final class PrototypeNativeGuideListTests: XCTestCase {
-    private typealias Guide = PrototypeNativeGuideList<Int, Text>
+    private typealias Guide = PrototypeNativeGuideList<Int, Text, Text>
+
+    private func list(rows: [LiveTVGuideRowID], scroll: PrototypeGuideScrollController,
+                      initialOffset: CGFloat = 0, render: @escaping (LiveTVGuideRowID) -> Text) -> Guide {
+        Guide(rows: rows, scrollController: scroll, scrolled: { _, _ in }, revision: { _ in 0 },
+              timelineWidth: 5_000, pinnedWidth: 140, initialTimelineOffset: initialOffset,
+              stationaryContent: render, scrollingContent: { _ in Text("Programme") })
+    }
+
+    func testOversizedPressStepsToEitherEndWithoutPassingIt() {
+        for rtl in [false, true] {
+            let geometry = PrototypeGuideHorizontalGeometry(width: 900, pinnedWidth: 150, timelineWidth: 4_500, isRTL: rtl)
+            let range: ClosedRange<CGFloat> = 200...2_000
+            XCTAssertEqual(geometry.reveal(range, at: 0, forward: true), 200)
+            XCTAssertEqual(geometry.oversizedStep(for: range, at: 200, forward: true), 950)
+            XCTAssertEqual(geometry.oversizedStep(for: range, at: 950, forward: true), 1_250)
+            XCTAssertNil(geometry.oversizedStep(for: range, at: 1_250, forward: true))
+            XCTAssertEqual(geometry.oversizedStep(for: range, at: 1_250, forward: false), 500)
+            XCTAssertEqual(geometry.oversizedStep(for: range, at: 500, forward: false), 200)
+            XCTAssertNil(geometry.oversizedStep(for: range, at: 200, forward: false))
+            XCTAssertEqual(geometry.reveal(range, at: 1_450, forward: false), 1_250)
+            XCTAssertNil(geometry.oversizedStep(for: 2_000...2_400, at: 1_250, forward: true))
+            XCTAssertEqual(geometry.reveal(2_000...2_400, at: 1_250, forward: true), 1_650)
+            XCTAssertEqual(geometry.reveal(2_000...2_400, at: 1_250, forward: true,
+                                           leavingViewportSizedItem: true), 2_000)
+            XCTAssertEqual(geometry.reveal(0...180, at: 200, forward: false), 0)
+            XCTAssertEqual(geometry.reveal(1_400...1_800, at: 1_250, forward: true), 1_250)
+            XCTAssertEqual(geometry.reveal(1_700...2_700, at: 1_250, forward: true), 1_950)
+            XCTAssertEqual(geometry.reveal(1_700...2_700, at: 2_250, forward: false), 1_700)
+            XCTAssertEqual(geometry.reveal(2_900...3_800, at: 1_250, forward: true), 2_000)
+            for logical: CGFloat in [0, 950, 1_250, geometry.maximumOffset] {
+                XCTAssertEqual(geometry.logical(geometry.physical(logical)), logical)
+            }
+        }
+    }
+
+    func testNativeJumpKeepsStationaryContentPinnedAndProgrammeGeometryFixed() throws {
+        for rtl in [false, true] {
+            let rows = (0..<200).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+            let scroll = PrototypeGuideScrollController()
+            let controller = Guide.Controller()
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_920, height: 720))
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                Guide.dismantleUIViewController(controller, coordinator: ())
+            }
+            controller.view.frame = window.bounds
+            var environment = EnvironmentValues()
+            environment.layoutDirection = rtl ? .rightToLeft : .leftToRight
+            controller.update(list(rows: rows, scroll: scroll, initialOffset: 240) { Text($0.channelID) },
+                              environment: environment)
+            controller.view.layoutIfNeeded()
+            let collection = try XCTUnwrap(controller.collectionView)
+            let layout = try XCTUnwrap(collection.collectionViewLayout as? PrototypeGuideCollectionLayout)
+            let geometry = layout.horizontal
+            XCTAssertEqual(collection.contentOffset.x, geometry.physical(240), accuracy: 1)
+            scroll.scrollTo(rows[100], anchor: .center)
+            controller.view.layoutIfNeeded()
+            let y = collection.contentOffset.y
+            let path = IndexPath(item: 100, section: 0)
+            let cell = try XCTUnwrap(collection.cellForItem(at: path) as? Guide.Cell)
+            for offset: CGFloat in [500, 1_900, -100, 10_000] {
+                scroll.jump(toTimelineOffset: offset)
+                controller.view.layoutIfNeeded()
+                let x = geometry.physical(offset)
+                XCTAssertEqual(collection.contentOffset.x, x, accuracy: 1)
+                XCTAssertEqual(collection.contentOffset.y, y, accuracy: 1)
+                XCTAssertTrue(collection.cellForItem(at: path) === cell)
+                let station = try XCTUnwrap(cell.stationaryHost?.view)
+                let programme = try XCTUnwrap(cell.scrollingHost?.view)
+                XCTAssertEqual(station.convert(station.bounds, to: collection).minX, x, accuracy: 1)
+                let programmeFrame = programme.convert(programme.bounds, to: collection)
+                XCTAssertEqual(programmeFrame.minX, rtl ? 0 : 140, accuracy: 1)
+                XCTAssertEqual(programmeFrame.width, 5_000, accuracy: 1)
+                let clip = cell.scrollingClip.convert(cell.scrollingClip.bounds, to: collection)
+                if rtl { XCTAssertEqual(clip.maxX, x + geometry.viewport, accuracy: 1) }
+                else { XCTAssertEqual(clip.minX, x + geometry.pinnedWidth, accuracy: 1) }
+                XCTAssertLessThan(controller.children.count, 100)
+            }
+            // Native focus's implicit scroll requests may carry an x as well as y.
+            let finalX = collection.contentOffset.x
+            collection.contentOffset = CGPoint(x: geometry.physical(1_000), y: y + 60)
+            XCTAssertEqual(collection.contentOffset.x, finalX, accuracy: 1)
+            XCTAssertEqual(collection.contentOffset.y, y + 60, accuracy: 1)
+        }
+    }
 
     func testLayoutIncludesSectionHeadersAndOnlyReturnsIntersectingRows() throws {
         let layout = PrototypeGuideCollectionLayout()
@@ -56,9 +143,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         let rows = (0..<100_000).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
         let scroll = PrototypeGuideScrollController()
         var renders = 0
-        let list = Guide(
-            rows: rows, scrollController: scroll, scrolled: { _, _ in }, revision: { _ in 0 }
-        ) { row in
+        let list = list(rows: rows, scroll: scroll) { row in
             renders += 1
             return Text(row.channelID)
         }
@@ -91,9 +176,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         let rows = (0..<5_000).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
         let scroll = PrototypeGuideScrollController()
         var renders = 0
-        let list = Guide(
-            rows: rows, scrollController: scroll, scrolled: { _, _ in }, revision: { _ in 0 }
-        ) { row in
+        let list = list(rows: rows, scroll: scroll) { row in
             renders += 1
             return Text(row.channelID)
         }

@@ -51,7 +51,6 @@ struct PrototypeBrowser: View {
     @State private var confirmedFocus: PrototypeBrowseFocus?
     @State private var mountedRows = Set<LiveTVGuideRowID>()
     @State private var restrictDirectionalEntry = true
-    @State private var usesNativeSpatialNavigation = false
     @State private var guideHours = Self.initialGuideHours
     @State private var guideWidth: CGFloat = 0
     @State private var timeline = PrototypeTimelineScroll()
@@ -59,6 +58,9 @@ struct PrototypeBrowser: View {
     @Environment(LiveTVGuidePreparationModel.self) private var guidePreparation: LiveTVGuidePreparationModel?
     #if os(tvOS)
     @State private var nativeScroll = PrototypeGuideScrollController()
+    @State private var browsesTimeline = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var timelineJump: PrototypeGuideTimelineJump?
     @ScaledMetric(relativeTo: .subheadline) private var nativeRowHeight = PrototypeLayout.rowHeight
     @ScaledMetric(relativeTo: .caption) private var nativeSectionFontSize = PrototypeLayout.sectionFontSize
     #endif
@@ -66,8 +68,6 @@ struct PrototypeBrowser: View {
     @FocusState private var recoveryFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @Environment(\.layoutDirection) private var layoutDirection
 
     private struct GuideWorkRequest: Equatable {
         let window: PrototypeServerGuideRequest?
@@ -183,17 +183,33 @@ struct PrototypeBrowser: View {
                                     selectionAction: selectionAction,
                                     selectionMarked: selectedChannelIDs.contains(row.channelID),
                                     canHide: hideChannel != nil,
-                                    focusPolicy: rowFocusPolicy(for: row))
+                                    page: timeline.page)
                             }
                         },
-                        horizontalNavigation: useNativeNavigation,
-                        leadingExit: leadingExit
+                        leadingExit: leadingExit,
+                        didBrowseHorizontally: { browsesTimeline = true },
+                        focusAdjacentCurrent: !browsesTimeline && !voiceOver && !gatesFocus ? focusCurrentRow : nil,
+                        hasProgrammePlane: { row in
+                            !model.programs(for: row.channelID, from: guideStart, hours: guideHours).isEmpty
+                        },
+                        timelineWidth: PrototypeLayout.timelineContentWidth(for: geometry.size.width, span: guideSpan),
+                        pinnedWidth: PrototypeLayout.stationWidth(for: geometry.size.width) + PrototypeLayout.columnGap,
+                        initialTimelineOffset: timelineOffset,
+                        timelineJump: timelineJump,
+                        timelineDidScroll: timeline.scrolled
                     ) { row in
                         if let entry = model.guideEntry(for: row) {
-                            guideRow(
-                                entry, width: geometry.size.width, returnTarget: focusReturnTarget,
-                                scrollTo: nativeScroll.scrollTo)
-                                .padding(.bottom, PrototypeLayout.rowGap)
+                            let content = guideRow(entry, width: geometry.size.width, returnTarget: focusReturnTarget,
+                                                   scrollTo: nativeScroll.scrollTo)
+                            rowPlane(entry, showsSection: true) { content.inPlane(.stationary) }
+                                .onAppear { mountRow(row) }
+                                .onDisappear { mountedRows.remove(row) }
+                        }
+                    } scrollingContent: { row in
+                        if let entry = model.guideEntry(for: row) {
+                            let content = guideRow(entry, width: geometry.size.width, returnTarget: focusReturnTarget,
+                                                   scrollTo: nativeScroll.scrollTo)
+                            rowPlane(entry, showsSection: false) { content.inPlane(.programmes) }
                         }
                     }
                     .verticalEdgeFadeMask(
@@ -210,9 +226,14 @@ struct PrototypeBrowser: View {
                         ScrollView {
                             LazyVStack(spacing: PrototypeLayout.rowGap) {
                                 ForEach(model.guideChannels) { entry in
-                                    guideRow(entry, width: geometry.size.width, returnTarget: focusReturnTarget) {
-                                        proxy.scrollTo($0, anchor: $1)
+                                    rowPlane(entry, showsSection: true) {
+                                        guideRow(entry, width: geometry.size.width, returnTarget: focusReturnTarget) {
+                                            proxy.scrollTo($0, anchor: $1)
+                                        }
                                     }
+                                    .id(entry.id)
+                                    .onAppear { mountRow(entry.id) }
+                                    .onDisappear { mountedRows.remove(entry.id) }
                                 }
                             }
                             .scrollTargetLayout()
@@ -278,7 +299,7 @@ struct PrototypeBrowser: View {
             // Now, guide time and bookmarks move the guide from outside.
             if abs(timeline.offset - value) >= 1 {
                 guideHours = max(guideHours, PrototypeLayout.hoursCoveringTimelineOffset(value, for: guideWidth))
-                timeline.offset = value
+                setTimelineOffset(value)
             }
         }
         .padding(.leading, PrototypeLayout.guideInset)
@@ -434,44 +455,56 @@ struct PrototypeBrowser: View {
         let selectionAction: LocalizedStringResource?
         let selectionMarked: Bool
         let canHide: Bool
-        let focusPolicy: LiveTVGuideRowFocusPolicy
+        let page: Int
     }
 
-    private func rowFocusPolicy(for row: LiveTVGuideRowID) -> LiveTVGuideRowFocusPolicy {
-        let native: Bool
+    #if os(tvOS)
+    private func focusCurrentRow(_ row: LiveTVGuideRowID) {
+        let target = PrototypeBrowseFocus.defaultContent(in: model, row: row, from: guideStart, hours: guideHours)
+        pendingFocus = target
+        if mountedRows.contains(row) {
+            completePendingFocus(row)
+        } else {
+            nativeScroll.scrollTo(row, anchor: .center)
+        }
+    }
+    #endif
+
+    private func rowPlane<Content: View>(
+        _ entry: LiveTVGuideChannel, showsSection: Bool, @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: PrototypeLayout.sectionLabelGap) {
+            if entry.startsSection, entry.section != model.guideChannels.first?.section {
+                if showsSection {
+                    PrototypeGuideSectionLabel(section: entry.section)
+                        #if os(tvOS)
+                        .padding(.top, PrototypeLayout.smallGap)
+                        #endif
+                } else {
+                    #if os(tvOS)
+                    Color.clear.frame(height: PrototypeLayout.guideSectionLabelHeight(fontSize: nativeSectionFontSize)
+                        + PrototypeLayout.smallGap)
+                    #endif
+                }
+            }
+            content()
+        }
         #if os(tvOS)
-        native = usesNativeSpatialNavigation || voiceOver
-        #else
-        native = true
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         #endif
-        return LiveTVGuideRowFocusPolicy(
-            entryTarget: .defaultContent(in: model, row: row, from: guideStart, hours: guideHours),
-            isActiveRow: selectedRowID == row,
-            usesNativeNavigation: native
-        )
     }
 
-    private func useNativeNavigation() {
-        #if os(tvOS)
-        guard !isRestoringFocus, !usesNativeSpatialNavigation,
-              !DetailTransitionNavigation.isNavigationInputSuppressed else { return }
-        usesNativeSpatialNavigation = true
-        #endif
+    private func mountRow(_ row: LiveTVGuideRowID) {
+        mountedRows.insert(row)
+        completePendingFocus(row)
     }
 
     private func guideRow(
         _ entry: LiveTVGuideChannel, width: CGFloat, returnTarget: PrototypeBrowseFocus?,
         scrollTo: @escaping (LiveTVGuideRowID, UnitPoint) -> Void
-    ) -> some View {
+    ) -> PrototypeGuideRow {
         let channel = entry.channel
-        return VStack(alignment: .leading, spacing: PrototypeLayout.sectionLabelGap) {
-            if entry.startsSection, entry.section != model.guideChannels.first?.section {
-                PrototypeGuideSectionLabel(section: entry.section)
-                    #if os(tvOS)
-                    .padding(.top, PrototypeLayout.smallGap)
-                    #endif
-            }
-            PrototypeGuideRow(
+        return PrototypeGuideRow(
                 channel: channel, section: entry.section,
                 programs: model.programs(for: channel.id, from: guideStart, hours: guideHours),
                 start: guideStart, now: model.now,
@@ -492,18 +525,9 @@ struct PrototypeBrowser: View {
                 },
                 selectionMarked: selectedChannelIDs.contains(channel.id),
                 openLibraryItem: openLibraryItem,
-                focusPolicy: rowFocusPolicy(for: entry.id),
-                horizontalNavigation: useNativeNavigation,
                 selectedTarget: touchSelection,
                 selectForPreview: previewChannel.map { action in { action(entry.id) } }
             )
-        }
-        .id(entry.id)
-        .onAppear {
-            mountedRows.insert(entry.id)
-            completePendingFocus(entry.id)
-        }
-        .onDisappear { mountedRows.remove(entry.id) }
     }
 
     private var serverGuideRequest: PrototypeServerGuideRequest? {
@@ -690,7 +714,6 @@ struct PrototypeBrowser: View {
     }
 
     private func revealCurrentTime(width: CGFloat) {
-        usesNativeSpatialNavigation = false
         if model.now < guideStart || model.now >= guideStart.addingTimeInterval(Double(guideHours) * 3_600) {
             goToNow()
         }
@@ -726,12 +749,17 @@ struct PrototypeBrowser: View {
     /// Moves the rows and the owner's committed offset together, so a pending
     /// scroll commit can't restore where the guide was.
     private func setTimelineOffset(_ offset: CGFloat) {
-        timeline.offset = offset
+        timeline.reset(to: offset)
         timelineOffset = offset
+        #if os(tvOS)
+        timelineJump = PrototypeGuideTimelineJump(offset: offset, sequence: (timelineJump?.sequence ?? 0) + 1)
+        #endif
     }
 
     private func goToNow() {
-        usesNativeSpatialNavigation = false
+        #if os(tvOS)
+        browsesTimeline = false
+        #endif
         timeAnchor = Date(timeIntervalSince1970: floor(model.now.timeIntervalSince1970 / 1_800) * 1_800)
         guideOffset = 0
         guideHours = Self.initialGuideHours
@@ -789,6 +817,7 @@ struct PrototypeTimeRuler: View {
     var span: TimeInterval = PrototypeLayout.timelineSpanSeconds
     @Environment(\.themePalette) private var palette
     @Environment(\.calendar) private var calendar
+    @Environment(\.layoutDirection) private var direction
     @ScaledMetric(relativeTo: .caption) private var height: CGFloat = PrototypeLayout.rulerHeight
 
     var body: some View {
@@ -823,8 +852,10 @@ struct PrototypeTimeRuler: View {
                             .frame(width: tickWidth, alignment: .leading)
                     }
                 }
-                .frame(height: height)
-                .offset(x: -timelineOffset)
+                .frame(width: PrototypeLayout.timelineContentWidth(for: width, span: span), height: height,
+                       alignment: .leading)
+                .frame(width: geometry.size.width, alignment: .leading)
+                .offset(x: direction == .rightToLeft ? timelineOffset : -timelineOffset)
             }
             .frame(height: height)
             .horizontalEdgeFadeMask(
@@ -903,6 +934,7 @@ struct PrototypeNowMarker: View {
     let timelineWidth: CGFloat
     @Environment(\.themePalette) private var palette
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.layoutDirection) private var direction
 
     var body: some View {
         GeometryReader { geometry in
@@ -915,7 +947,8 @@ struct PrototypeNowMarker: View {
                     .frame(width: Self.size.width, height: Self.size.height)
                     .shadow(color: .black.opacity(contrast == .increased ? 0.95 : 0.65), radius: 1, y: 1)
                     // The guide animates its origin. Don't interpolate this local offset a second time.
-                    .transformEffect(CGAffineTransform(translationX: x - Self.size.width / 2, y: 0))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .offset(x: (direction == .rightToLeft ? -1 : 1) * (x - Self.size.width / 2))
             }
         }
         .frame(height: Self.size.height)
@@ -994,8 +1027,6 @@ struct PrototypeGuideRow: View {
     var selectionAction: LocalizedStringResource?
     var selectionMarked = false
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
-    var focusPolicy: LiveTVGuideRowFocusPolicy?
-    var horizontalNavigation: () -> Void = {}
     /// What the viewer picked by touch, which has no focus to show it with.
     var selectedTarget: PrototypeBrowseFocus?
     var selectForPreview: (() -> Void)?
@@ -1018,12 +1049,30 @@ struct PrototypeGuideRow: View {
         // would silently swallow taps after the toolbar or search had focus.
         return false
         #else
-        if railActive { return returnTarget != target }
-        return focusPolicy?.allows(target) == false
+        return railActive && returnTarget != target
         #endif
     }
 
+    #if os(tvOS)
+    enum Plane { case stationary, programmes }
+    var plane: Plane = .stationary
+    func inPlane(_ plane: Plane) -> Self {
+        var copy = self
+        copy.plane = plane
+        return copy
+    }
+    #endif
+
     var body: some View {
+        #if os(tvOS)
+        if plane == .programmes { programmes }
+        else { stationary }
+        #else
+        stationary
+        #endif
+    }
+
+    private var stationary: some View {
         HStack(spacing: PrototypeLayout.columnGap) {
             PrototypeGuideStation(
                 channel: channel, section: section,
@@ -1046,17 +1095,26 @@ struct PrototypeGuideRow: View {
                     followsTimeline: true
                 )
                     .frame(maxWidth: .infinity)
-            } else {
-                PrototypeSynchronizedTimeline(
+            }
+            #if os(iOS)
+            if !programs.isEmpty {
+                PrototypeTouchSynchronizedTimeline(
                     timeline: timeline,
                     isFocusedRow: focus.wrappedValue?.rowID == channelFocus.rowID,
                     viewportWidth: timelineWidth,
-                    maximumOffset: PrototypeLayout.maximumTimelineOffset(for: width, span: span),
-                    horizontalNavigation: horizontalNavigation
-                ) {
-                    // Only programmes near the viewport are built. A lazy stack
-                    // can't be used: focus can't move to cells it hasn't made.
-                    HStack(spacing: 0) {
+                    maximumOffset: PrototypeLayout.maximumTimelineOffset(for: width, span: span)
+                ) { programmes }
+                    .frame(width: timelineWidth, height: rowHeight)
+            }
+            #endif
+        }
+        .frame(height: rowHeight)
+    }
+
+    private var programmes: some View {
+        HStack(spacing: 0) {
+            if !programs.isEmpty {
+                    // Materialize the nearby slots before native focus needs them.
                         ForEach(timelineItems) { item in
                             if let slot = item.slot {
                                 if let program = slot.program {
@@ -1128,13 +1186,9 @@ struct PrototypeGuideRow: View {
                                 Color.clear.frame(width: item.width, height: rowHeight)
                             }
                         }
-                    }
-                    .frame(width: PrototypeLayout.timelineContentWidth(for: width, span: span), height: rowHeight)
-                }
-                .frame(width: timelineWidth, height: rowHeight)
             }
         }
-        .frame(height: rowHeight)
+        .frame(width: PrototypeLayout.timelineContentWidth(for: width, span: span), height: rowHeight)
     }
 
     private var channelFocus: PrototypeBrowseFocus {
@@ -1156,16 +1210,7 @@ struct PrototypeGuideRow: View {
             return slots.map { TimelineItem(id: $0.id, slot: $0, width: slotWidth($0)) }
         }
         let windowStart = start.addingTimeInterval(Double(timeline.page - 1) * viewportSeconds)
-        var windowEnd = start.addingTimeInterval(Double(timeline.page + 3) * viewportSeconds)
-        #if os(tvOS)
-        if timeline.atLeadingEdge, !railActive, focusPolicy?.usesNativeNavigation == false {
-            // Vertical browsing stays at Now. Keep one offscreen candidate
-            // for the first horizontal move, not two extra screens of menus.
-            // Spatial navigation, VoiceOver and focus handoffs keep their window.
-            let visibleEnd = start.addingTimeInterval(viewportSeconds)
-            windowEnd = slots.first(where: { $0.start >= visibleEnd })?.end ?? visibleEnd
-        }
-        #endif
+        let windowEnd = start.addingTimeInterval(Double(timeline.page + 3) * viewportSeconds)
         var items: [TimelineItem] = []
         var skipped: CGFloat = 0
         for slot in slots {
@@ -1504,9 +1549,8 @@ struct PrototypeGuideGap: View {
     }
 }
 
-/// The guide's live horizontal position. Rows and the ruler observe it
-/// directly, so a scroll frame reaches only them instead of re-rendering the
-/// whole guide; the owner's binding is committed once scrolling settles.
+/// Observes horizontal position without driving a scroll view. The ruler reads
+/// the live value; rows and data requests subscribe to page and block changes.
 @MainActor
 @Observable
 final class PrototypeTimelineScroll {
@@ -1514,7 +1558,6 @@ final class PrototypeTimelineScroll {
     /// Which screen-width of the timeline the leading edge is on. Rows build
     /// their cells around it, so they rebuild per screen rather than per frame.
     private(set) var page = 0
-    private(set) var atLeadingEdge = true
     /// The visible timeline's width; zero builds every cell.
     @ObservationIgnored var pageWidth: CGFloat = 0 { didSet { updatePage() } }
     /// Programme time one page spans.
@@ -1522,18 +1565,15 @@ final class PrototypeTimelineScroll {
     /// Which six-hour block the leading edge is in; guide listings load around it.
     private(set) var block = 0
     @ObservationIgnored var settled: ((CGFloat) -> Void)?
-    /// Called on every scroll a row makes, while it is still moving.
+    /// Called during motion to prefetch the next timeline block.
     @ObservationIgnored var moved: ((CGFloat) -> Void)?
     @ObservationIgnored private var commit: Task<Void, Never>?
 
     init(offset: CGFloat = 0) {
         self.offset = offset
-        self.atLeadingEdge = offset <= 0
     }
 
     private func updatePage() {
-        let leading = offset <= 0
-        if atLeadingEdge != leading { atLeadingEdge = leading }
         let next = pageWidth > 0 ? Int(max(0, offset) / pageWidth) : 0
         if next != page { page = next }
         let seconds = pageWidth > 0 ? Double(max(0, offset) / pageWidth) * pageSeconds : 0
@@ -1541,7 +1581,13 @@ final class PrototypeTimelineScroll {
         if nextBlock != block { block = nextBlock }
     }
 
-    /// Records a scroll made in a row and commits it after the movement stops.
+    func reset(to value: CGFloat) {
+        commit?.cancel()
+        commit = nil
+        offset = value
+    }
+
+    /// Publishes the scroll owner's position, then commits it after movement stops.
     func scrolled(to value: CGFloat) {
         offset = value
         moved?(value)
@@ -1570,16 +1616,14 @@ struct PrototypeTimelineReader<Content: View>: View {
     var body: some View { content(timeline.offset) }
 }
 
-/// Each virtualized row keeps its station outside the horizontal scroller.
-/// Only the focused/dragged row publishes movement; followers never feed back.
-/// Per-frame values stay out of this view's body so scrolling never rebuilds
-/// the row's programmes.
-private struct PrototypeSynchronizedTimeline<Content: View>: View {
+#if os(iOS)
+/// On iPhone and iPad, the dragged row publishes movement and the other touch
+/// scrollers follow it without feeding back.
+private struct PrototypeTouchSynchronizedTimeline<Content: View>: View {
     let timeline: PrototypeTimelineScroll
     let isFocusedRow: Bool
     let viewportWidth: CGFloat
     let maximumOffset: CGFloat
-    let horizontalNavigation: () -> Void
     @ViewBuilder let content: () -> Content
     @State private var position = ScrollPosition(x: 0)
     @State private var tracking = Tracking()
@@ -1595,7 +1639,7 @@ private struct PrototypeSynchronizedTimeline<Content: View>: View {
             content()
         }
         .scrollIndicators(.hidden)
-        .modifier(PrototypeTimelineEdgeFade(timeline: timeline, maximumOffset: maximumOffset))
+        .modifier(PrototypeTouchTimelineEdgeFade(timeline: timeline, maximumOffset: maximumOffset))
         .scrollPosition($position)
         .onScrollPhaseChange { _, phase in
             isDragging = phase == .tracking || phase == .interacting || phase == .decelerating
@@ -1610,10 +1654,9 @@ private struct PrototypeSynchronizedTimeline<Content: View>: View {
                 return
             }
             guard isFocusedRow || isDragging, abs(timeline.offset - value) >= 1 else { return }
-            if isDragging { horizontalNavigation() }
             timeline.scrolled(to: value)
         }
-        .modifier(PrototypeTimelineFollower(
+        .modifier(PrototypeTouchTimelineFollower(
             timeline: timeline, viewportWidth: viewportWidth, maximumOffset: maximumOffset,
             synchronize: synchronize
         ))
@@ -1627,7 +1670,7 @@ private struct PrototypeSynchronizedTimeline<Content: View>: View {
     }
 }
 
-private struct PrototypeTimelineFollower: ViewModifier {
+private struct PrototypeTouchTimelineFollower: ViewModifier {
     let timeline: PrototypeTimelineScroll
     let viewportWidth: CGFloat
     let maximumOffset: CGFloat
@@ -1642,7 +1685,7 @@ private struct PrototypeTimelineFollower: ViewModifier {
     }
 }
 
-private struct PrototypeTimelineEdgeFade: ViewModifier {
+private struct PrototypeTouchTimelineEdgeFade: ViewModifier {
     let timeline: PrototypeTimelineScroll
     let maximumOffset: CGFloat
 
@@ -1658,3 +1701,4 @@ private struct PrototypeTimelineEdgeFade: ViewModifier {
         )
     }
 }
+#endif
