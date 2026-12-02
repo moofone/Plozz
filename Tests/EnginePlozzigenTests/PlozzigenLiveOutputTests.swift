@@ -111,8 +111,17 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         PlozzigenVideoEngine.applyLiveOutputPolicy(LiveChannelOutputPolicy(), to: &options)
         XCTAssertTrue(options.liveFastJoin, "the single-channel player keeps the fast join")
 
+        // tvOS initial Watch from the guide and inline previews suppress display matching while
+        // still being single-channel live sessions — they must retain fast join.
         PlozzigenVideoEngine.applyLiveOutputPolicy(
-            LiveChannelOutputPolicy(isAudible: false, suppressesDisplayMatching: true), to: &options)
+            LiveChannelOutputPolicy(isAudible: true, suppressesDisplayMatching: true, allowsFastJoin: true),
+            to: &options)
+        XCTAssertTrue(options.liveFastJoin, "display-matching suppression alone must not disable fast join")
+
+        // A multiview tile (even the display-owning pane 1) explicitly opts out of fast join.
+        PlozzigenVideoEngine.applyLiveOutputPolicy(
+            LiveChannelOutputPolicy(isAudible: true, suppressesDisplayMatching: false, allowsFastJoin: false),
+            to: &options)
         XCTAssertFalse(options.liveFastJoin, "a multiview tile keeps today's join")
     }
 

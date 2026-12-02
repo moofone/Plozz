@@ -455,11 +455,55 @@ final class IPTVAuthenticationTests: XCTestCase {
         let channels = try await first.liveChannels()
         XCTAssertEqual(channels.map(\.id), ["live:10"])
         let restored = try IPTVClient(credential: credential, directory: root, configuration: IPTVFixture.configuration())
-        let (url, _, _) = try await restored.delivery("live:10")
+        let url = try await restored.delivery("live:10").url
         let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
         XCTAssertEqual(components.percentEncodedPath, "/prefix/live/viewer%40example.test/fixture%2Fp%20a%26%3F%2B%23/10.m3u8")
         XCTAssertNil(components.query)
         XCTAssertEqual(IPTVFixture.state.requests.filter { $0.url?.query?.contains("action=") == false }.count, 2)
+    }
+
+    func testXtreamLiveStreamFormatPreferenceHonorsProviderChoiceAndFallsBack() async throws {
+        // Pure preference resolution across provider allowed_output_formats combinations.
+        XCTAssertEqual(IPTVClient.preferredLiveExtension(allowedFormats: ["m3u8", "ts"], preference: .hls), "m3u8")
+        XCTAssertEqual(IPTVClient.preferredLiveExtension(allowedFormats: ["m3u8", "ts"], preference: .transportStream), "ts")
+        XCTAssertEqual(IPTVClient.preferredLiveExtension(allowedFormats: ["m3u8"], preference: .transportStream), "m3u8")
+        XCTAssertEqual(IPTVClient.preferredLiveExtension(allowedFormats: ["ts"], preference: .hls), "ts")
+        XCTAssertEqual(IPTVClient.preferredLiveExtension(allowedFormats: [], preference: .transportStream), "ts")
+
+        // Credential round-trip & in-place replacement preserving identity + catalogKey.
+        let base = try IPTVCredential(
+            mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test")),
+            username: "viewer", password: "secret"
+        )
+        XCTAssertEqual(base.liveStreamFormat, .hls)
+        let tsCred = base.replacingLiveStreamFormat(.transportStream)
+        XCTAssertEqual(tsCred.identity, base.identity)
+        XCTAssertEqual(tsCred.catalogKey, base.catalogKey)
+        XCTAssertEqual(try IPTVCredential.decode(tsCred.encoded()).liveStreamFormat, .transportStream)
+        let hlsAgain = tsCred.replacingLiveStreamFormat(.hls)
+        XCTAssertEqual(try IPTVCredential.decode(hlsAgain.encoded()).liveStreamFormat, .hls)
+
+        // End-to-end IPTVClient delivery picks .ts when preference is .transportStream and both formats are allowed.
+        IPTVFixture.state.handler = { request in
+            let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            let payload: String
+            switch query["action"] {
+            case nil: payload = #"{"user_info":{"auth":1,"status":"Active","allowed_output_formats":["m3u8","ts"]}}"#
+            case "get_live_categories": payload = "[]"
+            case "get_live_streams": payload = #"[{"stream_id":42,"name":"Fast channel"}]"#
+            default: throw URLError(.unsupportedURL)
+            }
+            return (200, [:], Data(payload.utf8))
+        }
+        let client = try IPTVClient(credential: tsCred, directory: temporaryDirectory(), configuration: IPTVFixture.configuration())
+        _ = try await client.liveChannels()
+        let tsURL = try await client.delivery("live:42").url
+        XCTAssertEqual(tsURL.pathExtension, "ts")
+
+        let hlsClient = try IPTVClient(credential: base, directory: temporaryDirectory(), configuration: IPTVFixture.configuration())
+        _ = try await hlsClient.liveChannels()
+        let hlsURL = try await hlsClient.delivery("live:42").url
+        XCTAssertEqual(hlsURL.pathExtension, "m3u8")
     }
 
     private func checkPlayback(_ credential: IPTVCredential) async throws {

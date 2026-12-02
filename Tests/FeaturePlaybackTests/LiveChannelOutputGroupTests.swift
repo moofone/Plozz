@@ -162,5 +162,36 @@ final class LiveChannelOutputGroupTests: XCTestCase {
         XCTAssertTrue(first.outputPolicy.isAudible)
         firstModel.stop()
     }
+
+    func testFastJoinPolicyIsIndependentOfDisplayMatchingOwnership() {
+        let group = LiveChannelOutputGroup()
+        let multiviewPrimary = LiveEngineSpy()
+        let singlePreview = LiveEngineSpy()
+        let mvID = UUID()
+        let previewID = UUID()
+        group.register(multiviewPrimary, id: mvID, audible: true, allowsDisplayMatching: true, allowsFastJoin: false)
+        group.register(singlePreview, id: previewID, audible: false, allowsDisplayMatching: false, allowsFastJoin: true)
+        XCTAssertFalse(multiviewPrimary.outputPolicy.suppressesDisplayMatching)
+        XCTAssertFalse(multiviewPrimary.outputPolicy.allowsFastJoin)
+        XCTAssertTrue(singlePreview.outputPolicy.suppressesDisplayMatching)
+        XCTAssertTrue(singlePreview.outputPolicy.allowsFastJoin)
+        group.unregister(previewID)
+        group.unregister(mvID)
+    }
+
+    func testReadinessCallbackPresentsFirstFrameImmediatelyWithoutMonitorPoll() async {
+        let engine = LiveEngineSpy()
+        engine.liveSnapshot = .init(phase: .loading, firstFrameReady: false)
+        let model = LiveChannelPlayerModel(
+            engine: engine, streamURL: URL(string: "https://example.invalid/live.ts")!
+        )
+        await model.start()
+        XCTAssertFalse(model.hasPresentedFrame)
+        engine.liveSnapshot = .init(phase: .playing, firstFrameReady: true)
+        engine.onLiveOutputReadinessChanged?()
+        XCTAssertTrue(model.hasPresentedFrame)
+        XCTAssertEqual(model.phase, .playing)
+        model.stop()
+    }
 }
 #endif

@@ -780,6 +780,10 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         return IPTVLiveLease(locator: locator, sessions: playback)
     }
 
+    public func warmLiveTVConnection() async {
+        await playback.warmConnection()
+    }
+
     public func teardown() async {
         await guideIndex?.cancel()
         await client.cancel()
@@ -794,7 +798,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             resource: AuthenticatedHTTPResource(pathBase: .configuredBaseURL, path: "iptv/" + session),
             playSessionID: session
         )
-        try await playback.register(locator, isLive: record.isLive)
+        try await playback.register(locator, isLive: record.isLive, record: record)
         return locator
     }
 
@@ -845,6 +849,9 @@ private struct IPTVLiveLease: LiveTVStreamLease {
     let sessions: IPTVPlaybackSessions
     var playbackSource: PlaybackSource { .authenticatedHTTP(locator) }
     func report(_ update: LiveTVPlaybackUpdate) async {}
+    func preconnectIfSupported() async {
+        if let id = locator.playSessionID { await sessions.preconnect(id) }
+    }
     func close() async {
         if let id = locator.playSessionID { await sessions.close(id) }
     }
@@ -858,12 +865,19 @@ private actor IPTVPlaybackSessions {
     private struct Entry {
         let locator: AuthenticatedHTTPPlaybackLocator
         let isLive: Bool
+        var record: IPTVRecord?
         var pending: Task<Delivery, Error>?
         var delivery: Delivery?
         var started = false
     }
     private let client: IPTVClient
     private let configuration: URLSessionConfiguration?
+    /// Per-account pooled playback HTTP client so channel switches reuse DNS, TCP sockets,
+    /// and TLS session tickets on the same IPTV origin without sharing state across accounts.
+    /// Each departing proxy still cancels and drains all of its own serve tasks before closing.
+    private var sharedPlaybackHTTP: IPTVHTTP?
+    private var lastWarmedAt: TimeInterval?
+    private var warmupTask: Task<Void, Never>?
     private var entries: [String: Entry] = [:]
 
     init(client: IPTVClient, configuration: URLSessionConfiguration?) {
@@ -871,11 +885,43 @@ private actor IPTVPlaybackSessions {
         self.configuration = configuration
     }
 
+    private func playbackHTTP(sensitiveValues: [String]) -> IPTVHTTP {
+        if let sharedPlaybackHTTP { return sharedPlaybackHTTP }
+        let http = IPTVHTTP(
+            configuration: configuration, resourceTimeout: 86_400,
+            sensitiveValues: sensitiveValues, redirectScope: .playback
+        )
+        sharedPlaybackHTTP = http
+        return http
+    }
+
+    /// Probes configured portals in parallel (0 stream slots) to select the fastest healthy
+    /// portal, pre-authenticates Xtream, and warms the pooled playback URLSession's DNS/TCP/TLS
+    /// keep-alive connection so the first channel tune starts already connected.
+    func warmConnection() async {
+        guard !hasLiveSession else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastWarmedAt, now - lastWarmedAt < 30 { return }
+        if let warmupTask {
+            await warmupTask.value
+            return
+        }
+        lastWarmedAt = now
+        let credential = await client.credential
+        let pooledHTTP = playbackHTTP(sensitiveValues: [credential.password])
+        let task = Task { [client, pooledHTTP] in
+            await client.warmPortals(using: pooledHTTP)
+        }
+        warmupTask = task
+        await task.value
+        warmupTask = nil
+    }
+
     var hasLiveSession: Bool { entries.values.contains { $0.isLive } }
 
-    func register(_ locator: AuthenticatedHTTPPlaybackLocator, isLive: Bool) throws {
+    func register(_ locator: AuthenticatedHTTPPlaybackLocator, isLive: Bool, record: IPTVRecord? = nil) throws {
         guard let id = locator.playSessionID, entries.count < 32 else { throw AppError.invalidResponse }
-        entries[id] = Entry(locator: locator, isLive: isLive)
+        entries[id] = Entry(locator: locator, isLive: isLive, record: record)
     }
 
     func resolve(_ locator: AuthenticatedHTTPPlaybackLocator) async throws -> URL {
@@ -886,11 +932,23 @@ private actor IPTVPlaybackSessions {
         let task: Task<Delivery, Error>
         if let pending = entry.pending { task = pending }
         else {
-            task = Task { [client, configuration, isLive = entry.isLive] in
-                let (url, headers, formatHint) = try await client.delivery(locator.itemID)
-                let credential = await client.credential
+            let cachedRecord = entry.record
+            entries[id]?.record = nil
+            let credential = await client.credential
+            let pooledHTTP = playbackHTTP(sensitiveValues: [credential.password])
+            task = Task { [client, pooledHTTP, cachedRecord, isLive = entry.isLive] in
+                let delivery: IPTVStreamDelivery
+                if let cachedRecord {
+                    delivery = try await client.delivery(for: cachedRecord)
+                } else {
+                    delivery = try await client.delivery(locator.itemID)
+                }
                 let proxy = try IPTVPlaybackProxy(
-                    origin: url, headers: headers, formatHint: formatHint, configuration: configuration,
+                    origin: delivery.url, headers: delivery.headers, formatHint: delivery.formatHint,
+                    sharedHTTP: pooledHTTP,
+                    originPortal: delivery.originPortal,
+                    alternateOrigins: delivery.alternateOrigins,
+                    portalPool: client.portalPool,
                     sensitiveValues: [credential.password], content: isLive ? .live : .onDemand
                 )
                 do { return try await Delivery(url: proxy.start(), proxy: proxy) }
@@ -927,6 +985,11 @@ private actor IPTVPlaybackSessions {
         return entry.started
     }
 
+    func preconnect(_ id: String) async {
+        guard let entry = entries[id], entry.isLive, let proxy = entry.delivery?.proxy else { return }
+        await proxy.preconnectDirectLive()
+    }
+
     func close(_ id: String) async {
         guard let entry = entries.removeValue(forKey: id) else { return }
         entry.pending?.cancel()
@@ -937,6 +1000,12 @@ private actor IPTVPlaybackSessions {
     }
 
     func closeAll() async {
+        warmupTask?.cancel()
+        await warmupTask?.value
+        warmupTask = nil
+        lastWarmedAt = nil
         for id in Array(entries.keys) { await close(id) }
+        sharedPlaybackHTTP?.cancel()
+        sharedPlaybackHTTP = nil
     }
 }

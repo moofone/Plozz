@@ -32,8 +32,14 @@ public final class IPTVAuthViewModel {
         public let id = UUID()
         public var address = ""
     }
+    public struct AlternateAddress: Identifiable {
+        public let id = UUID()
+        public var address = ""
+    }
 
     public var mode: IPTVCredential.Mode = .playlist
+    public var liveStreamFormat: IPTVCredential.LiveStreamFormat = .hls
+    public var alternateAddresses: [AlternateAddress] = []
     public var playlistFileURL: URL?
     public var address: String
     public var name: String
@@ -55,11 +61,11 @@ public final class IPTVAuthViewModel {
     private let signIn: SignIn
     private let reconnecting: UserSession?
     /// Extra guides are managed in Settings; reconnecting keeps them as they were.
-    private var extraGuideURLs: [URL] = []
+    @ObservationIgnored private var extraGuideURLs: [URL] = []
     private let setupDiagnostics: IPTVSetupDiagnostics
     @ObservationIgnored private var diagnosticAttempt: IPTVSetupAttempt?
-    private var flow: Task<Void, Never>?
-    private var generation = UUID()
+    @ObservationIgnored private var flow: Task<Void, Never>?
+    @ObservationIgnored private var generation = UUID()
 
     public init(
         deviceID: String, address: String = "", name: String = "", guideAddress: String = "",
@@ -85,6 +91,8 @@ public final class IPTVAuthViewModel {
             do {
                 let credential = try IPTVCredential.decode(reconnecting.accessToken)
                 mode = credential.mode
+                liveStreamFormat = credential.liveStreamFormat
+                alternateAddresses = credential.alternateAddresses.map { AlternateAddress(address: $0.absoluteString) }
                 self.address = credential.address.absoluteString
                 username = credential.username
                 password = credential.password
@@ -103,12 +111,14 @@ public final class IPTVAuthViewModel {
 
     public var hasAdvancedConfiguration: Bool {
         (mode == .playlist && authentication != .none)
+            || (mode == .xtream && !alternateAddresses.isEmpty)
             || (mode != .file && !headers.isEmpty)
             || !additionalGuides.isEmpty || !guideHeaders.isEmpty
     }
 
     public var usesHTTP: Bool {
         let addresses = (mode == .file ? [] : [address])
+            + (mode == .xtream ? alternateAddresses.map(\.address) : [])
             + [guideAddress] + additionalGuides.map(\.address)
         return addresses.contains { address in
             let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -126,6 +136,7 @@ public final class IPTVAuthViewModel {
     public func addHeader() { headers.append(Header()) }
     public func addGuideHeader() { guideHeaders.append(Header()) }
     public func addGuide() { additionalGuides.append(Guide()) }
+    public func addAlternateAddress() { alternateAddresses.append(AlternateAddress()) }
 
     public func connect() {
         guard canConnect else { return }
@@ -244,10 +255,21 @@ public final class IPTVAuthViewModel {
                 ? "Basic " + Data((username + ":" + password).utf8).base64EncodedString()
                 : "Bearer " + token
         }
+        let parsedAlternates: [URL] = mode == .xtream ? try alternateAddresses.compactMap { entry -> URL? in
+            let text = entry.address.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { return nil }
+            guard let candidate = URL(string: text),
+                  let normalized = try? IPTVCredential.normalizedXtreamAddress(candidate) else {
+                throw IPTVError.invalidAddress
+            }
+            return normalized
+        } : []
         return try IPTVCredential(
             mode: mode, address: url, username: username, password: password,
             headers: values, guideURL: guide, additionalGuideURLs: extraGuides,
-            guideHeaders: try headerValues(guideHeaders), extraGuideURLs: extraGuideURLs
+            guideHeaders: try headerValues(guideHeaders), extraGuideURLs: extraGuideURLs,
+            liveStreamFormat: mode == .xtream ? liveStreamFormat : .hls,
+            alternateAddresses: parsedAlternates
         )
     }
 

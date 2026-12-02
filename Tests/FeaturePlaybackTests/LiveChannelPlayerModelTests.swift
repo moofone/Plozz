@@ -2082,6 +2082,7 @@ private struct LiveFullscreenHarness: View {
 
 @MainActor
 final class LiveEngineSpy: LiveChannelEngine {
+    var onLiveOutputReadinessChanged: (@MainActor () -> Void)?
     var probedSourceFacts: EngineProbedSourceFacts?
     var videoAspectRatio: Double?
     var liveStartupBuffer: LivePlaybackBuffer = .automatic

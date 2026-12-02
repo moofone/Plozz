@@ -1,14 +1,6 @@
 {
-  "originHash" : "fd9d6133d486cdbf85316ddce26b6e620db78adecade842fbf97ac7f5fb00766",
+  "originHash" : "c21e3b00fa345032a6055b972cc7d8750c3b8f4e57e58bd213ea0f0433b56d09",
   "pins" : [
-    {
-      "identity" : "aetherengine",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/brandomoore/AetherEngine",
-      "state" : {
-        "revision" : "055860a0accaaafa1852d1a65c4f7f505cb7e6ab"
-      }
-    },
     {
       "identity" : "ffmpegbuild",
       "kind" : "remoteSourceControl",

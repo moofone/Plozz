@@ -1001,14 +1001,14 @@ public struct LiveChannelPlayerView: View {
             sourceLoadNeeded = true
         }
         displayTask?.cancel()
+        let isFullscreenDisplayFade = isExpanded && !isMultiview && liveDisplayFadesEnabled
         let token = displayTransition.beginPlayback(
-            isFullscreen: isExpanded && !isMultiview && liveDisplayFadesEnabled,
+            isFullscreen: isFullscreenDisplayFade,
             changesSource: changesSource || sourceLoadNeeded, range: model?.sourceDynamicRange,
-            settings: displayTransitionSettings()
+            settings: isFullscreenDisplayFade ? displayTransitionSettings() : .default
         )
         if let model {
-            displayTask = Task {
-                guard await displayTransition.preparePlayback(token) else { return }
+            let launchModelLoad: () -> Void = {
                 model.setDisplayMatchingAllowed(allowsDisplayMatching)
                 if sourceLoadNeeded {
                     sourceLoadNeeded = false
@@ -1023,6 +1023,14 @@ public struct LiveChannelPlayerView: View {
                         }
                         if !Task.isCancelled { updateDisplayTransition() }
                     }
+                }
+            }
+            if displayTransition.preparePlaybackImmediatelyIfUnveiled(token) {
+                launchModelLoad()
+            } else {
+                displayTask = Task {
+                    guard await displayTransition.preparePlayback(token) else { return }
+                    launchModelLoad()
                 }
             }
             return
@@ -1047,6 +1055,7 @@ public struct LiveChannelPlayerView: View {
             engine: engine, channelID: channelID, input: input,
             outputGroup: outputGroup, outputID: outputID ?? UUID(), isAudible: isAudible,
             allowsDisplayMatching: allowsDisplayMatching,
+            allowsFastJoin: !isMultiview,
             trackPreferences: trackPreferences,
             bufferAdaptation: isMultiview ? nil : bufferAdaptation
         )
@@ -1057,13 +1066,22 @@ public struct LiveChannelPlayerView: View {
         playerModel.setWatching(countsAsWatching)
         playerModel.setSessionReporting(sessionReporting)
         playerModel.handleScenePhase(scenePhase)
-        displayTask = Task {
-            guard await displayTransition.preparePlayback(token) else { return }
+        if displayTransition.preparePlaybackImmediatelyIfUnveiled(token) {
             sourceLoadNeeded = false
             sourceTask = Task {
                 guard !Task.isCancelled else { return }
                 await playerModel.start()
                 if !Task.isCancelled { updateDisplayTransition() }
+            }
+        } else {
+            displayTask = Task {
+                guard await displayTransition.preparePlayback(token) else { return }
+                sourceLoadNeeded = false
+                sourceTask = Task {
+                    guard !Task.isCancelled else { return }
+                    await playerModel.start()
+                    if !Task.isCancelled { updateDisplayTransition() }
+                }
             }
         }
     }
@@ -2037,6 +2055,7 @@ final class LiveChannelPlayerModel {
         outputID: UUID = UUID(),
         isAudible: Bool = true,
         allowsDisplayMatching: Bool = true,
+        allowsFastJoin: Bool = true,
         trackPreferences: LiveChannelTrackPreferences? = nil,
         bufferAdaptation: LiveBufferAdaptationScope? = nil,
         playbackJournal: PlaybackDiagnosticJournal = .shared
@@ -2048,7 +2067,8 @@ final class LiveChannelPlayerModel {
         self.outputGroup = outputGroup
         self.outputID = outputID
         outputPolicy = LiveChannelOutputPolicy(
-            isAudible: isAudible, suppressesDisplayMatching: !allowsDisplayMatching
+            isAudible: isAudible, suppressesDisplayMatching: !allowsDisplayMatching,
+            allowsFastJoin: allowsFastJoin
         )
         self.trackState = LiveChannelPlayerTrackState(preferences: trackPreferences ?? LiveChannelTrackPreferences())
         source = Source(
@@ -2059,7 +2079,8 @@ final class LiveChannelPlayerModel {
         startTiming = LiveStartTiming(selectedAt: uptime())
         if let outputGroup {
             outputGroup.register(
-                engine, id: outputID, audible: isAudible, allowsDisplayMatching: allowsDisplayMatching
+                engine, id: outputID, audible: isAudible,
+                allowsDisplayMatching: allowsDisplayMatching, allowsFastJoin: allowsFastJoin
             )
         } else {
             engine.configureLiveOutput(outputPolicy)
@@ -2076,13 +2097,14 @@ final class LiveChannelPlayerModel {
         outputID: UUID = UUID(),
         isAudible: Bool = true,
         allowsDisplayMatching: Bool = true,
+        allowsFastJoin: Bool = true,
         trackPreferences: LiveChannelTrackPreferences? = nil,
         bufferAdaptation: LiveBufferAdaptationScope? = nil
     ) {
         self.init(
             engine: engine, channelID: channelID, input: .stream(url: streamURL, httpHeaders: httpHeaders),
             uptime: uptime, outputGroup: outputGroup, outputID: outputID, isAudible: isAudible,
-            allowsDisplayMatching: allowsDisplayMatching,
+            allowsDisplayMatching: allowsDisplayMatching, allowsFastJoin: allowsFastJoin,
             trackPreferences: trackPreferences, bufferAdaptation: bufferAdaptation
         )
     }
@@ -2612,6 +2634,7 @@ final class LiveChannelPlayerModel {
         engine.onProgrammeChanged = nil
         engine.onTracksChanged = nil
         engine.onSubtitleCues = nil
+        engine.onLiveOutputReadinessChanged = nil
         cancelPendingSeek()
         subtitles.clear()
         outputGroup?.unregister(outputID, engine: engine)
@@ -2710,6 +2733,12 @@ final class LiveChannelPlayerModel {
             self.subtitles.tick(self.engine.subtitlePresentationTime)
             self.subtitles.updateLiveCues(cues)
         }
+        engine.onLiveOutputReadinessChanged = { [weak self] in
+            guard let self, !self.stopped, !self.isLoading, !self.hasPresentedFrame,
+                  self.attemptGeneration == generation,
+                  self.engine.liveSnapshot.firstFrameReady else { return }
+            self.refreshFromEngine()
+        }
         trackState.refreshStyle(engine: engine)
     }
 
@@ -2729,8 +2758,8 @@ final class LiveChannelPlayerModel {
         monitorTask?.cancel()
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                // Poll quickly until the first frame so a tune shows it promptly, then settle.
-                let interval = (self?.hasPresentedFrame ?? true)
+                // Poll quickly until the first frame is playing so transitions publish promptly, then settle.
+                let interval = (self?.hasPresentedFrame == true && self?.phase == .playing)
                     ? Self.steadyMonitorInterval : Self.firstFrameMonitorInterval
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }

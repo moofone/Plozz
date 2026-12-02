@@ -35,6 +35,10 @@ public protocol AccountPersisting: Sendable {
     func updateServerMetadata(expected: Account, server: MediaServer) throws
     /// Saves the user's extra guides in the IPTV account's stored credential, leaving everything else of it as it was.
     func replaceIPTVExtraGuides(expected: Account, urls: [URL]) throws
+    /// Saves the user's preferred Xtream live stream format in the IPTV account's stored credential.
+    func replaceIPTVLiveStreamFormat(expected: Account, format: IPTVCredential.LiveStreamFormat) throws
+    /// Saves the user's Xtream backup/failover server addresses in the IPTV account's stored credential.
+    func replaceIPTVAlternateAddresses(expected: Account, addresses: [URL]) throws
 }
 
 public struct AccountRegistration: Sendable {
@@ -52,6 +56,14 @@ public extension AccountPersisting {
     }
 
     func replaceIPTVExtraGuides(expected: Account, urls: [URL]) throws {
+        throw AccountStoreError.metadataUpdatesUnavailable
+    }
+
+    func replaceIPTVLiveStreamFormat(expected: Account, format: IPTVCredential.LiveStreamFormat) throws {
+        throw AccountStoreError.metadataUpdatesUnavailable
+    }
+
+    func replaceIPTVAlternateAddresses(expected: Account, addresses: [URL]) throws {
         throw AccountStoreError.metadataUpdatesUnavailable
     }
 
@@ -540,6 +552,36 @@ public final class AccountStore: AccountPersisting, RotatingCredentialStoring, @
         guard try persistedAccountsLockedThrowing().first(where: { $0.id == expected.id }) == expected,
               let token = try secureStore.readString(for: tokenKey(expected.id)) else { throw AppError.conflict }
         let updated = try IPTVCredential.decode(token).replacingExtraGuideURLs(urls)
+        _ = try addManagedAccountLocked(expected, token: try updated.encoded(), activate: false)
+    }
+
+    public func replaceIPTVLiveStreamFormat(
+        expected: Account, format: IPTVCredential.LiveStreamFormat
+    ) throws {
+        guard expected.server.provider == .iptv else { throw AccountStoreError.metadataUpdatesUnavailable }
+        Self.processMutationLock.lock()
+        defer { Self.processMutationLock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
+        defer { invalidateCredentialCacheAfterMutationLocked() }
+        guard try persistedAccountsLockedThrowing().first(where: { $0.id == expected.id }) == expected,
+              let token = try secureStore.readString(for: tokenKey(expected.id)) else { throw AppError.conflict }
+        let updated = try IPTVCredential.decode(token).replacingLiveStreamFormat(format)
+        _ = try addManagedAccountLocked(expected, token: try updated.encoded(), activate: false)
+    }
+
+    public func replaceIPTVAlternateAddresses(
+        expected: Account, addresses: [URL]
+    ) throws {
+        guard expected.server.provider == .iptv else { throw AccountStoreError.metadataUpdatesUnavailable }
+        Self.processMutationLock.lock()
+        defer { Self.processMutationLock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
+        defer { invalidateCredentialCacheAfterMutationLocked() }
+        guard try persistedAccountsLockedThrowing().first(where: { $0.id == expected.id }) == expected,
+              let token = try secureStore.readString(for: tokenKey(expected.id)) else { throw AppError.conflict }
+        let updated = try IPTVCredential.decode(token).replacingAlternateAddresses(addresses)
         _ = try addManagedAccountLocked(expected, token: try updated.encoded(), activate: false)
     }
 
