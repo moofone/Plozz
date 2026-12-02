@@ -395,6 +395,45 @@ struct PrototypeCategorySearchResults: View {
     }
 }
 
+/// Prototype: the tags a channel search is narrowed by, then the ones worth adding, each with its count.
+struct PrototypeSearchTags: View {
+    let selected: [LiveTVChannelTag]
+    let suggestions: [LiveTVChannelSearchIndex.Suggestion]
+    let remove: (LiveTVChannelTag) -> Void
+    let add: (LiveTVChannelTag) -> Void
+    @Environment(\.themePalette) private var palette
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: PrototypeLayout.smallGap) {
+                ForEach(selected, id: \.self) { tag in
+                    Button { remove(tag) } label: {
+                        Label { Text(verbatim: tag.value) } icon: { Image(systemName: "xmark") }
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityIdentifier("live-tv-search-tag-selected-\(tag.value)")
+                }
+                ForEach(suggestions, id: \.tag) { suggestion in
+                    Button { add(suggestion.tag) } label: {
+                        HStack(spacing: 8) {
+                            Text(verbatim: suggestion.tag.value)
+                            Text(suggestion.count, format: .number)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline)
+                    }
+                    .accessibilityIdentifier("live-tv-search-tag-\(suggestion.tag.value)")
+                }
+            }
+            .padding(PrototypeLayout.gap)
+        }
+        .scrollIndicators(.hidden)
+        .padding(.horizontal, -PrototypeLayout.gap)
+        .accessibilityIdentifier("live-tv-search-tags")
+    }
+}
+
 private struct PrototypeSearchResultsKey: EnvironmentKey {
     static let defaultValue = false
 }

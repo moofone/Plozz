@@ -563,6 +563,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 .accessibilityHidden(expanded || !isActive || showsPreviewIntroduction)
                 .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isSearching)
+                .onChange(of: isSearching) { _, searching in
+                    if !searching { model.tagSearch.clear() }
+                }
                 if showingMultiview {
                     LiveTVMultiviewOverlay(
                         coordinator: multiview,
@@ -1945,6 +1948,14 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         #else
         if searchScope == .channels {
             VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
+                if !model.tagSearch.selected.isEmpty || !model.tagSearch.suggestions.isEmpty {
+                    PrototypeSearchTags(
+                        selected: model.tagSearch.selected, suggestions: model.tagSearch.suggestions,
+                        remove: { model.tagSearch.remove($0) },
+                        add: { model.addSearchTag($0) }
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                }
                 if !model.matchingCategories.isEmpty {
                     PrototypeCategorySearchResults(categories: model.matchingCategoryResults) { category in
                         guard model.matchingCategories.contains(category) else { return }

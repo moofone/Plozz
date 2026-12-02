@@ -292,6 +292,23 @@ public final class LiveTVPrototypeModel {
         }
     }
 
+    /// Prototype: tags the search is narrowed by. They apply once the lineup's search index is ready.
+    public let tagSearch = LiveTVTagSearch()
+
+    /// Adds `tag` to the search. The word being typed, which the tag completes, leaves the text.
+    public func addSearchTag(_ tag: LiveTVChannelTag) {
+        var text = query
+        if text.last?.isWhitespace == false {
+            text = text.split(separator: " ").dropLast().joined(separator: " ")
+            if !text.isEmpty { text += " " }
+        }
+        isBatchingFilterChanges = true
+        query = text
+        isBatchingFilterChanges = false
+        tagSearch.add(tag)
+        refreshVisibleChannels(refreshCategoryCounts: false)
+    }
+
     public var category: String? {
         didSet {
             guard category != oldValue else { return }
@@ -567,6 +584,8 @@ public final class LiveTVPrototypeModel {
     @ObservationIgnored private var channelsByID = LiveTVCatalogIndex<LiveTVPrototypeChannel>()
     @ObservationIgnored private var categoryChannelIndices: [String: [Int]] = [:]
     @ObservationIgnored private var isBatchingFilterChanges = false
+    @ObservationIgnored private var searchIndex: LiveTVChannelSearchIndex?
+    @ObservationIgnored private var searchIndexTask: Task<Void, Never>?
     @ObservationIgnored private var suppliedChannels: [LiveTVPrototypeChannel]?
     @ObservationIgnored private let preferencesStore: (any LiveTVPreferencesStoring)?
     @ObservationIgnored private var preferencesLoaded = false
@@ -1150,15 +1169,48 @@ public final class LiveTVPrototypeModel {
         let channelOverrides = channelOverrides
         // Artwork a provider repeats across unrelated channels is not shown as their logo.
         let sharedLogos = LiveTVSharedChannelLogos.nonIdentifying(in: channels)
+        // Prototype: with "Clean channel names" on, IPTV names are shown without
+        // their provider annotations; divider rows and event slots that are empty
+        // or over are dropped; and a channel with no country takes the one its
+        // name or category supports. A channel the viewer edited is kept as it is.
+        // A large lineup repeats a few hundred category names; each is read once.
+        var categories: [String: LiveTVChannelLabels.Category] = [:]
+        var geography = LiveTVLineupGeography.none
+        if cleanChannelNames {
+            for channel in channels where channel.source == .iptv && categories[channel.category] == nil {
+                categories[channel.category] = .init(channel.category)
+            }
+            geography = LiveTVLineupGeography(channels: channels.lazy.filter { $0.source == .iptv }.map {
+                (name: $0.name, category: categories[$0.category], guideID: $0.guideID)
+            })
+        }
+        // What the search index reads for each channel kept, in the order kept.
+        var searchEntries: [LiveTVChannelSearchIndex.Entry] = []
         if cleanChannelNames || !channelOverrides.isEmpty || !sharedLogos.isEmpty {
-            channels = channels.map { channel in
+            channels = channels.compactMap { channel -> LiveTVPrototypeChannel? in
                 let value = channelOverrides[channel.id]
-                let name = value?.name ?? (cleanChannelNames && channel.source == .iptv
-                    ? IPTVChannelName.cleaned(channel.name) : channel.name)
+                var labels: LiveTVChannelLabels?
+                if cleanChannelNames, channel.source == .iptv {
+                    labels = LiveTVChannelLabels(
+                        name: channel.name, category: categories[channel.category], guideID: channel.guideID,
+                        geography: geography
+                    )
+                }
+                if let labels, value == nil,
+                   labels.kind == .divider || labels.eventStatus == .empty || labels.eventStatus == .ended {
+                    return nil
+                }
+                if cleanChannelNames {
+                    searchEntries.append(.init(name: channel.name, category: channel.category, guideID: channel.guideID))
+                }
+                let name = value?.name ?? labels?.name.nameWithoutGeography ?? channel.name
+                // The prefix that named the country is no longer in the name.
+                let country = value?.country ?? channel.country ?? labels?.country
                 let logoURL = channel.logoURL.flatMap {
                     channel.source == .iptv && sharedLogos.contains($0) ? nil : $0
                 }
-                guard value != nil || name != channel.name || logoURL != channel.logoURL else { return channel }
+                guard value != nil || name != channel.name || logoURL != channel.logoURL || country != channel.country
+                else { return channel }
                 return LiveTVPrototypeChannel(
                     id: channel.id, number: channel.number, name: name,
                     category: value?.category ?? channel.category, symbol: channel.symbol, accent: channel.accent,
@@ -1166,12 +1218,28 @@ public final class LiveTVPrototypeModel {
                     streamURL: channel.streamURL, logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
                     guideID: channel.guideID, guideName: channel.guideName, httpHeaders: channel.httpHeaders,
                     playlistSourceID: channel.playlistSourceID, language: value?.language ?? channel.language,
-                    country: value?.country ?? channel.country, groups: value?.category.map { [$0] } ?? channel.groups,
+                    country: country, groups: value?.category.map { [$0] } ?? channel.groups,
                     plozzChannelMood: channel.plozzChannelMood
                 )
             }
         }
         channelsByID = LiveTVCatalogIndex(channels)
+        // Built off the main actor; until it is ready the search matches names as before.
+        searchIndexTask?.cancel()
+        searchIndex = nil
+        tagSearch.suggestions = []
+        tagSearch.changed = { [weak self] in self?.refreshVisibleChannels(refreshCategoryCounts: false) }
+        if cleanChannelNames, searchEntries.count == channels.count {
+            let lineupGeography = geography
+            searchIndexTask = Task { [weak self] in
+                let index = await Task.detached(priority: .userInitiated) {
+                    LiveTVChannelSearchIndex(entries: searchEntries, geography: lineupGeography)
+                }.value
+                guard !Task.isCancelled, let self else { return }
+                self.searchIndex = index
+                self.refreshVisibleChannels(refreshCategoryCounts: false)
+            }
+        }
         refreshOrganization()
         refreshCategories()
         if let playingChannelID, channelsByID[playingChannelID] == nil {
@@ -1233,8 +1301,23 @@ public final class LiveTVPrototypeModel {
             })
         }
 
+        // Prototype: with the search index ready, it answers the text and the tags.
+        var indexed: [Int]?
+        if let searchIndex {
+            let tags = tagSearch.selected
+            tagSearch.suggestions = searchIndex.suggestions(text: query, tags: tags)
+            if !normalizedQuery.isEmpty || !tags.isEmpty { indexed = searchIndex.matches(text: query, tags: tags) }
+        }
         // Category/query changes reuse counts and the category index, even for large lineups.
-        let candidates = selectedCategory.map { categoryChannelIndices[$0] ?? [] } ?? Array(channels.indices)
+        var candidates = selectedCategory.map { categoryChannelIndices[$0] ?? [] } ?? Array(channels.indices)
+        if let indexed {
+            if selectedCategory == nil {
+                candidates = indexed
+            } else {
+                let matching = Set(indexed)
+                candidates = candidates.filter(matching.contains)
+            }
+        }
         let visibleChannels = candidates.compactMap {
             index -> (index: Int, rank: Int, number: Int, id: String, name: String)? in
             let channel = channels[index]
@@ -1247,7 +1330,7 @@ public final class LiveTVPrototypeModel {
 
             // Normalize once per match, not on every comparison of a large lineup.
             let name = sort == .name || !normalizedQuery.isEmpty ? Self.normalized(channel.name) : ""
-            guard !normalizedQuery.isEmpty else { return (index, 0, channel.number, channel.id, name) }
+            guard !normalizedQuery.isEmpty, indexed == nil else { return (index, 0, channel.number, channel.id, name) }
             let number = String(channel.number)
             if number == normalizedQuery {
                 return (index, 0, channel.number, channel.id, name)
