@@ -443,6 +443,9 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         let indexedCatalog = guideIndex == nil ? nil : try await client.guideChannels()
         var channels: [IPTVGuideChannel] = []
         if let indexedCatalog {
+            #if DEBUG
+            IPTVLineupProbe.record?(.providerIDMaps)
+            #endif
             let byID = Dictionary(uniqueKeysWithValues: indexedCatalog.map { ($0.id, $0) })
             channels = try channelIDs.map {
                 guard let channel = byID[$0] else { throw AppError.notFound }

@@ -684,6 +684,9 @@ actor IPTVClient: ApplicationStorageParticipant {
     private func committedGuideChannels() throws -> [IPTVProvider.IPTVGuideChannel] {
         let entries = try liveLineup()
         guard entries.count <= 100_000 else { throw LiveTVSourceImportError.guideTooLarge }
+        #if DEBUG
+        IPTVLineupProbe.record?(.fullClientMaps)
+        #endif
         return entries.map {
             IPTVProvider.IPTVGuideChannel(
                 id: $0.id, name: $0.title, guideID: $0.guideID, guideName: $0.guideName, country: $0.guideCountry

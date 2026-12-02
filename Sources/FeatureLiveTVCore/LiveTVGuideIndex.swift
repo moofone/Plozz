@@ -133,6 +133,9 @@ public actor LiveTVGuideIndex {
                     )
                     try Task.checkCancellation()
                     guard epoch == requestEpoch, !closed, !invalidating else { throw CancellationError() }
+                    #if DEBUG
+                    if !result.isEmpty { IPTVLineupProbe.record?(.nonemptySourceQueries) }
+                    #endif
                     return result
                 } catch LiveTVGuideIndexError.generationChanged { continue }
             case .transient(let data):
@@ -354,6 +357,9 @@ public actor LiveTVGuideIndex {
         // Only validate a representation that can answer this exact projection
         // and window. A 304 cannot supply stations/intervals we never indexed.
         let previous = eligible?.cacheMetadata.flatMap { $0.hasValidator ? $0 : nil }
+        #if DEBUG
+        IPTVLineupProbe.record?(.guideDownloads)
+        #endif
         var downloaded = try await download(previous)
         if case .notModified(let metadata) = downloaded {
             guard var validated = eligible, let previous, metadata.responseURL == previous.responseURL else {
@@ -375,6 +381,9 @@ public actor LiveTVGuideIndex {
             try await revoke.value
             try Task.checkCancellation()
             eligible = nil
+            #if DEBUG
+            IPTVLineupProbe.record?(.guideDownloads)
+            #endif
             downloaded = try await download(nil)
         }
         guard case .document(let response) = downloaded else {
@@ -415,6 +424,9 @@ public actor LiveTVGuideIndex {
             provider: LiveTVGuideSource.provider(for: url), now: range.start,
             sourceURL: url, preferredLanguage: language, indexState: state
         )
+        #if DEBUG
+        IPTVLineupProbe.record?(.guideImports)
+        #endif
         PlozzLog.networking.info("IPTV_INDEX outcome=imported channels=\(catalog.count)")
         return .indexed(state)
     }
@@ -424,6 +436,9 @@ public actor LiveTVGuideIndex {
     }
 
     private static func projection(_ catalog: [LiveTVPrototypeChannel], language: String?) throws -> String {
+        #if DEBUG
+        IPTVLineupProbe.record?(.projectionBuilds)
+        #endif
         var hasher = SHA256()
         hasher.update(data: try JSONEncoder().encode([
             "account-xmltv-stations-v2", String(LiveTVXMLTVParser.cacheVersion), language

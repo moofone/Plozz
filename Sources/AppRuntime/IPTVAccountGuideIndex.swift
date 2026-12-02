@@ -33,6 +33,13 @@ struct IPTVAccountGuideIndex: IPTVGuideIndexLoading {
         )
     }
 
+    #if DEBUG
+    init(index: LiveTVGuideIndex, settings: LiveTVViewSettingsStore) {
+        self.index = index
+        self.settings = settings
+    }
+    #endif
+
     func programmes(
         url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
         trustsGuideIDs: Bool,
@@ -40,6 +47,9 @@ struct IPTVAccountGuideIndex: IPTVGuideIndexLoading {
         download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
     ) async throws -> [ServerLiveTVProgramme] {
         let allChannels = try await catalog()
+        #if DEBUG
+        IPTVLineupProbe.record?(.adapterMaps)
+        #endif
         let programs = try await index.programs(
             from: url, catalog: allChannels.map(Self.channel), channels: channels.map(Self.channel),
             range: DateInterval(start: from, end: to), trustsGuideIDs: trustsGuideIDs, revalidate: download
