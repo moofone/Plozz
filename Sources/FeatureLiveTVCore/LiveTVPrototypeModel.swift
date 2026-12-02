@@ -59,6 +59,9 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
     public let country: String?
     public let groups: [String]?
     public let plozzChannelMood: LibraryChannelArtworkMood?
+    /// Channel icon the matched XMLTV guide declares; absent until a guide import matches it.
+    /// Absent from caches written before guide icons existed, which decode as `nil`.
+    public let guideLogoURL: URL?
     public var languages: [String] { Self.metadataValues(language) }
     public var countries: [String] { Self.metadataValues(country) }
     public var categories: [String] { groups?.isEmpty == false ? (groups ?? []) : [category] }
@@ -88,7 +91,8 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
         language: String? = nil,
         country: String? = nil,
         groups: [String]? = nil,
-        plozzChannelMood: LibraryChannelArtworkMood? = nil
+        plozzChannelMood: LibraryChannelArtworkMood? = nil,
+        guideLogoURL: URL? = nil
     ) {
         precondition((0...5).contains(accent), "Live TV fixture accent must be between 0 and 5.")
         self.id = id
@@ -110,6 +114,7 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
         self.country = country
         self.groups = groups
         self.plozzChannelMood = plozzChannelMood
+        self.guideLogoURL = guideLogoURL
     }
 
     fileprivate static func metadataValues(_ value: String?) -> [String] {
@@ -159,7 +164,7 @@ extension LiveTVPrototypeChannel {
     /// The channel as the player lists it.
     public func playerItem(program: LiveChannelProgramInfo?) -> LiveChannelOnNowItem {
         LiveChannelOnNowItem(
-            channelID: id, channelName: name, number: number, logoURL: logoURL,
+            channelID: id, channelName: name, number: number, logoURL: preferredLogoURL,
             plozzChannelID: source == .plozz ? id : nil,
             plozzChannelMood: source == .plozz ? plozzChannelMood : nil, program: program
         )
@@ -1170,7 +1175,8 @@ public final class LiveTVPrototypeModel {
                         guideID: channel.guideID, guideName: channel.guideName,
                         httpHeaders: channel.httpHeaders,
                         playlistSourceID: channel.playlistSourceID, language: channel.language, country: channel.country,
-                        groups: channel.groups, plozzChannelMood: channel.plozzChannelMood
+                        groups: channel.groups, plozzChannelMood: channel.plozzChannelMood,
+                        guideLogoURL: channel.guideLogoURL
                     )
                 }
             } else {
@@ -1325,7 +1331,7 @@ public final class LiveTVPrototypeModel {
                 guideID: channel.guideID, guideName: channel.guideName, httpHeaders: channel.httpHeaders,
                 playlistSourceID: channel.playlistSourceID, language: value?.language ?? channel.language,
                 country: value?.country ?? channel.country, groups: value?.category.map { [$0] } ?? channel.groups,
-                plozzChannelMood: channel.plozzChannelMood
+                plozzChannelMood: channel.plozzChannelMood, guideLogoURL: channel.guideLogoURL
             )
         }
     }

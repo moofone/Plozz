@@ -90,6 +90,38 @@ gaps, see [Live TV reliability](live-tv-reliability.md). It records finite
 provider cooldowns, safe connection-limit errors, controlled rolling-playback
 results, and remaining real-provider/long-session coverage gaps.
 
+## Channel logo sources
+
+A channel can have two logo sources. The provider playlist logo (`tvg-logo`, or the
+Xtream `stream_icon`) is `LiveTVPrototypeChannel.logoURL`. The matched XMLTV guide
+declares an optional icon on its `<channel>` element, kept as
+`LiveTVPrototypeChannel.guideLogoURL`.
+
+- The XMLTV parser reads `<channel><icon src>` in its metadata pass, with the same
+  validation as programme icons: http or https only, no user name or password, and
+  at most 4,096 characters. The first valid icon for a guide channel ID is kept, and
+  its bytes count toward the retained-text limit. Programme icons are unchanged and
+  stay programme artwork.
+- The icons are stored with the guide summary (`LiveTVGuideImport.guideIcons`) in the
+  indexed cache. Guide caches written before this field decode without icons, and the
+  parser cache version was raised so the next refresh fetches them. A refresh that
+  fails keeps the last good guide, as before.
+- Matching is unchanged. When the catalog is published, a channel matched to a guide
+  channel gains that guide channel's icon; unmatched channels do not.
+- `LiveTVChannelLogoChoice` orders the candidates: playlist logo, then guide icon.
+  `preferredLogoURL` is the playlist logo when present, otherwise the guide icon, so
+  guide icons only fill channels the playlist left without a logo. Views still draw one
+  URL. Ranking the candidates by image quality needs the downloaded image, so it
+  belongs in the UI layer and would consume `candidates`.
+
+Debug builds can check what a guide provides. Launch with `-PlozzDumpGuideIcons 1`
+(off by default); after a guide is published the app writes
+`<tmp>/guide-icons/summary.json` with the guide channel count, how many have icons,
+the icon hosts (never full URLs), how many matched channels gained an icon and how
+many of those use the playlist logo's URL. For up to 20 matched `CA|`/`US|` channels it
+also saves `<name>.guide.<ext>` and `<name>.playlist.<ext>` with pixel size, format,
+alpha and whether the two files are byte-identical.
+
 ## Diagnosing disappearing sources
 
 **Send to Developer** automatically includes a structured Live TV source journal

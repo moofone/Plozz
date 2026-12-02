@@ -177,6 +177,29 @@ public struct LiveTVGuideMatcher: Sendable {
         return (result.filter { !$0.value.isEmpty }, assignments)
     }
 
+    /// Gives each matched channel the icon its guide declares for the matched guide channel.
+    /// `guideFor` names the guide that supplies a channel's programmes; no matching rule is involved.
+    static func channels(
+        _ channels: [LiveTVPrototypeChannel],
+        withGuideIconsFrom guideFor: (LiveTVPrototypeChannel) -> LiveTVGuideImport?
+    ) -> [LiveTVPrototypeChannel] {
+        channels.map { channel in
+            guard let guide = guideFor(channel), !guide.guideIcons.isEmpty,
+                  let guideID = guide.matches[channel.id]?.guideChannelID,
+                  let icon = guide.guideIcons[guideID], icon != channel.guideLogoURL else { return channel }
+            return LiveTVPrototypeChannel(
+                id: channel.id, number: channel.number, name: channel.name, category: channel.category,
+                symbol: channel.symbol, accent: channel.accent, source: channel.source,
+                tagline: channel.tagline, logoURL: channel.logoURL, streamURL: channel.streamURL,
+                logoNeedsDarkBackground: channel.logoNeedsDarkBackground, guideID: channel.guideID,
+                guideName: channel.guideName, httpHeaders: channel.httpHeaders,
+                playlistSourceID: channel.playlistSourceID, language: channel.language,
+                country: channel.country, groups: channel.groups,
+                plozzChannelMood: channel.plozzChannelMood, guideLogoURL: icon
+            )
+        }
+    }
+
     private func shareOneIdentity(_ channels: [LiveTVPrototypeChannel]) -> Bool {
         guard !channels.isEmpty else { return false }
         guard channels.count != 1 else { return true }

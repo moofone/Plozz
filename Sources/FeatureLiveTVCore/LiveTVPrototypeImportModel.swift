@@ -1013,7 +1013,16 @@ public final class LiveTVPrototypeImportModel {
         }) else { throw LiveTVPrototypeDataError.invalidProgram }
         beforeCatalogPublication?(configuration, sourceChannels)
         guard ensureCatalogAuthorization(into: model) else { throw CancellationError() }
-        try model.replaceCatalog(channels: sourceChannels, programs: programs)
+        let publishedChannels = LiveTVGuideMatcher.channels(sourceChannels) { channel in
+            chosen[channel.id].flatMap { cachedGuides[$0.sourceID] }
+        }
+        try model.replaceCatalog(channels: publishedChannels, programs: programs)
+        #if DEBUG
+        LiveTVGuideIconDump.record(
+            guides: guideSources.filter { enabledSourceIDs.contains($0.id) }.compactMap { cachedGuides[$0.id] },
+            playlistChannels: sourceChannels, publishedChannels: publishedChannels
+        )
+        #endif
         model.setProvisionalBrowse(nil)
         let pendingNativeChannels = serverSources.filter {
             $0.source.isEnabled && $0.availability?.supportsGuide == true && $0.guideFailure != .permissionDenied
