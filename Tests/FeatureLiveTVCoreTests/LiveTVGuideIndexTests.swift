@@ -751,7 +751,9 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertEqual(newFreshness, oldFreshness)
         let authoritative = try await writerCache.guideIndexState(sourceID: sourceID, sourceURL: url)
         XCTAssertEqual(authoritative?.cacheMetadata, expired)
-        XCTAssertNil(result, "Eligibility must reflect the same-generation commit during the lineup await")
+        // Eligibility is re-read after the lineup await (the same-generation commit above is what is checked), and
+        // saved listings never lapse by age (`LiveTVGuideIndexState.isReusable(at:)`): the revalidated index still answers.
+        XCTAssertEqual(result, expected, "Eligibility must reflect the same-generation commit during the lineup await")
     }
 
     func testWarmDocumentRejectsReplacedDatabaseFile() async throws {

@@ -141,7 +141,10 @@ final class LiveTVGuideFocusTests: XCTestCase {
             .dynamicTypeSize(.large))
                 .sizeThatFits(in: proposal)
 
-            XCTAssertEqual((row.height - text.height) / 2, 20, accuracy: 0.5, "\(style)")
+            // The Liquid Glass guide sets the row height (82 pt at 1080p, `LiveTVGlassLayout`), so the text keeps its
+            // size and is centred in that row rather than sized by fixed 20 pt insets.
+            XCTAssertEqual(row.height, PrototypeLayout.rowHeight, accuracy: 0.5, "\(style)")
+            XCTAssertGreaterThan(row.height, text.height, "\(style): the unreduced text fits the row")
             XCTAssertLessThan(row.height, 128 * 0.7, "\(style)")
         }
     }
