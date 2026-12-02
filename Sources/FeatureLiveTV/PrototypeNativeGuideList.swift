@@ -547,6 +547,8 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 guideLayout.verticalStop(for: target, height: scrollView.bounds.height, keeping: $0)
             } ?? target
             targetContentOffset.pointee = scrollView.contentOffset
+            // A row-edge settle scheduled by an earlier scroll would move the list again after this animation.
+            rowEdgeSettle?.cancel()
             settledY = stop
             let reduceMotion = swiftUIEnvironment?.accessibilityReduceMotion == true || UIAccessibility.isReduceMotionEnabled
             scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: stop), animated: !reduceMotion)
