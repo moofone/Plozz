@@ -435,6 +435,7 @@ public struct PlozziOSRootView: View {
         .environment(appModel.settings.navigation)
         .environment(appModel.settings.homeVisibility)
         .environment(appModel.guidePreparation)
+        .environment(appModel.extraGuides)
         .background { PlozziOSMusicLifecycle(appModel: appModel) }
         .environment(heroTrailerController)
         .themeMusicScope(

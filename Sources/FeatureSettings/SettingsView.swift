@@ -1068,7 +1068,8 @@ public struct SettingsView: View {
                 preferencesStore: LiveTVPreferencesStore(
                     namespace: liveTVPreferencesNamespace
                 ),
-                sourceManagement: liveTVSources.map { destination in { destination.content(preferences: $0) } }
+                sourceManagement: liveTVSources.map { destination in { destination.content(preferences: $0) } },
+                schedulesDirectNamespace: liveTVPreferencesNamespace
             )
             .id(activeProfile.id)
         case .nightShift:

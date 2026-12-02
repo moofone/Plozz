@@ -225,7 +225,8 @@ struct LiveTVServerCatalog: Sendable {
                 number: Int(channel.number ?? "") ?? index + 1,
                 name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
                 symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
-                tagline: "", logoURL: channel.imageURL, configuredSourceID: source.id, groups: channel.groups
+                tagline: "", guideID: channel.guideID, guideName: channel.guideName,
+                configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups
             )
         }
         self.references = references
@@ -267,7 +268,7 @@ struct LiveTVServerCatalog: Sendable {
         return mapped
     }
 
-    private static func channelID(source: LiveTVServerSource, nativeID: String) -> String {
+    static func channelID(source: LiveTVServerSource, nativeID: String) -> String {
         "server-channel-\(digest(source.id + "\u{1F}" + source.accountID + "\u{1F}" + nativeID))"
     }
 
