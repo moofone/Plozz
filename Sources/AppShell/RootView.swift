@@ -993,6 +993,7 @@ public struct RootView: View {
         .environment(appState.profileSettings.homeLibraryVisibilityModel)
         .environment(\.homeContentSnapshot, RuntimeHomeContentSnapshot(appState: appState, models: homeViewModelBox))
         .environment(appState.guidePreparation)
+        .environment(appState.extraGuides)
         .environment(glassPerformance)
         .environment(displayVeil)
         #if os(tvOS)

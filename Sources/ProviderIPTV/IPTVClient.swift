@@ -32,6 +32,9 @@ actor IPTVClient: ApplicationStorageParticipant {
     private var emptyGuideAnswers: [String: Date] = [:]
     /// Set while the provider is answering guide requests with an overload status.
     private var guideBackoff: (until: Date, failures: Int, error: any Error)?
+    /// A failed extra guide is not asked again for a while. Kept apart from `guideBackoff`, so it never delays the provider's guide.
+    private var extraGuideFailures: [URL: (until: Date, error: any Error)] = [:]
+    static let extraGuideRetryDelay: TimeInterval = 600
     private var didReadGuideBackoff = false
     static let guideBackoffStateKey = "guide-backoff-v1"
     private struct SavedGuideBackoff: Codable {
@@ -658,8 +661,10 @@ actor IPTVClient: ApplicationStorageParticipant {
     struct SavedGuideLineup: Sendable {
         /// Changes whenever the lineup does.
         let revision: String
-        /// Only channels with a guide ID; the others cannot have listings.
+        /// Only channels with a guide ID: what the saved guide's station selection is built from.
         let guided: [String: IPTVProvider.IPTVGuideChannel]
+        /// Every channel: one without a guide ID is read by name and country.
+        let all: [String: IPTVProvider.IPTVGuideChannel]
     }
 
     /// Nil until a lineup has been committed. Never starts a catalogue refresh.
@@ -670,12 +675,15 @@ actor IPTVClient: ApplicationStorageParticipant {
            cachedGuideLineup.dataVersion == dataVersion { return cachedGuideLineup.lineup }
         guard let channels = try savedGuideChannels() else { return nil }
         var guided: [String: IPTVProvider.IPTVGuideChannel] = [:]
-        for channel in channels
-        where channel.guideID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-            guided[channel.id] = guided[channel.id] ?? channel
+        var all: [String: IPTVProvider.IPTVGuideChannel] = [:]
+        for channel in channels {
+            all[channel.id] = all[channel.id] ?? channel
+            if channel.guideID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                guided[channel.id] = guided[channel.id] ?? channel
+            }
         }
         let lineup = SavedGuideLineup(
-            revision: revision ?? "legacy", guided: guided
+            revision: revision ?? "legacy", guided: guided, all: all
         )
         cachedGuideLineup = (revision, try catalog.dataVersion(), lineup)
         return lineup
@@ -686,7 +694,8 @@ actor IPTVClient: ApplicationStorageParticipant {
         guard entries.count <= 100_000 else { throw LiveTVSourceImportError.guideTooLarge }
         return entries.map {
             IPTVProvider.IPTVGuideChannel(
-                id: $0.id, name: $0.title, guideID: $0.guideID, guideName: $0.guideName, country: $0.guideCountry
+                id: $0.id, name: $0.title, guideID: $0.guideID, guideName: $0.guideName, country: $0.guideCountry,
+                groups: $0.tags
             )
         }
     }
@@ -809,6 +818,7 @@ actor IPTVClient: ApplicationStorageParticipant {
             startRefresh("live", scope: "live", background: true)
         }
         let supportsGuide = try credential.mode == .xtream || !credential.explicitGuideURLs.isEmpty
+            || !credential.extraGuideURLs.isEmpty
             || catalog.count(where: "kind = ?", values: [MediaItemKind.unknown.rawValue]) > 0
         return try ServerLiveTVCatalogSnapshot(channels: committedLiveChannels(), supportsGuide: supportsGuide)
     }
@@ -818,7 +828,8 @@ actor IPTVClient: ApplicationStorageParticipant {
             ServerLiveTVChannel(
                 id: entry.id, name: entry.title,
                 number: entry.channelNumber.map(String.init) ?? String(index + 1),
-                imageURL: entry.posterURL, groups: entry.tags
+                imageURL: entry.posterURL, groups: entry.tags,
+                guideID: entry.guideID, guideName: entry.guideName, guideCountry: entry.guideCountry
             )
         }
     }
@@ -925,7 +936,8 @@ actor IPTVClient: ApplicationStorageParticipant {
     }
 
     func hasGuideSource() async throws -> Bool {
-        if credential.mode == .xtream || !credential.explicitGuideURLs.isEmpty { return true }
+        if credential.mode == .xtream || !credential.explicitGuideURLs.isEmpty
+            || !credential.extraGuideURLs.isEmpty { return true }
         try await ensureCatalog("live")
         return try catalog.count(where: "kind = ?", values: [MediaItemKind.unknown.rawValue]) > 0
     }
@@ -978,6 +990,33 @@ actor IPTVClient: ApplicationStorageParticipant {
         }
     }
 
+    /// DEBUG probe: the panel's per-stream short EPG (`get_short_epg`), reduced to a listing count, the returned `epg_id`, the
+    /// HTTP status class and the elapsed time. Never throws.
+    func shortEPGProbe(channelID: String, limit: Int) async -> LiveTVEPGProbeResult {
+        let start = ContinuousClock.now
+        let status = ProbeStatusBox()
+        func elapsed() -> Int {
+            let parts = (ContinuousClock.now - start).components
+            return Int(parts.seconds * 1_000 + parts.attoseconds / 1_000_000_000_000_000)
+        }
+        do {
+            guard credential.mode == .xtream, let nativeID = try await record(channelID).streamID else {
+                return LiveTVEPGProbeResult(channelID: channelID, outcome: .unsupported)
+            }
+            let data = try await object(url: endpoint(action: "get_short_epg", extra: [
+                URLQueryItem(name: "stream_id", value: nativeID), URLQueryItem(name: "limit", value: String(limit))
+            ]), receivedResponse: { status.set($0.statusCode / 100) })
+            let listings = data.array("epg_listings")
+            let epgID = listings.lazy.compactMap { $0.object.text("epg_id") ?? $0.object.text("channel_id") }.first
+            return LiveTVEPGProbeResult(
+                channelID: channelID, outcome: .answered, listingCount: listings.count, epgID: epgID,
+                statusClass: status.value, elapsedMilliseconds: elapsed())
+        } catch {
+            return LiveTVEPGProbeResult(
+                channelID: channelID, outcome: .failed, statusClass: status.value, elapsedMilliseconds: elapsed())
+        }
+    }
+
     private func currentGuideRefresh() -> GuideRefreshState? {
         guideRefreshes = guideRefreshes.filter { $0.value.scope != nil }
         guard let scope = ServerLiveTVGuideRefreshScope.current else { return nil }
@@ -987,18 +1026,21 @@ actor IPTVClient: ApplicationStorageParticipant {
         return state
     }
 
-    func guideData(from url: URL) async throws -> Data {
-        try await guideDocument(from: url, retainsRawResponse: true).data
+    func guideData(from url: URL, isExtra: Bool = false) async throws -> Data {
+        try await guideDocument(from: url, retainsRawResponse: true, isExtra: isExtra).data
     }
 
-    func guideDocument(from url: URL, retainsRawResponse: Bool = false) async throws -> XMLTVDownloadedDocument {
-        let response = try await guideResponse(from: url, retainsRawResponse: retainsRawResponse)
+    func guideDocument(
+        from url: URL, retainsRawResponse: Bool = false, isExtra: Bool = false
+    ) async throws -> XMLTVDownloadedDocument {
+        let response = try await guideResponse(from: url, retainsRawResponse: retainsRawResponse, isExtra: isExtra)
         guard case .document(let document) = response else { throw IPTVError.malformed }
         return document
     }
 
+    /// `isExtra`: a guide the user added. Its failures are remembered per address and never touch the provider guide's back-off.
     func guideResponse(
-        from url: URL, previous: XMLTVGuideCacheMetadata? = nil, retainsRawResponse: Bool = false
+        from url: URL, previous: XMLTVGuideCacheMetadata? = nil, retainsRawResponse: Bool = false, isExtra: Bool = false
     ) async throws -> XMLTVGuideResponse {
         try Task.checkCancellation()
         try storageLifecycle.checkAccess()
@@ -1012,16 +1054,29 @@ actor IPTVClient: ApplicationStorageParticipant {
             IPTVGuideDiagnostics.request?.reuseGuideFailure()
             throw failure
         }
-        try checkGuideBackoff()
+        if isExtra {
+            if let failure = extraGuideFailures[url] {
+                if failure.until > Date() { throw failure.error }
+                extraGuideFailures[url] = nil
+            }
+        } else {
+            try checkGuideBackoff()
+        }
         let responseMetadata = IPTVHTTP.ResponseMetadata()
         do {
             let response = try await retriedGuideResponse(
                 from: url, previous: previous, retainsRawResponse: retainsRawResponse, refresh: refresh,
                 responseMetadata: responseMetadata
             )
-            noteGuideOutcome(nil)
+            if isExtra { extraGuideFailures[url] = nil } else { noteGuideOutcome(nil) }
             return response
         } catch {
+            if isExtra {
+                if !Task.isCancelled {
+                    extraGuideFailures[url] = (Date().addingTimeInterval(Self.extraGuideRetryDelay), error)
+                }
+                throw error
+            }
             switch error {
             case AppError.notFound, IPTVError.unsupported:
                 if credential.mode == .xtream, credential.explicitGuideURLs.isEmpty,
@@ -1226,6 +1281,7 @@ actor IPTVClient: ApplicationStorageParticipant {
         clearGuideCache()
         guideRefreshes.removeAll()
         emptyGuideAnswers.removeAll()
+        extraGuideFailures.removeAll()
         batchGuideUnavailable = false
         restoreGuideBackoffOnce()
         if let backoff = guideBackoff {
@@ -1389,4 +1445,11 @@ actor IPTVClient: ApplicationStorageParticipant {
         try Task.checkCancellation()
         if !chunk.isEmpty { try consume(chunk) }
     }
+}
+
+private final class ProbeStatusBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Int?
+    func set(_ value: Int) { lock.lock(); stored = value; lock.unlock() }
+    var value: Int? { lock.lock(); defer { lock.unlock() }; return stored }
 }

@@ -76,6 +76,10 @@ struct IPTVAccountGuideIndex: IPTVGuideIndexLoading {
         )
     }
 
+    func snapshotRecords(url: URL, from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]? {
+        try await index.snapshotRecords(from: url, range: DateInterval(start: from, end: to))
+    }
+
     func invalidate() async { await index.invalidate() }
     func cancel() async { await index.cancel() }
 
@@ -83,7 +87,7 @@ struct IPTVAccountGuideIndex: IPTVGuideIndexLoading {
         LiveTVPrototypeChannel(
             id: channel.id, number: 0, name: channel.name, category: "Live TV", symbol: "tv",
             accent: 0, source: .iptv, tagline: "", guideID: channel.guideID,
-            guideName: channel.guideName, country: channel.country
+            guideName: channel.guideName, country: channel.country, groups: channel.groups.isEmpty ? nil : channel.groups
         )
     }
 }

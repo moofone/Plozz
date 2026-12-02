@@ -215,6 +215,9 @@ public final class LiveTVPrototypeImportModel {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var cachedGuides: [String: LiveTVGuideImport] = [:]
     @ObservationIgnored private var cachedPlaylists: [String: LiveTVPlaylistImport] = [:]
+    /// Your Lineup. Without it every row of a playlist is loaded.
+    @ObservationIgnored public var lineupState: LiveTVLineupState?
+    @ObservationIgnored private var lineupResults: [String: (inventory: LiveTVLineupInventory, leftOut: [LiveTVLeftOutChannel])] = [:]
     @ObservationIgnored private var disabledGuideIDs: Set<String> = []
     @ObservationIgnored private var legacySourceID: String?
     @ObservationIgnored private var sourceChannels: [LiveTVPrototypeChannel] = []
@@ -590,13 +593,15 @@ public final class LiveTVPrototypeImportModel {
             playlistSources[index].phase = .loading
             do {
                 try Task.checkCancellation()
-                let imported: LiveTVPlaylistImport
+                let read: LiveTVPlaylistImport
                 if let importedID = source.importedPlaylistID {
                     guard let cache else { throw LiveTVSourceImportError.cacheFailed }
-                    imported = try await cache.importedPlaylist(id: importedID)
+                    read = try await cache.importedPlaylist(id: importedID)
                 } else {
-                    imported = try await loader.loadPlaylist(from: source.playlistURL)
+                    read = try await loader.loadPlaylist(from: source.playlistURL)
                 }
+                // Your Lineup: the list is cut here, before identity, storage, guides, logos or tags see a row.
+                let imported = applyingLineup(to: read, source: source, model: model)
                 try Task.checkCancellation()
                 guard revision == request, ensureCatalogAuthorization(into: model) else { return .cancelled }
                 let playlist: LiveTVPlaylistImport
@@ -708,6 +713,21 @@ public final class LiveTVPrototypeImportModel {
                     cachedGuideWindows[source.id] = previousWindow
                     throw error
                 }
+                if let directory = LiveTVGuideSnapshotWriter.launchDirectory() {
+                    var programmes = guide.programs
+                    if programmes.isEmpty, let cache {
+                        // The guide lives in the indexed cache: read the 48 hour window for this source's channels.
+                        let ids = playlistSourceIDByChannel.filter { $0.value == owner }.map(\.key).sorted()
+                        let range = DateInterval(start: now, duration: LiveTVGuideSnapshot.guideWindow)
+                        for offset in stride(from: 0, to: ids.count, by: LiveTVIndexedCache.maximumWindowChannels) {
+                            let batch = Array(ids[offset..<min(ids.count, offset + LiveTVIndexedCache.maximumWindowChannels)])
+                            programmes += (try? await cache.programs(
+                                sourceID: source.id, channelIDs: batch, range: range, limit: 1_000_000, sourceURL: source.url)) ?? []
+                        }
+                    }
+                    LiveTVGuideSnapshotWriter.writeGuide(
+                        guideChannels: guide.guideChannels, programmes: programmes, now: now, directory: directory)
+                }
                 guideSources[index].matchedChannelCount = guide.matchedChannelCount
                 guideSources[index].programCount = guide.programCount
                 guideSources[index].lastRefresh = Date()
@@ -738,6 +758,56 @@ public final class LiveTVPrototypeImportModel {
             )
         }
         return .completed
+    }
+
+    /// The playlist as Your Lineup loads it. Records what the whole list held (for the lineup sheet's counts) and the names
+    /// of what was left out (for Search). Without a lineup state every row is loaded.
+    private func applyingLineup(
+        to playlist: LiveTVPlaylistImport, source: LiveTVPlaylistSource, model: LiveTVPrototypeModel
+    ) -> LiveTVPlaylistImport {
+        guard let lineupState else { return playlist }
+        let keeps = lineupKeepIDs(model)
+        let preserves = preservesChannelIDs(for: source.id)
+        let result = LiveTVLineupFilter.apply(
+            lineupState.applied, to: playlist.channels, keepIDs: keeps,
+            scopedID: { preserves ? $0.id : LiveTVConfiguredSources.scopedChannelID(sourceID: source.id, channelID: $0.id) },
+            audit: LiveTVLineupAudit(source: "playlist"))
+        recordLineup(
+            sourceID: source.id, inventory: result.inventory, leftOut: result.leftOut,
+            summary: result.summary, kind: "playlist")
+        result.audit?.finishInBackground()
+        return LiveTVPlaylistImport(
+            channels: result.kept, entryCount: playlist.entryCount, skippedEntryCount: playlist.skippedEntryCount,
+            declaredGuideURLs: playlist.declaredGuideURLs, permitsPersistence: playlist.permitsPersistence,
+            originURL: playlist.originURL)
+    }
+
+    /// Rows saved under an earlier lineup are cut to the current one before they are shown.
+    private func narrowingToLineup(
+        _ rows: LiveTVLastSeenSnapshot.Source, _ input: (lineup: LiveTVLineup, keepIDs: Set<String>)?
+    ) -> LiveTVLastSeenSnapshot.Source {
+        guard let input else { return rows }
+        return LiveTVLastSeenSnapshot.Source(
+            sourceID: rows.sourceID, accountID: rows.accountID, kind: rows.kind,
+            entries: LiveTVLineupFilter.narrow(input.lineup, rows.entries, keepIDs: input.keepIDs),
+            viewerScopeID: rows.viewerScopeID)
+    }
+
+    /// Remembers what one source's whole list held and left out (the sheet's counts, Search) and logs how the cut went.
+    func recordLineup(
+        sourceID: String, inventory: LiveTVLineupInventory, leftOut: [LiveTVLeftOutChannel],
+        summary: LiveTVLineupSummary, kind: String
+    ) {
+        guard let lineupState else { return }
+        lineupResults[sourceID] = (inventory, leftOut)
+        lineupState.record(
+            inventory: lineupResults.values.reduce(.empty) { $0.merging($1.inventory) },
+            leftOut: lineupResults.values.flatMap(\.leftOut))
+        HandoffDiagnostics.emit("LIVE_TV event=lineupApplied " + summary.logFields(source: kind))
+    }
+
+    private func lineupKeepIDs(_ model: LiveTVPrototypeModel) -> Set<String> {
+        model.favoriteIDs.union(model.recentChannelIDs)
     }
 
     private func preservesChannelIDs(for sourceID: String) -> Bool {
@@ -845,11 +915,13 @@ public final class LiveTVPrototypeImportModel {
         guard let saved, request == serverRevision, !Task.isCancelled, model.channels.isEmpty,
               cachedServerCatalogs.isEmpty, ensureCatalogAuthorization(into: model) else { return }
         var restored: [String: LiveTVServerCatalog] = [:]
+        let lineup = serverLineupInput(model)
         for source in configuration.servers where source.isEnabled {
-            guard let rows = saved.sources.first(where: { $0.sourceID == source.id }),
+            guard let savedRows = saved.sources.first(where: { $0.sourceID == source.id }),
                   let context = authorizedContext(for: source),
                   context.authorizationID == authorizations[source.id],
-                  let catalog = LiveTVServerCatalog(lastSeen: rows, source: source, context: context)
+                  let catalog = LiveTVServerCatalog(
+                    lastSeen: narrowingToLineup(savedRows, lineup), source: source, context: context)
             else { continue }
             restored[source.id] = catalog
         }
@@ -1013,7 +1085,16 @@ public final class LiveTVPrototypeImportModel {
         }) else { throw LiveTVPrototypeDataError.invalidProgram }
         beforeCatalogPublication?(configuration, sourceChannels)
         guard ensureCatalogAuthorization(into: model) else { throw CancellationError() }
-        try model.replaceCatalog(channels: sourceChannels, programs: programs)
+        let publishedChannels = LiveTVGuideMatcher.channels(sourceChannels) { channel in
+            chosen[channel.id].flatMap { cachedGuides[$0.sourceID] }
+        }
+        try model.replaceCatalog(channels: publishedChannels, programs: programs)
+        #if DEBUG
+        LiveTVGuideIconDump.record(
+            guides: guideSources.filter { enabledSourceIDs.contains($0.id) }.compactMap { cachedGuides[$0.id] },
+            playlistChannels: sourceChannels, publishedChannels: publishedChannels
+        )
+        #endif
         model.setProvisionalBrowse(nil)
         let pendingNativeChannels = serverSources.filter {
             $0.source.isEnabled && $0.availability?.supportsGuide == true && $0.guideFailure != .permissionDenied
@@ -1057,10 +1138,18 @@ public final class LiveTVPrototypeImportModel {
             replaceMappingOverrides(overrides)
             for source in configuration.playlists where source.isEnabled && cachedPlaylists[source.id] == nil {
                 guard request == revision, ensureCatalogAuthorization(into: model) else { return }
-                let playlist = try await cache.playlist(source: source)
+                let storedPlaylist = try await cache.playlist(source: source)
                 let freshness = try await cache.freshness(kind: "playlist", sourceID: source.id)
                 guard request == revision, !Task.isCancelled, ensureCatalogAuthorization(into: model) else { return }
-                guard let playlist else { continue }
+                guard let stored = storedPlaylist else { continue }
+                // A playlist stored under an earlier lineup is cut to the current one before anything reads it.
+                let playlist = lineupState.map { state in
+                    LiveTVPlaylistImport(
+                        channels: LiveTVLineupFilter.narrow(state.applied, stored.channels, keepIDs: lineupKeepIDs(model)),
+                        entryCount: stored.entryCount, skippedEntryCount: stored.skippedEntryCount,
+                        declaredGuideURLs: stored.declaredGuideURLs, permitsPersistence: stored.permitsPersistence,
+                        originURL: stored.originURL)
+                } ?? stored
                 let reviews = try await cache.identityReviews(for: playlist, sourceID: source.id)
                 guard request == revision, !Task.isCancelled, ensureCatalogAuthorization(into: model) else { return }
                 cachedPlaylists[source.id] = playlist
