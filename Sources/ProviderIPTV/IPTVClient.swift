@@ -818,7 +818,8 @@ actor IPTVClient: ApplicationStorageParticipant {
             ServerLiveTVChannel(
                 id: entry.id, name: entry.title,
                 number: entry.channelNumber.map(String.init) ?? String(index + 1),
-                imageURL: entry.posterURL, groups: entry.tags
+                imageURL: entry.posterURL, groups: entry.tags,
+                guideID: entry.guideID, guideName: entry.guideName, guideCountry: entry.guideCountry
             )
         }
     }

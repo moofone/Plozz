@@ -27,7 +27,8 @@ enum LiveTVConfiguredSources {
                     tagline: channel.tagline, logoURL: channel.logoURL, streamURL: channel.streamURL,
                     logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
                     guideID: channel.guideID, guideName: channel.guideName, httpHeaders: channel.httpHeaders,
-                    playlistSourceID: sourceID, language: channel.language, country: channel.country, groups: channel.groups
+                    playlistSourceID: sourceID, language: channel.language, country: channel.country, groups: channel.groups,
+                    guideLogoURL: channel.guideLogoURL
                 )
             },
             entryCount: playlist.entryCount, skippedEntryCount: playlist.skippedEntryCount,
@@ -47,7 +48,8 @@ enum LiveTVConfiguredSources {
             },
             matchedChannelCount: guide.matchedChannelCount, guideChannelCount: guide.guideChannelCount,
             programCount: guide.programCount, coverageStart: guide.coverageStart, coverageEnd: guide.coverageEnd,
-            matches: guide.matches, guideChannels: guide.guideChannels
+            matches: guide.matches, guideChannels: guide.guideChannels,
+            guideIcons: guide.guideIcons
         )
     }
 
