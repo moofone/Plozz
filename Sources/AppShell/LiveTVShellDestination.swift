@@ -10,20 +10,33 @@ import FeaturePlayback
 import SwiftUI
 
 /// Match native tabs: construct Live TV on its first visit, then retain its state.
+///
+/// With `preloads`, it is constructed shortly after launch instead, hidden and inactive, so its
+/// lineup is already in place when it is first opened.
 struct RetainedLiveTVDestination<Content: View>: View {
+    static var preloadDelay: Duration { .seconds(2) }
     let isActive: Bool
+    let preloads: Bool
     private let content: () -> Content
     @State private var hasAppeared = false
 
-    init(isActive: Bool, @ViewBuilder content: @escaping () -> Content) {
+    init(isActive: Bool, preloads: Bool = false, @ViewBuilder content: @escaping () -> Content) {
         self.isActive = isActive
+        self.preloads = preloads
         self.content = content
     }
 
     var body: some View {
-        if isActive || hasAppeared {
-            content()
-                .onAppear { hasAppeared = true }
+        ZStack {
+            if isActive || hasAppeared {
+                content()
+                    .onAppear { hasAppeared = true }
+            }
+        }
+        .task(id: preloads) {
+            guard preloads, !hasAppeared else { return }
+            try? await Task.sleep(for: Self.preloadDelay)
+            if !Task.isCancelled { hasAppeared = true }
         }
     }
 }
@@ -131,6 +144,7 @@ struct LiveTVShellDestination: View {
     private func liveTVContent(cache: LiveTVIndexedCache, library: LiveTVLibraryRuntime) -> some View {
         LiveTVPrototypeView(
             isActive: isActive,
+            preloadsCatalog: true,
             usesNativeFullscreen: usesNativeNavigation,
             preferencesStore: preferencesStore,
             viewSettingsStore: viewSettingsStore,
@@ -147,6 +161,9 @@ struct LiveTVShellDestination: View {
             didConfigurePlaylist: didConfigurePlaylist,
             onExpandedChange: updateExpandedState,
             catalogCache: cache,
+            lastSeenStore: LiveTVLastSeenStore(
+                profileID: profileID, secureStore: LiveTVSourceStorage.catalogSecrets()
+            ),
             sourceLoader: LiveTVCatalogStorage.loader(profileID: profileID, namespace: preferencesNamespace),
             profileID: profileID,
             preferencesNamespace: preferencesNamespace,
