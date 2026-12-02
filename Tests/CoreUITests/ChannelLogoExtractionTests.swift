@@ -1,0 +1,214 @@
+#if canImport(UIKit)
+import CoreGraphics
+import Foundation
+import ImageIO
+import XCTest
+@testable import CoreUI
+
+final class ChannelLogoExtractionTests: XCTestCase {
+    // MARK: Synthetic buffers
+
+    private func buffer(
+        width: Int, height: Int, fill: (Int, Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8)
+    ) throws -> ChannelLogoPixels {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let pixel = fill(x, y)
+                bytes += [pixel.r, pixel.g, pixel.b, pixel.a]
+            }
+        }
+        return try XCTUnwrap(ChannelLogoPixels(width: width, height: height, bytes: bytes))
+    }
+
+    private func solid(_ r: UInt8, _ g: UInt8, _ b: UInt8, width: Int = 16, height: Int = 16) throws -> ChannelLogoPixels {
+        try buffer(width: width, height: height) { _, _ in (r, g, b, 255) }
+    }
+
+    func testTrimFindsInkInsideTransparentPadding() throws {
+        let pixels = try buffer(width: 20, height: 10) { x, y in
+            (3..<9).contains(x) && (2..<5).contains(y) ? (200, 0, 0, 255) : (0, 0, 0, 0)
+        }
+        XCTAssertEqual(
+            ChannelLogoExtraction.trimRect(pixels),
+            ChannelLogoPixelRect(x: 3, y: 2, width: 6, height: 3)
+        )
+    }
+
+    func testTrimIgnoresFaintHaloAtOrBelowThreshold() throws {
+        let pixels = try buffer(width: 10, height: 10) { x, y in
+            if (4..<6).contains(x), (4..<6).contains(y) { return (10, 10, 10, 255) }
+            return (10, 10, 10, 12)
+        }
+        XCTAssertEqual(
+            ChannelLogoExtraction.trimRect(pixels),
+            ChannelLogoPixelRect(x: 4, y: 4, width: 2, height: 2)
+        )
+    }
+
+    func testFullyTransparentImageHasNoTrimAndIsNotDark() throws {
+        let pixels = try buffer(width: 8, height: 8) { _, _ in (0, 0, 0, 0) }
+        XCTAssertNil(ChannelLogoExtraction.trimRect(pixels))
+        XCTAssertNil(ChannelLogoExtraction.meanLuminance(pixels))
+        XCTAssertFalse(ChannelLogoExtraction.isDark(pixels, providerRequestsDarkBackground: false))
+    }
+
+    func testNavyLogoIsDarkAndRedLogoKeepsColour() throws {
+        XCTAssertTrue(ChannelLogoExtraction.isDark(try solid(10, 20, 80), providerRequestsDarkBackground: false))
+        XCTAssertFalse(ChannelLogoExtraction.isDark(try solid(240, 70, 60), providerRequestsDarkBackground: false))
+    }
+
+    func testProviderFlagForcesDarkTreatment() throws {
+        let red = try solid(240, 70, 60)
+        XCTAssertFalse(ChannelLogoExtraction.isDark(red, providerRequestsDarkBackground: false))
+        XCTAssertTrue(ChannelLogoExtraction.isDark(red, providerRequestsDarkBackground: true))
+    }
+
+    func testDarkTestIgnoresMostlyTransparentPixels() throws {
+        // Dark pixels at alpha 100 are skipped; the opaque light pixels decide.
+        let pixels = try buffer(width: 16, height: 4) { x, _ in x < 8 ? (0, 0, 0, 100) : (250, 250, 250, 255) }
+        XCTAssertFalse(ChannelLogoExtraction.isDark(pixels, providerRequestsDarkBackground: false))
+    }
+
+    func testWideAndSquareLogosCoverEqualAreaWithinTheBox() throws {
+        let box = CGSize(width: 164, height: 52)
+        let wide = ChannelLogoExtraction.fittedSize(aspect: 2, in: box)
+        let tall = ChannelLogoExtraction.fittedSize(aspect: 1.5, in: box)
+        XCTAssertEqual(wide.width * wide.height, tall.width * tall.height, accuracy: 0.01)
+        XCTAssertEqual(wide.width * wide.height, 0.42 * 164 * 52, accuracy: 0.01)
+    }
+
+    func testExtremeAspectIsClampedToTheBox() {
+        let box = CGSize(width: 164, height: 52)
+        let ribbon = ChannelLogoExtraction.fittedSize(aspect: 12, in: box)
+        XCTAssertLessThanOrEqual(ribbon.width, box.width + 0.001)
+        XCTAssertLessThanOrEqual(ribbon.height, box.height + 0.001)
+        XCTAssertEqual(ribbon.width / ribbon.height, 12, accuracy: 0.001)
+        let column = ChannelLogoExtraction.fittedSize(aspect: 1.0 / 12, in: box)
+        XCTAssertLessThanOrEqual(column.height, box.height + 0.001)
+    }
+
+    func testDegenerateAspectHasNoSize() {
+        XCTAssertEqual(ChannelLogoExtraction.fittedSize(aspect: 0, in: CGSize(width: 10, height: 10)), .zero)
+    }
+
+    func testGuideGeometryMatchesReferenceRow() {
+        let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: CGSize(width: 252, height: 82))
+        XCTAssertEqual(geometry.box, CGSize(width: 164, height: 52))
+        XCTAssertEqual(geometry.badgeWidth, 46)
+    }
+
+    func testBadgeRoomShrinksOnlyLogosThatNeedIt() {
+        let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: CGSize(width: 252, height: 82))
+        let plain = geometry.logoSize(aspect: 4, hasBadge: false)
+        let badged = geometry.logoSize(aspect: 4, hasBadge: true)
+        XCTAssertGreaterThan(plain.width, 118)
+        XCTAssertEqual(badged.width, 118, accuracy: 0.001)
+        XCTAssertEqual(badged.width / badged.height, 4, accuracy: 0.001)
+        let narrow = geometry.logoSize(aspect: 1, hasBadge: true)
+        XCTAssertEqual(narrow, geometry.logoSize(aspect: 1, hasBadge: false))
+    }
+
+    func testPrepareTrimsPaddedImageAndReportsTrimmedAspect() throws {
+        let pixels = try buffer(width: 40, height: 20) { x, y in
+            (10..<30).contains(x) && (5..<15).contains(y) ? (240, 70, 60, 255) : (0, 0, 0, 0)
+        }
+        let png = try pngData(pixels)
+        let prepared = try XCTUnwrap(
+            ChannelLogoExtraction.prepare(data: png, providerRequestsDarkBackground: false)
+        )
+        XCTAssertEqual(prepared.aspect, 2, accuracy: 0.0001)
+        XCTAssertEqual(prepared.image.cgImage?.width, 20)
+        XCTAssertEqual(prepared.image.cgImage?.height, 10)
+        XCTAssertFalse(prepared.isDark)
+    }
+
+    func testPrepareRejectsUndecodableData() {
+        XCTAssertNil(ChannelLogoExtraction.prepare(data: Data([1, 2, 3]), providerRequestsDarkBackground: false))
+    }
+
+    // MARK: Fixtures from the reference design
+
+    private struct Expected: Decodable {
+        struct Trim: Decodable { let x: Int; let y: Int; let w: Int; let h: Int }
+        struct Size: Decodable { let w: Double; let h: Double }
+        let naturalW: Int
+        let naturalH: Int
+        let trim: Trim
+        let dark: Bool
+        let guideSize: Size
+        let guideSizeWithBadge: Size
+    }
+
+    private struct Reference: Decodable {
+        let logos: [String: Expected]
+    }
+
+    private var fixtureDirectory: URL {
+        get throws {
+            try XCTUnwrap(Bundle.module.url(forResource: "ChannelLogos", withExtension: nil, subdirectory: "Fixtures"))
+        }
+    }
+
+    /// Unmanaged RGBA, straight alpha, straight from the PNG.
+    private func fixturePixels(_ url: URL) throws -> ChannelLogoPixels {
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return try XCTUnwrap(ChannelLogoExtraction.rgbaPixels(image))
+    }
+
+    func testEveryReferenceLogoMatchesTheDesignOracle() throws {
+        let directory = try fixtureDirectory
+        let reference = try JSONDecoder().decode(
+            Reference.self, from: Data(contentsOf: directory.appendingPathComponent("expected.json"))
+        )
+        XCTAssertEqual(reference.logos.count, 25)
+        let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: CGSize(width: 252, height: 82))
+        for (key, expected) in reference.logos.sorted(by: { $0.key < $1.key }) {
+            let pixels = try fixturePixels(directory.appendingPathComponent("\(key).png"))
+            XCTAssertEqual(pixels.width, expected.naturalW, key)
+            XCTAssertEqual(pixels.height, expected.naturalH, key)
+            let trim = try XCTUnwrap(ChannelLogoExtraction.trimRect(pixels), key)
+            XCTAssertEqual(
+                trim,
+                ChannelLogoPixelRect(x: expected.trim.x, y: expected.trim.y, width: expected.trim.w, height: expected.trim.h),
+                key
+            )
+            // The design's LIGHTEN set maps to the provider's dark-background flag.
+            let providerFlag = key == "paramount-plus-us"
+            XCTAssertEqual(
+                ChannelLogoExtraction.isDark(pixels, providerRequestsDarkBackground: providerFlag),
+                expected.dark, key
+            )
+            let aspect = Double(trim.width) / Double(trim.height)
+            let plain = geometry.logoSize(aspect: aspect, hasBadge: false)
+            XCTAssertEqual(plain.width, expected.guideSize.w, accuracy: 0.01, key)
+            XCTAssertEqual(plain.height, expected.guideSize.h, accuracy: 0.01, key)
+            let badged = geometry.logoSize(aspect: aspect, hasBadge: true)
+            XCTAssertEqual(badged.width, expected.guideSizeWithBadge.w, accuracy: 0.01, key)
+            XCTAssertEqual(badged.height, expected.guideSizeWithBadge.h, accuracy: 0.01, key)
+        }
+    }
+
+    // MARK: Helpers
+
+    private func pngData(_ pixels: ChannelLogoPixels) throws -> Data {
+        var bytes = pixels.bytes
+        // Premultiply for CoreGraphics; the test inks are opaque or fully transparent.
+        let image: CGImage = try bytes.withUnsafeMutableBytes { raw in
+            let context = try XCTUnwrap(CGContext(
+                data: raw.baseAddress, width: pixels.width, height: pixels.height, bitsPerComponent: 8,
+                bytesPerRow: pixels.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            return try XCTUnwrap(context.makeImage())
+        }
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+}
+#endif

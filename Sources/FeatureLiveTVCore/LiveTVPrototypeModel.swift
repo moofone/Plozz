@@ -672,6 +672,8 @@ public final class LiveTVPrototypeModel {
     }
 
     public func replaceCatalog(channels: [LiveTVPrototypeChannel], programs: [LiveTVPrototypeProgram]) throws {
+        LiveTVDebugProviderLogoDump.runIfRequested(channels)
+        let channels = LiveTVDebugLogoSource.replacingLogos(in: channels)
         if suppliedChannels == channels {
             try replacePrograms(programs)
             return
@@ -1364,8 +1366,10 @@ public final class LiveTVPrototypeModel {
         let guideOnly = filter.guideOnly
         let sort = filter.sort
 
+        let debugPrefixes = LiveTVDebugCountryPrefixFilter.prefixes
         func isEligible(_ channel: LiveTVPrototypeChannel) -> Bool {
-            !hiddenChannelIDs.contains(channel.id)
+            LiveTVDebugCountryPrefixFilter.matches(channel, prefixes: debugPrefixes)
+                && !hiddenChannelIDs.contains(channel.id)
                 && (source == nil || channel.source == source)
                 && (language == nil || channel.languages.contains(where: { Self.normalized($0) == language }))
                 && (country == nil || channel.countries.contains(where: { Self.normalized($0) == country }))

@@ -1321,7 +1321,8 @@ struct PrototypeGuideStation: View {
             plateSize: CGSize(
                 width: width ?? PrototypeLayout.stationColumnWidth, height: height ?? PrototypeLayout.rowHeight
             ),
-            cornerRadius: PrototypeLayout.rowRadius
+            cornerRadius: PrototypeLayout.rowRadius,
+            usesBareLogo: true
         )
         .clipped()
         .overlay(alignment: .topTrailing) {
