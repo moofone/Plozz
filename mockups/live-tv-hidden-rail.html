@@ -1,0 +1,196 @@
+<!doctype html>
+<!-- canon-of: Live TV without the app's left menu: hidden in the guide and in playback, slides in only when Left goes all the way · draft feature mock, ports into live-tv-remote-nav.html once approved -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plozz Live TV · Hidden menu</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0a0b0e;color:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.bar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 22px;background:rgba(10,11,14,.88);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,.06)}
+.bar h1{font-size:14px;font-weight:600;white-space:nowrap}
+.bar h1 span{color:rgba(255,255,255,.42);font-weight:500}
+.seg{display:flex;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.06)}
+.seg button{all:unset;cursor:pointer;padding:6px 13px;border-radius:999px;font-size:13px;font-weight:500;color:rgba(255,255,255,.62);white-space:nowrap}
+.seg button:hover{color:#fff}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.9);color:#0a0b0e}
+.hint{margin-left:auto;font-size:12px;color:rgba(255,255,255,.4);white-space:nowrap}
+main{padding:16px 22px 40px}
+.fit{position:relative;margin:0 auto;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 30px 80px rgba(0,0,0,.55)}
+.below{max-width:1500px;margin:22px auto 0;font-size:13px;color:rgba(255,255,255,.62)}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 14px 7px 0;border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
+th{font-weight:500;color:rgba(255,255,255,.4)}
+td:first-child{color:#fff;font-weight:600;white-space:nowrap}
+
+/* TV UI 1920×1080 */
+.screen{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;overflow:hidden;color:#fff;letter-spacing:-.01em;user-select:none;background:#07080a}
+.screen svg{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* the channel's live picture behind everything */
+.video{position:absolute;inset:0;background:
+  radial-gradient(60% 70% at 38% 30%,rgba(196,40,46,.85),transparent 70%),
+  radial-gradient(40% 50% at 80% 20%,rgba(60,80,140,.7),transparent 70%),
+  linear-gradient(160deg,#2a1216,#120c10 60%,#0b0b0e)}
+.veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.15),rgba(0,0,0,.55) 45%,rgba(0,0,0,.72));transition:opacity .25s}
+.chrome{position:absolute;inset:0;transition:opacity .25s}
+.screen[data-s=playing] .chrome,.screen[data-s=playing] .veil{opacity:0}
+.glass{background:rgba(40,40,46,.42);backdrop-filter:blur(30px) saturate(1.6);-webkit-backdrop-filter:blur(30px) saturate(1.6);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),inset 0 1px 0 rgba(255,255,255,.22),0 30px 60px -30px rgba(0,0,0,.8)}
+.hero{position:absolute;left:1240px;top:150px;width:640px}
+.hero h1{font-size:54px;font-weight:700;letter-spacing:-.025em}
+.hero .tags{margin-top:12px;display:flex;gap:8px}
+.hero .tags i{font-style:normal;font-size:20px;font-weight:600;padding:2px 9px;border-radius:7px;box-shadow:inset 0 0 0 2px rgba(255,255,255,.55)}
+.hero p{margin-top:12px;font-size:25px;color:rgba(255,255,255,.75)}
+.acts{position:absolute;left:1240px;top:290px;display:flex;gap:16px}
+.cap,.btn{height:64px;display:flex;align-items:center;justify-content:center;color:#fff}
+.cap{gap:12px;padding:0 30px 0 24px;border-radius:32px;font-size:30px;font-weight:600}
+.btn{width:64px;border-radius:50%}
+.cap svg{width:26px;height:26px}.btn svg{width:30px;height:30px}
+.clock{position:absolute;right:56px;top:44px;font-size:30px;font-weight:600;color:rgba(255,255,255,.9);font-variant-numeric:tabular-nums}
+.clock i{font-style:normal;font-size:21px;opacity:.6;margin-left:6px}
+.screen[data-clock=ruler] .clock{display:none}
+.nowpill{display:none;position:absolute;top:2px;height:36px;padding:0 12px;border-radius:18px;background:#f3f3f5;color:#0d0d0f;font-size:21px;font-weight:700;align-items:center;transform:translateX(-50%);font-variant-numeric:tabular-nums}
+.screen[data-clock=ruler] .nowpill{display:flex}
+/* heading + guide: the guide now starts where the menu used to be */
+.fbtn{position:absolute;left:58px;top:284px;height:64px;display:flex;align-items:center;gap:14px;padding:0 24px;border-radius:32px;font-size:31px;font-weight:650;transition:background .15s,color .15s,transform .15s}
+.fbtn .ct{font-size:26px;font-weight:500;color:rgba(255,255,255,.55)}
+.fbtn svg{width:24px;height:24px;stroke-width:2.4;opacity:.6}
+.fbtn.f{background:#f3f3f5;color:#0d0d0f;transform:scale(1.06)}
+.fbtn.f .ct{color:rgba(0,0,0,.5)}
+.gpanel{position:absolute;left:40px;right:40px;top:366px;bottom:30px;border-radius:44px}
+.ruler{position:absolute;left:250px;right:24px;top:10px;height:40px}
+.ruler span{position:absolute;top:6px;font-size:22px;font-weight:500;color:rgba(255,255,255,.6)}
+.plate{position:absolute;left:18px;width:196px;height:58px;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:14px;transition:background .15s,transform .15s}
+.plate img{max-width:120px;max-height:34px;object-fit:contain}
+.plate .sub{font-size:19px;font-weight:500;color:rgba(255,255,255,.72)}
+.plate .word{font-size:16px;font-weight:600;letter-spacing:.02em;text-align:center;line-height:1.2;text-transform:uppercase}
+.plate.f{background:rgba(255,255,255,.3);transform:scale(1.08)}
+.cell{position:absolute;height:58px;border-radius:14px;background:rgba(255,255,255,.1);display:flex;align-items:center;overflow:hidden;transition:background .15s,transform .15s}
+.cell .ti{padding:0 24px;font-size:24px;font-weight:500;color:rgba(255,255,255,.9)}
+.cell.gap .ti{color:rgba(255,255,255,.45)}
+.cell.f{background:#f3f3f5;transform:scale(1.03);z-index:3}
+.cell.f .ti{color:#0d0d0f;font-weight:600}
+/* the app menu: gone until Left from the heading; slides in over the guide, already expanded */
+.scrim{position:absolute;inset:0;background:linear-gradient(90deg,rgba(0,0,0,.7),rgba(0,0,0,.25) 45%,rgba(0,0,0,0) 70%);opacity:0;transition:opacity .25s;pointer-events:none}
+.rail{position:absolute;left:28px;top:28px;bottom:28px;width:400px;border-radius:44px;padding:30px 18px;display:flex;flex-direction:column;gap:4px;
+  transform:translateX(-460px);opacity:0;transition:transform .32s cubic-bezier(.2,.8,.2,1),opacity .2s}
+.screen[data-s=rail] .rail{transform:none;opacity:1}
+.screen[data-s=rail] .scrim{opacity:1}
+.ri{height:62px;border-radius:31px;display:flex;align-items:center;gap:20px;padding:0 22px;font-size:27px;font-weight:500;color:rgba(255,255,255,.88)}
+.ri svg{width:32px;height:30px;flex:none}
+.ri.sel{color:#fff;background:rgba(255,255,255,.12)}
+.ri.f{background:#f3f3f5;color:#0d0d0f;transform:scale(1.04)}
+.ri.set{margin-top:auto}
+.reduce .rail{transition:opacity .2s}
+.reduce .rail{transform:none}
+.screen.reduce:not([data-s=rail]) .rail{opacity:0}
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>Plozz Live TV <span>· hidden menu · draft</span></h1>
+  <div class="seg" id="segS"></div>
+  <div class="seg" id="segC"></div>
+  <div class="seg" id="segM"></div>
+  <div class="hint">← all the way opens the menu · → / Esc closes it · Space = full-screen video · ?s=guide|plate|heading|rail|playing&amp;clock=corner|ruler&amp;rm=1</div>
+</header>
+<main>
+  <div class="fit" id="fit"><div class="screen" id="tv"></div></div>
+  <div class="below"><table id="notes"></table></div>
+</main>
+<script src="live-tv-remote-nav-logos.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const ICON = {
+  search:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>', home:'<path d="M3.5 11L12 4l8.5 7M6 9.5V20h12V9.5"/>',
+  spark:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
+  cal:'<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  live:'<circle cx="12" cy="12" r="2"/><path d="M8 8a5.6 5.6 0 000 8M16 8a5.6 5.6 0 010 8M5 5a10 10 0 000 14M19 5a10 10 0 010 14"/>',
+  stack:'<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>', film:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 8h16M4 16h16"/>',
+  tv:'<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 20h8"/>', gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
+  play:'<path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/>', star:'<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>', down:'<path d="M6 9l6 6 6-6"/>',
+};
+const svg = k => `<svg viewBox="0 0 24 24">${ICON[k]}</svg>`;
+const MENU = [["search","Search"],["home","Home"],["spark","Discover"],["cal","Upcoming"],["live","Live TV"],["stack","Watchlist"],["film","Movies"],["tv","TV Shows"],["gear","Settings"]];
+const ROWS = [
+  {logo:"cbc", sub:"Windsor", p:[["Call the Midwife",60],["The Great British Baking Show",60],["Live: CBC Windsor News",30],["Kim's Convenience",30]]},
+  {word:"City News Toronto ON", p:[["No guide information",180,1]]},
+  {logo:"ctv", p:[["No guide information",180,1]]},
+  {word:"CTV News Channel", p:[["Live: CTV News Channel",30],["Live: CTV National News",30],["Live: Power Play With Vassy Kapelos",60],["Live: CTV News Channel With Kiran Dhillon",60]]},
+  {word:"Fox News", p:[["Live: The Will Cain Show",60],["Live: The Five",60],["Live: Special Report With Bret Baier",60]]},
+  {logo:"global", sub:"Maritimes", p:[["No guide information",180,1]]},
+  {logo:"global", sub:"British Columbia", p:[["BC 1 News",60],["BC 1 News",30],["Global National",30],["BC 1 News",60]]},
+  {logo:"global", sub:"Calgary", p:[["No guide information",180,1]]},
+];
+const ROW = 6;                                   // focused row: Global BC (the owner's screenshot)
+const CHAIN = ["guide","plate","heading","rail"]; // Left walks this chain; Right walks back
+const S = {s:"guide", clock:"corner", rm:false, back:"heading"};
+const GX = 250, PPM = 8.5, PITCH = 66, TOP = 58, NOWX = GX + 27*PPM;   // window 5:00–8:00 PM, now 5:27 PM
+function render(){
+  const tv = $("tv");
+  tv.dataset.s = S.s; tv.dataset.clock = S.clock; tv.classList.toggle("reduce", S.rm);
+  const f = k => S.s === k ? " f" : "";
+  let rows = "";
+  ROWS.forEach((r, i) => {
+    const y = TOP + i*PITCH;
+    rows += `<div class="plate${i===ROW ? f("plate") : ""}" style="top:${y}px">${r.logo ? `<img src="${LOGOS[r.logo]}" alt="">` : `<div class="word">${r.word}</div>`}${r.sub ? `<div class="sub">${r.sub}</div>` : ""}</div>`;
+    let t = 0;
+    r.p.forEach(([ti, d, gap], j) => {
+      const x = GX + t*PPM, w = Math.min(d*PPM, 1840 - 40 - 24 - x) - 8;
+      rows += `<div class="cell${gap ? " gap" : ""}${i===ROW && j===0 ? f("guide") : ""}" style="top:${y}px;left:${x}px;width:${w}px"><div class="ti one">${ti}</div></div>`;
+      t += d;
+    });
+  });
+  const ruler = [0,30,60,90,120,150].map(m => `<span style="left:${m*PPM}px">${["5:00","5:30","6:00","6:30","7:00","7:30"][m/30]} PM</span>`).join("");
+  tv.innerHTML = `<div class="video"></div><div class="veil"></div>
+    <div class="chrome">
+      <div class="clock">5:27<i>PM</i></div>
+      <section class="hero"><h1 class="one">BC 1 News</h1><div class="tags"><i>EN</i><i>HD</i></div><p class="one">Weather, sports and breaking news, led by a team of anchors.</p></section>
+      <div class="acts"><div class="cap glass">${svg("play")}Resume</div><div class="btn glass">${svg("star")}</div><div class="btn glass">${svg("info")}</div></div>
+      <div class="fbtn glass${f("heading")}">Canada News <span class="ct">22</span>${svg("down")}</div>
+      <div class="gpanel glass"><div class="ruler">${ruler}<div class="nowpill" style="left:${NOWX-GX}px">5:27</div></div>${rows}</div>
+    </div>
+    <div class="scrim"></div>
+    <nav class="rail glass">${MENU.map(([k,l]) => `<div class="ri${k==="live" ? (S.s==="rail" ? " f" : " sel") : ""}${k==="gear" ? " set" : ""}">${svg(k)}${l}</div>`).join("")}</nav>`;
+  $("segS").innerHTML = [["guide","Guide"],["plate","Channel"],["heading","Heading"],["rail","Menu"],["playing","Playing"]]
+    .map(([k,l]) => `<button data-s="${k}" aria-pressed="${S.s===k}">${l}</button>`).join("");
+  $("segC").innerHTML = [["corner","Clock top right"],["ruler","Clock on the ruler"]].map(([k,l]) => `<button data-c="${k}" aria-pressed="${S.clock===k}">${l}</button>`).join("");
+  $("segM").innerHTML = `<button data-m="1" aria-pressed="${S.rm}">Reduce Motion</button>`;
+  $("notes").innerHTML = `<tr><th>Where you are</th><th>Left menu</th></tr>
+    <tr><td>Guide, channel logo, heading</td><td>Not shown. The guide starts at the screen edge where the menu used to be.</td></tr>
+    <tr><td>Full-screen video</td><td>Not shown (as today).</td></tr>
+    <tr><td>Left on the heading</td><td>Slides in over the guide, already open, focus on Live TV. The guide stays where it is.</td></tr>
+    <tr><td>Right or Back in the menu</td><td>Slides away; focus returns to the heading.</td></tr>
+    <tr><td>Clock</td><td>Moves off the menu: top right, or on the ruler at now.</td></tr>
+    <tr><td>Reduce Motion</td><td>The menu fades instead of sliding.</td></tr>`;
+  history.replaceState(null, "", `?s=${S.s}${S.clock !== "corner" ? "&clock=" + S.clock : ""}${S.rm ? "&rm=1" : ""}`);
+}
+addEventListener("keydown", e => {
+  if (e.key === " "){ e.preventDefault(); S.s = S.s === "playing" ? "guide" : "playing"; return render(); }
+  if (S.s === "playing"){ if (e.key === "Escape"){ S.s = "guide"; render(); } return; }
+  const i = CHAIN.indexOf(S.s);
+  if (e.key === "ArrowLeft" && i < CHAIN.length - 1){ e.preventDefault(); S.s = CHAIN[i + 1]; render(); }
+  else if ((e.key === "ArrowRight" || e.key === "Escape") && i > 0){ e.preventDefault(); S.s = CHAIN[i - 1]; render(); }
+});
+$("segS").addEventListener("click", e => { const b = e.target.closest("button"); if (b){ S.s = b.dataset.s; render(); } });
+$("segC").addEventListener("click", e => { const b = e.target.closest("button"); if (b){ S.clock = b.dataset.c; render(); } });
+$("segM").addEventListener("click", () => { S.rm = !S.rm; render(); });
+function fit(){
+  const bar = document.querySelector(".bar").offsetHeight;
+  const s = Math.min((innerWidth - 44) / 1920, (innerHeight - bar - 36) / 1080, 1);
+  $("fit").style.width = `${1920*s}px`; $("fit").style.height = `${1080*s}px`;
+  $("tv").style.transform = `scale(${s})`;
+}
+addEventListener("resize", fit);
+const q = new URLSearchParams(location.search);
+if (["guide","plate","heading","rail","playing"].includes(q.get("s"))) S.s = q.get("s");
+if (q.get("clock") === "ruler") S.clock = "ruler";
+S.rm = q.get("rm") === "1";
+render(); fit();
+</script>
+</body>
+</html>

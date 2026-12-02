@@ -1,0 +1,842 @@
+<!doctype html>
+<!-- canon-of: Live TV guide · favourite filter ⌄ on its own (left), Watch · Multiview · Favourite · Info on the right; ← · → cross between them, Play/Pause = Watch, Select a later programme = reminder, one per start time (first time: Turn On Reminders sheet), reminder alert banner lower-right (never takes focus; Play/Pause watches, Back hides; Switch countdown; missed on launch), Siri Remote: hold = filter list, ← programme → channel → filter → Plozz menu · draft -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plozz Live TV · Remote navigation</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0a0b0e;color:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+
+/* ---------- viewer chrome (not part of the TV UI) ---------- */
+.bar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 22px;background:rgba(10,11,14,.88);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,.06)}
+.bar h1{font-size:14px;font-weight:600;white-space:nowrap}
+.bar h1 span{color:rgba(255,255,255,.42);font-weight:500}
+.seg{display:flex;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.06)}
+.seg button{all:unset;cursor:pointer;padding:6px 13px;border-radius:999px;font-size:13px;font-weight:500;color:rgba(255,255,255,.62);white-space:nowrap}
+.seg button:hover{color:#fff}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.9);color:#0a0b0e}
+.hint{margin-left:auto;font-size:12px;color:rgba(255,255,255,.4);white-space:nowrap}
+main{padding:16px 22px 40px}
+.fit{position:relative;margin:0 auto;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 30px 80px rgba(0,0,0,.55)}
+.below{display:grid;grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr);gap:36px;align-items:start;max-width:1500px;margin:26px auto 0;font-size:13px;color:rgba(255,255,255,.62)}
+.below h2{font-size:12px;font-weight:600;color:rgba(255,255,255,.45);text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px}
+table{border-collapse:collapse;width:100%;margin-bottom:18px}
+th,td{text-align:left;padding:7px 12px 7px 0;border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
+th{font-weight:500;color:rgba(255,255,255,.4)}
+td:first-child{color:#fff;font-weight:600;white-space:nowrap}
+.flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 18px}
+.flow span{padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.07);color:rgba(255,255,255,.8);white-space:nowrap}
+.flow .g{background:none;color:rgba(255,255,255,.35);padding:0 2px}
+.flow .a{background:rgba(255,255,255,.88);color:#0a0b0e}
+.flow .x{background:none;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);color:rgba(255,255,255,.55)}
+
+/* Siri Remote (viewer chrome): click the ring or the centre; hold the centre for a long press */
+.remote{width:178px;padding:18px 18px 16px;border-radius:34px;background:linear-gradient(180deg,#3a3b3f,#262729);box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 24px 44px -22px #000;display:flex;flex-direction:column;align-items:center;gap:16px}
+.pad{position:relative;width:142px;height:142px;border-radius:50%;background:#1a1b1d;box-shadow:inset 0 0 0 2px #46474b}
+.pad .d{all:unset;position:absolute;width:46px;height:46px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.pad .d::after{content:"";width:6px;height:6px;border-radius:50%;background:#7d7e83}
+.pad .d:active::after{background:#fff}
+.pad .up{left:48px;top:0}.pad .down{left:48px;bottom:0}.pad .left{left:0;top:48px}.pad .right{right:0;top:48px}
+.pad .ok{all:unset;position:absolute;left:40px;top:40px;width:62px;height:62px;border-radius:50%;background:#2c2d30;box-shadow:inset 0 0 0 1px #4d4e52;cursor:pointer;transition:background .12s}
+.pad .ok.press{background:#606166;transition:background .5s linear}
+.rb{display:flex;gap:18px}
+.rb button{all:unset;width:46px;height:46px;border-radius:50%;background:#1a1b1d;color:#d8d9dc;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.rb button:active{background:#47484c}
+.rb svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.last{font-size:12px;color:rgba(255,255,255,.5);text-align:center;min-height:32px;max-width:178px;margin-top:12px}
+.last b{color:#fff;font-weight:600}
+
+/* ---------- TV UI (1920×1080) ---------- */
+.screen{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;overflow:hidden;background:#0b0c0e;color:#fff;letter-spacing:-.01em;user-select:none;-webkit-user-select:none}
+.screen svg{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.screen svg.fill path{fill:currentColor}
+.screen.boot,.screen.boot *{transition:none!important}
+.bg{position:absolute;inset:0;background:
+  radial-gradient(1100px 620px at 80% 6%,rgba(64,76,92,.32),transparent 62%),
+  radial-gradient(900px 640px at 8% 96%,rgba(70,60,44,.22),transparent 60%),
+  linear-gradient(180deg,#101114,#0a0b0d)}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Glass: controls and popovers only. Content (the guide) stays flat. */
+.glass{background:rgba(30,31,35,.64);-webkit-backdrop-filter:blur(40px) saturate(1.4);backdrop-filter:blur(40px) saturate(1.4);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.16),inset 0 1.5px 0 rgba(255,255,255,.26),0 2px 4px rgba(0,0,0,.25),0 40px 90px -30px rgba(0,0,0,.9)}
+/* Focus everywhere: solid white, dark glyphs, a small lift. */
+.f-white{background:#f5f5f7!important;color:#0b0b0d!important;box-shadow:0 16px 32px -14px rgba(0,0,0,.85)}
+
+/* Plozz main menu: a rail of icons; focus reaching it opens it as one glass panel */
+.rail{position:absolute;left:0;top:0;bottom:0;width:0;z-index:30}
+.rpanel{position:absolute;left:20px;top:24px;bottom:24px;width:80px;border-radius:44px;transition:width .3s,background .3s,box-shadow .3s}
+.rail:not(.open) .rpanel{background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+.rail.open .rpanel{width:360px}
+.ritem{position:absolute;left:10px;width:60px;height:60px;border-radius:30px;display:flex;align-items:center;gap:26px;padding-left:10px;color:rgba(255,255,255,.78);overflow:hidden;white-space:nowrap;transition:width .3s,background .18s,color .18s,transform .18s}
+.ritem svg{flex:none;width:40px;height:34px;stroke-width:1.8}
+.ritem .lb{font-size:30px;font-weight:600;opacity:0;transition:opacity .18s}
+.ritem.sel{background:rgba(255,255,255,.14);color:#fff}
+.rail.open .ritem{width:340px}
+.rail.open .ritem .lb{opacity:1;transition-delay:.08s}
+.rail.open .ritem.f{background:#f5f5f7;color:#0b0b0d;transform:scale(1.05);box-shadow:0 16px 32px -14px rgba(0,0,0,.85)}
+.ritem.me{padding-left:0}
+.ritem .av{flex:none;width:60px;height:60px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:30px;background:radial-gradient(circle at 35% 30%,#3d4048,#24262b)}
+/* Reminder alert banner (approved D13/D14, ported from live-tv-reminder-alerts.html): lower-right, never takes focus,
+   laid out like a guide row; 8 s, then it slides away. Play/Pause watches that channel, Back hides it (that press does nothing else). */
+.glass.dark{background:rgba(10,10,12,.74)}
+.ban{position:absolute;right:60px;bottom:56px;max-width:600px;z-index:39;display:flex;gap:30px;align-items:center;padding:26px 34px 26px 30px;border-radius:44px;opacity:0;transform:translateY(24px);pointer-events:none;transition:opacity .38s cubic-bezier(.2,.8,.2,1),transform .38s cubic-bezier(.2,.8,.2,1)}
+.ban.on{opacity:1;transform:none}
+.ban .lg{flex:none;width:136px;display:flex;flex-direction:column;align-items:center;gap:4px}
+.ban .lg img{width:136px;height:64px;object-fit:contain}
+.ban .lg span{font-size:21px;font-weight:600;color:rgba(255,255,255,.6)}
+.ban .tx{min-width:0;flex:1}
+.ban .t{font-size:34px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ban .k{font-size:24px;font-weight:600;color:rgba(255,255,255,.66);margin-top:2px;display:flex;align-items:center;gap:8px}
+.ban .k svg{width:22px;height:22px;stroke-width:2.2}
+.ban .hint{display:flex;align-items:center;gap:14px;margin-top:16px}
+.ban .bb{flex:none;width:52px;height:52px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),inset 0 1px 0 rgba(255,255,255,.2)}
+.ban .bb svg{width:26px;height:26px;stroke-width:2.4}
+.ban .bb svg.fill{fill:currentColor;stroke:none;width:24px;height:24px}
+.ban .ring{position:relative;flex:none;width:82px;height:82px}
+.ban .ring svg{position:absolute;inset:0;transform:rotate(-90deg);stroke-width:6;fill:none}
+.ban .ring b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:700}
+.ban .ring .tr{stroke:rgba(255,255,255,.16)}.ban .ring .pr{stroke:#fff;stroke-dasharray:226;stroke-dashoffset:68}
+.clock{position:absolute;left:0;width:120px;top:986px;text-align:center;line-height:1.05;z-index:31;color:rgba(255,255,255,.9);transition:opacity .2s}
+.clock b{display:block;font-size:31px;font-weight:600}
+.clock i{font-style:normal;font-size:20px;font-weight:600;opacity:.6;letter-spacing:.04em}
+.screen[data-zone=rail] .clock{opacity:0}
+
+/* Hero: what the guide focus is on. Watch is not a focus stop: Play/Pause (or Select on the programme) starts it. */
+.hero{position:absolute;left:1160px;top:54px;width:700px;z-index:3}
+.hero h1{font-size:62px;font-weight:700;letter-spacing:-.025em;line-height:1.08}
+.meta{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:25px}
+.badge{border:2px solid rgba(255,255,255,.72);border-radius:7px;padding:0 7px;font-size:22px;font-weight:650;line-height:1.3}
+.meta .when{margin-left:8px;color:rgba(255,255,255,.55);font-weight:500}
+.hero p{margin-top:12px;font-size:29px;line-height:1.37;color:rgba(255,255,255,.72);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* Watch: the same glass capsule as the row's buttons, first of the hero's controls (→ from the filter). Play/Pause does the same anywhere. */
+.wbtn{position:absolute;left:1160px;top:282px;height:64px;display:flex;align-items:center;gap:12px;padding:0 30px 0 24px;border-radius:32px;font-size:30px;font-weight:600;color:#fff;z-index:3;
+  background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),inset 0 1px 0 rgba(255,255,255,.2);transition:background .18s,color .18s,transform .18s,box-shadow .18s}
+.wbtn svg{width:26px;height:26px}
+.wbtn .sub{font-weight:500;color:rgba(255,255,255,.55)}
+.wbtn.lit,.wbtn.f{background:#f5f5f7;color:#0b0b0d;transform:scale(1.06);box-shadow:0 16px 32px -14px rgba(0,0,0,.85)}
+.wbtn.lit .sub,.wbtn.f .sub{color:rgba(0,0,0,.5)}
+
+/* The menu row, one level: the favourite filter alone on the left; Watch, Multiview, Favourite, Info on the hero's line.
+   ← past the filter is the Plozz menu; → from the filter crosses to Watch. */
+.acts{position:absolute;left:1160px;top:282px;height:64px;display:flex;gap:16px;z-index:4;transition:opacity .2s}
+.acts .wbtn{position:relative;left:auto;top:auto;flex:none}
+.cmd{position:absolute;left:126px;top:282px;height:64px;display:flex;gap:16px;z-index:4}
+.fbtn{height:64px;max-width:900px;display:flex;align-items:center;gap:14px;padding:0 22px 0 24px;border-radius:32px;font-size:33px;font-weight:650;color:#fff;margin-right:12px;transition:background .18s,color .18s,transform .18s,box-shadow .18s}
+.fbtn .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fbtn .ct{flex:none;font-size:28px;font-weight:500;color:rgba(255,255,255,.5);font-variant-numeric:tabular-nums}
+.fbtn.f .ct{color:rgba(0,0,0,.45)}
+.fbtn svg{flex:none;width:26px;height:26px;stroke-width:2.4;opacity:.55;transition:transform .25s}
+.fbtn.open{background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),inset 0 1px 0 rgba(255,255,255,.2)}
+.fbtn.open svg{transform:rotate(180deg)}
+.fbtn.f{transform:scale(1.06)}
+.btn{flex:none;width:64px;height:64px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;
+  background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),inset 0 1px 0 rgba(255,255,255,.2);transition:background .18s,color .18s,transform .18s,box-shadow .18s}
+.btn svg{width:30px;height:30px}
+.btn.f{transform:scale(1.1)}
+
+/* Guide: flat content. Focus lifts a cell into solid white; the programme the row acts on keeps a light mark. */
+.ruler{position:absolute;left:0;top:0;width:1920px;height:1px;z-index:2}
+.ruler span{position:absolute;top:372px;font-size:24px;font-weight:500;color:rgba(255,255,255,.58);white-space:nowrap}
+.nowtick{position:absolute;top:407px;width:14px;height:9px;margin-left:-7px;background:#fff;clip-path:polygon(0 0,100% 0,50% 100%)}
+.guide{position:absolute;left:0;top:410px;width:1920px;bottom:0;overflow:hidden;z-index:2}
+.rows{position:absolute;left:0;top:14px;width:1920px;transition:transform .3s cubic-bezier(.2,.8,.2,1)}
+/* Soft edge (approved 17:58, from live-tv-guide-left-edge.html ?o=soft): the system's soft scroll-edge effect at each edge where more
+   guide is hidden. This guide sits at now, so only the right edge shows it; after paging forward the left edge (rows + the ruler's first
+   time) gets it too, and the right one goes at the end of the guide data. */
+.softR{position:absolute;top:0;bottom:0;left:1774px;width:48px;pointer-events:none;z-index:6;
+  backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
+  background:linear-gradient(270deg,rgba(11,12,14,.8) 0%,rgba(11,12,14,.45) 35%,rgba(11,12,14,0) 100%);
+  -webkit-mask-image:linear-gradient(270deg,#000 55%,transparent);mask-image:linear-gradient(270deg,#000 55%,transparent)}
+.grow{position:absolute;left:0;width:1920px;height:78px}
+.plate{position:absolute;left:150px;width:188px;height:78px;border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;transition:background .18s}
+.plate.on{background:rgba(255,255,255,.1)}
+/* Channel focus: logos keep their colours, so the plate lifts on a bright fill instead of turning white. */
+.plate.f{background:rgba(255,255,255,.3);transform:scale(1.08);box-shadow:0 22px 40px -18px rgba(0,0,0,.9);z-index:5}
+.plate{transition:background .18s,transform .18s,box-shadow .18s}
+.plate img{max-width:138px;max-height:42px;object-fit:contain}
+.plate.nosub img{max-height:50px}
+.plate .sub{font-size:21px;font-weight:500;color:rgba(255,255,255,.62)}
+.plate .word{font-size:30px;font-weight:800;letter-spacing:-.02em}
+.cell{position:absolute;top:0;height:78px;border-radius:16px;background:rgba(255,255,255,.075);display:flex;align-items:center;overflow:hidden;transition:background .18s,box-shadow .18s}
+.cell .ti{position:relative;padding:0 24px;font-size:29px;font-weight:500;color:rgba(255,255,255,.86);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cell .pg{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,.045)}
+.cell.f{background:#f3f3f5;box-shadow:0 0 0 6px #f3f3f5,0 26px 44px -18px rgba(0,0,0,.85);z-index:5}
+.cell.f .ti{color:#0d0d0f;font-weight:600}
+.cell.f .pg{background:rgba(0,0,0,.07)}
+.cell.anchor{background:rgba(255,255,255,.22)}
+/* Reminders: the focused later programme says what Select does ("Remind Me"); pressing it rings the bell and the
+   label becomes "Reminder Set". Unfocused, a set reminder keeps just its filled bell. If title and label don't both fit, bell only. */
+.cell .rm{position:relative;flex:none;margin-left:auto;margin-right:18px;height:44px;display:none;align-items:center;gap:8px;padding:0 16px 0 12px;border-radius:22px;font-size:24px;font-weight:600;white-space:nowrap;color:rgba(255,255,255,.9)}
+.cell .rm svg{width:26px;height:26px;stroke-width:2;transform-origin:50% 15%}
+.cell.f.later .rm,.cell.rem .rm{display:flex}
+.cell.f.later .rm{background:rgba(0,0,0,.08);color:#0d0d0f}
+.cell:not(.f) .rm{padding:0 4px}
+.cell .ti{min-width:0;flex:0 1 auto}
+.cell:not(.f) .rm span,.cell.tight .rm span{display:none}
+.cell.tight .rm{padding:0 9px}
+.cell .rm.ring svg{animation:ring .6s ease-in-out}
+@keyframes ring{0%,100%{transform:rotate(0)}20%{transform:rotate(18deg)}40%{transform:rotate(-15deg)}60%{transform:rotate(10deg)}80%{transform:rotate(-6deg)}}
+.rset{display:inline-flex;align-items:center;gap:8px;margin-left:6px;color:#fff;font-weight:600}
+.rset svg{width:24px;height:24px}
+.cell.anchor .ti{color:#fff}
+
+/* Layers over the guide */
+.scrim{position:absolute;inset:0;z-index:25;background:rgba(0,0,0,.55);opacity:0;pointer-events:none;transition:opacity .25s}
+.screen[data-zone=rail] .scrim,.screen[data-zone=info] .scrim,.screen[data-pop=on] .scrim{opacity:1}
+.screen[data-pop=on] .cmd{z-index:27}
+.screen[data-pop=on] .acts{opacity:.35}
+.acts .btn{transition:opacity .2s,background .18s,color .18s,transform .18s,box-shadow .18s}
+
+/* Favourite filter list: pops from the filter; filters only, scrolls from 1 to 50+ */
+.flist{position:absolute;left:118px;top:364px;width:620px;padding:12px;border-radius:38px;z-index:32;opacity:0;transform:translateY(-14px) scale(.98);transform-origin:60px 0;pointer-events:none;transition:opacity .18s,transform .24s cubic-bezier(.2,.8,.2,1)}
+.flist.on{opacity:1;transform:none;pointer-events:auto}
+.fview{position:relative;overflow:hidden}
+.frows{position:absolute;left:0;top:0;width:100%;transition:transform .26s cubic-bezier(.2,.8,.2,1)}
+.fi{height:64px;margin-bottom:4px;border-radius:24px;display:flex;align-items:center;gap:14px;padding:0 24px 0 18px;font-size:29px;font-weight:500;color:rgba(255,255,255,.92);transition:background .15s,color .15s,transform .15s}
+.fi .ck{flex:none;width:30px;height:30px;display:flex}
+.fi .ck svg{width:30px;height:30px;stroke-width:2.4}
+.fi .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fi .ct{flex:none;font-size:25px;color:rgba(255,255,255,.42);font-variant-numeric:tabular-nums}
+.fi.f{background:#f5f5f7;color:#0b0b0d;transform:scale(1.03)}
+.fi.f .ct{color:rgba(0,0,0,.45)}
+.fi .mv{display:none;flex:none;width:30px;height:30px}
+.fi.moving .mv{display:block}.fi.moving .ct{display:none}
+.fi.moving{animation:wig .9s ease-in-out infinite}
+@keyframes wig{0%,100%{transform:scale(1.03) rotate(0)}25%{transform:scale(1.03) rotate(-.5deg)}75%{transform:scale(1.03) rotate(.5deg)}}
+.fsep{height:1px;background:rgba(255,255,255,.12);margin:8px 16px}
+.fi.add{margin-bottom:0}
+.fi.add .ck svg{stroke-width:2.2}
+.lopt{position:absolute;z-index:33;width:380px;padding:12px;border-radius:34px;opacity:0;transform:translateX(-10px) scale(.98);transform-origin:0 30px;pointer-events:none;transition:opacity .18s,transform .22s cubic-bezier(.2,.8,.2,1)}
+.lopt.on{opacity:1;transform:none;pointer-events:auto}
+.ci{height:64px;border-radius:24px;display:flex;align-items:center;gap:18px;padding:0 22px;font-size:29px;font-weight:500;color:rgba(255,255,255,.92);transition:background .15s,color .15s}
+.ci svg{width:28px;height:28px}
+.ci.f{background:#f5f5f7;color:#0b0b0d}
+.ci.danger{color:#ff6961}.ci.danger.f{color:#d70015}
+.info{position:absolute;right:48px;top:48px;bottom:48px;width:700px;border-radius:52px;padding:70px 60px;z-index:32;opacity:0;transform:translateX(40px);pointer-events:none;transition:opacity .22s,transform .3s cubic-bezier(.2,.8,.2,1)}
+.info.on{opacity:1;transform:none;pointer-events:auto}
+.info .ch{font-size:25px;font-weight:600;color:rgba(255,255,255,.6)}
+.info h2{font-size:54px;font-weight:700;letter-spacing:-.02em;line-height:1.1;margin-top:10px}
+.info .meta{margin-top:18px}
+.info p{margin-top:26px;font-size:29px;line-height:1.42;color:rgba(255,255,255,.78)}
+.info .wbtn{left:60px;top:auto;bottom:64px}
+/* First Remind Me: reminders aren't set up yet, so one sheet turns them on. Centred over a dimmed guide. */
+.screen[data-zone=setup] .scrim{opacity:1}
+.sheet{position:absolute;left:50%;top:50%;width:780px;margin-left:-390px;padding:58px 56px 52px;border-radius:56px;z-index:34;opacity:0;transform:translateY(-46%) scale(.97);pointer-events:none;transition:opacity .2s,transform .28s cubic-bezier(.2,.8,.2,1)}
+.sheet.on{opacity:1;transform:translateY(-50%);pointer-events:auto}
+.sheet .gl{width:84px;height:84px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.sheet .gl svg{width:44px;height:44px;stroke-width:1.8}
+.sheet h2{margin-top:26px;font-size:50px;font-weight:700;letter-spacing:-.02em}
+.sheet p{margin-top:10px;font-size:29px;line-height:1.38;color:rgba(255,255,255,.66)}
+.sheet .opts{margin-top:34px;display:flex;flex-direction:column;gap:6px}
+.sheet .opt{height:72px;border-radius:26px;display:flex;align-items:center;padding:0 26px;font-size:30px;font-weight:500;background:rgba(255,255,255,.07);transition:background .15s,color .15s,transform .15s}
+.sheet .opt .k{color:rgba(255,255,255,.6)}
+.sheet .opt .v{margin-left:auto;font-weight:600}
+.sheet .opt svg{width:24px;height:24px;margin-left:12px;stroke-width:2.4;opacity:.45}
+.sheet .opt.f{background:#f5f5f7;color:#0b0b0d;transform:scale(1.03)}
+.sheet .opt.f .k{color:rgba(0,0,0,.55)}
+.sheet .acts{margin-top:34px;display:flex;gap:18px}
+.sheet .act{height:76px;flex:1;border-radius:38px;display:flex;align-items:center;justify-content:center;font-size:31px;font-weight:600;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),inset 0 1px 0 rgba(255,255,255,.2);transition:background .15s,color .15s,transform .15s,box-shadow .15s}
+.sheet .act.f{background:#f5f5f7;color:#0b0b0d;transform:scale(1.05);box-shadow:0 16px 32px -14px rgba(0,0,0,.85)}
+.toast{position:absolute;left:50%;top:40px;z-index:40;padding:16px 30px;border-radius:40px;font-size:27px;font-weight:600;white-space:nowrap;opacity:0;transform:translate(-50%,-16px);pointer-events:none;transition:opacity .2s,transform .28s cubic-bezier(.2,.8,.2,1)}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>Plozz Live TV <span>· Siri Remote navigation · draft</span></h1>
+  <div class="seg" id="segS"></div>
+  <div class="seg" id="segN"></div>
+  <div class="seg" id="segRm"></div>
+  <div class="hint">arrows · Enter = Select (hold = long press) · Space = Play/Pause · Esc = Back</div>
+</header>
+<main>
+  <div class="fit" id="fit">
+    <div class="screen boot" id="tv" data-zone="guide">
+      <div class="bg"></div>
+      <section class="hero"><h1 class="one" id="hTitle"></h1><div class="meta" id="hMeta"></div><p id="hDesc"></p></section>
+      <div class="acts" id="acts"></div>
+      <div class="cmd" id="cmd"></div>
+      <div class="ruler" id="ruler"></div>
+      <div class="guide" id="guide"><div class="rows" id="rows"></div><div class="softR"></div></div>
+      <div class="scrim"></div>
+      <div class="flist glass" id="flist"><div class="fview" id="fview"><div class="frows" id="frows"></div></div><div class="fsep"></div><div class="fi add" id="fadd" data-z="list"></div></div>
+      <div class="lopt glass" id="lopt"></div>
+      <nav class="rail" id="rail"><div class="rpanel glass" id="rpanel"></div></nav>
+      <div class="clock"><b>9:52</b><i>PM</i></div>
+      <aside class="info glass" id="info"></aside>
+      <div class="sheet glass" id="sheet"></div>
+      <div class="toast glass" id="toast"></div>
+      <div class="ban glass dark" id="ban" aria-live="polite"></div>
+    </div>
+  </div>
+  <section class="below">
+    <div>
+      <div class="remote" id="remote">
+        <div class="pad">
+          <button class="d up" data-k="up" title="Up"></button><button class="d down" data-k="down" title="Down"></button>
+          <button class="d left" data-k="left" title="Left"></button><button class="d right" data-k="right" title="Right"></button>
+          <button class="ok" id="ok" title="Select · hold for long press"></button>
+        </div>
+        <div class="rb">
+          <button data-k="back" title="Back"><svg viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></button>
+          <button data-k="play" title="Play/Pause"><svg viewBox="0 0 24 24"><path d="M4.5 6v12l7-6zM15 6v12M19.5 6v12"/></svg></button>
+        </div>
+      </div>
+      <div class="last" id="last"></div>
+    </div>
+    <div>
+      <h2>Siri Remote</h2>
+      <table>
+        <tr><th></th><th>Guide</th><th>Menu row</th><th>Filter list</th></tr>
+        <tr><td>Hold Select</td><td>Filter list, open</td><td>—</td><td>Edit · Move · Delete</td></tr>
+        <tr><td>Select</td><td>Watch · later: Remind Me (one per time; first time: turn on)</td><td>Open the list · act</td><td>Apply, focus stays on the filter</td></tr>
+        <tr><td>Play/Pause</td><td>Watch · later: Watch Live</td><td>Watch</td><td>—</td></tr>
+        <tr><td>← · →</td><td>Programme → channel → filter</td><td>Plozz menu ← filter → Watch … Info</td><td>Close</td></tr>
+        <tr><td>↑ from the top row</td><td>To the filter</td><td>—</td><td>Previous</td></tr>
+        <tr><td>Back</td><td>Plozz menu</td><td>Guide</td><td>Close, focus on the filter</td></tr>
+      </table>
+    </div>
+    <div>
+      <h2>Going left</h2>
+      <div class="flow"><span>Plozz menu</span><b class="g">◂</b><span class="a">Favourite filter</span><b class="g">◂</b><span>Channel</span><b class="g">◂</b><span>Programme</span></div>
+      <h2>The menu row</h2>
+      <div class="flow"><span class="a">Canada · Halifax ⌄</span><b class="g">▸</b><span>Watch</span><span>Multiview</span><span>Favourite</span><span>Info</span><b class="g">·</b><span class="x">Play/Pause = Watch, anywhere</span></div>
+      <h2>Simpler than now</h2>
+      <table>
+        <tr><th>Before</th><th>Now</th></tr>
+        <tr><td>Filter mixed in with the buttons</td><td>Filter on its own; → crosses to Watch</td></tr>
+        <tr><td>Hold, then find the filter</td><td>Hold: the list is open on yours</td></tr>
+        <tr><td>Reminders behind a menu</td><td>Select a later programme: 🔔, one per time</td></tr>
+        <tr><td>Watch only by its button</td><td>Watch · Multiview · Favourite · Info; Play/Pause = Watch</td></tr>
+        <tr><td>One menu for filters, Search, setup…</td><td>The list holds filters only; 1 to 50 scroll</td></tr>
+      </table>
+    </div>
+  </section>
+</main>
+<script src="live-tv-remote-nav-logos.js"></script>
+<script>
+"use strict";
+/* ---------- data ---------- */
+const PPM = 9.8, GX = 360, WIN = 150, NOW = 22, BASE = 21*60 + 30;   // guide: 9:30 PM + 150 min, now 9:52 PM
+const PITCH = 92, VIS = 7, HOLD_MS = 500, LROW = 68, LVIS = 8;
+const CH = {
+  cbc:   {name:"CBC", sub:"Halifax", tags:["EN","HD"], logo:"cbc", progs:[
+    [0,30,"The Assembly","Cree actress, model, and activist Ashley Callingbull opens up with honest and thought-provoking answers about her childhood."],
+    [30,60,"The National","The day's top stories from across Canada and around the world."],
+    [90,30,"Live: Atlantic Focus","Tonight's headlines and weather from Halifax and the Maritimes."],
+    [120,40,"We Were Broncos","Survivors of the Humboldt Broncos crash look back, and forward."]]},
+  ctv:   {name:"CTV", sub:"Atlantic", tags:["EN","HD"], logo:"ctv", progs:[
+    [-30,60,"Big Money Quiz","Five strangers, one jackpot and a clock that never stops."],
+    [30,60,"Northern Bake-Off","The bakers face a three-tier showstopper in the semi-final."],
+    [90,30,"CTV National News","The national evening news."],
+    [120,65,"The Late Show","Comedy, music and conversation."]]},
+  global:{name:"Global", sub:"Halifax", tags:["EN","HD"], logo:"global", progs:[
+    [0,30,"Cottage Country","A lakeside renovation races the first frost."],
+    [30,60,"Crime Lab","A cold case reopens when new evidence surfaces at the docks."],
+    [90,30,"Global News Late","Halifax's late-night news."],
+    [120,60,"Crime Lab","A forensic accountant follows the money."]]},
+  cbcnn: {name:"CBC News Network", tags:["EN","HD"], logo:"cbcnn", progs:[
+    [-30,60,"News Now","Breaking news and analysis."],
+    [30,60,"Power & Politics: Weekend","The week in Ottawa, with the people who shaped it."],
+    [90,60,"World Report","International headlines."]]},
+  tsn:   {name:"TSN 1", tags:["EN","4K"], logo:"tsn", progs:[
+    [-120,150,"NHL: Leafs at Canadiens","Saturday night at the Bell Centre."],
+    [30,60,"SportsCentre","Highlights and reaction from around the league."],
+    [90,60,"NFL Primetime","Every touchdown from Sunday."]]},
+  sn:    {name:"Sportsnet", tags:["EN","4K"], logo:"sn", progs:[
+    [-30,150,"NHL: Edmonton at Calgary","The Battle of Alberta from the Saddledome."],
+    [120,30,"Hockey Central","Postgame reaction and analysis."]]},
+  ytv:   {name:"YTV", tags:["EN","HD"], logo:"ytv", progs:[
+    [0,30,"Deep Blue Crew","The crew dives after a sunken signal."],
+    [30,120,"Movie Night: Snow Day","A snow day turns into an all-out battle."]]},
+  cp24:  {name:"CP24", tags:["EN","HD"], word:"CP24", wordColor:"#e4252b", progs:[
+    [-60,240,"CP24 Live","Rolling Toronto news, traffic and weather."]]},
+  tree:  {name:"Treehouse", tags:["EN","HD"], word:"treehouse", wordColor:"#7bc043", progs:[
+    [0,60,"PAW Patrol","Ryder and the pups rescue a stranded whale."],
+    [60,90,"Overnight Treehouse","Gentle stories until morning."]]},
+};
+const ALL = Object.keys(CH);
+const NAMED = [["Canada · Halifax",["cbc","ctv","global","cbcnn"]],["Sports · 4K",["tsn","sn"]],["News",["cbcnn","cp24","cbc"]],["Kids",["ytv","tree"]],
+  ["Hockey",["tsn","sn"]],["Favourite Channels",["tsn","cbc"]],["Recently Watched",["cbc","tsn","ytv"]],["Canada · Toronto",["cp24","cbcnn","global"]],
+  ["Live Events",["tsn","sn"]],["Movies",["ytv","ctv"]],["Français",["cbcnn"]]];
+const MORE = ["UK · Sports","US · News","Comedy","Documentaries","Music","Football","Tennis","Formula 1","Golf","Basketball","Baseball","Cricket","Rugby",
+  "Nature","Cooking","Reality","Crime","History","Science","Travel","Weather","Business","Radio","24/7","Pay-per-view","4K","US · Sports","UK · News",
+  "Movies · 4K","Classic TV","Sitcoms","Anime","Westerns","Horror","Soaps","Game Shows","Talk Shows","Arabic","Latin America"];
+const SETS = [["cbc","ctv"],["tsn","sn","cbcnn"],["global","ytv"],["cp24","cbcnn","tree"],["ctv","global","cbc","tsn"]];
+// Large lineups: the mock's guide shows a few rows, but the counts are the real totals.
+const TOTALS = {"My Channels":9612, "Live Events":1240, "US · Sports":2380, "UK · Sports":214, "Movies · 4K":12480};
+// Human-readable, as LiveTVGlassFormatting.shortCount: 950, 9.6k, 12.4k, 120k.
+function shortCount(n){ n = Math.max(0, n|0); if (n < 1000) return String(n); if (n < 100000){ const t = Math.floor(n/100); return `${Math.floor(t/10)}.${t%10}k`; } return `${Math.floor(n/1000)}k`; }
+const count = f => shortCount(f.total ?? f.ch.length);
+function makeFilters(n){
+  return [{name:"My Channels", ch:ALL, fixed:true, total:TOTALS["My Channels"]}, ...NAMED.concat(MORE.map((m, i) => [m, SETS[i % SETS.length]])).slice(0, n).map(([name, ch]) => ({name, ch, total:TOTALS[name]}))];
+}
+let FILTERS = makeFilters(12);
+const ROW = ["filter","watch","mv","fav","info"];
+const RAIL = [
+  {k:"me", label:"Greg", y:104}, {k:"search", label:"Search"}, {k:"home", label:"Home"}, {k:"discover", label:"Discover"},
+  {k:"live", label:"Live TV", sel:true}, {k:"movies", label:"Movies"}, {k:"shows", label:"TV Shows"}, {k:"settings", label:"Settings"},
+];
+RAIL.forEach((r, i) => { if (i) r.y = 196 + (i-1)*84; });
+const LIVE_I = RAIL.findIndex(r => r.k === "live");
+
+/* SF Symbols-style glyphs */
+const I = {
+  search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.4 15.4 21 21"/>',
+  home:'<path d="M3.5 11 12 3.8l8.5 7.2"/><path d="M5.8 9.4V20h4.7v-5.6h3V20h4.7V9.4"/>',
+  discover:'<path d="M10 3.5l1.6 4.9 4.9 1.6-4.9 1.6L10 16.5l-1.6-4.9L3.5 10l4.9-1.6z"/><path d="M18 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
+  live:'<circle cx="12" cy="12" r="1.7"/><path d="M8.8 8.8a4.5 4.5 0 0 0 0 6.4M15.2 8.8a4.5 4.5 0 0 1 0 6.4M6 6a8.5 8.5 0 0 0 0 12M18 6a8.5 8.5 0 0 1 0 12"/>',
+  movies:'<rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8 3.5v17M16 3.5v17M4 8.5h4M4 15.5h4M16 8.5h4M16 15.5h4"/>',
+  shows:'<rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M8.5 20.5h7"/>',
+  settings:'<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/>',
+  play:'<path d="M7 4.6v14.8L19.6 12z" fill="currentColor" stroke-width="1.4"/>',
+  bell:'<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
+  bellOn:'<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z" fill="currentColor"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
+  mv:'<rect x="3.2" y="5" width="17.6" height="14" rx="2.6"/><path d="M12 5v14M3.2 12h17.6"/>',
+  star:'<path d="M12 3.6l2.55 5.3 5.8.75-4.25 4.05 1.08 5.78L12 16.7l-5.18 2.78 1.08-5.78L3.65 9.65l5.8-.75z"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5.6"/><circle cx="12" cy="7.7" r=".5" fill="currentColor"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  check:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  down:'<path d="M6 9.5l6 6 6-6"/>',
+  chev:'<path d="M9.5 6l6 6-6 6"/>',
+  pp:'<path d="M3 5l8 7-8 7zM14 5h2.5v14H14zM19.5 5H22v14h-2.5z"/>',
+  back:'<path d="M15 6l-6 6 6 6"/>',
+  updown:'<path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/>',
+  edit:'<path d="M4.5 19.5l1-4.2 10.3-10.3a2 2 0 0 1 2.8 0l.4.4a2 2 0 0 1 0 2.8L8.7 18.5z"/><path d="M14 7l3 3"/>',
+  move:'<path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4M12 5.5v13"/>',
+  trash:'<path d="M4.5 6.5h15M9.5 6.5v-2h5v2M6.5 6.5l1 13h9l1-13"/>',
+  setup:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+};
+const svg = (k, cls = "") => `<svg viewBox="0 0 24 24" class="${cls}">${I[k]}</svg>`;
+
+/* ---------- state ---------- */
+const S = {zone:"guide", plate:false, f:1, ri:0, gr:0, gt:NOW, li:1, ltop:0, lo:0, rail:LIVE_I, railFrom:"guide", n:12, favs:new Set(["tsn"]), rem:new Set(), remOn:false, when:2, then:0, su:2, suFrom:"guide", last:""};
+const $ = id => document.getElementById(id);
+const tv = $("tv");
+const chans = () => FILTERS[S.f].ch;
+const cellsOf = r => CH[chans()[r]].progs.filter(p => p[0] < WIN && p[0] + p[1] > 0).map(p => ({s:p[0], d:p[1], t:p[2], desc:p[3]}));
+const focusIdx = r => { const c = cellsOf(r); const i = c.findIndex(p => p.s <= S.gt && S.gt < p.s + p.d); return i >= 0 ? i : (S.gt < c[0].s ? 0 : c.length - 1); };
+const curCh = () => CH[chans()[S.gr]];
+const curProg = () => cellsOf(S.gr)[focusIdx(S.gr)];
+const chName = c => c.name + (c.sub ? " " + c.sub : "");
+const onNow = p => p.s <= NOW && NOW < p.s + p.d;
+const POP = ["list","lopt","move"];
+const later = p => !S.plate && p.s > NOW;                      // a programme that hasn't started
+const remKey = (id, p) => `${id}|${p.s}`;
+
+function hm(m, ap = true){ const t = BASE + m, h = Math.floor(t/60) % 24, mm = t % 60; return `${h % 12 || 12}:${String(mm).padStart(2,"0")}${ap ? (h < 12 ? " AM" : " PM") : ""}`; }
+function span(p){ const a = BASE + p.s, b = a + p.d, same = (Math.floor(a/60)%24 < 12) === (Math.floor(b/60)%24 < 12); return `${hm(p.s, !same)} – ${hm(p.s + p.d)}`; }
+function left(p){ const m = p.s + p.d - NOW, h = Math.floor(m/60); return h ? `${h}h ${m % 60}m` : `${m}m`; }
+function watchHTML(p){
+  return `${svg("play")}<span>${onNow(p) ? "Watch" : "Watch Live"}</span>${onNow(p) ? `<span class="sub">${left(p)} left</span>` : ""}`;
+}
+
+/* ---------- build ---------- */
+function logo(c){
+  if (c.logo && typeof LOGOS !== "undefined" && LOGOS[c.logo]) return `<img src="${LOGOS[c.logo]}" alt="${c.name}">`;
+  return `<span class="word" style="color:${c.wordColor || "#fff"}">${c.word || c.name}</span>`;
+}
+function buildRuler(){
+  let h = "";
+  for (let m = 0; m < WIN; m += 30) h += `<span style="left:${GX + m*PPM}px">${hm(m)}</span>`;
+  $("ruler").innerHTML = h + `<div class="nowtick" style="left:${GX + NOW*PPM}px"></div>`;
+}
+let builtFor = null;
+function buildGuide(){
+  builtFor = FILTERS[S.f];
+  $("rows").innerHTML = chans().map((id, r) => {
+    const c = CH[id];
+    const cells = cellsOf(r).map((p, j) => {
+      const x0 = Math.max(p.s, 0), x1 = Math.min(p.s + p.d, WIN);
+      const pg = onNow(p) ? `<div class="pg" style="width:${(NOW - x0)*PPM}px"></div>` : "";
+      return `<div class="cell${p.s > NOW ? " later" : ""}" data-z="guide" data-r="${r}" data-c="${j}" data-k="${remKey(id, p)}" style="left:${GX + x0*PPM}px;width:${(x1 - x0)*PPM - 8}px">${pg}<span class="ti">${p.t}</span>${p.s > NOW ? `<span class="rm"></span>` : ""}</div>`;
+    }).join("");
+    return `<div class="grow" style="top:${r*PITCH}px"><div class="plate${c.sub ? "" : " nosub"}" data-z="guide" data-r="${r}" data-c="-1">${logo(c)}${c.sub ? `<span class="sub">${c.sub}</span>` : ""}</div>${cells}</div>`;
+  }).join("");
+}
+function buildRow(){
+  $("cmd").innerHTML = `<div class="fbtn" data-z="row" data-i="0"><span class="nm" id="fName"></span><span class="ct" id="fCt"></span>${svg("down")}</div>`;
+  $("acts").innerHTML = `<div class="wbtn" id="wBtn" data-z="row" data-i="1"></div>`
+    + `<div class="btn" data-z="row" data-i="2">${svg("mv")}</div><div class="btn" data-z="row" data-i="3" id="favBtn"></div><div class="btn" data-z="row" data-i="4">${svg("info")}</div>`;
+}
+function buildRail(){
+  $("rpanel").innerHTML = RAIL.map((r, i) => `<div class="ritem${r.k === "me" ? " me" : ""}${r.sel ? " sel" : ""}" data-z="rail" data-i="${i}" style="top:${r.y - 30 - 24}px">`
+    + (r.k === "me" ? `<span class="av">💎</span>` : svg(r.k)) + `<span class="lb">${r.label}</span></div>`).join("");
+}
+function buildList(){
+  $("frows").innerHTML = FILTERS.map((f, i) => `<div class="fi${S.zone === "move" && i === S.li ? " moving" : ""}" data-z="list" data-i="${i}">`
+    + `<span class="ck">${i === S.f ? svg("check") : ""}</span><span class="nm">${f.name}</span><span class="ct">${count(f)}</span><span class="mv">${svg("updown")}</span></div>`).join("");
+  $("fadd").dataset.i = FILTERS.length;
+  $("fadd").innerHTML = `<span class="ck">${svg("plus")}</span><span class="nm">New Favourite Filter</span>`;
+  const rows = Math.min(FILTERS.length, LVIS);
+  $("fview").style.height = `${rows*LROW - 4}px`;
+}
+
+/* ---------- render ---------- */
+function renderBan(){
+  const b = $("ban"); b.classList.toggle("on", !!S.ban); if (!S.ban) return;
+  const T = "The National";
+  b.innerHTML = S.ban === "switch"
+    ? `<div class="ring"><svg viewBox="0 0 82 82"><circle class="tr" cx="41" cy="41" r="36"/><circle class="pr" cx="41" cy="41" r="36"/></svg><b>7</b></div><div class="tx"><div class="t">${T}</div><div class="k">Switching to CBC Halifax</div><div class="hint"><span class="bb">${svg("back")}</span></div></div>`
+    : `<div class="lg">${logo(CH.cbc)}<span>Halifax</span></div><div class="tx"><div class="t">${T}</div><div class="k">${svg("bellOn")}${S.ban === "missed" ? "Started 10:00 PM" : "In 2 min"}</div><div class="hint"><span class="bb">${svg("pp","fill")}</span><span class="bb">${svg("back")}</span></div></div>`;
+}
+function render(){
+  renderBan();
+  if (builtFor !== FILTERS[S.f]) buildGuide();
+  const z = S.zone, pop = POP.includes(z), rowish = z === "row" || pop || z === "info" || (z === "rail" && S.railFrom === "row");
+  tv.dataset.zone = z; tv.dataset.pop = pop ? "on" : "off";
+
+  // hero
+  const c = curCh(), p = curProg();
+  $("hTitle").textContent = p.t;
+  const remSet = later(p) && S.rem.has(remKey(chans()[S.gr], p));
+  const rset = remSet ? `<span class="rset" aria-label="Reminder set">${svg("bellOn")}</span>` : "";   // the filled bell alone says it
+  $("hMeta").innerHTML = c.tags.map(t => `<span class="badge">${t}</span>`).join("") + `<span class="when">${chName(c)} · ${span(p)}</span>` + rset;
+  $("hDesc").textContent = p.desc;
+  $("wBtn").innerHTML = watchHTML(p);
+
+  // menu row
+  $("fName").textContent = FILTERS[S.f].name;
+  $("fCt").textContent = count(FILTERS[S.f]);
+  $("favBtn").innerHTML = svg("star", S.favs.has(chans()[S.gr]) ? "fill" : "");
+  document.querySelectorAll('#cmd [data-z="row"], #acts [data-z="row"]').forEach(e => {
+    const f = z === "row" && S.ri === +e.dataset.i;
+    e.classList.toggle("f", f); if (e.id !== "wBtn") e.classList.toggle("f-white", f);
+  });
+  $("cmd").firstElementChild.classList.toggle("open", pop);
+
+  // guide
+  const fi = focusIdx(S.gr), onPlate = z === "guide" && S.plate;
+  document.querySelectorAll(".cell").forEach(e => {
+    const hit = +e.dataset.r === S.gr && +e.dataset.c === fi;
+    e.classList.toggle("f", hit && z === "guide" && !S.plate);
+    e.classList.toggle("anchor", hit && (rowish || onPlate));
+    if (e.classList.contains("later")){
+      const on = S.rem.has(e.dataset.k);
+      e.classList.toggle("rem", on);
+      e.lastElementChild.innerHTML = svg(on ? "bellOn" : "bell") + `<span>${on ? "Reminder Set" : "Remind Me"}</span>`;
+    }
+  });
+  document.querySelectorAll(".plate").forEach(e => {
+    const mine = +e.dataset.r === S.gr;
+    e.classList.toggle("f", mine && onPlate);
+    e.classList.toggle("on", mine && !onPlate);
+  });
+  const n = chans().length, top = Math.max(0, Math.min(S.gr - (VIS - 2), n - VIS));
+  $("rows").style.transform = `translateY(${-top*PITCH}px)`;
+
+  // favourite filter list
+  $("flist").classList.toggle("on", pop);
+  if (pop){
+    buildList();
+    const N = FILTERS.length, maxTop = Math.max(0, N - LVIS);
+    if (S.li < N){
+      if (S.li < S.ltop + 1) S.ltop = S.li - 1;
+      if (S.li > S.ltop + LVIS - 2) S.ltop = S.li - LVIS + 2;
+    }
+    S.ltop = Math.max(0, Math.min(S.ltop, maxTop));
+    $("frows").style.transform = `translateY(${-S.ltop*LROW}px)`;
+    [...$("frows").children].forEach((e, i) => e.classList.toggle("f", i === S.li));
+    $("fadd").classList.toggle("f", S.li === N);
+    const ft = S.ltop > 0, fb = S.ltop < maxTop;
+    $("fview").style.webkitMaskImage = $("fview").style.maskImage = ft || fb
+      ? `linear-gradient(180deg,${ft ? "transparent 0,#000 56px" : "#000 0"},${fb ? "#000 calc(100% - 56px),transparent 100%" : "#000 100%"})` : "none";
+  }
+
+  // options for one filter (hold in the list)
+  const lopt = $("lopt");
+  lopt.classList.toggle("on", z === "lopt");
+  if (z === "lopt"){
+    lopt.innerHTML = optItems().map((it, i) => `<div class="ci${it.danger ? " danger" : ""}${i === S.lo ? " f" : ""}" data-z="lopt" data-i="${i}">${svg(it.icon)}<span>${it.label}</span></div>`).join("");
+    lopt.style.left = `${118 + 620 + 16}px`;
+    lopt.style.top = `${364 + 12 + (S.li - S.ltop)*LROW - 12}px`;
+  }
+
+  // rail
+  $("rail").classList.toggle("open", z === "rail");
+  [...$("rpanel").children].forEach((e, i) => e.classList.toggle("f", z === "rail" && i === S.rail));
+
+  // info
+  const info = $("info");
+  info.classList.toggle("on", z === "info");
+  if (z === "info"){
+    info.innerHTML = `<div class="ch">${chName(c)}</div><h2>${p.t}</h2>`
+      + `<div class="meta">${c.tags.map(t => `<span class="badge">${t}</span>`).join("")}<span class="when">${span(p)}</span>${rset}</div>`
+      + `<p>${p.desc}</p><div class="wbtn">${watchHTML(p)}</div>`;
+  }
+  const sh = $("sheet");
+  sh.classList.toggle("on", z === "setup");
+  if (z === "setup"){
+    const f = k => SU[S.su] === k ? " f" : "";
+    sh.innerHTML = `<div class="gl">${svg("bell")}</div><h2>Turn On Reminders</h2><p>Get a banner before a programme starts.</p>`
+      + `<div class="opts"><div class="opt${f("when")}" data-z="setup" data-i="0"><span class="k">When</span><span class="v">${WHEN[S.when]}</span>${svg("chev")}</div>`
+      + `<div class="opt${f("then")}" data-z="setup" data-i="1"><span class="k">Then</span><span class="v">${THEN[S.then]}</span>${svg("chev")}</div></div>`
+      + `<div class="acts"><div class="act${f("on")}" data-z="setup" data-i="2">Turn On</div><div class="act${f("not")}" data-z="setup" data-i="3">Not Now</div></div>`;
+  }
+  // The focused later programme keeps its label only if the whole title still fits beside it.
+  document.querySelectorAll(".cell.tight").forEach(e => e.classList.remove("tight"));
+  const fc = document.querySelector(".cell.f.later");
+  if (fc){ const ti = fc.querySelector(".ti"); if (ti.scrollWidth > ti.clientWidth + 1) fc.classList.add("tight"); }
+  if (ringK){
+    const el = document.querySelector(`.cell[data-k="${ringK}"] .rm`); ringK = "";
+    if (el){ el.classList.remove("ring"); void el.offsetWidth; el.classList.add("ring"); }
+  }
+  syncChrome();
+}
+function optItems(){
+  return FILTERS[S.li] && FILTERS[S.li].fixed
+    ? [{k:"setup", label:"Set Up My Channels", icon:"setup"}]
+    : [{k:"edit", label:"Edit", icon:"edit"}, {k:"move", label:"Move", icon:"move"}, {k:"del", label:"Delete", icon:"trash", danger:true}];
+}
+
+/* ---------- remote ---------- */
+let toastT = 0;
+function toast(msg){ const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 1900); }
+function openRail(from){ S.railFrom = from; S.rail = LIVE_I; S.zone = "rail"; }
+function openList(){ S.zone = "list"; S.li = S.f; S.ltop = Math.max(0, S.f - 2); }
+// Closing the list always leaves focus on the favourite filter, wherever the list was opened from (hold = go to the filter).
+function closeList(){ S.zone = "row"; S.ri = 0; }
+// Choosing a filter applies it and keeps focus on the filter; ↓ enters its guide at the first channel, on now.
+function applyFilter(i){ S.f = i; S.gr = 0; S.gt = NOW; S.plate = false; S.zone = "row"; S.ri = 0; }
+let litT = 0;
+const WHEN = ["When it starts", "1 min before", "2 min before", "5 min before", "10 min before"];
+const THEN = ["Show a banner", "Switch to the channel"];
+const SU = ["when", "then", "on", "not"];
+let ringK = "";
+/* One reminder per start time: setting another at the same time moves it there; other times keep theirs. */
+function remind(){
+  const p = curProg(), k = remKey(chans()[S.gr], p);
+  if (S.rem.has(k)){ S.rem.delete(k); ringK = ""; toast(`Reminder removed · ${p.t}`); return; }
+  const same = [...S.rem].filter(x => x.endsWith("|" + p.s)), moved = same.length > 0;
+  same.forEach(x => S.rem.delete(x)); S.rem.add(k); ringK = k;
+  toast(`${moved ? "Reminder moved" : "Reminder set"} · ${p.t} · ${hm(p.s)}`);
+}
+// Select acts on the programme; Play/Pause always plays. The first reminder turns reminders on.
+const selectProg = () => !later(curProg()) ? watch() : S.remOn ? remind() : openSetup();
+function openSetup(){ S.suFrom = S.zone; S.zone = "setup"; S.su = 2; }
+function watch(){
+  const c = curCh(), p = curProg();
+  document.querySelectorAll(".wbtn").forEach(b => b.classList.add("lit"));
+  clearTimeout(litT); litT = setTimeout(() => document.querySelectorAll(".wbtn").forEach(b => b.classList.remove("lit")), 450);
+  toast(`▶  ${chName(c)} · ${S.plate || !onNow(p) ? "Live" : p.t}`);
+}
+
+const KEYS = {
+  guide(k){
+    const cells = cellsOf(S.gr), i = focusIdx(S.gr);
+    if (k === "up"){ if (S.gr > 0) S.gr--; else { S.zone = "row"; S.ri = 0; } }
+    else if (k === "down"){ if (S.gr < chans().length - 1) S.gr++; }
+    else if (k === "left"){                                    // programme → channel → favourite filter
+      if (S.plate){ S.zone = "row"; S.ri = 0; }
+      else if (i > 0) S.gt = Math.max(cells[i-1].s, 0);
+      else { S.plate = true; S.gt = NOW; }
+    }
+    else if (k === "right"){ if (S.plate) S.plate = false; else if (i < cells.length - 1) S.gt = cells[i+1].s; }
+    else if (k === "select") selectProg();
+    else if (k === "play") watch();
+    else if (k === "hold") openList();               // long press anywhere in the guide: straight into the list
+    else if (k === "back") openRail("guide");
+  },
+  row(k){
+    if (k === "left"){ if (S.ri > 0) S.ri--; else openRail("row"); }
+    else if (k === "right"){ if (S.ri < ROW.length - 1) S.ri++; }
+    else if (k === "down" || k === "back") S.zone = "guide";
+    else if (k === "play") watch();
+    else if (k === "select"){
+      const it = ROW[S.ri], c = curCh();
+      if (it === "filter") openList();
+      else if (it === "mv") toast(`${chName(c)} added to Multiview`);
+      else if (it === "fav"){ const id = chans()[S.gr]; S.favs.has(id) ? S.favs.delete(id) : S.favs.add(id); toast(S.favs.has(id) ? "Added to Favourite Channels" : "Removed from Favourite Channels"); }
+      else if (it === "info") S.zone = "info";
+      else if (it === "watch") watch();
+    }
+  },
+  list(k){
+    const N = FILTERS.length;
+    if (k === "up") S.li = Math.max(0, S.li - 1);
+    else if (k === "down") S.li = Math.min(N, S.li + 1);
+    else if (k === "back" || k === "left") closeList();
+    else if (k === "select"){ if (S.li < N) applyFilter(S.li); else { closeList(); toast("New Favourite Filter"); } }
+    else if (k === "hold"){ if (S.li < N){ S.zone = "lopt"; S.lo = 0; } }
+  },
+  lopt(k){
+    const items = optItems();
+    if (k === "up") S.lo = Math.max(0, S.lo - 1);
+    else if (k === "down") S.lo = Math.min(items.length - 1, S.lo + 1);
+    else if (k === "back" || k === "left") S.zone = "list";
+    else if (k === "select"){
+      const it = items[S.lo], f = FILTERS[S.li];
+      S.zone = "list";
+      if (it.k === "setup") toast("Set Up My Channels");
+      else if (it.k === "edit") toast(`Edit Favourite Filter · ${f.name}`);
+      else if (it.k === "move") S.zone = "move";
+      else if (it.k === "del"){
+        const applied = FILTERS[S.f];
+        FILTERS = FILTERS.filter(x => x !== f);
+        S.f = applied === f ? 0 : FILTERS.indexOf(applied);
+        S.li = Math.min(S.li, FILTERS.length - 1);
+        toast(`Deleted “${f.name}”`);
+      }
+    }
+  },
+  move(k){
+    const i = S.li, applied = FILTERS[S.f];
+    const swap = j => { [FILTERS[i], FILTERS[j]] = [FILTERS[j], FILTERS[i]]; S.li = j; S.f = FILTERS.indexOf(applied); };
+    if (k === "up" && i > 1) swap(i - 1);                       // My Channels stays first
+    else if (k === "down" && i < FILTERS.length - 1) swap(i + 1);
+    else if (["select","back","hold","left"].includes(k)) S.zone = "list";
+  },
+  setup(k){
+    const it = SU[S.su];
+    if (k === "up") S.su = it === "not" ? 1 : Math.max(0, Math.min(S.su, 2) - 1);
+    else if (k === "down") S.su = Math.min(S.su + 1, 2);
+    else if (k === "right" && it === "on") S.su = 3;
+    else if (k === "left" && it === "not") S.su = 2;
+    else if (k === "back") S.zone = S.suFrom;
+    else if (k === "select"){
+      if (it === "when") S.when = (S.when + 1) % WHEN.length;
+      else if (it === "then") S.then = (S.then + 1) % THEN.length;
+      else if (it === "on"){ S.remOn = true; S.zone = S.suFrom; remind(); }
+      else S.zone = S.suFrom;
+    }
+  },
+  rail(k){
+    if (k === "up") S.rail = Math.max(0, S.rail - 1);
+    else if (k === "down") S.rail = Math.min(RAIL.length - 1, S.rail + 1);
+    else if (k === "right" || k === "back") S.zone = S.railFrom;
+    else if (k === "select"){ const r = RAIL[S.rail]; if (r.k === "live") S.zone = S.railFrom; else toast(r.k === "me" ? "Switch profile" : `Opens ${r.label}`); }
+  },
+  info(k){
+    if (k === "select") selectProg();
+    else if (k === "play") watch();
+    else if (k === "back" || k === "left"){ S.zone = "row"; S.ri = 4; }   // back on Info
+  },
+};
+const KEYNAME = {up:"↑", down:"↓", left:"←", right:"→", select:"Select", hold:"Hold Select", back:"Back", play:"Play/Pause"};
+function banKey(k){
+  if (!S.ban) return false;
+  if (k === "back"){ S.ban = null; return true; }   // hides it; that press does nothing else
+  if (k === "play" && S.ban !== "switch"){ S.ban = null; toast("▶  CBC Halifax · The National"); return true; }
+  return false;
+}
+function press(k){ if (!banKey(k)) KEYS[S.zone](k); S.last = `<b>${KEYNAME[k]}</b> → ${focusLabel()}`; render(); }
+function focusLabel(){
+  const z = S.zone;
+  if (z === "guide") return S.plate ? `channel · ${chName(curCh())}` : `guide · ${curProg().t}`;
+  if (z === "row") return ["filter · " + FILTERS[S.f].name, "Watch", "Multiview", "Favourite", "Info"][S.ri];
+  if (z === "list") return S.li < FILTERS.length ? `list · ${FILTERS[S.li].name}` : "list · New Favourite Filter";
+  if (z === "lopt") return `options · ${optItems()[S.lo].label}`;
+  if (z === "setup") return `reminders setup · ${({when:"When", then:"Then", on:"Turn On", not:"Not Now"})[SU[S.su]]}`;
+  if (z === "move") return `moving · ${FILTERS[S.li].name}`;
+  if (z === "rail") return `Plozz menu · ${RAIL[S.rail].label}`;
+  return "Info";
+}
+
+/* keyboard: Enter held ≥ 500 ms is a long press */
+let kT = 0, kHeld = false, kDown = false;
+addEventListener("keydown", e => {
+  const dir = {ArrowUp:"up", ArrowDown:"down", ArrowLeft:"left", ArrowRight:"right"}[e.key];
+  if (dir){ e.preventDefault(); press(dir); return; }
+  if (e.key === "Enter"){ e.preventDefault(); if (e.repeat || kDown) return; kDown = true; kHeld = false; kT = setTimeout(() => { kHeld = true; press("hold"); }, HOLD_MS); }
+  else if (e.key === " "){ e.preventDefault(); press("play"); }
+  else if (e.key === "Escape" || e.key === "Backspace"){ e.preventDefault(); press("back"); }
+});
+addEventListener("keyup", e => { if (e.key === "Enter"){ clearTimeout(kT); kDown = false; if (!kHeld) press("select"); } });
+
+/* on-screen remote */
+document.querySelectorAll("#remote [data-k]").forEach(b => b.addEventListener("click", () => press(b.dataset.k)));
+(() => {
+  const ok = $("ok"); let t = 0, held = false, down = false;
+  ok.addEventListener("pointerdown", e => { e.preventDefault(); down = true; held = false; ok.classList.add("press"); t = setTimeout(() => { held = true; press("hold"); }, HOLD_MS); });
+  const up = () => { if (!down) return; down = false; clearTimeout(t); ok.classList.remove("press"); if (!held) press("select"); };
+  ok.addEventListener("pointerup", up); ok.addEventListener("pointerleave", up);
+})();
+
+/* pointer on the TV: click focuses, click again selects; hold anywhere in the guide is a long press */
+(() => {
+  let t = 0, held = false, target = null;
+  const focusOn = el => {
+    const z = el.dataset.z, i = +el.dataset.i;
+    if (z === "guide"){
+      const r = +el.dataset.r, c = +el.dataset.c; S.zone = "guide"; S.gr = r; S.plate = c < 0;
+      if (c >= 0){ const p = cellsOf(r)[c]; S.gt = onNow(p) ? NOW : Math.max(p.s, 0); }
+    }
+    else if (z === "row"){ S.zone = "row"; S.ri = i; }
+    else if (z === "list"){ S.zone = "list"; S.li = i; }
+    else if (z === "lopt") S.lo = i;
+    else if (z === "setup") S.su = i;
+    else if (z === "rail"){ if (S.zone !== "rail") openRail(S.zone === "row" ? "row" : "guide"); S.rail = i; }
+  };
+  tv.addEventListener("pointerdown", e => {
+    target = e.target.closest("[data-z]"); held = false;
+    const inGuide = !!e.target.closest(".guide");
+    t = setTimeout(() => {
+      held = true;
+      if (target && target.dataset.z === "list"){ focusOn(target); press("hold"); }
+      else if (inGuide && ["guide","row"].includes(S.zone)){ S.zone = "guide"; press("hold"); }
+    }, HOLD_MS);
+  });
+  tv.addEventListener("pointerup", () => {
+    clearTimeout(t);
+    if (held || !target) return;
+    if (target.classList.contains("f") || target.dataset.z === "lopt"){ focusOn(target); press("select"); }
+    else { focusOn(target); S.last = `<b>Focus</b> → ${focusLabel()}`; render(); }
+  });
+})();
+
+/* ---------- viewer: every state by ?query, scale to fit ---------- */
+const STATES = [["guide","Guide"],["later","Later · Remind Me"],["setup","First time · setup"],["reminder","Reminder set"],["channel","← · channel"],["filter","← · filter"],["list","Hold · filter list"],["options","Hold · options"],["move","Move"],["menu","← · Plozz menu"],["info","Info"],["watch","→ · Watch"],["alert","Reminder alert"],["alert-switch","Alert · Switch"],["alert-missed","Alert · missed"]];
+function setState(s){
+  S.zone = "guide"; S.plate = false; S.ban = null;
+  if (s.startsWith("alert")){ S.ban = s === "alert-switch" ? "switch" : s === "alert-missed" ? "missed" : "lead"; return; }
+  if (s === "channel"){ S.plate = true; S.gt = NOW; }
+  else if (s === "later"){ S.gt = 30; S.rem.delete(remKey(chans()[S.gr], curProg())); }
+  else if (s === "setup"){ S.gt = 30; S.remOn = false; S.rem.clear(); openSetup(); }
+  else if (s === "reminder"){ S.gt = 30; S.remOn = true; S.rem.add(remKey(chans()[S.gr], curProg())); }
+  else if (s === "filter"){ S.zone = "row"; S.ri = 0; }
+  else if (s === "list") openList();
+  else if (s === "options"){ openList(); S.li = Math.max(1, S.f); S.zone = "lopt"; S.lo = 0; }
+  else if (s === "move"){ openList(); S.li = Math.max(1, S.f); S.zone = "move"; }
+  else if (s === "menu"){ S.ri = 0; openRail("row"); }
+  else if (s === "info") S.zone = "info";
+  else if (s === "watch"){ S.zone = "row"; S.ri = 1; }
+}
+function stateKey(){ return {setup:"setup", guide:S.plate ? "channel" : later(curProg()) ? (S.rem.has(remKey(chans()[S.gr], curProg())) ? "reminder" : "later") : "guide", row:S.ri === 1 ? "watch" : S.ri ? "row" : "filter", list:"list", lopt:"options", move:"move", rail:"menu", info:"info"}[S.zone]; }
+function syncChrome(){
+  const s = S.ban ? ({lead:"alert", switch:"alert-switch", missed:"alert-missed"})[S.ban] : stateKey();
+  $("segS").innerHTML = STATES.map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === s}">${l}</button>`).join("");
+  $("segRm").innerHTML = [[false,"Reminders: not set up"],[true,"Reminders: on"]].map(([v, l]) => `<button data-v="${v}" aria-pressed="${S.remOn === v}">${l}</button>`).join("");
+  $("segN").innerHTML = [1, 12, 50].map(n => `<button data-n="${n}" aria-pressed="${S.n === n}">${n} filter${n > 1 ? "s" : ""}</button>`).join("");
+  $("last").innerHTML = S.last || "Click the ring · hold the centre";
+  history.replaceState(null, "", `?s=${s}${S.f !== 1 ? "&f=" + S.f : ""}${S.n !== 12 ? "&n=" + S.n : ""}${S.remOn && s !== "reminder" ? "&ro=1" : ""}`);
+}
+$("segS").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; setState(b.dataset.s); S.last = ""; render(); });
+$("segRm").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; S.remOn = b.dataset.v === "true"; render(); });
+$("segN").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  S.n = +b.dataset.n; FILTERS = makeFilters(S.n); S.f = Math.min(S.f, FILTERS.length - 1); S.li = Math.min(S.li, FILTERS.length); render();
+});
+function fit(){
+  const bar = document.querySelector(".bar").offsetHeight;
+  const s = Math.min((innerWidth - 44) / 1920, (innerHeight - bar - 36) / 1080, 1);
+  $("fit").style.width = `${1920*s}px`; $("fit").style.height = `${1080*s}px`;
+  tv.style.transform = `scale(${s})`;
+}
+addEventListener("resize", fit);
+
+const q = new URLSearchParams(location.search);
+if ([1, 12, 50].includes(+q.get("n"))){ S.n = +q.get("n"); FILTERS = makeFilters(S.n); }
+if (q.get("ro") === "1") S.remOn = true;
+if (q.has("f")) S.f = Math.max(0, Math.min(FILTERS.length - 1, +q.get("f") || 0));
+buildRuler(); buildRail(); buildRow();
+setState(q.get("s") || "guide");
+render(); fit();
+requestAnimationFrame(() => requestAnimationFrame(() => tv.classList.remove("boot")));
+</script>
+<script src="idle-pause.js"></script>
+</body>
+</html>

@@ -1,0 +1,241 @@
+<!doctype html>
+<!-- canon-of: Live TV guide left edge after paging forward: the "more to the left" cue + one leading/trailing line for every row · draft feature mock, ports into live-tv-remote-nav.html once approved -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plozz Live TV · Guide left edge</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0a0b0e;color:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+/* viewer chrome */
+.bar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 22px;background:rgba(10,11,14,.88);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,.06)}
+.bar h1{font-size:14px;font-weight:600;white-space:nowrap}
+.bar h1 span{color:rgba(255,255,255,.42);font-weight:500}
+.seg{display:flex;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.06)}
+.seg button{all:unset;cursor:pointer;padding:6px 13px;border-radius:999px;font-size:13px;font-weight:500;color:rgba(255,255,255,.62);white-space:nowrap}
+.seg button:hover{color:#fff}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.9);color:#0a0b0e}
+.hint{margin-left:auto;font-size:12px;color:rgba(255,255,255,.4);white-space:nowrap}
+main{padding:16px 22px 40px}
+.fit{position:relative;margin:0 auto;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 30px 80px rgba(0,0,0,.55)}
+.below{max-width:1500px;margin:22px auto 0;font-size:13px;color:rgba(255,255,255,.62)}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 14px 7px 0;border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
+th{font-weight:500;color:rgba(255,255,255,.4)}
+td:first-child{color:#fff;font-weight:600;white-space:nowrap}
+tr.rec td:first-child::after{content:" · recommended";color:#7fd67f;font-weight:500}
+
+/* TV UI 1920×1080 */
+.screen{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;overflow:hidden;background:linear-gradient(180deg,#101114,#0a0b0d);color:#fff;letter-spacing:-.01em;user-select:none}
+.screen svg{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rail{position:absolute;left:30px;top:60px;width:60px;display:flex;flex-direction:column;gap:22px;align-items:center;color:rgba(255,255,255,.78)}
+.rail i{width:60px;height:60px;border-radius:30px;display:flex;align-items:center;justify-content:center}
+.rail i.sel{background:rgba(255,255,255,.14);color:#fff}
+.rail svg{width:36px;height:32px}
+.clock{position:absolute;left:0;width:120px;top:986px;text-align:center;line-height:1.05;color:rgba(255,255,255,.9)}
+.clock b{display:block;font-size:31px;font-weight:600}.clock i{font-style:normal;font-size:20px;font-weight:600;opacity:.6}
+.hero{position:absolute;left:1240px;top:150px;width:640px}
+.hero h1{font-size:50px;font-weight:700;letter-spacing:-.025em}
+.hero .when{margin-top:10px;font-size:25px;color:rgba(255,255,255,.55);font-weight:500}
+.acts{position:absolute;left:1240px;top:282px;display:flex;gap:16px}
+.cap,.btn{height:64px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),inset 0 1px 0 rgba(255,255,255,.2)}
+.cap{gap:12px;padding:0 30px 0 24px;border-radius:32px;font-size:30px;font-weight:600}
+.btn{width:64px;border-radius:50%}
+.cap svg{width:26px;height:26px}.btn svg{width:30px;height:30px}
+.fbtn{position:absolute;left:126px;top:282px;height:64px;display:flex;align-items:center;gap:14px;padding:0 22px 0 24px;font-size:33px;font-weight:650}
+.fbtn .ct{font-size:28px;font-weight:500;color:rgba(255,255,255,.5)}
+.fbtn svg{width:26px;height:26px;stroke-width:2.4;opacity:.55}
+
+/* guide geometry: plates 150…338, timeline GX…GXR */
+.rulerclip,.tlclip{position:absolute;overflow:hidden}
+.rulerclip{top:360px;height:44px}
+.rulerclip span{position:absolute;top:8px;font-size:24px;font-weight:500;color:rgba(255,255,255,.58);white-space:nowrap}
+.rulerclip .day{color:rgba(255,255,255,.58)}
+.mv{position:absolute;left:0;top:0;height:100%}
+.mv.go{transition:transform .1s cubic-bezier(.2,.8,.2,1)}
+.plate{position:absolute;left:150px;width:188px;height:58px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
+.plate img{max-width:120px;max-height:34px;object-fit:contain}
+.plate .sub{font-size:19px;font-weight:500;color:rgba(255,255,255,.7)}
+.plate .word{font-size:16px;font-weight:600;letter-spacing:.02em;text-align:center;line-height:1.2;color:rgba(255,255,255,.88);text-transform:uppercase}
+.cell{position:absolute;height:58px;border-radius:14px;background:rgba(255,255,255,.075);display:flex;align-items:center;overflow:hidden}
+.cell .ti{padding:0 24px;font-size:25px;font-weight:500;color:rgba(255,255,255,.88);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px}
+.cell.gap .ti{color:rgba(255,255,255,.4)}
+.cell.f{background:#f3f3f5;box-shadow:0 0 0 5px #f3f3f5,0 22px 40px -18px rgba(0,0,0,.85);z-index:5}
+.cell.f .ti{color:#0d0d0f;font-weight:600}
+.cell .pg{position:absolute;left:0;top:0;bottom:0;background:rgba(0,0,0,.08)}
+/* options */
+.ch{display:none;width:20px;height:20px;flex:none;stroke-width:2.6!important;opacity:.6}
+.screen[data-o=chevron][data-back] .cell.cutL .ch{display:block}
+.screen[data-o=cut][data-back] .cell.cutL{border-top-left-radius:0;border-bottom-left-radius:0}
+.screen[data-o=cut] .cell.cutR{border-top-right-radius:0;border-bottom-right-radius:0}
+/* the system's soft scroll-edge effect: a light blur that fades out, plus a fade of the content. The left one also covers the ruler,
+   so the first time ("Tue 12:00 AM") softens with the rows; the right one is rows only (no ruler label reaches that edge). */
+.soft,.softR{position:absolute;bottom:0;width:48px;pointer-events:none;z-index:6;opacity:0;transition:opacity .1s;
+  backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
+.soft{top:360px;background:linear-gradient(90deg,rgba(11,12,14,.8) 0%,rgba(11,12,14,.45) 35%,rgba(11,12,14,0) 100%);
+  -webkit-mask-image:linear-gradient(90deg,#000 55%,transparent);mask-image:linear-gradient(90deg,#000 55%,transparent)}
+.screen[data-o=soft][data-back] .soft{opacity:1}
+.softR{top:404px;background:linear-gradient(270deg,rgba(11,12,14,.8) 0%,rgba(11,12,14,.45) 35%,rgba(11,12,14,0) 100%);
+  -webkit-mask-image:linear-gradient(270deg,#000 55%,transparent);mask-image:linear-gradient(270deg,#000 55%,transparent)}
+.screen[data-o=soft][data-more] .softR{opacity:1}
+.rch{display:none;width:22px;height:22px;margin-right:6px;vertical-align:-3px;stroke-width:2.6!important}
+.screen[data-o=ruler][data-back] .rch{display:inline-block}
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>Plozz Live TV <span>· guide left edge · draft</span></h1>
+  <div class="seg" id="segO"></div>
+  <div class="seg" id="segW"></div>
+  <div class="hint">← → move along the row (pages the guide) · ↑ ↓ rows · ?o=today|cut|chevron|soft|ruler&amp;at=now|later|end</div>
+</header>
+<main>
+  <div class="fit" id="fit"><div class="screen" id="tv"></div></div>
+  <div class="below"><table id="notes"></table></div>
+</main>
+<script src="live-tv-remote-nav-logos.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const PPM = 8.6, GX = 340, WIN = 180, GXR = GX + WIN*PPM, GAP = 8, TOP = 424, PITCH = 66, NOWM = 40;  // minute 0 = Mon 4:30 PM, now = 5:10 PM
+const END = 1200;   // the guide's last minute (its data ends here)
+const OPTS = [
+  ["today","Today (bug)","Rows don't share an edge: cut cells start 8 pt left and end 8 pt short. Nothing says Left pages back.","—"],
+  ["cut","Cut edge","One flush edge. A programme that runs on past the edge is cut square there; nothing is added.","Clip mask at the timeline edge"],
+  ["chevron","Chevron","One flush edge. A programme cut by the left edge shows a small ‹ before its title.","SF Symbol chevron.left in the cell"],
+  ["soft","Soft edge","One flush edge. The system's soft scroll-edge effect softens the guide at each edge where more is hidden: left (rows and the ruler's first time) once it has paged forward, right until the end of the guide.","UIScrollView.leftEdgeEffect + rightEdgeEffect (tvOS 26), soft"],
+  ["ruler","Ruler ‹","One flush edge. The first time in the ruler gets a ‹ when the guide has paged forward.","SF Symbol chevron.left in the ruler"],
+];
+const REC = "soft";
+const ROWS = [
+  {word:"BBC World News", at:-15, p:[["BBC News",30],["Business Today",30],["Newsday",30],["BBC News",30],["Talking Business",30]]},
+  {word:"Business News Network", at:-50, p:[["Market Call",60],["Trading Day",60],["Bloomberg The Asia Trade",120],["Sidelines",30],["CTV National News",30]]},
+  {logo:"cbc", sub:"Windsor", at:-20, p:[["Coronation Street",30],["Still Standing",30],["Murdoch Mysteries",60],["Kim's Convenience",30],["Family Feud Canada",30],["Live: CBC News Windsor",60]]},
+  {word:"City News Toronto ON"},
+  {logo:"ctv"},
+  {word:"CTV News Channel", at:-70, p:[["Live: CTV News Channel With Kiran Dhillon",120],["Power Play With Vassy Kapelos",60],["CTV News Overnight",30],["Live: CTV National News",30]]},
+  {word:"Fox News", at:-10, p:[["The Five",60],["Jesse Watters Primetime",60],["Hannity",60],["Live: Fox News at Night",60],["The Ingraham Angle",60]]},
+  {logo:"global", sub:"Maritimes"},
+  {logo:"global", sub:"British Columbia", at:-30, p:[["BC1 News Evening",30],["Global News on BC1",30],["Global National",30],["Global News at 11",60],["Global News Hour",60]]},
+  {logo:"global", sub:"Calgary"},
+];
+// expand each row's cycle over the timeline; rows without listings get one "No guide information" span
+for (const r of ROWS){
+  r.cells = [];
+  if (!r.p){ r.cells.push({s:-120, e:END, t:"No guide information", gap:true}); continue; }
+  let t = r.at, i = 0;
+  while (t < END){ const [ti, d] = r.p[i++ % r.p.length]; r.cells.push({s:t, e:Math.min(t+d, END), t:ti}); t += d; }
+}
+const S = {o:"soft", W:0, r:6, c:null};
+const hhmm = (m, day = true) => { const tot = 16*60+30+m, d = Math.floor(tot/1440), h = Math.floor(tot%1440/60), mi = tot%60;
+  return `${d && day ? "Tue " : ""}${(h%12)||12}:${String(mi).padStart(2,"0")} ${h<12?"AM":"PM"}`; };
+const ICON = {
+  chevL:'<path d="M15 5l-7 7 7 7"/>', down:'<path d="M6 9l6 6 6-6"/>', play:'<path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/>',
+  grid:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16M3 12h18"/>', star:'<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>', search:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+  home:'<path d="M3.5 11L12 4l8.5 7M6 9.5V20h12V9.5"/>', live:'<circle cx="12" cy="12" r="2"/><path d="M8 8a5.6 5.6 0 000 8M16 8a5.6 5.6 0 010 8M5 5a10 10 0 000 14M19 5a10 10 0 010 14"/>',
+  tv:'<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 20h8"/>', film:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 8h16M4 16h16"/>',
+};
+const svg = (k, cls="") => `<svg viewBox="0 0 24 24" class="${cls}">${ICON[k]}</svg>`;
+// the focused cell: first focusable cell in row r at or after the window start
+function cellsOf(r){ return ROWS[r].cells; }
+function pickInWindow(r){ const cs = cellsOf(r); return cs.find(c => c.e > S.W + 0.5) || cs[cs.length-1]; }
+function frame(c){
+  // today's bug: a cut cell (or a gap cell) starts GAP left of the edge and a gap cell ends GAP short
+  let x0 = GX + (c.s - S.W)*PPM, x1 = GX + (c.e - S.W)*PPM - GAP;
+  const cutL = c.s < S.W - 0.01, cutR = x1 > GXR;
+  if (cutL) x0 = S.o === "today" ? GX - GAP : GX;
+  if (cutR) x1 = (S.o === "today" && c.gap) ? GXR - GAP : GXR;
+  return {x0, x1, cutL, cutR};
+}
+function render(prevW){
+  const tv = $("tv");
+  tv.dataset.o = S.o;
+  if (S.W > 0) tv.dataset.back = ""; else delete tv.dataset.back;
+  if (S.W + WIN < END) tv.dataset.more = ""; else delete tv.dataset.more;
+  if (!S.c) S.c = pickInWindow(S.r);
+  let h = `<div class="rail">${["search","home","live","tv","film","tv"].map((k,i)=>`<i class="${i===2?"sel":""}">${svg(k)}</i>`).join("")}</div>
+    <div class="clock"><b>5:10</b><i>PM</i></div>
+    <section class="hero"><h1 class="one">${S.c.t}</h1><div class="when">${hhmm(S.c.s)} – ${hhmm(S.c.e)}</div></section>
+    <div class="acts"><div class="cap">${svg("play")}Watch</div><div class="btn">${svg("grid")}</div><div class="btn">${svg("star")}</div><div class="btn">${svg("info")}</div></div>
+    <div class="fbtn">Canada News <span class="ct">22</span>${svg("down")}</div>`;
+  // ruler
+  let ru = "";
+  for (let m = Math.floor((S.W-60)/30)*30; m <= S.W + WIN + 60; m += 30){
+    const x = (m - S.W)*PPM, first = m === S.W;
+    ru += `<span style="left:${x}px">${first ? svg("chevL","rch") : ""}${hhmm(m, first)}</span>`;
+  }
+  h += `<div class="rulerclip" style="left:${GX}px;width:${WIN*PPM}px"><div class="mv" id="mvR">${ru}</div></div>`;
+  // rows
+  let tl = "", pl = "";
+  ROWS.forEach((r, ri) => {
+    const y = TOP + ri*PITCH;
+    pl += `<div class="plate" style="top:${y}px">${r.logo ? `<img src="${LOGOS[r.logo]}" alt="">` : `<div class="word">${r.word}</div>`}${r.sub ? `<div class="sub">${r.sub}</div>` : ""}</div>`;
+    for (const c of r.cells){
+      if (c.e <= S.W - 60 || c.s >= S.W + WIN + 60) continue;
+      const {x0, x1, cutL, cutR} = frame(c), f = c === S.c;
+      const pg = f && c.s <= NOWM && c.e > NOWM ? `<div class="pg" style="width:${Math.max(0,(NOWM - Math.max(c.s,S.W))*PPM)}px"></div>` : "";
+      tl += `<div class="cell${c.gap?" gap":""}${f?" f":""}${cutL?" cutL":""}${cutR?" cutR":""}" style="top:${y - 404}px;left:${x0 - GX + 8}px;width:${Math.max(0,x1-x0)}px">${pg}<div class="ti">${svg("chevL","ch")}<span class="one">${c.t}</span></div></div>`;
+    }
+  });
+  h += pl + `<div class="tlclip" style="left:${GX-8}px;top:404px;width:${WIN*PPM+16}px;bottom:0"><div class="mv" id="mvT">${tl}</div></div>`;
+  h += `<div class="soft" style="left:${GX-8}px"></div><div class="softR" style="left:${GXR+8-48}px"></div>`;
+  tv.innerHTML = h;
+  // page animation: render at the target, slide in from the old offset (~100 ms)
+  if (prevW !== undefined && prevW !== S.W){
+    for (const id of ["mvR","mvT"]){
+      const el = $(id); el.style.transform = `translateX(${(S.W - prevW)*PPM}px)`;
+      el.getBoundingClientRect(); el.classList.add("go"); el.style.transform = "none";
+    }
+  }
+  $("segO").innerHTML = OPTS.map(([k,l]) => `<button data-o="${k}" aria-pressed="${S.o===k}">${l}</button>`).join("");
+  $("segW").innerHTML = [["now","At now"],["later","Paged forward"],["end","End of guide"]].map(([k,l]) => `<button data-w="${k}" aria-pressed="${k===atName()}">${l}</button>`).join("");
+  $("notes").innerHTML = `<tr><th>Option</th><th>What you see</th><th>Native</th></tr>` +
+    OPTS.map(([k,l,d,n]) => `<tr class="${k===REC?"rec":""}"><td>${l}</td><td>${d}</td><td>${n}</td></tr>`).join("") +
+    `<tr><td>All options</td><td>Every row starts on the ruler's first line and ends on one right edge. No cue at Now (Left there goes to the channel).</td><td>—</td></tr>` +
+    `<tr><td>Soft edge, note</td><td>The effect sits over the content, so a focused programme at the edge is dimmed at its left end too (as drawn).</td><td>—</td></tr>`;
+  history.replaceState(null, "", `?o=${S.o}&at=${atName()}`);
+}
+function move(dx, dy){
+  const prev = S.W;
+  if (dy){
+    S.r = Math.max(0, Math.min(ROWS.length-1, S.r + dy));
+    const cs = cellsOf(S.r), mid = Math.max(S.c.s, S.W);
+    S.c = cs.find(c => c.s <= mid && c.e > mid) || pickInWindow(S.r);
+  } else {
+    const cs = cellsOf(S.r), i = cs.indexOf(S.c), n = cs[i + dx];
+    if (!n) return;
+    if (dx < 0 && S.W === 0 && S.c.s <= 0) return;        // at Now: Left goes to the channel, not modelled here
+    S.c = n;
+    if (dx > 0 && n.s >= S.W + WIN - 1) S.W = Math.min(END - WIN, Math.floor(n.s/30)*30);   // page forward
+    if (dx < 0 && n.e <= S.W + 0.5) S.W = Math.max(0, Math.floor((n.s)/30)*30);       // page back
+    if (dx < 0 && n.s < S.W && S.c.e <= S.W + 0.5) S.W = Math.max(0, Math.floor(n.s/30)*30);
+  }
+  render(prev);
+}
+addEventListener("keydown", e => {
+  const k = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[e.key];
+  if (k){ e.preventDefault(); move(...k); }
+});
+$("segO").addEventListener("click", e => { const b = e.target.closest("button"); if (b){ S.o = b.dataset.o; render(); } });
+$("segW").addEventListener("click", e => { const b = e.target.closest("button"); if (b){ setW(b.dataset.w); render(); } });
+function setW(w){ S.W = w === "later" ? 450 : w === "end" ? END - WIN : 0; S.c = pickInWindow(S.r); }
+function atName(){ return S.W === 0 ? "now" : S.W >= END - WIN ? "end" : "later"; }
+function fit(){
+  const bar = document.querySelector(".bar").offsetHeight;
+  const s = Math.min((innerWidth - 44) / 1920, (innerHeight - bar - 36) / 1080, 1);
+  $("fit").style.width = `${1920*s}px`; $("fit").style.height = `${1080*s}px`;
+  $("tv").style.transform = `scale(${s})`;
+}
+addEventListener("resize", fit);
+const q = new URLSearchParams(location.search);
+if (OPTS.some(o => o[0] === q.get("o"))) S.o = q.get("o");
+setW(["now","end"].includes(q.get("at")) ? q.get("at") : "later");
+render(); fit();
+</script>
+<script src="idle-pause.js"></script>
+</body>
+</html>

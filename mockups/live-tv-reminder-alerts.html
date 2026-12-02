@@ -1,0 +1,279 @@
+<!doctype html>
+<!-- canon-of: Live TV reminder alerts on every device: tvOS in-app banner (Plozz running), Switch countdown, missed on launch, iPhone · iPad · Apple Watch · Mac notifications with actions · draft feature mock, ports into live-tv-remote-nav.html (tvOS parts) once approved -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plozz Live TV · Reminder alerts</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0a0b0e;color:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+svg{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+/* viewer chrome */
+.bar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 22px;background:rgba(10,11,14,.88);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,.07)}
+.bar h1{font-size:14px;font-weight:600;white-space:nowrap}.bar h1 span{color:rgba(255,255,255,.42);font-weight:500}
+.seg{display:flex;flex-wrap:wrap;gap:4px 10px;padding:3px}
+/* One pill per device, so a device's name never wraps away from its views */
+.seg .grp{display:flex;align-items:center;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.06);white-space:nowrap}
+.seg button{all:unset;cursor:pointer;padding:6px 13px;border-radius:999px;font-size:13px;font-weight:500;color:rgba(255,255,255,.62);white-space:nowrap}
+.seg button:hover{color:#fff}.seg button[aria-pressed=true]{background:rgba(255,255,255,.9);color:#0a0b0e}
+.seg b{padding:6px 4px 6px 10px;font-size:12px;font-weight:600;color:rgba(255,255,255,.35)}
+main{padding:16px 22px 40px}
+.fit{position:relative;margin:0 auto;overflow:hidden;border-radius:14px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 30px 80px rgba(0,0,0,.55)}
+.scene{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;user-select:none}
+.below{max-width:1200px;margin:22px auto 0;font-size:13px;color:rgba(255,255,255,.62);display:grid;gap:18px}
+.below h2{font-size:13px;color:#fff;font-weight:600;margin-bottom:6px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 14px 7px 0;border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
+th{font-weight:500;color:rgba(255,255,255,.4)}td:first-child{color:#fff;font-weight:600;white-space:nowrap}
+tr.rec td:first-child::after{content:" · recommended";color:#7fd67f;font-weight:500}
+.logo{display:block;object-fit:contain}
+
+/* ---------- tvOS 1920×1080 (Plozz running) ---------- */
+.tv{width:1920px;height:1080px;background:#0b0c0e;color:#fff;letter-spacing:-.01em}
+.tv .guide{position:absolute;inset:0;background:url(assets/reminders-tv-guide.png) 0 0/1920px 1080px}
+.tv .play{position:absolute;inset:0;background:radial-gradient(1200px 700px at 30% 40%,#3b4a5e,#141a22 60%,#07090c)}
+.tv .play::after{content:"";position:absolute;left:0;right:0;bottom:0;height:300px;background:linear-gradient(transparent,rgba(0,0,0,.55))}
+.tv .scrim{position:absolute;inset:0;background:rgba(0,0,0,.55)}
+/* Canon glass (live-tv-remote-nav.html .glass), with the darker tvOS system tint for a banner over content */
+.glass{background:rgba(30,31,35,.64);-webkit-backdrop-filter:blur(40px) saturate(1.4);backdrop-filter:blur(40px) saturate(1.4);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.16),inset 0 1.5px 0 rgba(255,255,255,.26),0 2px 4px rgba(0,0,0,.25),0 40px 90px -30px rgba(0,0,0,.9)}
+.glass.dark{background:rgba(10,10,12,.74)}
+/* The banner: lower-right, below the guide rows; never takes focus. Laid out like a guide row: the channel as its
+   plate shows it (logo, place under it), then the programme. 8 s, then it slides away. Two keys, no words: Play/Pause watches, Back hides it. */
+.ban{position:absolute;right:60px;bottom:56px;max-width:600px;display:flex;gap:30px;align-items:center;padding:26px 34px 26px 30px;border-radius:44px;animation:in .38s cubic-bezier(.2,.8,.2,1) both}
+@keyframes in{from{opacity:0;transform:translateY(24px)}}
+.still *{animation:none!important;transition:none!important}
+.ban .lg{flex:none;width:136px;display:flex;flex-direction:column;align-items:center;gap:4px}
+.ban .lg img{width:136px;height:64px}
+.ban .lg span{font-size:21px;font-weight:600;color:rgba(255,255,255,.6)}
+.ban .tx{min-width:0;flex:1}
+.ban .t{font-size:34px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ban .k{font-size:24px;font-weight:600;color:rgba(255,255,255,.66);margin-top:2px;display:flex;align-items:center;gap:8px}
+.ban .k svg{width:22px;height:22px;stroke-width:2.2}
+.ban .hint{display:flex;align-items:center;gap:14px;margin-top:16px;font-size:21px;font-weight:600;color:rgba(255,255,255,.55)}
+/* The guide's own glass icon buttons (canon .btn), a size down; labels only, they never take focus */
+.ban .btn{flex:none;width:52px;height:52px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),inset 0 1px 0 rgba(255,255,255,.2)}
+.ban .btn svg{width:26px;height:26px;stroke-width:2.4}
+.ban .btn svg.fill{fill:currentColor;stroke:none;width:24px;height:24px}
+.key{display:inline-flex;align-items:center;justify-content:center;min-width:38px;height:30px;padding:0 8px;border-radius:15px;background:rgba(255,255,255,.1);color:rgba(255,255,255,.9);font-size:16px;font-weight:700}
+.key svg{width:17px;height:17px;fill:currentColor;stroke:none}
+.ring{position:relative;flex:none;width:82px;height:82px}
+.ring svg{position:absolute;inset:0;transform:rotate(-90deg);stroke-width:6}
+.ring b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:700}
+.ring .tr{stroke:rgba(255,255,255,.16)}.ring .pr{stroke:#fff;stroke-dasharray:226;stroke-dashoffset:68}
+.toast{position:absolute;left:50%;top:40px;transform:translateX(-50%);padding:16px 30px;border-radius:40px;font-size:27px;font-weight:600;white-space:nowrap}
+.tv .vid{position:absolute;left:80px;bottom:70px;font-size:28px;color:rgba(255,255,255,.7)}
+.tv .vid b{display:block;font-size:46px;color:#fff;margin-bottom:6px}
+/* existing first-time sheet (copy change only) */
+.sheet{position:absolute;left:50%;top:50%;width:780px;transform:translate(-50%,-50%);padding:58px 56px 52px;border-radius:56px;text-align:center}
+.sheet .gl{width:96px;height:96px;margin:0 auto 22px;border-radius:48px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center}
+.sheet .gl svg{width:50px;height:50px}
+.sheet h2{font-size:44px;font-weight:700}
+.sheet p{font-size:27px;color:rgba(255,255,255,.66);margin:12px auto 0;max-width:600px;line-height:1.3}
+.sheet p mark{background:none;color:#fff;font-weight:600;box-shadow:0 2px 0 #ffd60a}
+.sheet .opts{margin-top:34px;display:grid;gap:12px}
+.sheet .opt{display:flex;align-items:center;gap:16px;padding:22px 30px;border-radius:30px;background:rgba(255,255,255,.08);font-size:28px;text-align:left}
+.sheet .opt .v{margin-left:auto;color:rgba(255,255,255,.66)}.sheet .opt svg{width:22px;height:22px;opacity:.6}
+.sheet .acts{display:flex;gap:18px;justify-content:center;margin-top:34px}
+.sheet .act{padding:20px 50px;border-radius:40px;background:rgba(255,255,255,.12);font-size:29px;font-weight:600}
+.sheet .act.f{background:#f5f5f7;color:#0b0b0d;transform:scale(1.05)}
+
+/* ---------- iPhone 402×874 · iPad 1194×834 (iOS 27 Liquid Glass notifications) ---------- */
+.ios{font-family:-apple-system,"SF Pro Text",system-ui,sans-serif;color:#fff}
+.phone{width:402px;height:874px;border-radius:56px;background:linear-gradient(160deg,#2b3b63,#6a3e66 55%,#c0715a)}
+.pad{width:1194px;height:834px;border-radius:36px;background:linear-gradient(150deg,#16324a,#3b5f73 50%,#a98c66)}
+/* iOS 27 Lock Screen: date, the big clock, notifications rising from the bottom, the two glass quick buttons */
+.lock{position:absolute;left:0;right:0;top:64px;text-align:center}
+.lock .d{font-size:19px;font-weight:600;color:rgba(255,255,255,.82)}
+.lock .h{font-size:108px;font-weight:600;letter-spacing:-3px;line-height:1;margin-top:2px;color:rgba(255,255,255,.9);text-shadow:0 1px 1px rgba(255,255,255,.25),0 6px 24px rgba(0,0,0,.12)}
+.quick{position:absolute;bottom:46px;width:50px;height:50px;border-radius:25px;display:flex;align-items:center;justify-content:center}
+.quick svg{width:22px;height:22px;stroke-width:1.8}
+.homebar{position:absolute;left:50%;bottom:8px;width:140px;height:5px;margin-left:-70px;border-radius:3px;background:rgba(255,255,255,.85)}
+.island{position:absolute;left:50%;top:11px;width:124px;height:36px;margin-left:-62px;border-radius:20px;background:#000}
+/* SDK 27 Liquid Glass, the clear variant the system uses over wallpaper: almost no tint, the picture bent and
+   brightened through it, a specular rim brighter on the lit (top-left) edge. */
+.nglass{background:linear-gradient(140deg,rgba(255,255,255,.2),rgba(255,255,255,.07) 38%,rgba(255,255,255,.05) 70%,rgba(255,255,255,.1));
+  -webkit-backdrop-filter:blur(14px) saturate(1.9) brightness(1.08);backdrop-filter:blur(14px) saturate(1.9) brightness(1.08);
+  box-shadow:inset 1.2px 1.2px 0 -.2px rgba(255,255,255,.55),inset -1px -1px 0 -.2px rgba(255,255,255,.22),inset 0 0 0 .5px rgba(255,255,255,.18),inset 0 0 18px rgba(255,255,255,.06),0 10px 30px -10px rgba(0,0,0,.25)}
+/* A notification: icon, then title and "now", then the body; the attachment (the channel's logo, no tile) on the right */
+.note{position:absolute;display:flex;gap:11px;align-items:center;padding:13px 14px 13px 13px;border-radius:30px;text-shadow:0 .5px 1px rgba(0,0,0,.12)}
+.note .ic{flex:none;width:38px;height:38px;border-radius:10px}
+.note .bd{flex:1;min-width:0;font-size:15px;line-height:1.3;color:rgba(255,255,255,.92)}
+.note .tp{display:flex;gap:6px;align-items:baseline}
+.note .tp b{font-size:15px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note .tp i{margin-left:auto;font-style:normal;font-size:13px;color:rgba(255,255,255,.6);white-space:nowrap}
+.note .ts{font-size:12px;font-weight:600;color:rgba(255,255,255,.7);display:flex;gap:4px;align-items:center;margin-bottom:1px}
+.note .ts svg{width:12px;height:12px;stroke-width:2.4}
+.note .th{flex:none;width:58px;height:38px;display:flex;align-items:center;justify-content:center}
+.note .th img{width:58px;height:30px}
+.blur{position:absolute;inset:0;background:rgba(0,0,0,.18);-webkit-backdrop-filter:blur(30px) saturate(1.3);backdrop-filter:blur(30px) saturate(1.3)}
+/* Long press: the notification grows in place, its attachment large; the actions are a glass menu under it,
+   icons leading as in iOS 27 menus, the destructive one last in red. */
+.big{position:absolute;border-radius:34px;overflow:hidden}
+.big .art{height:150px;display:flex;align-items:center;justify-content:center}
+.big .art img{width:200px;height:84px}
+.big .bd{padding:4px 18px 18px;font-size:15px;line-height:1.32;color:rgba(255,255,255,.92)}
+.big .bd .hd{display:flex;gap:8px;align-items:center;font-size:13px;color:rgba(255,255,255,.65);margin-bottom:6px}.big .bd .hd img{width:20px;height:20px;border-radius:5px}.big .bd .hd i{margin-left:auto;font-style:normal}
+.big .bd b{font-size:17px;font-weight:600;color:#fff}
+.menu{position:absolute;border-radius:28px;padding:6px}
+.menu div{display:flex;align-items:center;gap:14px;padding:11px 14px;font-size:17px;border-radius:20px}
+.menu div.h{background:rgba(255,255,255,.16)}
+.menu svg{flex:none;width:21px;height:21px;stroke-width:1.9}.menu .red{color:#ff6961}
+.menu hr{border:0;height:.5px;background:rgba(255,255,255,.16);margin:4px 14px}
+.dock{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);height:96px;width:620px;border-radius:34px}
+.apps{position:absolute;left:70px;top:130px;display:grid;grid-template-columns:repeat(8,76px);gap:44px 64px}
+.apps i{width:76px;height:76px;border-radius:18px;background:rgba(255,255,255,.22)}
+.sb{position:absolute;left:28px;right:28px;top:12px;display:flex;justify-content:space-between;font-size:15px;font-weight:600}
+
+/* ---------- Apple Watch 208×248 (46 mm) ---------- */
+.watch{width:208px;height:248px;border-radius:52px;background:#000;font-family:-apple-system,"SF Compact Text","SF Pro Text",system-ui,sans-serif}
+.wsl{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0 16px}
+.wsl img{width:84px;height:84px;border-radius:42px;margin-bottom:10px}
+.wsl b{font-size:17px}.wsl span{font-size:14px;color:rgba(255,255,255,.55);margin-top:2px}
+/* watchOS 27 Long Look: the notification on a glass card over black, actions as glass capsules */
+.wll{position:absolute;inset:0;padding:12px 10px;display:flex;flex-direction:column;gap:6px}
+.wll .hd{display:flex;align-items:center;gap:6px;font-size:13px;color:rgba(255,255,255,.6);padding:0 4px}.wll .hd img{width:22px;height:22px;border-radius:11px}.wll .hd i{margin-left:auto;font-style:normal}
+.wglass{background:linear-gradient(140deg,rgba(255,255,255,.17),rgba(255,255,255,.07) 45%,rgba(255,255,255,.1));box-shadow:inset 1px 1px 0 -.2px rgba(255,255,255,.5),inset -1px -1px 0 -.2px rgba(255,255,255,.18),inset 0 0 0 .5px rgba(255,255,255,.14)}
+.wll .card{border-radius:22px;padding:10px 12px;font-size:14px;line-height:1.25}
+.wll .card .lgo{height:30px;margin:0 0 6px;display:flex;align-items:center}.wll .card .lgo img{width:76px;height:28px}
+.wll .card b{display:block;font-size:15px}.wll .card span{color:rgba(255,255,255,.62)}
+.wll .btn{border-radius:22px;text-align:center;padding:9px 0;font-size:15px;font-weight:500}
+.wll .btn.red{color:#ff6961}
+
+/* ---------- Mac 1512×982 (macOS 27) ---------- */
+.mac{width:1512px;height:982px;background:linear-gradient(140deg,#1d2f4e,#4c5f8a 45%,#c58f78);font-family:-apple-system,"SF Pro Text",system-ui,sans-serif}
+.mbar{position:absolute;left:0;right:0;top:0;height:32px;display:flex;align-items:center;gap:22px;padding:0 18px;font-size:14px;font-weight:500;background:rgba(0,0,0,.12)}
+.mbar b{font-weight:700}.mbar span:last-child{margin-left:auto}
+.mnote{position:absolute;right:16px;top:44px;width:360px;display:flex;gap:11px;align-items:center;padding:12px 13px;border-radius:22px;font-size:13px;line-height:1.3}
+.mnote .ic{flex:none;width:36px;height:36px;border-radius:9px}
+.mnote .bd{flex:1;min-width:0}.mnote .bd b{font-size:13px}.mnote .bd .tp{display:flex}.mnote .bd .tp i{margin-left:auto;font-style:normal;opacity:.55;font-size:12px}
+.mnote .th{flex:none;width:40px;height:40px;border-radius:8px;background:#1c1c1e;display:flex;align-items:center;justify-content:center}.mnote .th img{width:34px;height:20px}
+.mopt{position:absolute;right:-6px;top:-8px;padding:3px 10px;border-radius:10px;font-size:12px;font-weight:600}
+.mmenu{position:absolute;right:16px;top:112px;width:220px;padding:5px;border-radius:12px;font-size:13px}
+.mmenu div{padding:5px 10px;border-radius:7px}.mmenu div.h{background:#0a84ff}.mmenu hr{border:0;border-top:1px solid rgba(255,255,255,.14);margin:4px 6px}
+.lbl{position:absolute;font-size:13px;color:rgba(255,255,255,.45);font-weight:600}
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>Plozz Live TV · Reminder alerts <span>· approved 24 Nov</span></h1>
+  <div class="seg" id="seg"></div>
+</header>
+<main><div class="fit" id="fit"><div class="scene" id="scene"></div></div>
+<section class="below">
+  <div><h2>When</h2><table>
+    <tr><th></th><th>Apple TV (Plozz running)</th><th>iPhone · iPad · Apple Watch · Mac</th></tr>
+    <tr><td>Lead time (When)</td><td>Banner, 8 s, lower-right; focus stays where it is. Play/Pause watches; Back hides it at once (that press does nothing else)</td><td>A normal iOS notification (Lock Screen, Notification Centre, a banner when unlocked; mirrored to Apple Watch), Time Sensitive, scheduled on the device</td></tr>
+    <tr><td>Start (Then: Switch)</td><td>Countdown banner, 10 s, then it tunes; Back stays</td><td>—</td></tr>
+    <tr><td>Plozz was closed</td><td>One banner on launch if it's still on now</td><td>Already delivered</td></tr>
+    <tr><td>Remove anywhere</td><td colspan="2">Removed on every device (synced); pending notifications withdrawn</td></tr>
+  </table></div>
+  <div><h2>Actions</h2><table>
+    <tr><th>Action</th><th>Where</th><th>Does</th></tr>
+    <tr><td>▶︎❚❚ / ‹</td><td>Apple TV banner</td><td>Watch that channel / hide the banner</td></tr>
+    <tr><td>Tap the notification, or Watch on Apple TV</td><td>iPhone · iPad · Watch · Mac</td><td>The main use: Apple TV tunes to the channel and shows "from iPhone". Runs in the background: Plozz doesn't open on the phone and it needn't be unlocked</td></tr>
+    <tr><td>Watch on iPhone / iPad / Mac</td><td>that device</td><td>Secondary: opens Plozz on the channel there</td></tr>
+    <tr><td>Remove Reminder</td><td>everywhere</td><td>Deletes it everywhere</td></tr>
+  </table></div>
+  <div><h2>Apple TV banner: how to act on it</h2><table>
+    <tr class="rec"><td>A · Two keys</td><td>Never takes focus. While it shows, Play/Pause watches the reminder's channel and Back hides it; each press does only that.</td></tr>
+    <tr><td>B · Banner takes focus</td><td>Watch · Later buttons. Breaks "focus never moves by itself" and interrupts browsing.</td></tr>
+  </table></div>
+</section></main>
+<script src="live-tv-remote-nav-logos.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const ICON = "assets/plozz-icon.png", CBC = LOGOS.cbc;
+const G = {
+  bell:'<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  bellOn:'<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" fill="currentColor"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  bellX:'<path d="M6 16V11a6 6 0 0 1 9.5-4.9M18 11v5l1.5 2H8"/><path d="M10 20a2 2 0 0 0 4 0M4 4l16 16"/>',
+  play:'<path d="M7 5l12 7-12 7z" fill="currentColor"/>',
+  pp:'<path d="M3 5l8 7-8 7zM14 5h2.5v14H14zM19.5 5H22v14h-2.5z"/>',
+  tv:'<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 20h8"/>',
+  phone:'<rect x="7" y="3" width="10" height="18" rx="2.5"/>',
+  chev:'<path d="M9 6l6 6-6 6"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  back:'<path d="M15 6l-6 6 6 6"/>',
+  torch:'<path d="M7.5 3h9v3.5L14.5 10v10.5a.5.5 0 0 1-.5.5h-4a.5.5 0 0 1-.5-.5V10L7.5 6.5z"/><path d="M7.5 6.5h9"/><circle cx="12" cy="14" r="1" fill="currentColor"/>',
+  camera:'<path d="M4 8h3l2-2.5h6L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.4"/>'
+};
+if (/[?&]still\b/.test(location.search)) document.documentElement.classList.add("still");
+const svg = (k, c = "") => `<svg viewBox="0 0 24 24" class="${c}">${G[k]}</svg>`;
+const img = (src, c = "") => `<img class="logo ${c}" src="${src}" alt="">`;
+const T = "The National", CH = "CBC Halifax", AT = "10:00 PM", STARTED = "10:00 PM";
+
+function banner(kind){
+  if (kind === "switch") return `<div class="ban glass dark"><div class="ring"><svg viewBox="0 0 82 82"><circle class="tr" cx="41" cy="41" r="36"/><circle class="pr" cx="41" cy="41" r="36"/></svg><b>7</b></div>
+    <div class="tx"><div class="t">${T}</div><div class="k">Switching to ${CH}</div><div class="hint"><span class="btn">${svg("back")}</span></div></div></div>`;
+  const when = kind === "missed" ? `Started ${STARTED}` : "In 2 min";
+  return `<div class="ban glass dark"><div class="lg">${img(CBC)}<span>Halifax</span></div><div class="tx"><div class="t">${T}</div><div class="k">${svg("bellOn")}${when}</div>
+    <div class="hint"><span class="btn">${svg("pp","fill")}</span><span class="btn">${svg("back")}</span></div></div></div>`;
+}
+const playback = `<div class="play"></div><div class="vid"><b>Hockey Night in Canada</b>Sportsnet · 2nd period</div>`;
+
+const SCENES = {
+  "tv-guide":   {g:"Apple TV", l:"Guide", w:1920, h:1080, c:"tv", html:() => `<div class="guide"></div>${banner("lead")}`},
+  "tv-play":    {g:"Apple TV", l:"Watching", w:1920, h:1080, c:"tv", html:() => playback + banner("lead")},
+  "tv-switch":  {g:"Apple TV", l:"Switch at start", w:1920, h:1080, c:"tv", html:() => playback + banner("switch")},
+  "tv-missed":  {g:"Apple TV", l:"Missed (launch)", w:1920, h:1080, c:"tv", html:() => `<div class="guide"></div>${banner("missed")}`},
+  "tv-remote":  {g:"Apple TV", l:"From iPhone", w:1920, h:1080, c:"tv", html:() => `<div class="play" style="background:radial-gradient(1100px 650px at 60% 40%,#5b3a3a,#1a1214 60%,#080607)"></div><div class="vid"><b>${T}</b>${CH}</div><div class="toast glass">▶&nbsp; ${CH} · from Greg's iPhone</div>`},
+  "tv-setup":   {g:"Apple TV", l:"Turn On (copy)", w:1920, h:1080, c:"tv", html:() => `<div class="guide"></div><div class="scrim"></div><div class="sheet glass"><div class="gl">${svg("bell")}</div><h2>Turn On Reminders</h2>
+      <p><mark>Get a notification here and on your iPhone, iPad, Apple Watch and Mac.</mark></p>
+      <div class="opts"><div class="opt"><span>When</span><span class="v">2 min before</span>${svg("chev")}</div><div class="opt"><span>Then</span><span class="v">Show a banner</span>${svg("chev")}</div></div>
+      <div class="acts"><div class="act f">Turn On</div><div class="act">Not Now</div></div></div>`},
+  "iphone":     {g:"iPhone", l:"Lock Screen", w:402, h:874, c:"ios phone", html:() => lockScreen() + note(12, 640, 378)},
+  "iphone-act": {g:"iPhone", l:"Actions", w:402, h:874, c:"ios phone", html:() => lockScreen() + `<div class="blur"></div>${big(12, 170, 378)}${menu(12, 418, 378, "iPhone")}`},
+  "ipad":       {g:"iPad", l:"Banner", w:1194, h:834, c:"ios pad", html:() => `<div class="sb"><span>9:58 Mon 24 Nov</span><span>100%</span></div><div class="apps">${"<i></i>".repeat(24)}</div><div class="dock nglass"></div>${note(1194/2 - 200, 34, 400)}`},
+  "ipad-act":   {g:"iPad", l:"Actions", w:1194, h:834, c:"ios pad", html:() => `<div class="sb"><span>9:58 Mon 24 Nov</span><span>100%</span></div><div class="apps">${"<i></i>".repeat(24)}</div><div class="blur"></div>${big(1194/2 - 200, 120, 400)}${menu(1194/2 - 200, 440, 400, "iPad")}`},
+  "watch":      {g:"Apple Watch", l:"Short Look", w:208, h:248, c:"watch", html:() => `<div class="wsl">${img(ICON)}<b>${T}</b><span>Plozz</span></div>`},
+  "watch-long": {g:"Apple Watch", l:"Long Look", w:208, h:248, c:"watch", html:() => `<div class="wll"><div class="hd">${img(ICON)}Plozz<i>now</i></div>
+      <div class="card wglass"><div class="lgo">${img(CBC)}</div><b>${T}</b><span>${CH} · in 2 min</span></div><div class="btn wglass">Watch on Apple TV</div><div class="btn wglass red">Remove Reminder</div></div>`},
+  "mac":        {g:"Mac", l:"Banner", w:1512, h:982, c:"mac", html:() => macBar() + mnote(false)},
+  "mac-act":    {g:"Mac", l:"Options", w:1512, h:982, c:"mac", html:() => macBar() + mnote(true) + `<div class="mmenu glass"><div class="h">Watch on Apple TV</div><div>Watch on Mac</div><hr><div>Remove Reminder</div></div>`}
+};
+function note(x, y, w){
+  return `<div class="note nglass" style="left:${x}px;top:${y}px;width:${w}px">${img(ICON, "ic")}<div class="bd">
+    <div class="ts">${svg("clock")}Time Sensitive</div><div class="tp"><b>${T}</b><i>now</i></div>${CH} · in 2 min</div><div class="th">${img(CBC)}</div></div>`;
+}
+function big(x, y, w){
+  return `<div class="big nglass" style="left:${x}px;top:${y}px;width:${w}px"><div class="art">${img(CBC)}</div><div class="bd"><div class="hd">${img(ICON)}Plozz · Time Sensitive<i>now</i></div><b>${T}</b><br>${CH} · ${AT}, in 2 min</div></div>`;
+}
+function menu(x, y, w, dev){
+  return `<div class="menu nglass" style="left:${x}px;top:${y}px;width:${Math.min(w, 270)}px"><div class="h">${svg("tv")}Watch on Apple TV</div><div>${svg("play")}Watch on ${dev}</div><hr><div class="red">${svg("bellX")}Remove Reminder</div></div>`;
+}
+const lockScreen = () => `<div class="island"></div><div class="lock"><div class="d">Monday 24 November</div><div class="h">9:58</div></div>
+  <div class="quick nglass" style="left:46px">${svg("torch")}</div><div class="quick nglass" style="right:46px">${svg("camera")}</div><div class="homebar"></div>`;
+const macBar = () => `<div class="mbar"><b></b><b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Mon 24 Nov  9:58 PM</span></div>`;
+const mnote = open => `<div class="mnote glass">${img(ICON, "ic")}<div class="bd"><div class="tp"><b>${T}</b><i>now</i></div>${CH} · starts at ${AT}</div><div class="th">${img(CBC)}</div>
+  <div class="mopt glass"${open ? ' style="background:#0a84ff"' : ""}>Options ⌄</div></div>`;
+
+let cur = "tv-guide";
+function render(){
+  const s = SCENES[cur], el = $("scene");
+  el.className = "scene " + s.c; el.style.width = s.w + "px"; el.style.height = s.h + "px"; el.innerHTML = s.html();
+  let g = "";
+  const groups = [];
+  for (const [k, v] of Object.entries(SCENES)){ if (v.g !== g){ groups.push([g = v.g, []]); } groups.at(-1)[1].push(`<button data-s="${k}" aria-pressed="${k === cur}">${v.l}</button>`); }
+  $("seg").innerHTML = groups.map(([name, bs]) => `<span class="grp"><b>${name}</b>${bs.join("")}</span>`).join("");
+  history.replaceState(null, "", "?s=" + cur);
+  fit();
+}
+function fit(){
+  const s = SCENES[cur], bar = document.querySelector(".bar").offsetHeight;
+  const k = Math.min((innerWidth - 44) / s.w, (innerHeight - bar - 36) / s.h, s.w < 300 ? 1.7 : s.w < 500 ? 1.1 : 1);
+  $("fit").style.width = s.w * k + "px"; $("fit").style.height = s.h * k + "px";
+  $("fit").style.borderRadius = (s.c.includes("watch") ? 52 : s.c.includes("phone") ? 56 : s.c.includes("pad") ? 36 : 14) * k + "px";
+  $("scene").style.transform = `scale(${k})`;
+}
+$("seg").addEventListener("click", e => { const b = e.target.closest("button"); if (b){ cur = b.dataset.s; render(); } });
+addEventListener("resize", fit);
+const q = new URLSearchParams(location.search).get("s");
+if (q && SCENES[q]) cur = q;
+render();
+</script>
+<script src="idle-pause.js"></script>
+</body>
+</html>
