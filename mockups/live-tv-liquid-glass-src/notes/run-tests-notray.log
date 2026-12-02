@@ -1,0 +1,152 @@
+ARCH GUARD: OK (110 targets, layering intact)
+  ℹ init-arity smell: 'AddAccountView' has a memberwise initializer with 21 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'AddServerView' has a memberwise initializer with 16 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ stable-let-refs smell: 'AppState' holds 30 `let` collaborator refs (> 18); consider whether it's becoming a service locator (informational, not enforced).
+  ℹ init-arity smell: 'AppState' has an explicit initializer with 32 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'CollectionSectionSettingsView' has a memberwise initializer with 20 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'DetailExtrasView' has a memberwise initializer with 16 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'DetailHeroView' has a memberwise initializer with 66 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'DetailInformationSections' has a memberwise initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'Entry' has a memberwise initializer with 15 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'EpisodeWatchStatePill' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'FallbackAsyncImage' has a memberwise initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'FeaturedMediaRow' has a memberwise initializer with 21 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'FilteredArtworkImage' has a memberwise initializer with 23 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'FluidRatingControl' has a memberwise initializer with 18 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'FocusHeroHomeView' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'HeroLogoArtwork' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'HomeHeroBackdrop' has a memberwise initializer with 19 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'HomeHeroView' has a memberwise initializer with 59 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'HomeTab' has a memberwise initializer with 59 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'HomeView' has a memberwise initializer with 40 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'IslandContent' has a memberwise initializer with 16 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'IslandSlideText' has a memberwise initializer with 18 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'ItemDetailView' has a memberwise initializer with 40 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ stable-let-refs smell: 'ItemDetailViewModel' holds 24 `let` collaborator refs (> 18); consider whether it's becoming a service locator (informational, not enforced).
+  ℹ init-arity smell: 'LibraryBrowseView' has a memberwise initializer with 17 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiftableReorderList' has a memberwise initializer with 21 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiftableRow' has a memberwise initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveChannelOverlay' has a memberwise initializer with 74 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveChannelPlayerView' has a memberwise initializer with 82 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveChannelTimeline' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVConfiguredSourceRow' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVImportedPlaylistEditor' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVMultiviewChrome' has a memberwise initializer with 16 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVMultiviewOverlay' has a memberwise initializer with 21 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVMultiviewPaneControl' has a memberwise initializer with 20 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVMultiviewTouchChrome' has a memberwise initializer with 16 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVPlayerGuideOverlay' has a memberwise initializer with 16 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVPrototypeView' has a memberwise initializer with 102 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVShellDestination' has a memberwise initializer with 22 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVSourcesContent' has a memberwise initializer with 22 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LiveTVSourcesView' has a memberwise initializer with 25 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'LoadedLogo' has a memberwise initializer with 17 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'MainTabView' has a memberwise initializer with 106 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'MediaRowView' has a memberwise initializer with 47 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'MusicTabView' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'NativeArtworkPoster' has a memberwise initializer with 15 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'NavigationRailShellContent' has a memberwise initializer with 25 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'NavigationRailView' has a memberwise initializer with 22 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'NowPlayingMorphContainer' has a memberwise initializer with 41 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'NowPlayingView' has a memberwise initializer with 20 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PINEntryScaffold' has a memberwise initializer with 16 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlayResumeButtonLabel' has an explicit initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlaybackSourceMenuButton' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlaybackSourceMenuPanel' has a memberwise initializer with 18 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlayerControls' has a memberwise initializer with 22 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlayerLyricsPanel' has a memberwise initializer with 17 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlayerOptionsPanel' has a memberwise initializer with 17 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlayerPresentation' has a memberwise initializer with 17 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlayerQueuePanel' has a memberwise initializer with 50 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlayerView' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ stable-let-refs smell: 'PlayerViewModel' holds 36 `let` collaborator refs (> 18); consider whether it's becoming a service locator (informational, not enforced).
+  ℹ init-arity smell: 'PlayerViewModel' has an explicit initializer with 25 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ stable-let-refs smell: 'PlozziOSAppModel' holds 34 `let` collaborator refs (> 18); consider whether it's becoming a service locator (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSCanonicalItemDetailView' has a memberwise initializer with 37 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSDetailHeroForeground' has a memberwise initializer with 26 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSDetailHeroSection' has a memberwise initializer with 22 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSDownloadSelectionContent' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSHeroBackdrop' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSHeroMetadata' has a memberwise initializer with 21 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSHeroStage' has a memberwise initializer with 15 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSHomeHeroCarousel' has a memberwise initializer with 31 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSHomeMediaRail' has a memberwise initializer with 21 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSHomeView' has a memberwise initializer with 47 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSLiveTVDestination' has a memberwise initializer with 21 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSPlayerControlsOverlay' has a memberwise initializer with 17 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSPlayerTransport' has a memberwise initializer with 23 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSPlayerView' has a memberwise initializer with 23 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSProfilePickerGrid' has a memberwise initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSProfilePickerView' has a memberwise initializer with 15 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSRootView' has a memberwise initializer with 27 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSSeasonDownloadPicker' has a memberwise initializer with 19 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSSeriesDownloadPicker' has a memberwise initializer with 18 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PlozziOSTabShell' has a memberwise initializer with 25 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PosterCardView' has a memberwise initializer with 27 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PreviewCard' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'ProfileActionsList' has a memberwise initializer with 23 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'ProfileActionsSheet' has a memberwise initializer with 15 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'ProfileEditorView' has a memberwise initializer with 27 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'ProfilePickerView' has a memberwise initializer with 20 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PrototypeBrowseSidebar' has a memberwise initializer with 18 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PrototypeBrowser' has a memberwise initializer with 57 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PrototypeGuideRow' has a memberwise initializer with 35 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PrototypeGuideStation' has a memberwise initializer with 20 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'PrototypeSheetContent' has a memberwise initializer with 15 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'RootView' has a memberwise initializer with 24 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'SearchTab' has a memberwise initializer with 36 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'SeekBar' has a memberwise initializer with 19 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'SeerSignInForm' has a memberwise initializer with 25 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'SeerSuggestedSetupView' has a memberwise initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'SeriesDetailView' has a memberwise initializer with 49 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'SettingsCheckableRow' has a memberwise initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'SettingsStepper' has a memberwise initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'SettingsView' has a memberwise initializer with 76 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'TopBarNavigationBar' has a memberwise initializer with 16 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'TopBarNavigationContent' has a memberwise initializer with 25 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'UpcomingView' has a memberwise initializer with 14 parameters (> 12); a wide-injection target (informational, not enforced).
+  ℹ init-arity smell: 'ViewCustomizationList' has a memberwise initializer with 13 parameters (> 12); a wide-injection target (informational, not enforced).
+TEST HYGIENE: OK (no unreachable test methods)
+Using tvOS Simulator: DA883C81-A6F9-4A4A-A6D5-7B0B0C2894A1
+Monitoring boot status for Apple TV 4K (4th generation) (DA883C81-A6F9-4A4A-A6D5-7B0B0C2894A1).
+Device already booted, nothing to do.
+
+run-tests.sh: Plozz.xcodeproj is shadowing the Swift package — moving it aside so 'Plozz-Package' resolves (restored on exit).
+=== 1 suite(s) via scoped scheme (build only their subtrees): FeatureLiveTVTests ===
+Test Suite 'FeatureLiveTVTests.xctest' started at 2026-11-17 08:12:58.800.
+	 Executed 16 tests, with 0 failures (0 unexpected) in 0.016 (0.024) seconds
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.043 (0.046) seconds
+	 Executed 12 tests, with 0 failures (0 unexpected) in 0.011 (0.016) seconds
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.080 (0.080) seconds
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.009 (0.010) seconds
+2026-11-17 08:13:00.297625-0400 xctest[23094:122809022] [framework] CoreUI: -[CUICatalog initWithName:fromBundle:error:] unable to find a bundle 'NSBundle </Applications/Xcode.app/Contents/Developer/Platforms/AppleTVSimulator.platform/Developer/Library/Xcode/Agents> (loaded)' with identifier 'com.apple.dt.xctest.tool'
+2026-11-17 08:13:00.297834-0400 xctest[23094:122809022] [framework] CoreUI: -[CUICatalog initWithName:fromBundle:error:] unable to find a bundle 'NSBundle </Applications/Xcode.app/Contents/Developer/Platforms/AppleTVSimulator.platform/Developer/Library/Xcode/Agents> (loaded)' with identifier 'com.apple.dt.xctest.tool'
+	 Executed 17 tests, with 7 tests skipped and 0 failures (0 unexpected) in 11.008 (11.015) seconds
+	 Executed 44 tests, with 0 failures (0 unexpected) in 0.368 (0.384) seconds
+	 Executed 19 tests, with 0 failures (0 unexpected) in 0.027 (0.033) seconds
+	 Executed 11 tests, with 0 failures (0 unexpected) in 0.027 (0.031) seconds
+	 Executed 7 tests, with 0 failures (0 unexpected) in 0.007 (0.010) seconds
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.003 (0.004) seconds
+	 Executed 13 tests, with 0 failures (0 unexpected) in 0.014 (0.018) seconds
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.291 (0.292) seconds
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.003 (0.005) seconds
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.052 (0.054) seconds
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.041 (0.042) seconds
+	 Executed 12 tests, with 0 failures (0 unexpected) in 0.011 (0.015) seconds
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.005 (0.008) seconds
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.005 (0.006) seconds
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.003 (0.005) seconds
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.143 (0.145) seconds
+	 Executed 9 tests, with 0 failures (0 unexpected) in 1.933 (1.936) seconds
+Test Suite 'FeatureLiveTVTests.xctest' passed at 2026-11-17 08:13:12.988.
+	 Executed 213 tests, with 7 tests skipped and 0 failures (0 unexpected) in 14.102 (14.188) seconds
+	 Executed 213 tests, with 7 tests skipped and 0 failures (0 unexpected) in 14.102 (14.189) seconds
+Done                       tail -n +1 -F "$log" 2> /dev/null | grep --line-buffered -E "$SUMMARY_RE"
+run-tests.sh: result bundle: /Users/greg/dev/git/wt/Plozz/live-tv-liquid-glass/.build/test-results/Run-3mjwmMbO/Test.xcresult
+xcresult: Passed; 206/213 passed, 0 failed, 7 skipped, 0 expected failures.
+All test suites passed.
+
+real	1m23.947s
+user	0m38.097s
+sys	0m8.718s

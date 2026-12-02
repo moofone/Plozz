@@ -1,4 +1,5 @@
 import CoreModels
+import CoreNetworking
 import Foundation
 import Observation
 
@@ -59,6 +60,28 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
     public let country: String?
     public let groups: [String]?
     public let plozzChannelMood: LibraryChannelArtworkMood?
+    /// What the provider wrote into the channel name: country and language prefix, `HD`/`4K`/`60fps` descriptors.
+    /// Derived when the catalog is built (`IPTVChannelName.split`), so it is not encoded.
+    public let tags: [IPTVChannelTag]
+    /// Set when the playlist entry is a PPV/event slot (`LiveTVEventSlotClassifier`); derived with `tags`, not encoded.
+    public let eventSlot: LiveTVEventSlot?
+    private enum CodingKeys: String, CodingKey {
+        case id, number, name, category, symbol, accent, source, tagline, logoURL, streamURL
+        case logoNeedsDarkBackground, guideID, guideName, httpHeaders, playlistSourceID
+        case language, country, groups, plozzChannelMood
+    }
+    /// A playlist line that only labels a run of channels, such as `#### CANADA NEWS ####`.
+    /// An IPTV entry whose trimmed name is wrapped in "#" or "*" decoration is a marker when
+    /// - there are three or more decoration characters on each side, or
+    /// - there are exactly two on each side and the inner text, normalised, equals or contains
+    ///   its own provider group label (the part after `CC|`) or is contained by it.
+    /// So "## UK|BBC One H D ##" and "CA: CHANNEL #1" stay channels. Markers stay in the supplied
+    /// lineup but never enter the catalog: not the guide, counts, search, multiview, favourites
+    /// or logo matching. Nothing else is parsed from the name.
+    public var isSectionMarker: Bool {
+        guard source == .iptv else { return false }
+        return categories.contains { IPTVChannelName.isSectionMarker(name: name, groupTitle: $0) }
+    }
     public var languages: [String] { Self.metadataValues(language) }
     public var countries: [String] { Self.metadataValues(country) }
     public var categories: [String] { groups?.isEmpty == false ? (groups ?? []) : [category] }
@@ -88,7 +111,9 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
         language: String? = nil,
         country: String? = nil,
         groups: [String]? = nil,
-        plozzChannelMood: LibraryChannelArtworkMood? = nil
+        plozzChannelMood: LibraryChannelArtworkMood? = nil,
+        tags: [IPTVChannelTag] = [],
+        eventSlot: LiveTVEventSlot? = nil
     ) {
         precondition((0...5).contains(accent), "Live TV fixture accent must be between 0 and 5.")
         self.id = id
@@ -110,6 +135,30 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
         self.country = country
         self.groups = groups
         self.plozzChannelMood = plozzChannelMood
+        self.tags = tags
+        self.eventSlot = eventSlot
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(String.self, forKey: .id), number: try values.decode(Int.self, forKey: .number),
+            name: try values.decode(String.self, forKey: .name), category: try values.decode(String.self, forKey: .category),
+            symbol: try values.decode(String.self, forKey: .symbol), accent: try values.decode(Int.self, forKey: .accent),
+            source: try values.decode(LiveTVPrototypeSource.self, forKey: .source),
+            tagline: try values.decode(String.self, forKey: .tagline),
+            logoURL: try values.decodeIfPresent(URL.self, forKey: .logoURL),
+            streamURL: try values.decodeIfPresent(URL.self, forKey: .streamURL),
+            logoNeedsDarkBackground: try values.decode(Bool.self, forKey: .logoNeedsDarkBackground),
+            guideID: try values.decodeIfPresent(String.self, forKey: .guideID),
+            guideName: try values.decodeIfPresent(String.self, forKey: .guideName),
+            httpHeaders: try values.decode([String: String].self, forKey: .httpHeaders),
+            playlistSourceID: try values.decodeIfPresent(String.self, forKey: .playlistSourceID),
+            language: try values.decodeIfPresent(String.self, forKey: .language),
+            country: try values.decodeIfPresent(String.self, forKey: .country),
+            groups: try values.decodeIfPresent([String].self, forKey: .groups),
+            plozzChannelMood: try values.decodeIfPresent(LibraryChannelArtworkMood.self, forKey: .plozzChannelMood)
+        )
     }
 
     fileprivate static func metadataValues(_ value: String?) -> [String] {
@@ -384,8 +433,13 @@ public final class LiveTVPrototypeModel {
         let categories: [String]
         var categoryCounts: [String: Int] = [:]
         var totalCount = 0
+        var activeEventCount = 0
     }
     private var filteredCatalog = FilteredCatalog(channels: [], categories: [])
+    /// The Events filter is selected (see `LiveTVEventSlotClassifier.filterName`).
+    public var showsEvents: Bool { category == LiveTVEventSlotClassifier.filterName }
+    /// Event slots with an event on now or coming, in the lineup the filters leave (the Events tray entry's count).
+    public var activeEventCount: Int { filteredCatalog.activeEventCount }
     public var visibleChannels: [LiveTVPrototypeChannel] { filteredCatalog.channels }
     public var matchingCategories: [String] { filteredCatalog.categories }
     public var browsingCategories: [LiveTVBrowseCategory] {
@@ -520,7 +574,8 @@ public final class LiveTVPrototypeModel {
         let hidden = effectiveHiddenChannelIDs
         return Set(channels.filter {
             !hidden.contains($0.id)
-                && (category == nil || $0.categories.contains { Self.normalized($0) == category.map(Self.normalized) })
+                && ($0.eventSlot != nil) == showsEvents
+                && (category == nil || showsEvents || $0.categories.contains { Self.normalized($0) == category.map(Self.normalized) })
                 && (source == nil || $0.source == source)
                 && (playlistSourceID == nil || $0.playlistSourceID == playlistSourceID)
                 && (language == nil || $0.languages.contains { Self.normalized($0) == language.map(Self.normalized) })
@@ -747,7 +802,17 @@ public final class LiveTVPrototypeModel {
         } else {
             refreshGuideChannels()
         }
+        reclassifySectionMarker(id)
     }
+
+    /// A section marker's visibility follows the favourite and playing state, so it is
+    /// classified again when either changes for it.
+    private func reclassifySectionMarker(_ id: String?) {
+        guard !isRebuildingCatalog, let id,
+              suppliedChannels?.contains(where: { $0.id == id && $0.isSectionMarker }) == true else { return }
+        rebuildCatalog()
+    }
+    @ObservationIgnored private var isRebuildingCatalog = false
 
     /// Called only after deliberate watching has presented live video.
     /// A stale-source confirmation is rejected without changing the lineup.
@@ -834,7 +899,7 @@ public final class LiveTVPrototypeModel {
         guard persistPreferences(saved) else { return false }
         refreshOrganization()
         refreshCategories()
-        if let category, !categories.contains(category) { self.category = nil }
+        if let category, category != LiveTVEventSlotClassifier.filterName, !categories.contains(category) { self.category = nil }
         refreshVisibleChannels()
         catalogRevision &+= 1
         return true
@@ -975,7 +1040,8 @@ public final class LiveTVPrototypeModel {
 
     private var browsePreferences: LiveTVBrowsePreferences {
         .init(
-            category: category, language: language, country: country, sourceType: source?.rawValue,
+            category: category == LiveTVEventSlotClassifier.filterName ? nil : category,
+            language: language, country: country, sourceType: source?.rawValue,
             configuredSourceID: playlistSourceID, sort: sort.rawValue, favoritesOnly: favoritesOnly, guideOnly: guideOnly
         )
     }
@@ -1048,10 +1114,15 @@ public final class LiveTVPrototypeModel {
         from date: Date,
         hours: Int = 3
     ) -> [LiveTVPrototypeProgram] {
-        guard hours > 0,
-              let channel = channelsByID[channelID],
-              hasGuide(for: channel)
-        else { return [] }
+        guard hours > 0, let channel = channelsByID[channelID] else { return [] }
+        // An active event slot's programme is its title from its start, 3 hours by default; an idle slot has none.
+        if let slot = channel.eventSlot {
+            guard case let .active(title, start?) = slot.state else { return [] }
+            let end = start.addingTimeInterval(LiveTVEventSlot.defaultDuration)
+            guard start < date.addingTimeInterval(TimeInterval(min(hours, 7 * 24)) * 3_600), end > date else { return [] }
+            return [LiveTVPrototypeProgram(id: "event-\(channelID)", channelID: channelID, title: title, subtitle: "", start: start, end: end)]
+        }
+        guard hasGuide(for: channel) else { return [] }
 
         // A week matches the guide cache's lookahead; the browsable guide grows past a day.
         let boundedHours = min(hours, 7 * 24)
@@ -1093,10 +1164,12 @@ public final class LiveTVPrototypeModel {
 
     /// Invalid channel IDs report through `tuneFailed` without changing the stream.
     public func tune(_ id: String) {
-        guard channelsByID[id] != nil else {
+        guard let channel = channelsByID[id] else {
             tuneFailed = true
             return
         }
+        // An idle event slot has nothing to play.
+        guard channel.eventSlot?.isIdle != true else { return }
         if playingChannelID == id {
             tuneFailed = false
             return
@@ -1116,6 +1189,8 @@ public final class LiveTVPrototypeModel {
     }
 
     public func stop() {
+        let stopped = playingChannelID
+        defer { reclassifySectionMarker(stopped) }
         playingChannelID = nil
         previousChannelID = nil
         isPaused = false
@@ -1144,6 +1219,8 @@ public final class LiveTVPrototypeModel {
     }
 
     private func rebuildCatalog() {
+        isRebuildingCatalog = true
+        defer { isRebuildingCatalog = false }
         catalogRevision &+= 1
         let prepared = preparedBuild
         preparedBuild = nil
@@ -1183,7 +1260,9 @@ public final class LiveTVPrototypeModel {
         #else
         channels = suppliedChannels ?? []
         #endif
-        channels = Self.named(channels, cleaning: cleanChannelNames, overrides: channelOverrides)
+        channels = Self.named(
+            channels, cleaning: cleanChannelNames, overrides: channelOverrides,
+            keeping: preferences.favoriteIDs.union(playingChannelID.map { [$0] } ?? []))
         channelsByID = LiveTVCatalogIndex(channels)
         refreshOrganization()
         refreshCategories()
@@ -1225,6 +1304,7 @@ public final class LiveTVPrototypeModel {
         var filter: BrowseFilter
         var recentIDs: [String]
         var favoriteOrder: [String]
+        var playingChannelID: String?
     }
 
     private struct CatalogBuild: Sendable {
@@ -1252,7 +1332,8 @@ public final class LiveTVPrototypeModel {
             supplied: supplied, cleanNames: cleanChannelNames, overrides: channelOverrides,
             organization: organization, hiddenChannels: hiddenChannels, scanHidden: scanHiddenChannelIDs,
             explicitFavorites: preferences.favoriteIDs, filter: browseFilter,
-            recentIDs: showsRecentChannels ? recentChannelIDs : [], favoriteOrder: favoriteOrder
+            recentIDs: showsRecentChannels ? recentChannelIDs : [], favoriteOrder: favoriteOrder,
+            playingChannelID: playingChannelID
         )
     }
 
@@ -1267,7 +1348,9 @@ public final class LiveTVPrototypeModel {
     }
 
     private nonisolated static func build(_ inputs: CatalogInputs) -> CatalogBuild {
-        let channels = named(inputs.supplied, cleaning: inputs.cleanNames, overrides: inputs.overrides)
+        let channels = named(
+            inputs.supplied, cleaning: inputs.cleanNames, overrides: inputs.overrides,
+            keeping: inputs.explicitFavorites.union(inputs.playingChannelID.map { [$0] } ?? []))
         let index = LiveTVCatalogIndex(channels)
         let manuallyHidden = Set(inputs.hiddenChannels.map(\.id))
         let organization = organizationResult(
@@ -1307,27 +1390,92 @@ public final class LiveTVPrototypeModel {
         install(build.rows)
     }
 
+    /// Section markers are classified from the supplied names on every build and never stored,
+    /// so a renamed slot reappears at once. A marker the user favourited or is playing stays,
+    /// as a channel, until it is unfavourited or stopped (`keeping`).
     private nonisolated static func named(
         _ channels: [LiveTVPrototypeChannel], cleaning cleanChannelNames: Bool,
-        overrides channelOverrides: [String: LiveTVChannelMetadataOverride]
+        overrides channelOverrides: [String: LiveTVChannelMetadataOverride], keeping: Set<String>
     ) -> [LiveTVPrototypeChannel] {
-        guard cleanChannelNames || !channelOverrides.isEmpty else { return channels }
+        let kept = channels.filter { !$0.isSectionMarker || keeping.contains($0.id) }
+        #if DEBUG
+        if kept.count != channels.count { PlozzLog.app.debug("Excluded \(channels.count - kept.count) section markers from the catalog") }
+        #endif
+        let channels = kept
+        let eventZones = eventTimeZones(in: channels)
+        // Tags are always derived from the provider's name (once per catalog build, off the main actor);
+        // the clean-names setting only decides whether the name loses what became a tag.
         return channels.map { channel in
             let value = channelOverrides[channel.id]
-            let name = value?.name ?? (cleanChannelNames && channel.source == .iptv
-                ? IPTVChannelName.cleaned(channel.name) : channel.name)
-            guard value != nil || name != channel.name else { return channel }
+            var name = channel.name
+            var tags = channel.tags
+            var language = channel.language
+            var country = channel.country
+            var eventSlot = channel.eventSlot
+            if channel.source == .iptv {
+                eventSlot = eventZones.candidates.contains(channel.id)
+                    ? LiveTVEventSlotClassifier.classify(
+                        name: channel.name, groups: channel.categories,
+                        timeZone: eventZones.zones[channel.playlistSourceID] ?? .current)
+                    : nil
+                let split = IPTVChannelName.split(channel.name)
+                tags = split.tags
+                if cleanChannelNames { name = split.name }
+                // The provider's own metadata wins over a prefix in the name.
+                if language == nil { language = tags.lazy.compactMap(\.language).first }
+                if country == nil { country = tags.lazy.compactMap(\.country).first }
+            }
+            name = value?.name ?? name
+            if value == nil, name == channel.name, tags == channel.tags,
+               language == channel.language, country == channel.country, eventSlot == channel.eventSlot { return channel }
             return LiveTVPrototypeChannel(
                 id: channel.id, number: channel.number, name: name,
                 category: value?.category ?? channel.category, symbol: channel.symbol, accent: channel.accent,
                 source: channel.source, tagline: channel.tagline, logoURL: channel.logoURL,
                 streamURL: channel.streamURL, logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
                 guideID: channel.guideID, guideName: channel.guideName, httpHeaders: channel.httpHeaders,
-                playlistSourceID: channel.playlistSourceID, language: value?.language ?? channel.language,
-                country: value?.country ?? channel.country, groups: value?.category.map { [$0] } ?? channel.groups,
-                plozzChannelMood: channel.plozzChannelMood
+                playlistSourceID: channel.playlistSourceID, language: value?.language ?? language,
+                country: value?.country ?? country, groups: value?.category.map { [$0] } ?? channel.groups,
+                plozzChannelMood: channel.plozzChannelMood, tags: tags, eventSlot: eventSlot
             )
         }
+    }
+
+    /// The event-slot candidates and, per playlist source, the zone its event stamps are written in
+    /// (`LiveTVEventTimeZoneInference`; a source without enough evidence is absent and uses the viewer's zone).
+    /// Computed once per catalog build, over the candidates only.
+    private nonisolated static func eventTimeZones(
+        in channels: [LiveTVPrototypeChannel]
+    ) -> (candidates: Set<String>, zones: [String?: TimeZone]) {
+        var groupIsEvent: [String: Bool] = [:]
+        let isEventGroup: (String) -> Bool = { group in
+            if let known = groupIsEvent[group] { return known }
+            let value = LiveTVEventSlotClassifier.isEventGroup(group)
+            groupIsEvent[group] = value
+            return value
+        }
+        var candidates = Set<String>()
+        var namesBySource: [String?: [String]] = [:]
+        for channel in channels where channel.source == .iptv
+            && LiveTVEventSlotClassifier.isCandidate(name: channel.name, groups: channel.categories, groupIsEvent: isEventGroup) {
+            candidates.insert(channel.id)
+            namesBySource[channel.playlistSourceID, default: []].append(channel.name)
+        }
+        var zones: [String?: TimeZone] = [:]
+        for (source, names) in namesBySource {
+            guard let inferred = LiveTVEventTimeZoneInference.infer(from: names) else {
+                #if DEBUG
+                PlozzLog.app.debug("Event stamps of source \(source ?? "-") read in the viewer's time zone (no zone agreed)")
+                #endif
+                continue
+            }
+            zones[source] = inferred.timeZone
+            #if DEBUG
+            PlozzLog.app.debug(
+                "Event stamps of source \(source ?? "-") read in \(inferred.abbreviation) (\(inferred.matches) of \(inferred.samples) zone-named events agree)")
+            #endif
+        }
+        return (candidates, zones)
     }
 
     private func refreshVisibleChannels(refreshCategoryCounts: Bool = true) {
@@ -1354,7 +1502,8 @@ public final class LiveTVPrototypeModel {
         }
         let matchingCategoryNames = Set(categoryMatches)
         var visibleCategoryMatches = Set<String>()
-        let selectedCategory = filter.category.map(Self.normalized)
+        let eventsMode = filter.category == LiveTVEventSlotClassifier.filterName
+        let selectedCategory = eventsMode ? nil : filter.category.map(Self.normalized)
         let hiddenChannelIDs = hidden
         let language = filter.language.map(Self.normalized)
         let country = filter.country.map(Self.normalized)
@@ -1364,8 +1513,14 @@ public final class LiveTVPrototypeModel {
         let guideOnly = filter.guideOnly
         let sort = filter.sort
 
+        let debugPrefixes = LiveTVDebugCountryPrefixFilter.prefixes
+        // Event slots are a lineup of their own: never in All Channels, its counts or its search.
         func isEligible(_ channel: LiveTVPrototypeChannel) -> Bool {
-            !hiddenChannelIDs.contains(channel.id)
+            (channel.eventSlot != nil) == eventsMode && isEligibleIgnoringEvents(channel)
+        }
+        func isEligibleIgnoringEvents(_ channel: LiveTVPrototypeChannel) -> Bool {
+            LiveTVDebugCountryPrefixFilter.matches(channel, prefixes: debugPrefixes)
+                && !hiddenChannelIDs.contains(channel.id)
                 && (source == nil || channel.source == source)
                 && (language == nil || channel.languages.contains(where: { Self.normalized($0) == language }))
                 && (country == nil || channel.countries.contains(where: { Self.normalized($0) == country }))
@@ -1376,7 +1531,9 @@ public final class LiveTVPrototypeModel {
 
         var counts = previous.categoryCounts
         var total = previous.totalCount
+        var activeEvents = previous.activeEventCount
         if refreshCategoryCounts {
+            activeEvents = 0
             var normalizedCounts: [String: Int] = [:]
             var eligibleCategories = Set<String>()
             total = 0
@@ -1388,7 +1545,11 @@ public final class LiveTVPrototypeModel {
                 normalizedNames[category] = value
                 return value
             }
-            for channel in channels where isEligible(channel) {
+            for channel in channels where isEligibleIgnoringEvents(channel) {
+                if let slot = channel.eventSlot {
+                    if !slot.isIdle { activeEvents += 1 }
+                    continue
+                }
                 total += 1
                 let categories = channel.categories
                 eligibleCategories.formUnion(categories)
@@ -1407,7 +1568,7 @@ public final class LiveTVPrototypeModel {
 
         // Category/query changes reuse counts and the category index, even for large lineups.
         let candidates = selectedCategory.map { categoryIndices[$0] ?? [] } ?? Array(channels.indices)
-        let visibleChannels = candidates.compactMap {
+        var visibleChannels = candidates.compactMap {
             index -> (index: Int, rank: Int, number: Int, id: String, name: String)? in
             let channel = channels[index]
             guard isEligible(channel) else { return nil }
@@ -1453,11 +1614,28 @@ public final class LiveTVPrototypeModel {
             return lhs.id < rhs.id
         }
         .map { channels[$0.index] }
+        if eventsMode, normalizedQuery.isEmpty { visibleChannels = eventOrdered(visibleChannels) }
         return FilteredCatalog(
             channels: visibleChannels,
             categories: categoryMatches.filter { visibleCategoryMatches.contains($0) },
-            categoryCounts: counts, totalCount: total
+            categoryCounts: counts, totalCount: total,
+            activeEventCount: activeEvents
         )
+    }
+
+    /// Events with a start first, by start time; events without one; idle slots last. Each group by number.
+    private nonisolated static func eventOrdered(_ channels: [LiveTVPrototypeChannel]) -> [LiveTVPrototypeChannel] {
+        func group(_ channel: LiveTVPrototypeChannel) -> Int {
+            guard let slot = channel.eventSlot, !slot.isIdle else { return 2 }
+            return slot.start == nil ? 1 : 0
+        }
+        return channels.sorted { lhs, rhs in
+            let (left, right) = (group(lhs), group(rhs))
+            if left != right { return left < right }
+            if left == 0, let a = lhs.eventSlot?.start, let b = rhs.eventSlot?.start, a != b { return a < b }
+            if lhs.number != rhs.number { return lhs.number < rhs.number }
+            return lhs.id < rhs.id
+        }
     }
 
     private struct CategoryResult: Sendable {
@@ -1812,3 +1990,4 @@ public struct LiveTVCatalogActivation: Sendable {
         preloads && !hasAppeared
     }
 }
+

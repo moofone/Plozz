@@ -134,7 +134,7 @@ struct LiveTVChannelNameSettings: View {
                 Text(samples.isEmpty ? LocalizedStringResource("Example") : "Preview")
                     .font(.caption).settingsRowSecondary()
                 ForEach(Array((samples.isEmpty ? [example] : samples).enumerated()), id: \.offset) { index, name in
-                    Text(verbatim: settings.cleanChannelNames ? IPTVChannelName.cleaned(name) : name)
+                    Text(verbatim: settings.cleanChannelNames ? IPTVChannelName.split(name).name : name)
                         .lineLimit(1)
                         .accessibilityIdentifier(index == 0
                             ? "live-tv-channel-name-preview" : "live-tv-channel-name-preview-\(index)")

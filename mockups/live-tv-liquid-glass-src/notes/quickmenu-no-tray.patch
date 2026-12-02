@@ -1,0 +1,329 @@
+diff -ru a/Sources/FeatureLiveTV/Glass/LiveTVGlassPanelLogic.swift b/Sources/FeatureLiveTV/Glass/LiveTVGlassPanelLogic.swift
+--- a/Sources/FeatureLiveTV/Glass/LiveTVGlassPanelLogic.swift	2026-11-17 08:22:55
++++ b/Sources/FeatureLiveTV/Glass/LiveTVGlassPanelLogic.swift	2026-11-17 08:22:55
+@@ -111,7 +111,7 @@
+     }
+ }
+ 
+-// MARK: - Quick menu (tray)
++// MARK: - Quick menu
+ 
+ /// What a quick-menu entry is. The menu draws only the entries it is given.
+ enum LiveTVGlassQuickMenuKind: Equatable {
+@@ -122,9 +122,9 @@
+     case allChannels
+     /// "Events" with its count of active events: PPV and sports-pack slots, kept out of All Channels.
+     case events
+-    /// Tray row that opens a sub-page (Provider Groups, Providers).
++    /// Row that opens a sub-page (Provider Groups, Providers).
+     case facet
+-    /// Round tool button in the tray (Search, Multiview, Manage Channels).
++    /// Round tool button at the bottom (Search, Multiview, Manage Channels).
+     case tool
+ }
+ 
+@@ -141,7 +141,8 @@
+     var icon: String?
+ }
+ 
+-/// Frames, in sheet-local coordinates, for the tray design of the quick menu.
++/// Frames, in sheet-local coordinates, for the quick menu. Everything sits on the one glass sheet: the favorite
++/// filters large on top, then All Channels and Events; a hairline; the facet rows; a hairline; the round tools.
+ struct LiveTVGlassQuickMenuLayout: Equatable {
+     static let minWidth: CGFloat = 560
+     static let padding: CGFloat = 14
+@@ -149,20 +150,24 @@
+     static let headingSlot: CGFloat = 80
+     static let largeRowHeight: CGFloat = 70
+     static let allRowHeight: CGFloat = 60
+-    static let trayGap: CGFloat = 16
+-    static let trayPadding: CGFloat = 10
+-    static let facetRowHeight: CGFloat = 56
+-    static let toolSize: CGFloat = 58
+-    static let toolPitch: CGFloat = 72
+-    static let toolGap: CGFloat = 12
+-    static let trayRadius: CGFloat = 30
++    static let facetRowHeight: CGFloat = 60
++    /// A section break: a 1 pt hairline with 10 pt above and below it.
++    static let dividerBlock: CGFloat = 21
++    /// The hairline's inset from the sheet's inner edges, where row text starts.
++    static let dividerInset: CGFloat = 24
++    /// Round tools match the channel panel's round glass buttons.
++    static let toolSize: CGFloat = 60
++    static let toolGap: CGFloat = 14
++    static var toolPitch: CGFloat { toolSize + toolGap }
++    /// Extra room above the tools, so the space around them matches the sheet's padding.
++    static let toolTop: CGFloat = 4
+ 
+     let width: CGFloat
+     let height: CGFloat
+     /// Frame per entry id (rows, facets and round tools).
+     let frames: [String: CGRect]
+-    /// The dark well behind facets and tools; nil when neither exists.
+-    let trayFrame: CGRect?
++    /// The hairlines between sections (1 pt tall).
++    let dividerFrames: [CGRect]
+     /// Where the caption beside the round tools goes; nil without tools.
+     let captionFrame: CGRect?
+     /// Entries in the order the layout drew them.
+@@ -174,67 +179,62 @@
+         let inner = width - 2 * Self.padding
+         let hasFavorites = supplied.contains { $0.kind == .favoriteFilter }
+         var frames: [String: CGRect] = [:]
++        var dividers: [CGRect] = []
+         var order: [LiveTVGlassQuickMenuEntry] = []
+         var y = Self.headingSlot
+ 
+-        func large(_ entry: LiveTVGlassQuickMenuEntry) {
+-            frames[entry.id] = CGRect(x: Self.padding, y: y, width: inner, height: Self.largeRowHeight)
++        func row(_ entry: LiveTVGlassQuickMenuEntry, height: CGFloat) {
++            frames[entry.id] = CGRect(x: Self.padding, y: y, width: inner, height: height)
+             order.append(entry)
+-            y += Self.largeRowHeight
++            y += height
+         }
++        func divider() {
++            dividers.append(CGRect(
++                x: Self.padding + Self.dividerInset, y: y + (Self.dividerBlock - 1) / 2,
++                width: inner - 2 * Self.dividerInset, height: 1
++            ))
++            y += Self.dividerBlock
++        }
+ 
+-        for entry in supplied where entry.kind == .favoriteFilter { large(entry) }
++        for entry in supplied where entry.kind == .favoriteFilter { row(entry, height: Self.largeRowHeight) }
+         if !hasFavorites {
+-            for entry in supplied where entry.kind == .newFilter { large(entry) }
++            for entry in supplied where entry.kind == .newFilter { row(entry, height: Self.largeRowHeight) }
+         }
+         for entry in supplied where entry.kind == .allChannels || entry.kind == .events {
+-            frames[entry.id] = CGRect(x: Self.padding, y: y, width: inner, height: Self.allRowHeight)
+-            order.append(entry)
+-            y += Self.allRowHeight
++            row(entry, height: Self.allRowHeight)
+         }
+ 
+         let facets = supplied.filter { $0.kind == .facet }
+         // Search, Multiview, New Favorite Filter, Manage Channels: the caller's order.
+         let tools = supplied.filter { $0.kind == .tool || ($0.kind == .newFilter && hasFavorites) }
+ 
+-        var trayFrame: CGRect?
++        if !facets.isEmpty {
++            if !order.isEmpty { divider() }
++            for entry in facets { row(entry, height: Self.facetRowHeight) }
++        }
+         var captionFrame: CGRect?
+-        if !facets.isEmpty || !tools.isEmpty {
+-            let trayTop = y + Self.trayGap
+-            var inside = Self.trayPadding
+-            for entry in facets {
++        if !tools.isEmpty {
++            if !order.isEmpty { divider() }
++            y += Self.toolTop
++            for (index, entry) in tools.enumerated() {
+                 frames[entry.id] = CGRect(
+-                    x: Self.padding + Self.trayPadding, y: trayTop + inside,
+-                    width: inner - 2 * Self.trayPadding, height: Self.facetRowHeight
++                    x: Self.padding + CGFloat(index) * Self.toolPitch, y: y,
++                    width: Self.toolSize, height: Self.toolSize
+                 )
+                 order.append(entry)
+-                inside += Self.facetRowHeight
+             }
+-            if !tools.isEmpty {
+-                inside += Self.toolGap
+-                for (index, entry) in tools.enumerated() {
+-                    frames[entry.id] = CGRect(
+-                        x: Self.padding + 14 + CGFloat(index) * Self.toolPitch, y: trayTop + inside,
+-                        width: Self.toolSize, height: Self.toolSize
+-                    )
+-                    order.append(entry)
+-                }
+-                let captionX = Self.padding + 14 + CGFloat(tools.count) * Self.toolPitch + 6
+-                captionFrame = CGRect(
+-                    x: captionX, y: trayTop + inside,
+-                    width: max(0, width - Self.padding - 14 - captionX), height: Self.toolSize
+-                )
+-                inside += Self.toolSize
+-            }
+-            let trayHeight = inside + (tools.isEmpty ? Self.trayPadding : Self.padding)
+-            trayFrame = CGRect(x: Self.padding, y: trayTop, width: inner, height: trayHeight)
+-            y = trayTop + trayHeight
++            let captionX = Self.padding + CGFloat(tools.count) * Self.toolPitch + 2
++            captionFrame = CGRect(
++                x: captionX, y: y,
++                width: max(0, width - Self.padding - Self.dividerInset - captionX), height: Self.toolSize
++            )
++            y += Self.toolSize
+         }
+ 
+         self.width = width
+         self.height = y + Self.padding
+         self.frames = frames
+-        self.trayFrame = trayFrame
++        self.dividerFrames = dividers
+         self.captionFrame = captionFrame
+         self.entries = order
+     }
+diff -ru a/Sources/FeatureLiveTV/Glass/LiveTVGlassQuickMenu.swift b/Sources/FeatureLiveTV/Glass/LiveTVGlassQuickMenu.swift
+--- a/Sources/FeatureLiveTV/Glass/LiveTVGlassQuickMenu.swift	2026-11-17 08:22:55
++++ b/Sources/FeatureLiveTV/Glass/LiveTVGlassQuickMenu.swift	2026-11-17 08:22:55
+@@ -2,8 +2,9 @@
+ import CoreUI
+ import SwiftUI
+ 
+-/// The tray quick menu that grows from the heading pill: favorite-filter rows, All Channels,
+-/// and a dark tray with facet rows and round tool buttons. The top 80 pt holds the heading pill the host passes in. Only the entries supplied are drawn.
++/// The quick menu that grows from the heading pill, all on one glass sheet: favorite-filter rows (large),
++/// All Channels, then hairline-separated facet rows and round tool buttons. The top 80 pt holds the heading pill
++/// the host passes in. Only the entries supplied are drawn.
+ struct LiveTVGlassQuickMenu: View {
+     let entries: [LiveTVGlassQuickMenuEntry]
+     let headingWidth: CGFloat
+@@ -20,11 +21,12 @@
+     var body: some View {
+         let layout = LiveTVGlassQuickMenuLayout(entries: entries, headingWidth: headingWidth)
+         ZStack(alignment: .topLeading) {
+-            if let tray = layout.trayFrame {
+-                RoundedRectangle(cornerRadius: LiveTVGlassQuickMenuLayout.trayRadius, style: .continuous)
+-                    .fill(.black.opacity(0.28))
+-                    .frame(width: tray.width, height: tray.height)
+-                    .offset(x: tray.minX, y: tray.minY)
++            ForEach(Array(layout.dividerFrames.enumerated()), id: \.offset) { _, line in
++                Rectangle()
++                    .fill(.white.opacity(0.14))
++                    .frame(width: line.width, height: line.height)
++                    .offset(x: line.minX, y: line.minY)
++                    .accessibilityHidden(true)
+             }
+             if let heading {
+                 heading
+@@ -88,14 +90,14 @@
+         .animation(.easeOut(duration: 0.15), value: isFocused)
+     }
+ 
++    /// As the channel panel's round buttons: a light glass disc at rest, white when focused.
+     private var roundBody: some View {
+         Image(systemName: entry.icon ?? "circle")
+-            .font(.system(size: 27, weight: .medium))
+-            .foregroundStyle(isFocused ? LiveTVGlassInk.focusedInk : .white)
++            .font(.system(size: 26))
++            .foregroundStyle(isFocused ? Color.black : .white)
+             .frame(maxWidth: .infinity, maxHeight: .infinity)
+-            .background(Circle().fill(isFocused ? LiveTVGlassInk.focusedFill : .white.opacity(0.13)))
+-            .scaleEffect(isFocused ? 1.1 : 1)
+-            .shadow(color: .black.opacity(isFocused ? 0.9 : 0), radius: 20, x: 0, y: 20)
++            .background(Circle().fill(isFocused ? Color.white : .white.opacity(0.16)))
++            .scaleEffect(isFocused ? 1.07 : 1)
+     }
+ 
+     private var rowBody: some View {
+@@ -113,7 +115,7 @@
+             }
+             accessory.frame(width: 28)
+         }
+-        .padding(.horizontal, entry.kind == .facet ? 14 : 24)
++        .padding(.horizontal, 24)
+         .frame(maxHeight: .infinity)
+         .background(Capsule().fill(isFocused ? LiveTVGlassInk.focusedFill : .clear))
+         .shadow(color: .black.opacity(isFocused ? 0.85 : 0), radius: 17, x: 0, y: 16)
+@@ -122,8 +124,8 @@
+     private var typography: (CGFloat, Font.Weight, Double) {
+         switch entry.kind {
+         case .favoriteFilter, .newFilter: (31, .semibold, 1)
+-        case .allChannels, .events: (27, .medium, 0.8)
+-        case .facet, .tool: (25, .medium, 0.64)
++        case .allChannels, .events, .facet: (27, .medium, 0.8)
++        case .tool: (25, .medium, 0.64)
+         }
+     }
+ 
+diff -ru a/Tests/FeatureLiveTVTests/GlassPanelLogicTests.swift b/Tests/FeatureLiveTVTests/GlassPanelLogicTests.swift
+--- a/Tests/FeatureLiveTVTests/GlassPanelLogicTests.swift	2026-11-17 08:22:55
++++ b/Tests/FeatureLiveTVTests/GlassPanelLogicTests.swift	2026-11-17 08:22:55
+@@ -11,7 +11,7 @@
+         LiveTVGlassQuickMenuEntry(id: id, kind: kind, title: id, isSelected: selected)
+     }
+ 
+-    func testTrayLayoutMatchesMockupGeometry() {
++    func testLayoutPutsEverythingOnOneSheetWithHairlines() {
+         let layout = LiveTVGlassQuickMenuLayout(
+             entries: [
+                 entry("f1", .favoriteFilter, selected: true), entry("f2", .favoriteFilter),
+@@ -22,32 +22,39 @@
+             headingWidth: 300
+         )
+         XCTAssertEqual(layout.width, 560)
+-        XCTAssertEqual(layout.height, 516)
+-        XCTAssertEqual(layout.frames["f1"]?.minY, 80)
++        XCTAssertEqual(layout.frames["f1"], CGRect(x: 14, y: 80, width: 532, height: 70))
+         XCTAssertEqual(layout.frames["f2"]?.minY, 150)
+         XCTAssertEqual(layout.frames["all"], CGRect(x: 14, y: 220, width: 532, height: 60))
+-        XCTAssertEqual(layout.trayFrame, CGRect(x: 14, y: 296, width: 532, height: 206))
+-        XCTAssertEqual(layout.frames["groups"]?.minY, 306)
+-        XCTAssertEqual(layout.frames["providers"]?.minY, 362)
+-        XCTAssertEqual(layout.frames["search"], CGRect(x: 28, y: 430, width: 58, height: 58))
+-        XCTAssertEqual(layout.frames["new"]?.minX, 28 + 2 * 72)
+-        XCTAssertEqual(layout.frames["manage"]?.minX, 28 + 3 * 72)
++        // A hairline, then the facets as full-width rows on the same glass (no tray).
++        XCTAssertEqual(layout.dividerFrames, [
++            CGRect(x: 38, y: 290, width: 484, height: 1),
++            CGRect(x: 38, y: 431, width: 484, height: 1)
++        ])
++        XCTAssertEqual(layout.frames["groups"], CGRect(x: 14, y: 301, width: 532, height: 60))
++        XCTAssertEqual(layout.frames["providers"], CGRect(x: 14, y: 361, width: 532, height: 60))
++        // Another hairline, then the round tools, starting at the rows' left edge.
++        XCTAssertEqual(layout.frames["search"], CGRect(x: 14, y: 446, width: 60, height: 60))
++        XCTAssertEqual(layout.frames["new"]?.minX, 14 + 2 * 74)
++        XCTAssertEqual(layout.frames["manage"]?.minX, 14 + 3 * 74)
++        XCTAssertEqual(layout.captionFrame?.minX, 14 + 4 * 74 + 2)
++        XCTAssertEqual(layout.height, 446 + 60 + 14)
+         XCTAssertEqual(layout.initialFocusID, "f1")
+     }
+ 
+-    func testEventsRowFollowsAllChannelsAsARowAboveTheTray() {
++    func testEventsRowFollowsAllChannelsAboveTheTools() {
+         let layout = LiveTVGlassQuickMenuLayout(
+             entries: [entry("all", .allChannels), entry("events", .events), entry("search", .tool)], headingWidth: 0)
+         XCTAssertEqual(layout.frames["all"], CGRect(x: 14, y: 80, width: 532, height: 60))
+         XCTAssertEqual(layout.frames["events"], CGRect(x: 14, y: 140, width: 532, height: 60))
+         XCTAssertEqual(layout.entries.map(\.id), ["all", "events", "search"])
+-        XCTAssertGreaterThan(layout.trayFrame?.minY ?? 0, 200)
++        XCTAssertEqual(layout.dividerFrames.map(\.minY), [210])
++        XCTAssertEqual(layout.frames["search"]?.minY, 225)
+     }
+ 
+     func testWideHeadingWidensSheet() {
+         let layout = LiveTVGlassQuickMenuLayout(entries: [entry("all", .allChannels)], headingWidth: 700)
+         XCTAssertEqual(layout.width, 728)
+-        XCTAssertNil(layout.trayFrame)
++        XCTAssertTrue(layout.dividerFrames.isEmpty)
+         XCTAssertNil(layout.captionFrame)
+     }
+ 
+@@ -57,13 +64,13 @@
+         )
+         XCTAssertEqual(without.frames["new"]?.height, 70)
+         XCTAssertEqual(without.frames["all"]?.minY, 150)
+-        XCTAssertNil(without.trayFrame)
++        XCTAssertTrue(without.dividerFrames.isEmpty)
+ 
+         let with = LiveTVGlassQuickMenuLayout(
+             entries: [entry("f", .favoriteFilter), entry("new", .newFilter)], headingWidth: 0
+         )
+-        XCTAssertEqual(with.frames["new"]?.width, 58)
+-        XCTAssertNotNil(with.trayFrame)
++        XCTAssertEqual(with.frames["new"]?.width, 60)
++        XCTAssertEqual(with.dividerFrames.count, 1)
+     }
+ 
+     func testUnsuppliedEntriesAreNotDrawn() {
+@@ -72,7 +79,7 @@
+         )
+         XCTAssertEqual(Set(layout.frames.keys), ["all", "search"])
+         XCTAssertEqual(layout.entries.map(\.id), ["all", "search"])
+-        XCTAssertEqual(layout.height, 80 + 60 + 16 + 10 + 12 + 58 + 14 + 14)
++        XCTAssertEqual(layout.height, 80 + 60 + 21 + 4 + 60 + 14)
+         XCTAssertEqual(layout.initialFocusID, "all")
+     }
+ 

@@ -297,6 +297,7 @@ private struct NavigationRailShellContent<Content: View>: View {
         }
         .onChange(of: railExpanded, initial: true) { _, expanded in
             onNavigationFocusChanged(expanded)
+            pinnedSidebarInteraction.setRailExpanded(expanded)
             HeroFocusDiagnostics.emit("sidebar.shell expanded=\(expanded) opening=\(isOpeningNavigation) waiting=\(destinationFocus.isWaiting)")
             isOpeningNavigation = false
             if !expanded && !isStartupEntry {
@@ -346,6 +347,7 @@ private struct NavigationRailShellContent<Content: View>: View {
         .onDisappear {
             if startupFocusAllowed { isStartupEntry = false }
             onNavigationFocusChanged(false)
+            pinnedSidebarInteraction.setRailExpanded(false)
             destinationFocus.cancel()
             contentFocusRequest = nil
             contentReturnFocus.clear()

@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plozz Live TV · Liquid Glass guide · tvOS 27.2 beta</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0a0b0e;color:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+
+/* ---------- viewer chrome (not part of the TV UI) ---------- */
+.bar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 22px;background:rgba(10,11,14,.86);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,.06)}
+.bar h1{font-size:14px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+.bar h1 span{color:rgba(255,255,255,.42);font-weight:500}
+.seg{display:flex;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.06)}
+.seg button{all:unset;cursor:pointer;padding:6px 13px;border-radius:999px;font-size:13px;font-weight:500;color:rgba(255,255,255,.62);white-space:nowrap}
+.seg button:hover{color:#fff}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.9);color:#0a0b0e}
+.hint{margin-left:auto;font-size:12px;color:rgba(255,255,255,.4);white-space:nowrap}
+main{padding:16px 22px 40px}
+.lede{font-size:13px;color:rgba(255,255,255,.55);margin:0 0 14px;max-width:1500px}
+.lede b{color:#fff;font-weight:600}
+.frames{display:flex;gap:18px}
+.frames.stack{flex-direction:column}
+.frame{flex:1 1 0;min-width:0}
+.frame figcaption{display:flex;gap:10px;align-items:baseline;font-size:12px;color:rgba(255,255,255,.5);margin-bottom:8px}
+.frame figcaption b{color:#fff;font-weight:600}
+.fit{position:relative;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 30px 80px rgba(0,0,0,.55)}
+.screen{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;background:#08090c;color:#fff;letter-spacing:-.01em;cursor:default;user-select:none}
+
+/* ---------- TV UI ----------
+   Live video plays full-screen underneath. Everything on top of it is glass:
+   one layer of glass pieces, no cards inside cards. */
+.screen .a{position:absolute}
+.t2{color:rgba(255,255,255,.7)}
+.t3{color:rgba(255,255,255,.46)}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tnum{font-variant-numeric:tabular-nums}
+.ic{display:inline-flex;align-items:center;justify-content:center;flex:none}
+.ic svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.art svg{width:100%;height:100%;display:block}
+.sh{text-shadow:0 1px 10px rgba(0,0,0,.45),0 0 2px rgba(0,0,0,.25)}
+
+/* Liquid Glass, used sparingly: the side panels and the focus. Content (the guide) is flat.
+   Plain glass: the picture behind is blurred and deepened, a whisper of fill, no rims or highlights. */
+.lg{background:rgba(255,255,255,.06);-webkit-backdrop-filter:blur(30px) saturate(1.6) brightness(.72);backdrop-filter:blur(30px) saturate(1.6) brightness(.72)}
+/* Focus: the one piece of glass that moves. It lifts and fills with light, never a white plate. */
+.lg.f{background:rgba(255,255,255,.2);-webkit-backdrop-filter:blur(30px) saturate(1.8) brightness(.9);backdrop-filter:blur(30px) saturate(1.8) brightness(.9);
+  box-shadow:0 22px 48px -20px rgba(0,0,0,.65);transform:scale(var(--fs,1.04));z-index:6}
+/* Inside a panel nothing is glass again: rows and buttons are flat, focus is a flat lighter fill. */
+.hl{transition:transform .2s}
+.hl.btn{background:rgba(255,255,255,.09)}
+.hl.f{background:rgba(255,255,255,.2);transform:scale(var(--fs,1.03));z-index:2}
+
+.video{inset:0}
+/* Nothing playing: Plozz's own wallpaper (AppBackground → AmbientGradientBackground, a soft 3×3 mesh).
+   Standard .regular glass on it reads a touch lighter than the wallpaper, as tvOS glass does on dark. */
+.wall{inset:0}
+.swatch{overflow:hidden;box-shadow:0 0 0 1px rgba(255,255,255,.07),0 18px 40px -20px rgba(0,0,0,.8);transition:transform .2s}
+.swatch.f{transform:scale(1.07);z-index:6;box-shadow:0 0 0 1px rgba(255,255,255,.12),0 34px 64px -22px rgba(0,0,0,.9)}
+.swatch .lg.mf{background:linear-gradient(180deg,rgba(255,255,255,.24),rgba(255,255,255,.16))}
+.screen.wp .lg{background:rgba(255,255,255,.05);-webkit-backdrop-filter:blur(34px) saturate(1.5) brightness(1.16);backdrop-filter:blur(34px) saturate(1.5) brightness(1.16)}
+.screen.wp .lg.f{background:rgba(255,255,255,.17);-webkit-backdrop-filter:blur(34px) saturate(1.5) brightness(1.22);backdrop-filter:blur(34px) saturate(1.5) brightness(1.22)}
+
+/* Time hints: a quiet "now" line, the current time in the ruler, and a soft shade over what has already aired. */
+.nowln{width:2px;margin-left:-1px;border-radius:2px;background:rgba(255,255,255,.6);box-shadow:0 0 8px rgba(255,255,255,.3);pointer-events:none}
+.nowtag{display:flex;align-items:center;justify-content:center;border-radius:999px;font-weight:650;color:#fff;background:rgba(255,255,255,.16)}
+.cell .past{position:absolute;left:0;top:0;bottom:0;background:rgba(0,0,0,.2);pointer-events:none}
+.cell.f .past{background:rgba(0,0,0,.1)}
+.cell.ended .ti{color:rgba(255,255,255,.55)}
+.ruler.gone{color:rgba(255,255,255,.34)}
+/* Dims the picture only as much as the text needs: more behind the header, less elsewhere. */
+.dim{inset:0;background:linear-gradient(180deg,rgba(0,0,0,.62),rgba(0,0,0,.5) 36%,rgba(0,0,0,.46) 56%,rgba(0,0,0,.56)),linear-gradient(90deg,rgba(0,0,0,.3),rgba(0,0,0,0) 55%)}
+.pane{overflow:hidden}
+.pane .art{position:absolute;overflow:hidden}
+.recede{inset:0;z-index:19;background:rgba(0,0,0,.4);pointer-events:none}
+.veil{-webkit-backdrop-filter:blur(26px) saturate(1.3);backdrop-filter:blur(26px) saturate(1.3);
+  -webkit-mask-image:linear-gradient(180deg,transparent,#000 110px);mask-image:linear-gradient(180deg,transparent,#000 110px)}
+.pic{overflow:hidden;box-shadow:0 24px 56px -26px rgba(0,0,0,.9)}
+
+.hlogo{display:flex;align-items:center;gap:14px}
+.hlogo img{display:block;filter:drop-shadow(0 1px 8px rgba(0,0,0,.35))}
+.hlogo .sfx{font-weight:600;color:rgba(255,255,255,.8)}
+.htitle{font-weight:700;letter-spacing:-.025em;line-height:1.12}
+.meta{display:flex;align-items:center;gap:.7em;white-space:nowrap}
+.prog{flex:none;border-radius:99px;background:rgba(255,255,255,.24);overflow:hidden}
+.prog i{display:block;height:100%;background:rgba(255,255,255,.92);border-radius:inherit}
+.bdg{display:inline-flex;align-items:center;height:1.12em;padding:0 .32em;margin-left:.5em;border-radius:.26em;border:.085em solid currentColor;font-size:.6em;font-weight:700;letter-spacing:.03em;line-height:1;vertical-align:.2em;opacity:.7}
+.hints{display:flex;align-items:center;gap:1.8em;white-space:nowrap}
+.hints span{display:inline-flex;align-items:center;gap:.45em}
+
+.gcat{display:flex;align-items:center;gap:.5em;font-weight:600;white-space:nowrap;overflow:hidden;color:rgba(255,255,255,.88)}
+.ruler{display:flex;align-items:center;font-weight:500;white-space:nowrap}
+.nowdot{border-radius:50%;background:#fff;box-shadow:0 0 8px rgba(0,0,0,.4)}
+.gv{overflow:hidden}
+.plate{display:flex;align-items:center}
+.plate .pn{flex:none;text-align:center;font-weight:500;color:rgba(255,255,255,.4)}
+.plate.f .pn{color:rgba(255,255,255,.62)}
+.plate .pl{flex:1;min-width:0;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
+.plate img{display:block;flex:none}
+.plate .sfx{font-weight:600;color:rgba(255,255,255,.72);max-width:100%}
+.lfb{font-weight:600;line-height:1.14;text-align:center;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:rgba(255,255,255,.88)}
+.cell{display:flex;align-items:center;overflow:hidden;background:rgba(255,255,255,.065)}
+.cell.ended,.cell.nd{background:rgba(255,255,255,.035)}
+.cell .ti{font-weight:500;display:flex;align-items:center;gap:.45em;min-width:0;color:#fff}
+.cell .ti span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cell.f .ti{font-weight:600}
+.cell.nd .ti{color:rgba(255,255,255,.5)}
+.eq{display:inline-flex;align-items:flex-end;gap:.13em;height:.78em;flex:none}
+.eq i{display:block;width:.17em;height:100%;background:currentColor;border-radius:.1em;transform-origin:bottom;animation:eq 1.1s ease-in-out infinite}
+.eq i:nth-child(1){transform:scaleY(.55)}.eq i:nth-child(2){animation-delay:-.35s}.eq i:nth-child(3){transform:scaleY(.4);animation-delay:-.7s}
+@keyframes eq{0%,100%{transform:scaleY(.4)}50%{transform:scaleY(1)}}
+.empty{display:flex;align-items:center;justify-content:center;font-weight:500;color:rgba(255,255,255,.6)}
+
+.panel{overflow:hidden}
+/* Side panels: one sheet of Liquid Glass floating over the live screen. What's underneath stays where it is and
+   shows through, softened and slightly deepened so the panel's own text always reads first. */
+.screen .panel.lg{z-index:20;background:rgba(20,21,26,.2);
+  -webkit-backdrop-filter:blur(40px) saturate(1.6) brightness(.7);backdrop-filter:blur(40px) saturate(1.6) brightness(.7);
+  box-shadow:0 40px 90px -30px rgba(0,0,0,.7)}
+.prow{display:flex;align-items:center;gap:20px;padding:0 24px;border-radius:999px;font-weight:500;color:rgba(255,255,255,.92);border:0}
+.prow .ic{width:1.15em;font-size:1.04em;color:rgba(255,255,255,.82)}
+.prow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prow.grp{padding-left:calc(44px + 1.15em)}
+.prow.sub{padding-left:calc(64px + 1.15em);color:rgba(255,255,255,.72)}
+.prow.sel .nm{font-weight:650;color:#fff}
+.prow .chev{color:rgba(255,255,255,.4);font-size:.82em}
+.pdiv{height:1px;background:rgba(255,255,255,.1)}
+
+/* ---------- data page ---------- */
+.data{max-width:1180px;margin:0 auto;padding:10px 0 60px}
+.data h2{font-size:28px;font-weight:700;letter-spacing:-.02em;margin:18px 0 6px}
+.data h3{font-size:15px;font-weight:600;margin:34px 0 10px;color:rgba(255,255,255,.85)}
+.data p{font-size:14px;color:rgba(255,255,255,.6);line-height:1.5}
+.fixes{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:10px;margin-top:18px}
+.fx{padding:14px 16px;border-radius:14px;background:rgba(255,255,255,.045);box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+.fx b{display:block;font-size:14px;font-weight:600;margin-bottom:4px}
+.fx span{font-size:13px;color:rgba(255,255,255,.58);line-height:1.45}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-weight:600;color:rgba(255,255,255,.45);padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.1);font-size:12px}
+td{padding:9px 10px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:middle}
+td.raw{font-family:ui-monospace,"SF Mono",Menlo,monospace;color:rgba(255,255,255,.5);font-size:12.5px;white-space:nowrap}
+td.cl{font-weight:600}
+td.nt{color:rgba(255,255,255,.5)}
+td.lo{width:120px}
+td.lo span{display:flex;align-items:center;justify-content:center;width:110px;height:40px;border-radius:9px;background:rgba(255,255,255,.06)}
+.chip2{display:inline-block;padding:1px 6px;border-radius:5px;border:1.5px solid currentColor;font-size:10.5px;font-weight:700;letter-spacing:.03em;opacity:.8}
+code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12.5px;color:rgba(255,255,255,.75)}
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1>Plozz Live TV <span>· Liquid Glass · tvOS 27.2 beta</span></h1>
+  <div class="seg" id="ver"></div>
+  <div class="seg" id="pan"></div>
+  <div class="seg" id="wal" title="Wallpaper when nothing is playing"></div>
+  <div class="seg" id="res"></div>
+  <div class="seg" id="dat"></div>
+  <div class="hint">arrows · Enter = Select · Esc = Back · P playing · R resolution</div>
+</div>
+<main id="main"></main>
+<svg id="lgdefs" width="0" height="0" style="position:absolute" aria-hidden="true"></svg>
+
+<script>
+"use strict";
+/*__LOGOS__*/
+/* =====================================================================
+   1. DATA CLEANUP — one normaliser feeds every surface.
+   ===================================================================== */
+const SUP = /[\u00B2\u00B3\u00B9\u02B0-\u02B8\u02E0-\u02E4\u1D2C-\u1D6A\u1D9B-\u1DBF\u2070-\u209C\u2C7C\u2C7D]/;
+const SUP_RUN = new RegExp(`(?:${SUP.source}[\\s/]*)+`, "gu");
+const SMALL_CAPS = {"ᴀ":"A","ʙ":"B","ᴄ":"C","ᴅ":"D","ᴇ":"E","ꜰ":"F","ɢ":"G","ʜ":"H","ɪ":"I","ᴊ":"J","ᴋ":"K","ʟ":"L","ᴍ":"M","ɴ":"N","ᴏ":"O","ᴘ":"P","ʀ":"R","ꜱ":"S","ᴛ":"T","ᴜ":"U","ᴠ":"V","ᴡ":"W","ʏ":"Y","ᴢ":"Z"};
+const DECOR = /[#*★☆✦✧✪✫✬✭✮✯✰◉●○◎■□▪▫◆◇♦☼☀✶✷✸✹✺※|│┃•►▶◄◀~=_]+/g;
+// "###### DSTV VIP HD/4K ######" is a divider row in the playlist, not a channel.
+const SEPARATOR = /^\s*[#=*\-–—_~★•|]{3,}.*[#=*\-–—_~★•|]{3,}\s*$/;
+const TECH = /^(?:SD|HD|FHD|UHD|4K|8K|HDR|HDR10|DV|HEVC|H\.?26[45]|RAW|VIP|LQ|HQ|BACKUP|\d{3,4}[PI]|\d{2,3}FPS)$/i;
+const REGIONS = {UK:"United Kingdom",GB:"United Kingdom",US:"United States",USA:"United States",AFR:"Africa",FR:"France",DE:"Germany",ES:"Spain",IT:"Italy",CA:"Canada",IE:"Ireland"};
+const BRANDS = {TV:"TV",BBC:"BBC",ITV:"ITV",ITV1:"ITV1",HBO:"HBO",TNT:"TNT",DSTV:"DStv","CANAL+":"Canal+","PARAMOUNT+":"Paramount+",UK:"UK",US:"US",USA:"USA",F1:"F1",NFL:"NFL",NBA:"NBA",ESPN:"ESPN",CNN:"CNN",MTV:"MTV",AMC:"AMC"};
+const MINOR = new Set(["and","of","on","the","in","at","for","a","an","to","by","or"]);
+const QLABEL = ["SD","HD","4K","8K"];
+
+function qOf(t){
+  t = t.toUpperCase();
+  if (t === "8K" || t === "4320P") return 3;
+  if (t === "4K" || t === "UHD" || t === "2160P" || t === "3840P") return 2;
+  if (t === "HD" || t === "FHD" || t === "1080P" || t === "1080I" || t === "720P") return 1;
+  if (t === "SD" || t === "576P" || t === "480P") return 0;
+  return -1;
+}
+function titleCase(s){
+  return s.split(" ").filter(Boolean).map((w,i) => {
+    const up = w.toUpperCase();
+    if (BRANDS[up]) return BRANDS[up];
+    if (/^\d/.test(w) && !/[A-Za-z]{2}/.test(w)) return w;
+    const lo = w.toLowerCase();
+    if (i > 0 && MINOR.has(lo)) return lo;
+    return lo.replace(/(^|[-'’(\/])(\p{L})/gu, (m,a,b) => a + b.toUpperCase());
+  }).join(" ");
+}
+/** Split an IPTV display string into a clean name plus structured metadata. */
+function parseIPTV(raw){
+  const r = {raw, tags:[], q:-1, fps:null, prefix:null, region:null, qPrefix:false, mixed:false, separator:SEPARATOR.test(raw)};
+  let s = [...raw].map(c => SMALL_CAPS[c] || c).join("");
+  const pm = s.match(/^\s*([A-Za-z0-9]{2,4})\s*[|│┃:]\s*/);
+  if (pm){ r.prefix = pm[1].toUpperCase(); s = s.slice(pm[0].length); }
+  s = s.replace(SUP_RUN, run => { r.tags.push(run.normalize("NFKC").replace(/\s+/g," ").trim()); return " "; });
+  s = s.normalize("NFKC").replace(/\p{Extended_Pictographic}|\uFE0F/gu," ").replace(DECOR," ").replace(/[\[\]{}()]/g," ");
+  const words = [];
+  for (const w of s.split(/\s+/).filter(Boolean)){
+    const parts = w.split("/").filter(Boolean);
+    if (parts.length && parts.every(p => TECH.test(p))) r.tags.push(w); else words.push(w);
+  }
+  for (const tag of r.tags) for (const t of tag.split(/[\s/]+/)){
+    const q = qOf(t); if (q > r.q) r.q = q;
+    const f = /^(\d{2,3})fps$/i.exec(t); if (f) r.fps = +f[1];
+  }
+  r.mixed = r.tags.some(t => /\b(?:SD|HD|FHD)\s*\/\s*(?:4K|UHD)\b/i.test(t));
+  if (r.prefix){
+    const q = qOf(r.prefix);
+    if (q >= 0){ r.qPrefix = true; if (q > r.q) r.q = q; }
+    else r.region = REGIONS[r.prefix] || r.prefix;
+  }
+  r.name = titleCase(words.join(" "));
+  r.badge = (r.q >= 2 && !r.mixed) ? QLABEL[r.q] : null;
+  return r;
+}
+function catInfo(raw){
+  const p = parseIPTV(raw);
+  const group = p.qPrefix ? "Ultra HD" : (p.region || "Other");
+  let name = p.name;
+  if (!name || name.toLowerCase() === group.toLowerCase() || group.toLowerCase().startsWith(name.toLowerCase())) name = "General";
+  const badge = p.qPrefix ? (p.q === 3 ? "8K" : null) : p.badge;
+  return {group, name, badge, key:`c:${group}:${name}`, parsed:p};
+}
+
+/* ---- raw provider data (as received) ---- */
+const RAW_CATS = [
+  ["4K| 24/7 ᵁᴴᴰ ³⁸⁴⁰ᴾ",46],["4K| RELAX ᵁᴴᴰ ³⁸⁴⁰ᴾ ☼",27],["4K| ᵁᴴᴰ ³⁸⁴⁰ᴾ",45],["8K| SPORT ON AIR ⁸ᴷ",605],
+  ["AFR| AFRICA VIP HD/4K",408],["AFR| AZAM NETWORK",88],["AFR| CABO VERDE ⱽᴵᴾ",25],["AFR| CANAL+ VIP HD/4K",123],
+  ["AFR| DSTV VIP HD/4K",181],["AFR| ETHIOPIA & ERITREA",8],
+  ["UK| NOW TV ᴴᴰ/ᴿᴬᵂ",64],["UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",212],["UK| ENTERTAINMENT ᴴᴰ",341],["UK| NEWS & DOCUMENTARY",58],
+  ["US| ENTERTAINMENT ᴴᴰ",522],["US| 24/7 ᴿᴬᵂ ⁶⁰ᶠᵖˢ",310]
+];
+/*__SCHED__*/
+// logo: tvg-logo as supplied. "flag:" entries are country flags the provider used as logos.
+const RAW_CH = [
+  {raw:"## NOW TV ENTERTAINMENT ᴴᴰ/ᴿᴬᵂ ##",cat:"UK| NOW TV ᴴᴰ/ᴿᴬᵂ",num:101,logo:"now-tv",art:["studio",{h:300}],sched:"nowEnt"},
+  {raw:"## NOW TV SPORT ᴴᴰ/ᴿᴬᵂ ##",cat:"UK| NOW TV ᴴᴰ/ᴿᴬᵂ",num:102,logo:"now-tv",art:["f1"],sched:"nowSport"},
+  {raw:"## NOW TV SPORT ᵁᴴᴰ ³⁸⁴⁰ᴾ ##",cat:"UK| NOW TV ᴴᴰ/ᴿᴬᵂ",num:103,logo:"now-tv",art:["f1"],sched:"nowSport"},
+  {raw:"## PARAMOUNT+ ORIGINAL ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##",cat:"US| ENTERTAINMENT ᴴᴰ",num:104,logo:"paramount-plus-us",art:["drama"],sched:"paramount"},
+  {raw:"## 24/7 ACTION/ADVENTURE ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##",cat:"US| 24/7 ᴿᴬᵂ ⁶⁰ᶠᵖˢ",num:120,logo:"flag:us",art:["movie"],sched:null},
+  {raw:"###### DSTV VIP HD/4K ######",cat:"AFR| DSTV VIP HD/4K",num:0,logo:"flag:za",art:null,sched:null},
+  {raw:"UK| ## SKY SPORTS MAIN EVENT ᵁᴴᴰ ³⁸⁴⁰ᴾ ##",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:401,logo:"sky-sports-main-event-uk",art:["football"],sched:"mainEvent"},
+  {raw:"UK| ## SKY SPORTS MAIN EVENT ᴴᴰ/ᴿᴬᵂ ##",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:402,logo:"sky-sports-main-event-uk",art:["football"],sched:"mainEvent"},
+  {raw:"UK| ## SKY SPORTS F1 ᵁᴴᴰ ³⁸⁴⁰ᴾ ##",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:403,logo:"sky-sports-f1-uk",art:["f1",{car:"#ff8a00"}],sched:"skyF1"},
+  {raw:"UK| ★ TNT SPORTS 1 ᴴᴰ ★",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:405,logo:"tnt-sports-1-uk",art:["football",{k1:"#ffffff",k2:"#d4232b",seed:23,g1:"#2b7f45",g2:"#21663a"}],sched:"tnt"},
+  {raw:"UK| EUROSPORT 1 ᵁᴴᴰ ³⁸⁴⁰ᴾ",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:410,logo:"eurosport-1-uk",art:["cycling"],sched:"euro"},
+  {raw:"UK| SKY SPORTS GOLF ᴴᴰ",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:412,logo:"sky-sports-golf-uk",art:["golf"],sched:"golf"},
+  {raw:"UK| SKY SPORTS TENNIS ᴴᴰ ⁵⁰ᶠᵖˢ",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:414,logo:"sky-sports-tennis-uk",art:["tennis"],sched:"tennis"},
+  {raw:"UK| BBC ONE ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:501,logo:"bbc-one-uk",art:["news",{h:214,acc:"#c01818"}],sched:"bbc1"},
+  {raw:"UK| ITV1 ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:503,logo:"itv-1-uk",art:["quiz"],sched:"itv1"},
+  {raw:"UK| CHANNEL 4 ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:504,logo:"channel-4-uk",art:["home"],sched:"c4"},
+  {raw:"UK| COMEDY CENTRAL ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:507,logo:"comedy-central-uk",art:["studio",{h:28}],sched:"comedy"},
+  {raw:"UK| SKY NEWS ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:601,logo:"sky-news-uk",art:["news"],sched:"skyNews"},
+  {raw:"UK| BBC NEWS ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:602,logo:"bbc-news-uk",art:["news",{h:352,acc:"#b80000"}],sched:"bbcNews"},
+  {raw:"UK| SKY CINEMA PREMIERE ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:701,logo:"sky-cinema-premiere-uk",art:["movie"],sched:"cinema"},
+  {raw:"UK| DISCOVERY ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:801,logo:"discovery-channel-uk",art:["ocean"],sched:"discovery"},
+  {raw:"UK| NAT GEO WILD ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:805,logo:"national-geographic-wild-uk",art:["savanna"],sched:"natgeo"},
+  {raw:"UK| HISTORY ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:806,logo:"sky-history-light-uk",art:["drama",{warm:"#ffcf8a",h:25}],sched:"history"}
+];
+
+/* ---- clean model ---- */
+const CAT_GROUPS = [];
+for (const [raw,count] of RAW_CATS){
+  const c = catInfo(raw);
+  let g = CAT_GROUPS.find(x => x.name === c.group);
+  if (!g){ g = {name:c.group, items:[]}; CAT_GROUPS.push(g); }
+  g.items.push({...c, count, raw});
+}
+const CH = [], HIDDEN = [];
+for (const r of RAW_CH){
+  const p = parseIPTV(r.raw), cat = catInfo(r.cat);
+  if (p.separator){ HIDDEN.push(r); continue; }
+  const region = p.region || cat.parsed.region;
+  const key = (region || "") + "|" + p.name.toLowerCase();
+  const variant = {q:Math.max(p.q,1), fps:p.fps, num:r.num, raw:r.raw};
+  let ch = CH.find(c => c.key === key);
+  if (ch){ ch.variants.push(variant); if (p.q > ch.q) ch.q = p.q; ch.badge = ch.q >= 2 ? QLABEL[ch.q] : null; continue; }
+  CH.push({key, name:p.name, num:r.num, q:p.q, badge:p.badge, region, cat:cat.key,
+    logo:r.logo && !r.logo.startsWith("flag:") ? r.logo : null, flag:!!(r.logo && r.logo.startsWith("flag:")),
+    art:r.art, progs:r.sched ? [...SCHED[r.sched]].sort((a,b) => a.s - b.s) : [], variants:[variant]});
+}
+// Channels that share one logo show the part of the name the logo doesn't say ("NOW TV" + "Sport").
+const byLogo = {};
+CH.forEach(ch => { if (ch.logo) (byLogo[ch.logo] ||= []).push(ch); });
+for (const list of Object.values(byLogo)) if (list.length > 1){
+  const words = list.map(c => c.name.split(" ")); let n = 0;
+  while (words.every(w => w[n] && w[n].toLowerCase() === words[0][n].toLowerCase())) n++;
+  list.forEach((c,i) => c.suffix = words[i].slice(n).join(" ") || c.name);
+}
+const byNum = n => CH.find(c => c.variants.some(v => v.num === n));
+const FAV = [401, 403, 501, 601].map(byNum);
+const TOTAL = 56761;
+
+/* ---- logos: tvg-logo images, trimmed to their ink so they can be sized optically ---- */
+const LOGO = {};
+// Provider metadata (logoNeedsDarkBackground's counterpart): marks too dark for a dark UI are drawn light.
+const LIGHTEN = new Set(["paramount-plus-us"]);
+function prepLogos(){
+  return Promise.all(Object.entries(LOGO_SRC).map(([k,src]) => new Promise(done => {
+    const im = new Image();
+    im.onload = () => {
+      const c = document.createElement("canvas"); c.width = im.naturalWidth; c.height = im.naturalHeight;
+      const x = c.getContext("2d"); x.drawImage(im,0,0);
+      const d = x.getImageData(0,0,c.width,c.height).data;
+      let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+      for (let y = 0; y < c.height; y++) for (let i = 0; i < c.width; i++) if (d[(y*c.width+i)*4+3] > 12){ if (i<x0) x0=i; if (i>x1) x1=i; if (y<y0) y0=y; if (y>y1) y1=y; }
+      if (x1 < 0){ LOGO[k] = {src, a:im.naturalWidth/im.naturalHeight}; return done(); }
+      const w = x1-x0+1, h = y1-y0+1, o = document.createElement("canvas"); o.width = w; o.height = h;
+      o.getContext("2d").drawImage(c, x0, y0, w, h, 0, 0, w, h);
+      // Mean ink luminance: a dark mark (navy Paramount+) is drawn as a light monochrome mark
+      // instead of being put on a light plate (logoNeedsDarkBackground inverse).
+      let L = 0, n = 0;
+      for (let i = 0; i < d.length; i += 16) if (d[i+3] > 128){ L += .2126*d[i] + .7152*d[i+1] + .0722*d[i+2]; n++; }
+      LOGO[k] = {src:o.toDataURL(), a:w/h, dark:LIGHTEN.has(k) || (n > 0 && L/n/255 < .28)}; done();
+    };
+    im.onerror = done; im.src = src;
+  })));
+}
+/** Equal visual area, clamped to the box: wide wordmarks and square marks read at the same weight. */
+function logoSize(key, bw, bh, k){
+  const a = LOGO[key].a; let h = Math.sqrt(k*bw*bh/a), w = h*a;
+  const s = Math.min(1, bw/w, bh/h); return {w:w*s, h:h*s};
+}
+const MONO = "filter:brightness(0) invert(1);opacity:.9;";
+const logoImg = (ch,bw,bh,k=.4) => { const z = logoSize(ch.logo,bw,bh,k); return `<img src="${LOGO[ch.logo].src}" alt="${ch.name}" style="${LOGO[ch.logo].dark?MONO:""}width:${z.w.toFixed(1)}px;height:${z.h.toFixed(1)}px">`; };
+const hasLogo = ch => ch.logo && LOGO[ch.logo];
+
+/* =====================================================================
+   2. TIME
+   ===================================================================== */
+const NOW = T("18:52");
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const hm = m => { const h = Math.floor(m/60)%24; return `${h%12||12}:${String(m%60).padStart(2,"0")}`; };
+const ap = m => (Math.floor(m/60)%24) >= 12 ? "PM" : "AM";
+const fmtAP = m => `${hm(m)} ${ap(m)}`;
+const range = p => `${hm(p.s)} – ${hm(p.s+p.d)}`;
+const isNow = p => p && p.s <= NOW && NOW < p.s + p.d;
+const dur = m => m >= 60 ? `${Math.floor(m/60)} hr${m%60 ? " " + m%60 + " min" : ""}` : `${m} min`;
+const left = p => `${dur(p.s + p.d - NOW)} left`;
+const nowProg = ch => ch.progs.find(isNow) || null;
+const inWin = (ch,t0,win) => ch.progs.filter(p => p.s < t0 + win && p.s + p.d > t0);
+const T0 = T("18:30");
+
+/* =====================================================================
+   3. LIVE PICTURE STAND-INS (vector "video frames")
+   ===================================================================== */
+/*__ART__*/
+
+/* =====================================================================
+   4. TV COMPONENTS
+   ===================================================================== */
+const IC = {
+  search:'<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20 20"/></svg>',
+  multiview:'<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M12 4.5v15M3 12h18"/></svg>',
+  sliders:'<svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
+  antenna:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.7"/><path d="M8.6 15.4a4.8 4.8 0 0 1 0-6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M5.8 18.2a8.8 8.8 0 0 1 0-12.4M18.2 5.8a8.8 8.8 0 0 1 0 12.4"/></svg>',
+  star:'<svg viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.6.7-4.1 3.9 1 5.6L12 16.5l-5 2.7 1-5.6-4.1-3.9 5.6-.7z"/></svg>',
+  clock:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  check:'<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  chevR:'<svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg>',
+  chevD:'<svg viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></svg>',
+  sidebar:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3.2"/><path d="M9.5 5v14"/></svg>',
+  speaker:'<svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.5a7.6 7.6 0 0 1 0 11"/></svg>',
+  play:'<svg viewBox="0 0 24 24"><path d="M7 5.5l11 6.5-11 6.5z" fill="currentColor" stroke="none"/></svg>',
+  playpause:'<svg viewBox="0 0 24 24"><path d="M3.5 6.5l7 5.5-7 5.5z" fill="currentColor" stroke="none"/><path d="M15 6.5v11M19.5 6.5v11"/></svg>',
+  bell:'<svg viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg>'
+};
+const r1 = v => Math.round(v*10)/10;
+const B = (x,y,w,h) => `left:${r1(x)}px;top:${r1(y)}px;${w!=null?`width:${r1(w)}px;`:""}${h!=null?`height:${r1(h)}px;`:""}`;
+const qb = q => q ? `<span class="bdg">${q}</span>` : "";
+const EQ = '<span class="eq"><i></i><i></i><i></i></span>';
+const progBar = (p,w,h) => `<span class="prog" style="width:${w}px;height:${h}px"><i style="width:${clamp((NOW-p.s)/p.d,0,1)*100}%"></i></span>`;
+const PLATE = -99;
+
+// 4K is denser (more rows, three hours) at a size that still reads from the sofa.
+const LAYOUT = {
+  "1080":{PX:80, PY:64, hdrH:216, pvW:384, picR:22, gap:44, gGap:40,
+          plateW:236, numW:66, logoPad:30, rowH:88, rowGap:12, cg:12, cellR:24, rulerH:52, win:120,
+          title:54, meta:24, logoH:44, fsCell:27, fsRuler:22, fsNum:22, sfx:16, fb:19, hint:22},
+  "4k":  {PX:96, PY:72, hdrH:234, pvW:416, picR:22, gap:48, gGap:44,
+          plateW:244, numW:66, logoPad:22, rowH:74, rowGap:10, cg:10, cellR:22, rulerH:50, win:180,
+          title:56, meta:24, logoH:44, fsCell:25, fsRuler:22, fsNum:21, sfx:15, fb:17, hint:22}
+};
+
+/* ---- the guide: channels, programmes, one focus ---- */
+function guideRows(){
+  const k = S.cat.key;
+  if (k === "all") return CH;
+  if (k === "fav") return FAV;
+  if (k === "recent") return [...new Set([S.v === "playing" ? S.playing : null, byNum(401), byNum(501)].filter(Boolean))];
+  return CH.filter(ch => ch.cat === k);
+}
+/** Index of the focused programme in a row, or -1 when the channel plate has focus. */
+function rowFocus(ch, win){
+  const ps = inWin(ch, T0, win);
+  if (S.col === PLATE || !ps.length) return {ps, i:-1};
+  let n = ps.findIndex(isNow); if (n < 0) n = 0;
+  return {ps, i:clamp(n + S.col, 0, ps.length - 1)};
+}
+function logoMark(ch, bw, bh, c){
+  if (hasLogo(ch) && ch.suffix) return logoImg(ch, bw, bh*.56, .5) + `<span class="sfx one" style="font-size:${c.sfx}px">${ch.suffix}</span>`;
+  if (hasLogo(ch)) return logoImg(ch, bw, bh, .42);
+  return `<span class="lfb" style="font-size:${c.fb}px;max-width:${bw}px">${ch.name.replace(/\//g, "/\u200b")}</span>`;
+}
+/** Channel plate: a quiet number, then the real logo. */
+function plate(ch, x, y, c, f){
+  const bw = c.plateW - c.numW - 18, bh = c.rowH - c.logoPad;
+  return `<div class="a plate${f?" lg f":""}" style="${B(x, y, c.plateW, c.rowH)};border-radius:${c.cellR}px;--fs:1.05"><span class="pn tnum" style="width:${c.numW}px;font-size:${c.fsNum}px">${ch.num}</span><div class="pl" style="padding-right:18px">${logoMark(ch, bw, bh, c)}</div></div>`;
+}
+function cell(o){
+  const c = o.c;
+  const ti = o.w < 110 ? "" : `<div class="ti" style="position:relative;font-size:${c.fsCell}px">${o.eq?EQ:""}<span>${o.title}</span></div>`;
+  const past = o.past > 0 ? `<i class="past" style="width:${Math.min(o.past, o.w)}px"></i>` : "";
+  return `<div class="a cell${o.nd?" nd":""}${o.f?" lg f":""}${o.ended?" ended":""}" style="${B(o.x, o.y, o.w, c.rowH)};border-radius:${c.cellR}px;padding:0 24px;--fs:${o.w>600?1.02:1.04}">${past}${ti}</div>`;
+}
+function guide(o){
+  const {c, x, y, w, h} = o, win = o.win || c.win, playing = S.v === "playing" ? S.playing : null;
+  const tlX = c.plateW + c.cg, tlW = w - tlX, ppm = tlW / win;
+  let out = `<div class="a gcat sh" style="${B(x, y, c.plateW, c.rulerH)};font-size:${c.fsRuler}px;padding:0 ${Math.round(c.fsRuler*.6)}px"><span class="ic">${IC.sidebar}</span><span class="one">${S.cat.label}</span></div>`;
+  // Ruler: half-hours already gone are quieter; a small tag marks the time now and pushes aside any label it would touch.
+  const nx = x + tlX + (NOW - T0)*ppm, tagW = Math.round(c.fsRuler*3.6), tagH = Math.round(c.rulerH*.78);
+  for (let t = T0; t < T0 + win; t += 30){
+    const lx = x + tlX + (t - T0)*ppm + 6;
+    if (lx + c.fsRuler*2.6 > nx - tagW/2 - 8 && lx < nx + tagW/2 + 8) continue;
+    out += `<div class="a ruler tnum sh${t + 30 <= NOW ? " gone" : " t2"}" style="${B(lx, y, null, c.rulerH)};font-size:${c.fsRuler}px">${hm(t)}</div>`;
+  }
+  out += `<div class="a nowtag tnum" style="${B(nx - tagW/2, y + (c.rulerH - tagH)/2, tagW, tagH)};font-size:${Math.round(c.fsRuler*.92)}px">${hm(NOW)}</div>`;
+  const rows = guideRows(), PAD = 24, vy = y + c.rulerH + 14, vh = y + h - vy;
+  out += `<div class="a nowln" style="${B(nx, y + (c.rulerH + tagH)/2, null, vy - PAD/2 - y - (c.rulerH + tagH)/2)}"></div>`;
+  out += `<div class="a gv" style="${B(x - PAD, vy - PAD/2, w + 2*PAD, vh + PAD/2)}">`;
+  if (!rows.length) return out + `<div class="a empty sh" style="${B(PAD, PAD, w, 200)};font-size:${c.fsCell}px">No channels in ${S.cat.label}</div></div>`;
+  // The now line runs behind the glass: crisp in the gaps between rows, softened through each cell, never over text.
+  out += `<div class="a nowln" style="${B(PAD + tlX + (NOW - T0)*ppm, 0, null, vh + PAD/2)};z-index:0"></div>`;
+  const per = c.rowH + c.rowGap, vis = Math.floor(vh / per);
+  const scroll = Math.max(0, S.f - Math.max(1, vis - 2)) * per;
+  rows.forEach((ch, r) => {
+    const ry = r*per - scroll + PAD/2;
+    if (ry + c.rowH < 0 || ry > vh + PAD) return;
+    const on = r === S.f && !S.side, {ps, i} = rowFocus(ch, win);
+    out += plate(ch, PAD, ry, c, on && S.col === PLATE);
+    if (!ps.length) out += cell({c, x:PAD + tlX, y:ry, w:tlW - c.cg, title:"No guide information", nd:1, f:on && S.col !== PLATE});
+    else ps.forEach((p, k) => {
+      const a = Math.max(p.s, T0), b = Math.min(p.s + p.d, T0 + win);
+      out += cell({c, x:PAD + tlX + (a - T0)*ppm, y:ry, w:(b - a)*ppm - c.cg, title:p.t, f:on && k === i, eq:playing === ch && isNow(p),
+        past:(Math.min(NOW, b) - a)*ppm, ended:p.s + p.d <= NOW});
+    });
+  });
+  return out + `</div>`;
+}
+
+/** Logo, title, one line of time. Nothing else. */
+function heroLogo(ch, c, big){
+  if (!hasLogo(ch)) return `<span class="sh" style="font-size:${c.meta+4}px;font-weight:650">${ch.name}</span>`;
+  const z = logoSize(ch.logo, big ? 300 : 260, big ? c.logoH + 8 : c.logoH, 1);
+  return `<img src="${LOGO[ch.logo].src}" alt="" style="${LOGO[ch.logo].dark?MONO:""}width:${z.w}px;height:${z.h}px">${ch.suffix?`<span class="sfx sh" style="font-size:${c.meta+2}px">${ch.suffix}</span>`:""}`;
+}
+function heroInfo(ch, p, c){
+  const badge = ch.badge ? `<span class="bdg sh" style="font-size:${c.meta+6}px;margin-left:0">${ch.badge}</span>` : "";
+  const head = `<div class="hlogo" style="height:${c.logoH}px">${heroLogo(ch, c)}${badge}</div>`;
+  if (!p) return `${head}<div class="htitle one sh" style="font-size:${c.title}px;margin-top:14px">${ch.name}</div><div class="t2 sh" style="font-size:${c.meta}px;margin-top:14px">No guide information</div>`;
+  const meta = isNow(p) ? `${progBar(p, 220, 6)}<span class="t2 tnum sh">${left(p)}</span>` : `<span class="t2 tnum sh">${range(p)}</span>`;
+  return `${head}<div class="htitle one sh" style="font-size:${c.title}px;margin-top:14px">${p.t}</div><div class="meta" style="font-size:${c.meta}px;margin-top:14px">${meta}</div>`;
+}
+
+/* ---- LEFT: categories. Back, or ← from the channel plates ---- */
+function panelEntries(){
+  const E = [
+    {key:"a:search", t:"Search", ic:"search", kind:"act"},
+    {key:"a:mv", t:"Multiview", ic:"multiview", kind:"act"},
+    {key:"a:manage", t:"Manage Channels", ic:"sliders", kind:"act"},
+    {div:1},
+    {key:"all", t:"All Channels", ic:"antenna", kind:"cat"},
+    {key:"fav", t:"Favourites", ic:"star", kind:"cat"},
+    {key:"recent", t:"Recently Watched", ic:"clock", kind:"cat"},
+    {div:1}
+  ];
+  for (const g of CAT_GROUPS){
+    const open = S.pg === g.name;
+    E.push({key:"g:" + g.name, t:g.name, kind:"group", open, group:g.name});
+    if (open) for (const it of g.items) E.push({key:it.key, t:it.name, kind:"sub", badge:it.badge, group:g.name});
+  }
+  return E;
+}
+function leftPanel(K, H){
+  const x = 40, y = 40, w = K ? 520 : 470, h = H - 2*y, pad = 20, rh = 62, fs = 27;
+  const E = panelEntries(); let yy = pad + 6; const items = [];
+  for (const e of E){
+    if (e.div){ items.push({e, y:yy}); yy += 26; continue; }
+    const eh = e.kind === "sub" ? rh - 6 : rh;
+    items.push({e, y:yy, h:eh}); yy += eh + 4;
+  }
+  const fq = items.find(q => q.e.key === S.pkey);
+  const off = fq ? Math.max(0, fq.y + fq.h + pad + 40 - h) : 0;
+  let out = `<div class="a lg panel" style="${B(x, y, w, h)};border-radius:48px">`;
+  for (const {e, y:ey, h:eh} of items){
+    const top = ey - off; if (top < -60) continue;
+    if (e.div){ out += `<div class="a pdiv" style="${B(pad + 24, top + 12, w - 2*pad - 48, 1)}"></div>`; continue; }
+    const f = e.key === S.pkey, sel = e.key === S.cat.key;
+    out += `<div class="a prow ${e.kind === "group" ? "grp" : e.kind === "sub" ? "sub" : ""}${sel?" sel":""} hl${f?" f":""}" style="${B(pad, top, w - 2*pad, eh)};font-size:${e.kind === "sub" ? fs - 2 : fs}px;--fs:1.03">${e.ic?`<span class="ic">${IC[e.ic]}</span>`:""}<span class="nm">${e.t}${qb(e.badge)}</span>${sel?`<span class="ic">${IC.check}</span>`:""}${e.kind === "group"?`<span class="ic chev">${e.open?IC.chevD:IC.chevR}</span>`:""}</div>`;
+  }
+  return out + `</div>`;
+}
+
+/* ---- RIGHT: channel details. Select on a channel plate (or hold Select) ---- */
+const upcoming = ch => ch.progs.filter(p => p.s + p.d > NOW);
+/* Channel panel. One column, read top to bottom, sized to its content:
+   which channel → what's on → act on it → what's next (a quiet footnote).
+   tvOS text sizes (body 29, title 52) so it reads from the sofa; 4K scales up, never down. */
+const heroProg = ch => upcoming(ch)[0] || null;
+function rightPanel(K, W, H, ch, c){
+  const s = K ? 1.2 : 1, z = n => Math.round(n*s);
+  const w = K ? 760 : 600, x = W - 40 - w, y = 40, h = H - 2*y, pad = z(56);
+  const ps = upcoming(ch), p = ps[0] || null, nx = ps[1] || null;
+  // top · the channel
+  const logo = hasLogo(ch) ? (() => { const q = logoSize(ch.logo, z(200), z(52), 1); return `<img src="${LOGO[ch.logo].src}" alt="" style="${LOGO[ch.logo].dark?MONO:""}width:${q.w}px;height:${q.h}px;display:block">`; })()
+                           : `<span style="font-size:${z(34)}px;font-weight:700">${ch.name}</span>`;
+  const head = `<div style="display:flex;align-items:center;gap:${z(14)}px;height:${z(56)}px">${logo}${ch.suffix?`<span style="font-size:${z(29)}px;font-weight:600;color:rgba(255,255,255,.85)">${ch.suffix}</span>`:""}${ch.badge?`<span class="bdg" style="font-size:${z(34)}px;margin-left:${z(4)}px;opacity:.5">${ch.badge}</span>`:""}</div>`;
+  // middle · now, then next
+  let body;
+  if (!p) body = `<div class="t2" style="margin-top:${z(56)}px;font-size:${z(29)}px">No guide information</div>`;
+  else {
+    const when = isNow(p) ? `${progBar(p, z(140), z(6))}<span class="tnum">${left(p)}</span>` : `<span class="tnum">Starts ${hm(p.s)}</span>`;
+    body = `<div style="margin-top:${z(56)}px;font-size:${z(52)}px;font-weight:700;line-height:1.1;letter-spacing:-.015em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden">${p.t}</div>`
+      + `<div class="meta t2" style="font-size:${z(29)}px;margin-top:${z(18)}px">${when}</div>`
+      + (p.desc ? `<div class="t2" style="font-size:${z(29)}px;line-height:1.35;margin-top:${z(28)}px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden">${p.desc}</div>` : "")
+  }
+  const next = nx ? `<div style="margin-top:${z(40)}px;font-size:${z(29)}px;display:flex;gap:${z(16)}px;white-space:nowrap"><span class="t3">Next</span><span class="one" style="flex:1;color:rgba(255,255,255,.85);font-weight:500">${nx.t}</span><span class="t3 tnum">${hm(nx.s)}</span></div>` : "";
+  // bottom · actions, anchored
+  const bh = z(76);
+  const btn = (ic, label, i) => {
+    const f = S.ra === i;
+    return `<div class="gcat hl btn${f?" f":""}" style="position:relative;height:${bh}px;${label?"flex:1":`width:${bh}px;flex:none`};padding:0;border-radius:999px;font-size:${z(30)}px;justify-content:center;color:#fff;--fs:1.05"><span class="ic">${IC[ic]}</span>${label?`<span>${label}</span>`:""}</div>`;
+  };
+  const acts = `<div style="display:flex;gap:${z(16)}px;margin-top:${z(44)}px">${btn("play","Watch",0)}${btn("multiview",null,1)}${btn("star",null,2)}</div>`;
+  return `<div class="a" style="${B(x, y, w, h)};display:flex;align-items:center;z-index:20"><div class="lg panel" style="position:relative;width:100%;border-radius:${z(48)}px;padding:${pad}px">${head}${body}${acts}${next}</div></div>`;
+}
+
+/* =====================================================================
+   5. THE SCREEN — nothing playing / already playing
+   The big picture is always live: the channel you are watching, or, when nothing
+   is on, a muted preview of the focused channel. The guide floats over it in glass.
+   ===================================================================== */
+/* One app-wide background (AppBackground), picked in Settings › Appearance › Background.
+   A near-black floor with a few large, very soft pools of colour. Text never sits on anything
+   bright, but every piece of Liquid Glass has a little colour to pick up and bend. */
+const WALLS = {
+  midnight:{name:"Midnight", base:"#0a0b10", pools:[["44,84,196",.4,"8% 2%","62% 74%"],["30,54,140",.36,"98% 100%","58% 68%"],["92,56,170",.18,"76% 12%","40% 46%"]]},
+  aurora:{name:"Aurora", base:"#080d0f", pools:[["18,128,116",.32,"2% 100%","60% 70%"],["104,58,176",.3,"96% 2%","56% 64%"],["30,92,160",.14,"50% 48%","46% 52%"]]},
+  dusk:{name:"Dusk", base:"#0f0a0d", pools:[["140,46,104",.34,"96% 4%","58% 68%"],["176,94,34",.24,"2% 100%","56% 64%"],["120,34,52",.14,"48% 56%","42% 50%"]]},
+  graphite:{name:"Graphite", base:"#0f1012", pools:[["140,150,172",.14,"8% 0%","72% 82%"],["110,114,130",.12,"98% 100%","62% 72%"]]},
+  black:{name:"Black", base:"#0b0b0c", pools:[]}
+};
+const WALL_KEYS = Object.keys(WALLS);
+function wallCSS(k){
+  const w = WALLS[k];
+  return [...w.pools.map(([c, a, pos, size]) => `radial-gradient(${size} at ${pos},rgba(${c},${a}),rgba(${c},${(a*.42).toFixed(3)}) 45%,rgba(${c},0) 100%)`), w.base].join(",");
+}
+const wallBG = k => `<div class="a wall" style="background:${wallCSS(k)}"></div>`;
+
+/* Settings › Appearance › Background. Focus previews the background on the whole screen. */
+function bgPicker(m){
+  const K = m.k4, W = m.W, H = m.H, c = LAYOUT[K ? "4k" : "1080"];
+  const fk = WALL_KEYS[S.wf];
+  let h = wallBG(fk);
+  // left: the Appearance list, one piece of glass
+  const px = 40, py = 40, pw = K ? 520 : 470, ph = H - 2*py, rh = 66;
+  const rowsL = [["Theme","Dark"],["Background",WALLS[S.wall].name],["Liquid Glass","Standard"],["Navigation","Sidebar"]];
+  h += `<div class="a lg panel" style="${B(px, py, pw, ph)};border-radius:40px">`
+    + `<div class="a t2 sh" style="${B(36, 34, pw - 72, 40)};font-size:24px;font-weight:600">Appearance</div>`
+    + rowsL.map(([a, b], i) => `<div class="a lg prow${i===1?" f":""}" style="${B(14, 92 + i*(rh + 6), pw - 28, rh)};font-size:27px;--fs:1"><span class="nm">${a}</span><span class="t2" style="font-size:24px">${b}</span>${i===1?`<span class="ic" style="font-size:20px;color:rgba(255,255,255,.6)">${IC.chevR}</span>`:""}</div>`).join("")
+    + `</div>`;
+  // right: title + swatches
+  const rx = px + pw + 80, rw = W - rx - c.PX, cols = 3, gap = K ? 48 : 40;
+  const tw = Math.floor((rw - gap*(cols - 1)) / cols), th = Math.round(tw * 9/16), nameH = 64;
+  h += `<div class="a sh" style="${B(rx, 92, rw, 70)};font-size:${K?60:56}px;font-weight:700;letter-spacing:-.02em">Background</div>`;
+  h += `<div class="a t2 sh" style="${B(rx, 170, rw, 40)};font-size:${K?26:25}px">Behind every screen. Liquid Glass picks up its colour.</div>`;
+  const gy = 250;
+  WALL_KEYS.forEach((k, i) => {
+    const x = rx + (i % cols)*(tw + gap), y = gy + Math.floor(i / cols)*(th + nameH + gap*0.5), f = i === S.wf, sel = k === S.wall;
+    // each swatch carries a tiny guide made of the same glass, so you see the effect, not just a colour
+    const sx = Math.round(tw*.08), sw = tw - 2*sx, bh = Math.round(th*.14), bg = Math.round(th*.05);
+    const mini = [0,1,2].map(r => `<div class="a lg" style="${B(sx, Math.round(th*.3) + r*(bh + bg), Math.round(sw*.24), bh)};border-radius:${bh*.3}px"></div><div class="a lg${r===0?" mf":""}" style="${B(sx + Math.round(sw*.27), Math.round(th*.3) + r*(bh + bg), Math.round(sw*(r===1?.42:.73)), bh)};border-radius:${bh*.3}px"></div>`).join("");
+    h += `<div class="a swatch${f?" f":""}" style="${B(x, y, tw, th)};border-radius:${K?24:22}px;background:${wallCSS(k)}">${mini}</div>`;
+    h += `<div class="a sh${f?"":" t2"}" style="${B(x, y + th + 16, tw, 40)};font-size:${K?27:26}px;font-weight:${f?600:500};display:flex;align-items:center;gap:10px">${WALLS[k].name}${sel?`<span class="ic" style="font-size:22px">${IC.check}</span>`:""}</div>`;
+  });
+  return h;
+}
+
+function screen(m){
+  const K = m.k4, W = m.W, H = m.H, c = LAYOUT[K ? "4k" : "1080"];
+  const rows = guideRows(); S.f = clamp(S.f, 0, Math.max(0, rows.length - 1));
+  const fch = rows[S.f] || null, playing = S.v === "playing" ? S.playing : null;
+  // Playing: the channel stays full-screen under the glass. Nothing playing: a clean, dark canvas.
+  if (S.v === "bg") return bgPicker(m);
+  let h = playing ? `<div class="a art video">${art(playing)}</div>` : wallBG(S.wall);
+  if (playing && S.full) return h;
+  const gy = c.PY + c.hdrH + c.gGap;
+  if (playing) h += `<div class="a dim"></div><div class="a veil" style="${B(0, gy - 90, W, H - gy + 90)}"></div>`;
+  // The side panels float over whatever is on screen; nothing underneath moves or shrinks.
+  const LX = c.PX;
+  let ix = LX;
+  if (playing && fch && fch !== playing){
+    // Multiview preview: the focused channel plays muted in a glass frame; the big picture keeps its sound.
+    h += `<div class="a pic art" style="${B(LX, c.PY, c.pvW, c.hdrH)};border-radius:${c.picR}px">${art(fch)}</div>`;
+    ix += c.pvW + c.gap;
+  } else if (!playing && fch){
+    // Nothing playing: the focused channel previews muted in a plain frame.
+    h += `<div class="a pic art" style="${B(LX, c.PY, c.pvW, c.hdrH)};border-radius:${c.picR}px">${art(fch)}</div>`;
+    ix += c.pvW + c.gap;
+  }
+  if (fch){
+    const fr = rowFocus(fch, c.win), fp = fr.i >= 0 ? fr.ps[fr.i] : nowProg(fch);
+    const hints = playing && fch !== playing
+      ? `<div class="hints t2 sh" style="font-size:${c.hint}px;margin-top:22px"><span><span class="ic">${IC.play}</span>Watch</span><span><span class="ic">${IC.playpause}</span>Add to Multiview</span></div>` : "";
+    h += `<div class="a" style="${B(ix, c.PY, W - ix - c.PX, c.hdrH)};display:flex;flex-direction:column;justify-content:center">${heroInfo(fch, fp, c)}${hints}</div>`;
+  }
+  h += guide({c, x:LX, y:gy, w:W - 2*c.PX, h:H - gy});
+  if (S.side === "left" || (S.side === "right" && fch)) h += `<div class="a recede"></div>`;
+  if (S.side === "left") h += leftPanel(K, H);
+  if (S.side === "right" && fch) h += rightPanel(K, W, H, fch, c);
+  return h;
+}
+
+/* =====================================================================
+   6. DATA PAGE
+   ===================================================================== */
+const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;");
+function dataPage(){
+  const fixes = [
+    ["## and symbols removed","##, ★, ☼, | and emoji are decoration, not part of a name."],
+    ["Superscript tags become metadata","ᵁᴴᴰ ³⁸⁴⁰ᴾ, ᴴᴰ/ᴿᴬᵂ, ⁶⁰ᶠᵖˢ, ⱽᴵᴾ are parsed, never shown. Only 4K/8K earn a badge."],
+    ["Prefixes become groups","UK|, AFR|, US| become regions; 4K|/8K| become Ultra HD."],
+    ["Divider rows hidden","“###### DSTV VIP HD/4K ######” is a playlist separator. It is not listed or shown as a header."],
+    ["Real logos","tvg-logo artwork, trimmed and optically sized. Flags are rejected; no logo means a clean name plate. Shared logos add the missing word (NOW TV + Sport)."],
+    ["Variants merged","HD and UHD copies of a channel are one row with a 4K badge and an HD fallback."],
+    ["Title case","Brand-aware: BBC, ITV1, DStv, Canal+, Paramount+."],
+    ["No raw strings in the header","The header is logo + programme. The raw group-title (“AFR| DSTV VIP HD/4K”) is never a subtitle."]
+  ];
+  let h = `<div class="data"><h2>Data fixes</h2><p>Every surface renders through <code>parseIPTV()</code> in this file; the tables are produced live from the raw strings.</p>
+    <div class="fixes">${fixes.map(([a,b]) => `<div class="fx"><b>${a}</b><span>${esc(b)}</span></div>`).join("")}</div>
+    <h3>Channels</h3><table><tr><th>Raw from provider</th><th>Shown as</th><th>Logo</th><th>Badge</th><th>Region</th><th>Notes</th></tr>`;
+  for (const r of RAW_CH){
+    const p = parseIPTV(r.raw);
+    if (p.separator){ h += `<tr><td class="raw">${esc(r.raw)}</td><td class="t3">Hidden</td><td class="lo"><span class="t3">—</span></td><td class="t3">—</td><td class="t3">—</td><td class="nt">Divider row, not a channel</td></tr>`; continue; }
+    const ch = byNum(r.num), notes = [];
+    if (ch.variants.length > 1) notes.push(ch.variants[0].num === r.num ? `Merged with ${ch.variants.length-1} variant` : `Merged into ${ch.name}`);
+    if (ch.flag) notes.push("Flag rejected → name plate");
+    if (ch.suffix) notes.push(`Shared logo → “${ch.suffix}”`);
+    if (!ch.progs.length) notes.push("No listings");
+    const lo = hasLogo(ch) ? logoImg(ch, 90, 28, .5) : `<span class="lfb" style="font-size:11px">${ch.name}</span>`;
+    h += `<tr><td class="raw">${esc(r.raw)}</td><td class="cl">${esc(p.name)}</td><td class="lo"><span>${lo}</span></td><td>${ch.badge?`<span class="chip2">${ch.badge}</span>`:'<span class="t3">—</span>'}</td><td>${ch.region||"—"}</td><td class="nt">${notes.join(" · ")}</td></tr>`;
+  }
+  h += `</table><h3>Categories</h3><table><tr><th>Raw from provider</th><th>Group</th><th>Shown as</th><th>Badge</th><th>Count</th></tr>`;
+  for (const g of CAT_GROUPS) for (const it of g.items)
+    h += `<tr><td class="raw">${esc(it.raw)}</td><td>${g.name}</td><td class="cl">${esc(it.name)}</td><td>${it.badge?`<span class="chip2">${it.badge}</span>`:'<span class="t3">—</span>'}</td><td class="nt">${it.count.toLocaleString("en-US")}</td></tr>`;
+  h += `</table><p style="margin-top:30px;font-size:12px">Logos: tv-logo/tv-logos sample artwork, used here only to stand in for provider tvg-logo URLs. Marks belong to their owners.</p></div>`;
+  return h;
+}
+
+/* =====================================================================
+   7. VIEWER
+   ===================================================================== */
+const MODES = {
+  "1080":{k4:false,W:1920,H:1080,ui:1,pw:1920,ph:1080,label:"1080p",sub:"1920×1080 · UI scale 1×"},
+  "4k":{k4:true,W:2560,H:1440,ui:1.5,pw:3840,ph:2160,label:"4K",sub:"3840×2160 · UI scale 1.5× (2560×1440 pt layout)"}
+};
+const LEDE = {
+  bg:"<b>Settings › Appearance › Background.</b> One background for the whole app (it replaces the Gradient Backgrounds switch). ←/→ moves; focus previews it on the whole screen; Select keeps it.",
+  browse:"<b>Nothing playing.</b> The app background you picked behind a flat guide; only the focus and the side panels are glass. The focused channel previews muted at the top.",
+  playing:"<b>Already playing.</b> Your channel keeps playing full-screen with sound under the glass. Browse another channel and it previews muted at the top — Select switches, Play/Pause adds it to Multiview."
+};
+const SIDE_NOTE = {
+  left:" <b>Left:</b> Back, or ← from the channel plates, slides in the categories. → or Back closes it.",
+  right:" <b>Right:</b> Select on a channel plate (or hold Select on a programme) shows that channel: what’s on and what’s next."
+};
+const S = {v:"browse", wall:"midnight", wf:0, res:"1080", side:null, full:false, f:0, col:0, rf:0, ra:0, cat:{key:"all", label:"All Channels"}, pkey:"all", pg:null, playing:byNum(401), data:false};
+function refocus(ch){ const i = guideRows().indexOf(ch); S.f = i < 0 ? 0 : i; }
+(function readHash(){
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (q.get("v")) S.v = ["playing","bg"].includes(q.get("v")) ? q.get("v") : "browse";
+  if (q.get("r")) S.res = q.get("r");
+  if (q.get("d") === "1") S.data = true;
+  if (WALLS[q.get("w")]) S.wall = q.get("w");
+  S.wf = WALL_KEYS.indexOf(S.wall);
+  if (q.get("wf")) S.wf = clamp(+q.get("wf"), 0, WALL_KEYS.length - 1);
+  refocus(byNum(+(q.get("ch") || 102)));
+  if (q.get("col")) S.col = q.get("col") === "plate" ? PLATE : +q.get("col");
+  if (q.get("s") === "left") openLeft();
+  if (q.get("s") === "right") openRight();
+  if (q.get("rf")) S.rf = +q.get("rf");
+})();
+
+function renderBar(){
+  const seg = (id, items) => document.getElementById(id).innerHTML = items.map(([k,l,on]) => `<button data-a="${k}" aria-pressed="${on}">${l}</button>`).join("");
+  seg("ver", [["v:browse","Nothing playing",!S.data && S.v==="browse"],["v:playing","Already playing",!S.data && S.v==="playing"],["v:bg","Background picker",!S.data && S.v==="bg"]]);
+  seg("wal", WALL_KEYS.map(k => ["w:" + k, WALLS[k].name, S.wall === k]));
+  seg("pan", [["s:","Guide",!S.side],["s:left","← Categories",S.side==="left"],["s:right","Channel →",S.side==="right"]]);
+  seg("res", [["r:1080","1080p",S.res==="1080"],["r:4k","4K",S.res==="4k"],["r:both","Both",S.res==="both"]]);
+  seg("dat", [["data","Data fixes",S.data]]);
+}
+function render(){
+  renderBar();
+  const main = document.getElementById("main");
+  history.replaceState(null, "", `#v=${S.v}${S.wall!=="midnight"?"&w="+S.wall:""}&r=${S.res}${S.side?"&s="+S.side:""}${S.data?"&d=1":""}`);
+  if (S.data){ main.innerHTML = dataPage(); return; }
+  const modes = S.res === "both" ? ["1080","4k"] : [S.res];
+  main.innerHTML = `<p class="lede">${LEDE[S.v]}${S.side ? SIDE_NOTE[S.side] : ""}</p><div class="frames${S.res==="both"&&innerWidth<1500?" stack":""}">` + modes.map(k => {
+    const m = MODES[k];
+    return `<figure class="frame"><figcaption><b>${m.label}</b><span>${m.sub}</span></figcaption><div class="fit"><div class="screen${S.v!=="playing"?" wp":""}" data-mode="${k}" style="width:${m.W}px;height:${m.H}px">${screen(m)}</div></div></figure>`;
+  }).join("") + `</div>`;
+  fit();
+}
+function fit(){
+  const bar = document.querySelector(".bar").offsetHeight;
+  document.querySelectorAll(".frame").forEach(fr => {
+    const scr = fr.querySelector(".screen"); if (!scr) return;
+    const m = MODES[scr.dataset.mode], stacked = fr.parentElement.classList.contains("stack");
+    let s = fr.clientWidth / m.pw;
+    if (S.res !== "both" || !stacked) s = Math.min(s, (innerHeight - bar - 90) / m.ph);
+    const f = fr.querySelector(".fit"); f.style.width = m.pw*s + "px"; f.style.height = m.ph*s + "px";
+    scr.style.transform = `scale(${s*m.ui})`;
+  });
+}
+function openLeft(){ S.side = "left"; S.pkey = S.cat.key; const e = panelEntries().find(x => x.key === S.cat.key); S.pg = e && e.group || CAT_GROUPS.find(g => g.items.some(i => i.key === S.cat.key))?.name || null; }
+function openRight(){ S.side = "right"; S.rf = 0; S.ra = 0; S.col = PLATE; }
+function choose(e){
+  if (e.kind === "group"){ S.pg = e.group; const sub = panelEntries().find(x => x.group === e.group && x.kind === "sub"); if (sub) S.pkey = sub.key; return; }
+  if (e.kind !== "cat" && e.kind !== "sub") return;
+  S.cat = {key:e.key, label:e.t}; S.side = null; S.f = 0; S.col = 0;
+}
+function watch(ch){ S.v = "playing"; S.playing = ch; S.full = true; S.side = null; S.col = 0; }
+addEventListener("resize", () => { if (!S.data) render(); });
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  const a = b.dataset.a;
+  if (a.startsWith("v:")){ const ch = guideRows()[S.f]; S.v = a.slice(2); S.full = false; S.data = false; if (ch) refocus(ch); }
+  else if (a.startsWith("r:")) S.res = a.slice(2);
+  else if (a.startsWith("w:")){ S.wall = a.slice(2); S.wf = WALL_KEYS.indexOf(S.wall); if (S.v === "playing") S.v = "browse"; S.full = false; S.data = false; }
+  else if (a.startsWith("s:")){ const s = a.slice(2); if (!s){ S.side = null; if (S.col === PLATE) S.col = 0; } else if (s === "left") openLeft(); else openRight(); S.data = false; S.full = false; }
+  else if (a === "data") S.data = !S.data;
+  render();
+});
+document.addEventListener("keydown", e => {
+  const k = e.key;
+  if (k === "r" || k === "R"){ S.res = {"1080":"4k","4k":"both","both":"1080"}[S.res]; return render(); }
+  if (k === "d" || k === "D"){ S.data = !S.data; return render(); }
+  if (k === "p" || k === "P"){ const ch = guideRows()[S.f]; S.v = S.v === "playing" ? "browse" : "playing"; S.full = false; if (ch) refocus(ch); return render(); }
+  if (S.data) return;
+  const nav = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter","Escape","Backspace"];
+  if (!nav.includes(k)) return;
+  e.preventDefault();
+  const back = k === "Escape" || k === "Backspace";
+  if (S.v === "bg"){
+    const n = WALL_KEYS.length;
+    if (k === "ArrowRight") S.wf = Math.min(n - 1, S.wf + 1);
+    if (k === "ArrowLeft") S.wf = Math.max(0, S.wf - 1);
+    if (k === "ArrowDown") S.wf = Math.min(n - 1, S.wf + 3);
+    if (k === "ArrowUp") S.wf = Math.max(0, S.wf - 3);
+    if (k === "Enter") S.wall = WALL_KEYS[S.wf];
+    if (back){ S.v = "browse"; }
+    return render();
+  }
+  if (S.full){ S.full = false; return render(); }                       // any button brings the guide back
+  const rows = guideRows(), fch = rows[S.f];
+  if (S.side === "left"){
+    const E = panelEntries().filter(x => !x.div); let i = E.findIndex(x => x.key === S.pkey); if (i < 0) i = 0;
+    if (k === "ArrowUp" || k === "ArrowDown"){
+      const n = E[clamp(i + (k === "ArrowUp" ? -1 : 1), 0, E.length - 1)];
+      S.pkey = n.key; S.pg = n.group || (n.kind === "act" || n.kind === "cat" ? null : S.pg);
+    }
+    else if (k === "Enter") choose(E[i]);
+    else if (k === "ArrowRight" || back) S.side = null;
+    return render();
+  }
+  if (S.side === "right"){
+    if (k === "ArrowRight") S.ra = Math.min(2, S.ra + 1);
+    if (k === "ArrowLeft"){ if (S.ra > 0) S.ra--; else S.side = null; }
+    if (back) S.side = null;
+    if (k === "Enter" && fch && S.ra === 0) watch(fch);
+    return render();
+  }
+  if (k === "ArrowUp") S.f = Math.max(0, S.f - 1);
+  if (k === "ArrowDown") S.f = Math.min(rows.length - 1, S.f + 1);
+  if (k === "ArrowLeft"){
+    if (S.col === PLATE || !fch) openLeft();
+    else { const {ps} = rowFocus(fch, LAYOUT["1080"].win); let n = ps.findIndex(isNow); if (n < 0) n = 0; S.col = (!ps.length || n + S.col - 1 < 0) ? PLATE : S.col - 1; }
+  }
+  if (k === "ArrowRight") S.col = S.col === PLATE ? 0 : Math.min(S.col + 1, 4);
+  if (k === "Enter" && fch){ if (S.col === PLATE) openRight(); else watch(fch); }
+  if (back){ if (S.v === "playing") S.full = true; else openLeft(); }
+  render();
+});
+prepLogos().then(render);
+</script>
+</body>
+</html>

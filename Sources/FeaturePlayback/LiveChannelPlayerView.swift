@@ -124,6 +124,8 @@ public struct LiveChannelPlayerView: View {
     @Environment(GlassPerformanceModel.self) private var glassPerformance: GlassPerformanceModel?
     @State private var model: LiveChannelPlayerModel?
     @State private var sourceTask: Task<Void, Never>?
+    /// Ends a start that never reaches the model (nothing loads, so the model's own timeout never runs).
+    @State private var startWatchdog: Task<Void, Never>?
     @State private var fullscreenPresented = false
     @State private var fullscreenOwnsSurface = false
     @State private var returnsToGuideAfterFullscreen = false
@@ -967,6 +969,7 @@ public struct LiveChannelPlayerView: View {
                 || (!sourceLoadNeeded && model?.allowsDisplayMatching == allowsDisplayMatching) { return }
         }
         let changesSource = !sourceMatchesCurrentModel || model?.sessionReportingID != reportingID
+        armStartWatchdog()
         if changesSource {
             playbackStartPolicy.resetViewing()
             sourceTask?.cancel()
@@ -1039,7 +1042,25 @@ public struct LiveChannelPlayerView: View {
         }
     }
 
+    /// A source that has not been loaded into the model within the startup limit fails with the
+    /// typed startup timeout, so the error UI replaces "Loading channel…" instead of an endless spinner.
+    private func armStartWatchdog() {
+        startWatchdog?.cancel()
+        guard !sourceMatchesCurrentModel || model?.hasPresentedFrame == false else { return }
+        let expected = source
+        startWatchdog = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(LiveChannelPlayerModel.startWatchdogSeconds))
+            guard !Task.isCancelled, expected == source, !sourceMatchesCurrentModel else { return }
+            sourceTask?.cancel()
+            displayTask?.cancel()
+            displayTransition.reset()
+            onPlaybackFailed(.init(failure: .startupTimedOut))
+        }
+    }
+
     private func stopPlayback() {
+        startWatchdog?.cancel()
+        startWatchdog = nil
         opensMultiviewAfterFullscreen = false
         videoHandoff?.cancel()
         videoHandoff = nil
@@ -1946,6 +1967,8 @@ final class LiveChannelPlayerModel {
     @ObservationIgnored private var lastSessionState: LiveTVPlaybackUpdate.State?
 
     private static let startupTimeout: TimeInterval = 30
+    /// Slightly beyond the model's own limit: it only covers a source that never reached the model.
+    static let startWatchdogSeconds: TimeInterval = startupTimeout + 5
     private static let bufferingTimeout: TimeInterval = 60
     private static let maximumManualRetries = 2
 

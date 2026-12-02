@@ -11,6 +11,36 @@ import XCTest
 final class LiveTVGuideRowLayoutTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
+    private func channel(name: String, logo: String?, source: LiveTVPrototypeSource = .iptv) -> LiveTVPrototypeChannel {
+        LiveTVPrototypeChannel(
+            id: name, number: 7, name: name, category: "News", symbol: "tv", accent: 0, source: source,
+            tagline: "", logoURL: logo.flatMap(URL.init(string:)))
+    }
+
+    func testChannelWithOnlyAProviderLogoDrawsItsNameAsText() {
+        XCTAssertTrue(PrototypeGuidePlateContent.drawsNameAsMark(
+            channel(name: "AMC", logo: "https://logos.example/amc.png")))
+        XCTAssertTrue(PrototypeGuidePlateContent.drawsNameAsMark(channel(name: "AMC", logo: nil)))
+        XCTAssertFalse(PrototypeGuidePlateContent.drawsNameAsMark(
+            channel(name: "Plozz", logo: nil, source: .plozz)))
+    }
+
+    func testNameMarkGivesUpTheFourKWordsRoomAndBreaksAfterSlashes() {
+        XCTAssertEqual(PrototypeGuidePlateContent.nameMaxWidth(zoneWidth: 150, hasBadge: false, badgeRoom: 46), 142)
+        XCTAssertEqual(PrototypeGuidePlateContent.nameMaxWidth(zoneWidth: 150, hasBadge: true, badgeRoom: 46), 96)
+        XCTAssertEqual(PrototypeGuidePlateContent.nameMaxWidth(zoneWidth: 10, hasBadge: true, badgeRoom: 46), 1)
+        XCTAssertEqual(PrototypeGuidePlateContent.breakableName("FOX/NBC"), "FOX/\u{200B}NBC")
+    }
+
+    func testFiveDigitChannelNumbersFitTheNumberColumnWithoutTruncating() {
+        // The number draws at 25 pt medium with tabular digits and may shrink to 0.8.
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 25, weight: .medium)
+        for number in ["1818", "99999", "88888"] {
+            let width = (number as NSString).size(withAttributes: [.font: font]).width
+            XCTAssertLessThanOrEqual(width * 0.8, PrototypeLayout.plateNumberWidth, number)
+        }
+    }
+
     func testRestoredTimelineOffsetRetainsEnoughGuideHours() {
         for width: CGFloat in [320, 1_000] {
             XCTAssertEqual(PrototypeLayout.hoursCoveringTimelineOffset(0, for: width), 6)
@@ -247,7 +277,7 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         #endif
     }
 
-    func testGuideExtendsToTrailingScreenEdgeWithoutMovingItsLeadingControls() {
+    func testGuideExtendsToTrailingScreenEdgeExceptBesideTheRail() {
         for searching in [false, true] {
             for navigationInset: CGFloat in [0, 112] {
                 let layout = PrototypePreviewLayout(
@@ -256,11 +286,16 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
                     navigationInset: navigationInset, isSearching: searching
                 )
                 #if os(tvOS)
-                XCTAssertEqual(layout.contentFrame.maxX + layout.guideTrailingExtension, layout.bounds.maxX)
-                XCTAssertEqual(
-                    layout.contentFrame.minX - layout.bounds.minX,
-                    32 + (navigationInset > 0 ? PrototypeLayout.inset : 0) + navigationInset
-                )
+                if navigationInset > 0 {
+                    // Beside the rail the guide sits on the mockup's 144 / 80 screen edges.
+                    XCTAssertEqual(layout.guideTrailingExtension, 0)
+                    XCTAssertEqual(layout.contentFrame.maxX, layout.bounds.maxX - 80)
+                    XCTAssertEqual(
+                        layout.contentFrame.minX - layout.bounds.minX, PrototypePreviewLayout.guideScreenLeading)
+                } else {
+                    XCTAssertEqual(layout.contentFrame.maxX + layout.guideTrailingExtension, layout.bounds.maxX)
+                    XCTAssertEqual(layout.contentFrame.minX - layout.bounds.minX, 32)
+                }
                 XCTAssertEqual(PrototypeLayout.guideTrailingInset, PrototypeLayout.guideInset)
                 XCTAssertEqual(PrototypeLayout.guideShape.cornerRadii.topTrailing, 0)
                 #else
@@ -276,11 +311,14 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
             .sizeThatFits(in: CGSize(width: 500, height: 500))
         XCTAssertEqual(size.height, PrototypeLayout.stationSize, accuracy: 0.5)
         XCTAssertEqual(size.width, PrototypeLayout.stationSize * 1.75, accuracy: 0.5)
-        XCTAssertEqual(PrototypeLayout.stationColumnWidth - size.width, PrototypeLayout.rowInset * 2, accuracy: 0.5)
         #if os(tvOS)
+        // The Liquid Glass plate is 252 pt: the number column, then the logo.
+        XCTAssertEqual(PrototypeLayout.stationColumnWidth, 252)
         XCTAssertGreaterThan(size.width, 126)
         XCTAssertGreaterThan(size.height, 72)
         XCTAssertLessThan(PrototypeLayout.stationColumnWidth, 280)
+        #else
+        XCTAssertEqual(PrototypeLayout.stationColumnWidth - size.width, PrototypeLayout.rowInset * 2, accuracy: 0.5)
         #endif
     }
 
@@ -370,8 +408,13 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
             points: [(300, 0), (300, 1), (300, 40), (300, 200), (300, 398)]
         )
         XCTAssertEqual(PrototypeLayout.minimumGuideOpacity, 0.05)
+        #if os(tvOS)
+        // The Liquid Glass guide is flat on the app background.
+        XCTAssertTrue(samples.allSatisfy { $0 == 0 })
+        #else
         XCTAssertTrue(samples.allSatisfy { $0 >= 12 })
         XCTAssertLessThan(try XCTUnwrap(samples.first), 25)
+        #endif
     }
 
     func testGradientGuideAvoidsASecondPageWashButPreservesSolidAccessibilitySurface() throws {
@@ -457,6 +500,9 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         }
     }
 
+    // The tvOS Liquid Glass guide has no always-on elapsed fill: only the focused
+    // on-now cell shows progress (PrototypeGuideGlassTests).
+    #if !os(tvOS)
     func testNoGuideRowFillTracksVisibleTimeAndClampsInBothDirections() throws {
         let width: CGFloat = 1_000
         let timelineWidth = PrototypeLayout.timelineWidth(for: width)
@@ -517,6 +563,7 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         )
         XCTAssertEqual(samples, [0])
     }
+    #endif
 
     func testElapsedProgramFillHasASubtleLeadingEdgeAndClampsToTheCell() throws {
         for (elapsed, expected) in [
@@ -652,7 +699,11 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         }
         XCTAssertEqual(PrototypeLayout.programInset, 0)
         XCTAssertEqual(PrototypeLayout.programRadius, PrototypeLayout.rowRadius)
+        #if os(tvOS)
+        XCTAssertEqual(PrototypeLayout.rowGap, 10)
+        #else
         XCTAssertGreaterThanOrEqual(PrototypeLayout.rowGap, 16)
+        #endif
     }
 
     func testNavigationRailInsetsContentWithoutShrinkingVideo() {
@@ -663,11 +714,15 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         XCTAssertEqual(rail.bounds, plain.bounds)
         XCTAssertEqual(rail.videoFrame, plain.videoFrame)
         #if os(tvOS)
-        XCTAssertEqual(rail.contentFrame.minX - plain.contentFrame.minX, 112 + PrototypeLayout.inset, accuracy: 0.5)
+        XCTAssertEqual(rail.contentFrame.minX - rail.bounds.minX, PrototypePreviewLayout.guideScreenLeading, accuracy: 0.5)
         #else
         XCTAssertEqual(rail.contentFrame.minX - plain.contentFrame.minX, 112, accuracy: 0.5)
         #endif
+        #if os(tvOS)
+        XCTAssertEqual(rail.contentFrame.maxX, rail.bounds.maxX - 80, accuracy: 0.5)
+        #else
         XCTAssertEqual(rail.contentFrame.maxX, plain.contentFrame.maxX, accuracy: 0.5)
+        #endif
     }
 
     func testExtraLeadingClearanceOnlyAppliesToVisiblePinnedNavigation() {
@@ -686,8 +741,8 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
                 pinned.contentFrame.minX - normal.contentFrame.minX,
                 64 + PrototypeLayout.inset
             )
-            XCTAssertEqual(pinned.contentFrame.minX - pinned.bounds.minX, 32 + PrototypeLayout.inset + 64)
-            XCTAssertEqual(pinned.contentFrame.maxX, normal.contentFrame.maxX)
+            XCTAssertEqual(pinned.contentFrame.minX - pinned.bounds.minX, PrototypePreviewLayout.guideScreenLeading)
+            XCTAssertEqual(pinned.contentFrame.maxX, pinned.bounds.maxX - 80)
             XCTAssertEqual(pinned.videoFrame, normal.videoFrame)
             XCTAssertEqual(hiddenForSearch.contentFrame, normal.contentFrame)
         }
@@ -727,13 +782,19 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         let listHeight = layout.contentFrame.height - layout.heroHeight - toolbarAndRuler - spacing
         let visibleRows = listHeight / (PrototypeLayout.rowHeight + PrototypeLayout.rowGap)
         XCTAssertGreaterThanOrEqual(visibleRows, 4)
-        XCTAssertLessThan(visibleRows, 5)
-        XCTAssertGreaterThanOrEqual(PrototypeLayout.rowHeight, 100)
+        XCTAssertEqual(PrototypeLayout.rowHeight, 82)
         #endif
     }
 
     func testWideGuideReservesSpaceForPinnedControlsWithoutShrinkingVideo() {
-        for size in [CGSize(width: 1_920, height: 1_080), CGSize(width: 1_024, height: 768)] {
+        #if os(tvOS)
+        // The glass hero is as tall as it takes to put the guide at y 358, so a canvas
+        // smaller than an Apple TV's has no room for the sidebar.
+        let sizes = [CGSize(width: 1_920, height: 1_080)]
+        #else
+        let sizes = [CGSize(width: 1_920, height: 1_080), CGSize(width: 1_024, height: 768)]
+        #endif
+        for size in sizes {
             let layout = PrototypePreviewLayout(size: size)
             XCTAssertGreaterThan(layout.sidebarWidth, 0)
             XCTAssertEqual(
@@ -806,10 +867,15 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom != .phone {
             XCTAssertEqual(PrototypeLayout.rowRadius, PrototypeLayout.logoRadius + PrototypeLayout.rowInset)
         }
+        #elseif os(tvOS)
+        XCTAssertEqual(PrototypeLayout.rowRadius, 24)
+        XCTAssertEqual(PrototypeLayout.rowHeight, 82)
         #else
         XCTAssertEqual(PrototypeLayout.rowRadius, PrototypeLayout.logoRadius + PrototypeLayout.rowInset)
         #endif
+        #if !os(tvOS)
         XCTAssertEqual(PrototypeLayout.rowHeight, PrototypeLayout.stationSize + PrototypeLayout.rowInset * 2)
+        #endif
         XCTAssertEqual(PrototypeLayout.stationArtworkInset, PrototypeLayout.guideInset + 8)
         XCTAssertEqual(
             PrototypeLayout.controlGroupRadius,

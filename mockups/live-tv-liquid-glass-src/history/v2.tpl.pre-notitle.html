@@ -1,0 +1,2206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plozz Live TV · Liquid Glass guide · tvOS 27.2 beta</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0a0b0e;color:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+
+/* ---------- viewer chrome (not part of the TV UI) ---------- */
+.bar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 22px;background:rgba(10,11,14,.86);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,.06)}
+.bar h1{font-size:14px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+.bar h1 span{color:rgba(255,255,255,.42);font-weight:500}
+.seg{display:flex;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.06)}
+.seg button{all:unset;cursor:pointer;padding:6px 13px;border-radius:999px;font-size:13px;font-weight:500;color:rgba(255,255,255,.62);white-space:nowrap}
+.seg button:hover{color:#fff}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.9);color:#0a0b0e}
+.hint{margin-left:auto;font-size:12px;color:rgba(255,255,255,.4);white-space:nowrap}
+main{padding:16px 22px 40px}
+.lede{font-size:13px;color:rgba(255,255,255,.55);margin:0 0 14px;max-width:1500px}
+.lede b{color:#fff;font-weight:600}
+.frames{display:flex;gap:18px}
+.frames.stack{flex-direction:column}
+.frame{flex:1 1 0;min-width:0}
+.frame figcaption{display:flex;gap:10px;align-items:baseline;font-size:12px;color:rgba(255,255,255,.5);margin-bottom:8px}
+.frame figcaption b{color:#fff;font-weight:600}
+.fit{position:relative;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 30px 80px rgba(0,0,0,.55)}
+.screen{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;background:#08090c;color:#fff;letter-spacing:-.01em;cursor:default;user-select:none}
+
+/* ---------- TV UI ----------
+   Live video plays full-screen underneath. Everything on top of it is glass:
+   one layer of glass pieces, no cards inside cards. */
+.screen .a{position:absolute}
+.t2{color:rgba(255,255,255,.7)}
+.t3{color:rgba(255,255,255,.46)}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tnum{font-variant-numeric:tabular-nums}
+.ic{display:inline-flex;align-items:center;justify-content:center;flex:none}
+.ic svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.art svg{width:100%;height:100%;display:block}
+.sh{text-shadow:0 1px 10px rgba(0,0,0,.45),0 0 2px rgba(0,0,0,.25)}
+
+/* Liquid Glass, used sparingly: the side panels and the focus. Content (the guide) is flat.
+   Plain glass: the picture behind is blurred and deepened, a whisper of fill, no rims or highlights. */
+.lg{background:rgba(255,255,255,.06);-webkit-backdrop-filter:blur(30px) saturate(1.6) brightness(.72);backdrop-filter:blur(30px) saturate(1.6) brightness(.72)}
+/* Focus: the one piece of glass that moves. It lifts and fills with light, never a white plate. */
+.lg.f{background:rgba(255,255,255,.2);-webkit-backdrop-filter:blur(30px) saturate(1.8) brightness(.9);backdrop-filter:blur(30px) saturate(1.8) brightness(.9);
+  box-shadow:0 22px 48px -20px rgba(0,0,0,.65);transform:scale(var(--fs,1.04));z-index:6}
+/* Inside a panel nothing is glass again: rows and buttons are flat, focus is a flat lighter fill. */
+.hl{transition:transform .2s}
+.hl.btn{background:rgba(255,255,255,.09)}
+.hl.f{background:rgba(255,255,255,.2);transform:scale(var(--fs,1.03));z-index:2}
+
+.video{inset:0}
+/* Nothing playing: Plozz's own wallpaper (AppBackground → AmbientGradientBackground, a soft 3×3 mesh).
+   Standard .regular glass on it reads a touch lighter than the wallpaper, as tvOS glass does on dark. */
+.wall{inset:0}
+.swatch{overflow:hidden;box-shadow:0 0 0 1px rgba(255,255,255,.07),0 18px 40px -20px rgba(0,0,0,.8);transition:transform .2s}
+.swatch.f{transform:scale(1.07);z-index:6;box-shadow:0 0 0 1px rgba(255,255,255,.12),0 34px 64px -22px rgba(0,0,0,.9)}
+.swatch .lg.mf{background:linear-gradient(180deg,rgba(255,255,255,.24),rgba(255,255,255,.16))}
+.screen.wp .lg{background:rgba(255,255,255,.05);-webkit-backdrop-filter:blur(34px) saturate(1.5) brightness(1.16);backdrop-filter:blur(34px) saturate(1.5) brightness(1.16)}
+.screen.wp .lg.f{background:rgba(255,255,255,.17);-webkit-backdrop-filter:blur(34px) saturate(1.5) brightness(1.22);backdrop-filter:blur(34px) saturate(1.5) brightness(1.22)}
+
+/* Time now: a small caret under the time row at the exact minute; only the focused programme shows how far it has
+   got. Apple style: the time itself is the clock under the rail; Current design: in white over the caret. */
+.nowtick{background:#fff;pointer-events:none;clip-path:polygon(0 0,100% 0,50% 100%);border-radius:1px}
+.ruler.now{color:#fff;font-weight:650}
+/* Apple style clock: under the rail, mirroring your profile picture at the top — the time, with AM/PM under it,
+   centred on the icons and in their white. */
+.aclock{display:flex;flex-direction:column;align-items:center;justify-content:center;color:rgba(255,255,255,.9);white-space:nowrap;pointer-events:none;line-height:1.05;filter:drop-shadow(0 1px 6px rgba(0,0,0,.45))}
+.aclock b{font-weight:600}.aclock i{font-style:normal;font-weight:600;opacity:.62;letter-spacing:.04em}
+/* The focused programme, if it is on now, is its own progress bar: what has played is a shade lighter, up to the time now. */
+.cell .pg{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,.09);pointer-events:none}
+.cell.ended .ti{color:rgba(255,255,255,.55)}
+/* Guide focus: the cell stays clear glass; a light ring just outside its edge and a full-white title mark where you are. */
+/* Focus without a rim: the cell lifts, fills a little lighter and its title turns full white and bolder. */
+.cell.lg.f,.plate.lg.f{background:rgba(255,255,255,.16);box-shadow:0 22px 48px -20px rgba(0,0,0,.6)}
+.cell.f.cell .ti{color:#fff}
+/* Already under way: a touch quieter than what starts next, focused or not. */
+.cell.ip .ti,.cell.f.cell.ip .ti{color:rgba(255,255,255,.8)}
+.cell.f.cell.ended .ti{color:rgba(255,255,255,.55)}
+
+.ruler.gone{color:rgba(255,255,255,.34)}
+/* Dims the picture only as much as the text needs: more behind the header, less elsewhere. */
+.dim{inset:0;background:linear-gradient(180deg,rgba(0,0,0,.62),rgba(0,0,0,.5) 36%,rgba(0,0,0,.46) 56%,rgba(0,0,0,.56)),linear-gradient(90deg,rgba(0,0,0,.3),rgba(0,0,0,0) 55%)}
+.pane{overflow:hidden}
+.pane .art{position:absolute;overflow:hidden}
+.recede{inset:0;z-index:19;background:rgba(0,0,0,.4);pointer-events:none}
+/* The quick list: content behind recedes; the menu is a lighter sheet of glass over it, its heading the title. */
+.mscrim{inset:0;z-index:19;background:rgba(0,0,0,.58);pointer-events:none}
+/* Depth comes from layers: the page goes dark and slightly out of focus behind, the sheet floats with a lit top edge
+   and a long shadow, and what you're on rises off it in solid white. Your current choice is the one thing in colour. */
+.mscrim.deep{background:rgba(0,0,0,.42);-webkit-backdrop-filter:blur(12px) brightness(.72);backdrop-filter:blur(12px) brightness(.72)}
+.screen .panel.lg.qm,.screen .qg{background:linear-gradient(165deg,rgba(255,255,255,.23),rgba(255,255,255,.1) 50%,rgba(255,255,255,.08));
+  -webkit-backdrop-filter:blur(50px) saturate(2) brightness(1.15);backdrop-filter:blur(50px) saturate(2) brightness(1.15);
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.42),inset 0 0 0 1px rgba(255,255,255,.1),inset 0 -1px 0 rgba(0,0,0,.25),
+    0 70px 140px -40px rgba(0,0,0,.95),0 24px 48px -24px rgba(0,0,0,.7)}
+.qrb{border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.13);color:#fff;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 10px 22px -14px rgba(0,0,0,.8);transition:transform .2s}
+.qrb.f{background:#f5f5f7;color:#0b0b0d;transform:scale(1.1);box-shadow:0 20px 40px -16px rgba(0,0,0,.9);z-index:3}
+.qtray{background:rgba(0,0,0,.28);box-shadow:inset 0 3px 14px rgba(0,0,0,.5),inset 0 -1px 0 rgba(255,255,255,.08)}
+.qr{display:flex;align-items:center;border-radius:999px;color:#fff;font-weight:500}
+.qr.s1{font-weight:620}
+.qr.s3{color:rgba(255,255,255,.82)}
+.qr .cnt{color:rgba(255,255,255,.55);font-weight:500}
+.qr .ck{color:#4aa3ff}
+.qr.f{background:#f5f5f7;color:#0b0b0d;box-shadow:0 16px 34px -16px rgba(0,0,0,.85)}
+.qr.f .cnt,.qr.f .ic{color:rgba(0,0,0,.5)}
+.qr.f .ck{color:#1a6fe0}
+/* Three steps, so the eye lands on your favourite filters: large and white; then the other ways to browse, smaller
+   and softer; then, quietest, what you set up now and then. The row you're on is the one solid light, and it doesn't
+   move, so every name and every count stays on its line. */
+.qm .t3{color:rgba(255,255,255,.6)}
+.qm .ft{color:rgba(255,255,255,.42)}
+.qm .prow.p1{font-weight:560;color:#fff}
+.qm .prow.p2 .nm{color:rgba(255,255,255,.8)}
+.qm .prow.p3 .nm{color:rgba(255,255,255,.64)}
+.qm .prow.p3 .ic{color:rgba(255,255,255,.5)}
+.screen .qm .prow.hl.f{background:rgba(255,255,255,.94);transform:none;box-shadow:0 12px 30px -14px rgba(0,0,0,.6)}
+.screen .qm .prow.f .nm{color:#0b0b0d;font-weight:650}
+.screen .qm .prow.f .t3,.screen .qm .prow.f .ic{color:rgba(0,0,0,.55)}
+.veil{-webkit-backdrop-filter:blur(26px) saturate(1.3);backdrop-filter:blur(26px) saturate(1.3);
+  -webkit-mask-image:linear-gradient(180deg,transparent,#000 90px);mask-image:linear-gradient(180deg,transparent,#000 90px)}
+.pic{overflow:hidden;box-shadow:0 24px 56px -26px rgba(0,0,0,.9)}
+
+.hbrand{display:flex;flex-direction:column;align-items:center;gap:6px}
+.hbrand img{display:block;filter:drop-shadow(0 2px 14px rgba(0,0,0,.4))}
+.aid{display:flex;flex-direction:column;align-items:flex-start}
+.aid img{filter:drop-shadow(0 2px 14px rgba(0,0,0,.4))}
+.hid{display:flex;flex-direction:column;align-items:center;justify-content:center;flex:none;text-align:center}
+.hid img{filter:drop-shadow(0 2px 14px rgba(0,0,0,.4))}
+.hidn span{overflow-wrap:break-word;hyphens:auto}
+.hidn{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:.2em .5em;font-weight:650;line-height:1.15;color:rgba(255,255,255,.92);max-width:100%}
+.hbrand .sfx{font-weight:600;color:rgba(255,255,255,.8)}
+.meta>*{flex:none}
+.meta>.shrink{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.hdesc{margin-top:12px;line-height:1.3;text-wrap:pretty;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.htitle{font-weight:700;letter-spacing:-.025em;line-height:1.12}
+.meta{display:flex;align-items:center;gap:.7em;white-space:nowrap}
+.prog{flex:none;border-radius:99px;background:rgba(255,255,255,.24);overflow:hidden}
+.prog i{display:block;height:100%;background:rgba(255,255,255,.92);border-radius:inherit}
+/* Labels: one system, three kinds, each readable at a glance.
+   q    picture quality (4K, 8K): solid white with dark ink, the strongest label
+   m    minor facts (60 fps): a quiet tinted fill */
+.tag{display:inline-flex;align-items:center;justify-content:center;flex:none;height:1.5em;padding:0 .48em;border-radius:.34em;font-weight:750;letter-spacing:.04em;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums}
+/* Quality: a label, not a light — an outline that scales with its size, text a step under full white. */
+.tag.q{background:none;color:rgba(255,255,255,.88);box-shadow:inset 0 0 0 max(1.5px,.09em) rgba(255,255,255,.5)}
+.tag.m{background:rgba(255,255,255,.15);color:rgba(255,255,255,.9);font-weight:650;letter-spacing:.01em}
+.bdg{display:inline-flex;align-items:center;height:1.12em;padding:0 .32em;margin-left:.5em;border-radius:.26em;border:.085em solid currentColor;font-size:.6em;font-weight:700;letter-spacing:.03em;line-height:1;vertical-align:.2em;opacity:.7}
+.hints{display:flex;align-items:center;gap:1.8em;white-space:nowrap}
+/* Remote actions: the Siri Remote button as a flat round key, then what it does. Not focusable, so no glass. */
+.acts{display:flex;align-items:center;gap:1.5em;white-space:nowrap;font-weight:550;color:rgba(255,255,255,.9)}
+.acts>span{display:inline-flex;align-items:center;gap:.55em}
+.acts .key{width:1.85em;height:1.85em;border-radius:50%;background:rgba(255,255,255,.14);font-size:1em}
+.acts .key svg{width:.78em;height:.78em}
+.hints span{display:inline-flex;align-items:center;gap:.45em}
+
+.gcat{display:flex;align-items:center;gap:.5em;font-weight:600;white-space:nowrap;overflow:hidden;color:rgba(255,255,255,.88)}
+.ruler{display:flex;align-items:center;font-weight:500;white-space:nowrap}
+.nowdot{border-radius:50%;background:#fff;box-shadow:0 0 8px rgba(0,0,0,.4)}
+.gv{overflow:hidden}
+.plate{display:flex;align-items:center}
+.plate .pn{flex:none;text-align:left;font-weight:500;color:rgba(255,255,255,.4)}
+.plate .pq{flex:none;display:flex;justify-content:flex-start}
+.plate.f .pn{color:rgba(255,255,255,.62)}
+.plate .pl{flex:1;min-width:0;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
+.plate img{display:block;flex:none}
+.plate .sfx{font-weight:600;color:rgba(255,255,255,.72);max-width:100%}
+.lgw{position:relative;display:inline-flex;flex:none}
+.pqc{position:absolute;top:0;left:100%;transform:translate(0,-22%);display:flex;pointer-events:none}
+/* On the logo: just the word. It sits beside the logo's top-right corner and never over the logo itself, so it needs
+   no background — bold white with a soft dark halo, legible on the plate, the lighter focused plate or a bright picture. */
+.pqc .tag.q{height:1.34em;padding:0 .2em;border-radius:0;color:#fff;font-weight:680;letter-spacing:.03em;
+  background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;
+  text-shadow:0 0 1px rgba(0,0,0,.95),0 0 2px rgba(0,0,0,.85),0 0 4px rgba(0,0,0,.7),0 0 9px rgba(0,0,0,.45)}
+.lfb{font-weight:600;line-height:1.14;text-align:center;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:rgba(255,255,255,.88)}
+.cell{display:flex;align-items:center;overflow:hidden;background:rgba(255,255,255,.065)}
+.cell.ended,.cell.nd{background:rgba(255,255,255,.035)}
+.cell .ti{font-weight:500;display:flex;align-items:center;gap:.45em;min-width:0;color:#fff}
+.cell .ti span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cell.f .ti{font-weight:600}
+.cell.nd .ti{color:rgba(255,255,255,.5)}
+.eq{display:inline-flex;align-items:flex-end;gap:.13em;height:.78em;flex:none}
+.eq i{display:block;width:.17em;height:100%;background:currentColor;border-radius:.1em;transform-origin:bottom;animation:eq 1.1s ease-in-out infinite}
+.eq i:nth-child(1){transform:scaleY(.55)}.eq i:nth-child(2){animation-delay:-.35s}.eq i:nth-child(3){transform:scaleY(.4);animation-delay:-.7s}
+@keyframes eq{0%,100%{transform:scaleY(.4)}50%{transform:scaleY(1)}}
+.empty{display:flex;align-items:center;justify-content:center;font-weight:500;color:rgba(255,255,255,.6)}
+
+.panel{overflow:hidden}
+/* Side panels: one sheet of Liquid Glass floating over the live screen. What's underneath stays where it is and
+   shows through, softened and slightly deepened so the panel's own text always reads first. */
+.screen .panel.lg{z-index:20;background:rgba(20,21,26,.2);
+  -webkit-backdrop-filter:blur(40px) saturate(1.6) brightness(.7);backdrop-filter:blur(40px) saturate(1.6) brightness(.7);
+  box-shadow:0 40px 90px -30px rgba(0,0,0,.7)}
+.prow{display:flex;align-items:center;gap:.7em;padding:0 .82em;border-radius:999px;font-weight:500;color:rgba(255,255,255,.92);border:0}
+.prow .ic{width:1.15em;font-size:1.04em;color:rgba(255,255,255,.82)}
+.prow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.prow.sel .nm{font-weight:650;color:#fff}
+.prow .chev{color:rgba(255,255,255,.4);font-size:.82em}
+.pdiv{height:1px;background:rgba(255,255,255,.1)}
+
+/* ---------- Apple style (toolbar: Apple style) ----------
+   The app's own frame around the same guide: Home's icon rail, a Home-style hero, real buttons. */
+.rav{display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(255,255,255,.16);line-height:1}
+.ricon{display:flex;align-items:center;justify-content:center;border-radius:50%;color:rgba(255,255,255,.9);filter:drop-shadow(0 1px 6px rgba(0,0,0,.45))}
+.ricon.sel{color:#fff;background:rgba(255,255,255,.2);-webkit-backdrop-filter:blur(24px) saturate(1.7) brightness(1.1);backdrop-filter:blur(24px) saturate(1.7) brightness(1.1);filter:none}
+.ahero{-webkit-mask-image:linear-gradient(180deg,#000 42%,rgba(0,0,0,.55) 72%,transparent 97%);mask-image:linear-gradient(180deg,#000 42%,rgba(0,0,0,.55) 72%,transparent 97%)}
+/* Playing: the channel you hear stays full-screen, quieter and softened under the guide so the rows read first. */
+.adim{inset:0;background:linear-gradient(180deg,rgba(0,0,0,.18),rgba(0,0,0,.28) 30%,rgba(0,0,0,.58) 50%,rgba(0,0,0,.62))}
+.aveil{-webkit-backdrop-filter:blur(30px) saturate(1.15) brightness(.78);backdrop-filter:blur(30px) saturate(1.15) brightness(.78);
+  -webkit-mask-image:linear-gradient(180deg,transparent,#000 90px);mask-image:linear-gradient(180deg,transparent,#000 90px)}
+.ascrim{pointer-events:none;background:linear-gradient(90deg,rgba(0,0,0,.55),rgba(0,0,0,.28) 42%,rgba(0,0,0,.42) 62%,rgba(0,0,0,.5)),linear-gradient(180deg,rgba(0,0,0,.1),rgba(0,0,0,0) 30%);
+  -webkit-mask-image:linear-gradient(180deg,#000 55%,transparent);mask-image:linear-gradient(180deg,#000 55%,transparent)}
+.atitle{font-weight:700;letter-spacing:-.022em;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ameta{color:rgba(255,255,255,.88)}
+.adesc{margin-top:12px;line-height:1.3;color:rgba(255,255,255,.55);text-wrap:pretty;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.abtns{display:flex;align-items:center}
+/* Buttons: dark Liquid Glass at rest, as on Home — a dim, see-through body with a faint light rim, brighter at the top;
+   focus turns them white with dark ink, as everywhere on tvOS. */
+.abtn{display:inline-flex;align-items:center;justify-content:center;gap:.42em;flex:none;border-radius:999px;font-weight:600;color:#fff;white-space:nowrap;
+  background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,.05));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 0 1px rgba(255,255,255,.06),inset 0 -1px 0 rgba(255,255,255,.04);
+  -webkit-backdrop-filter:blur(24px) saturate(1.5) brightness(.5);backdrop-filter:blur(24px) saturate(1.5) brightness(.5);transition:transform .2s}
+.abtn .ic svg{stroke-width:1.7}
+.abtn.on{background:linear-gradient(180deg,rgba(255,255,255,.24),rgba(255,255,255,.16))}
+/* The main action (Watch, Resume, Remind Me) is white, as on Home; focus lifts it. It carries the time left, so the
+   info line above doesn't have to. */
+.abtn .cnt{font-weight:500;color:rgba(255,255,255,.55);flex:none}
+.abtn.f .cnt{color:rgba(0,0,0,.5)}
+/* The guide heading (Apple style): the app's shelf heading — bold name, grey chevron, no glass until focused. */
+.abtn.ahead{background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;font-weight:700;text-shadow:0 1px 8px rgba(0,0,0,.45)}
+.abtn.ahead .chev{color:rgba(255,255,255,.55)}
+.abtn.ahead .chev svg{width:100%;height:100%;stroke-width:3}
+.abtn.ahead.f{background:#fff;color:#000;text-shadow:none;box-shadow:0 18px 40px -16px rgba(0,0,0,.65)}
+.abtn.ahead.f .chev{color:rgba(0,0,0,.45)}
+.abtn.ahead.open{text-shadow:none}
+.abtn.ahead.open .chev{transform:rotate(90deg)}
+.abtn .bl{font-weight:500;color:rgba(0,0,0,.5)}
+.abtn.pill{background:#fff;color:#000;letter-spacing:-.005em;-webkit-backdrop-filter:none;backdrop-filter:none;text-shadow:none}
+.abtn.f{background:#fff;color:#000;transform:scale(1.07);box-shadow:0 18px 40px -16px rgba(0,0,0,.65);z-index:6}
+.abtn.pill .ic svg{width:1.15em;height:1.15em}
+.prow.cur{background:rgba(255,255,255,.1)}
+.screen.ap .hl.btn.f{background:rgba(255,255,255,.95);color:#0b0c10 !important}
+
+/* ---------- data page ---------- */
+.data{max-width:1180px;margin:0 auto;padding:10px 0 60px}
+.data h2{font-size:28px;font-weight:700;letter-spacing:-.02em;margin:18px 0 6px}
+.data h3{font-size:15px;font-weight:600;margin:34px 0 10px;color:rgba(255,255,255,.85)}
+.data p{font-size:14px;color:rgba(255,255,255,.6);line-height:1.5}
+.fixes{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:10px;margin-top:18px}
+.fx{padding:14px 16px;border-radius:14px;background:rgba(255,255,255,.045);box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+.fx b{display:block;font-size:14px;font-weight:600;margin-bottom:4px}
+.fx span{font-size:13px;color:rgba(255,255,255,.58);line-height:1.45}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-weight:600;color:rgba(255,255,255,.45);padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.1);font-size:12px}
+td{padding:9px 10px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:middle}
+td.raw{font-family:ui-monospace,"SF Mono",Menlo,monospace;color:rgba(255,255,255,.5);font-size:12.5px;white-space:nowrap}
+td.cl{font-weight:600}
+td.nt{color:rgba(255,255,255,.5)}
+td.lo{width:120px}
+td.lo span{display:flex;align-items:center;justify-content:center;width:110px;height:40px;border-radius:9px;background:rgba(255,255,255,.06)}
+/* Tags: flat chips on the sheet (no glass on glass). Picked is white with dark ink; focus lifts, as everywhere. */
+.tchip{position:absolute;display:flex;align-items:center;justify-content:center;gap:.4em;border-radius:999px;white-space:nowrap;
+  font-weight:500;color:rgba(255,255,255,.9);background:rgba(255,255,255,.08);transition:transform .15s}
+.tchip.on{background:#fff;color:#000;font-weight:600}
+.tchip.f{transform:scale(1.08);background:rgba(255,255,255,.26);color:#fff;font-weight:600;box-shadow:0 14px 30px -14px rgba(0,0,0,.7);z-index:3}
+.tchip.on.f{background:#fff;color:#000}
+.tchip.fld{justify-content:flex-start;padding:0 .9em}
+.tchip .cn{font-weight:500;color:rgba(255,255,255,.55)}
+.tchip.on .cn{color:rgba(0,0,0,.5)}
+.tchip.row{justify-content:space-between;padding:0 1.1em}
+.tchip.off{opacity:.4}
+[data-pk],[data-hit]{cursor:pointer}
+.tchip.row.f{transform:scale(1.025)}                     /* a full-width row lifts less, so it stays inside the sheet */
+.tsub{position:absolute;font-weight:500;color:rgba(255,255,255,.55)}
+.tlab{position:absolute;display:flex;align-items:flex-end;font-weight:600;color:rgba(255,255,255,.45)}
+.chip2{display:inline-block;padding:1px 6px;border-radius:5px;border:1.5px solid currentColor;font-size:10.5px;font-weight:700;letter-spacing:.03em;opacity:.8}
+code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12.5px;color:rgba(255,255,255,.75)}
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1>Plozz Live TV <span>· Liquid Glass · tvOS 27.2 beta</span></h1>
+  <div class="seg" id="sty"></div>
+  <div class="seg" id="ver"></div>
+  <div class="seg" id="pan"></div>
+  <div class="seg" id="wal" title="Wallpaper when nothing is playing"></div>
+  <div class="seg" id="res"></div>
+  <div class="seg" id="lgo"></div>
+  <div class="seg" id="qdb" title="The menu under the heading, in two designs (Apple style)"></div>
+  <div class="seg" id="q4b" title="Show the 4K label on every channel, to test it over every logo (Apple style)"></div>
+  <div class="seg" id="dat"></div>
+  <div class="hint">arrows · Enter = Select · Esc = Back · P playing · R resolution · L logos</div>
+</div>
+<main id="main"></main>
+<svg id="lgdefs" width="0" height="0" style="position:absolute" aria-hidden="true"></svg>
+
+<script>
+"use strict";
+/*__LOGOS__*/
+/* =====================================================================
+   1. DATA CLEANUP — one normaliser feeds every surface.
+   ===================================================================== */
+const SUP = /[\u00B2\u00B3\u00B9\u02B0-\u02B8\u02E0-\u02E4\u1D2C-\u1D6A\u1D9B-\u1DBF\u2070-\u209C\u2C7C\u2C7D]/;
+const SUP_RUN = new RegExp(`(?:${SUP.source}[\\s/]*)+`, "gu");
+const SMALL_CAPS = {"ᴀ":"A","ʙ":"B","ᴄ":"C","ᴅ":"D","ᴇ":"E","ꜰ":"F","ɢ":"G","ʜ":"H","ɪ":"I","ᴊ":"J","ᴋ":"K","ʟ":"L","ᴍ":"M","ɴ":"N","ᴏ":"O","ᴘ":"P","ʀ":"R","ꜱ":"S","ᴛ":"T","ᴜ":"U","ᴠ":"V","ᴡ":"W","ʏ":"Y","ᴢ":"Z"};
+const DECOR = /[#*★☆✦✧✪✫✬✭✮✯✰◉●○◎■□▪▫◆◇♦☼☀✶✷✸✹✺※|│┃•►▶◄◀~=_]+/g;
+// "###### DSTV VIP HD/4K ######" is a divider row in the playlist, not a channel.
+const SEPARATOR = /^\s*[#=*\-–—_~★•|]{3,}.*[#=*\-–—_~★•|]{3,}\s*$/;
+const TECH = /^(?:SD|HD|FHD|UHD|4K|8K|HDR|HDR10|DV|HEVC|H\.?26[45]|RAW|VIP|LQ|HQ|BACKUP|\d{3,4}[PI]|\d{2,3}FPS)$/i;
+const REGIONS = {UK:"United Kingdom",GB:"United Kingdom",US:"United States",USA:"United States",AFR:"Africa",FR:"France",DE:"Germany",ES:"Spain",IT:"Italy",CA:"Canada",IE:"Ireland"};
+const BRANDS = {TV:"TV",BBC:"BBC",ITV:"ITV",ITV1:"ITV1",HBO:"HBO",TNT:"TNT",DSTV:"DStv","CANAL+":"Canal+","PARAMOUNT+":"Paramount+",UK:"UK",US:"US",USA:"USA",F1:"F1",NFL:"NFL",NBA:"NBA",ESPN:"ESPN","ESPN+":"ESPN+",DAZN:"DAZN","DISNEY+":"Disney+",CNN:"CNN",CBC:"CBC",CTV:"CTV",TSN:"TSN",YTV:"YTV",FM:"FM",MTV:"MTV",AMC:"AMC"};
+const MINOR = new Set(["and","of","on","the","in","at","for","a","an","to","by","or","vs"]);
+const QLABEL = ["SD","HD","4K","8K"];
+
+function qOf(t){
+  t = t.toUpperCase();
+  // "8K" is never a real resolution in this subscription: 8,317 of 8,429 mentions are "8K EXCLUSIVE"
+  // marketing on event slots, and the "8K:" group carries SD/HD feeds. It is ignored.
+  if (t === "4K" || t === "UHD" || t === "2160P" || t === "3840P") return 2;
+  if (t === "HD" || t === "FHD" || t === "1080P" || t === "1080I" || t === "720P") return 1;
+  if (t === "SD" || t === "576P" || t === "480P") return 0;
+  return -1;
+}
+function titleCase(s){
+  return s.split(" ").filter(Boolean).map((w,i) => {
+    const up = w.toUpperCase();
+    if (BRANDS[up]) return BRANDS[up];
+    if (/^\d+S$/i.test(w)) return w.slice(0, -1) + "s";            // 80S → 80s
+    if (/^\d/.test(w) && !/[A-Za-z]{2}/.test(w)) return w;
+    const lo = w.toLowerCase();
+    if (i > 0 && MINOR.has(lo)) return lo;
+    return lo.replace(/(^|[-'’(\/])(\p{L})/gu, (m,a,b) => a + b.toUpperCase());
+  }).join(" ");
+}
+/** Split an IPTV display string into a clean name plus structured metadata. */
+function parseIPTV(raw){
+  const r = {raw, tags:[], q:-1, fps:null, prefix:null, region:null, qPrefix:false, mixed:false, separator:SEPARATOR.test(raw)};
+  let s = [...raw].map(c => SMALL_CAPS[c] || c).join("");
+  const pm = s.match(/^\s*([A-Za-z0-9]{2,4})\s*[|│┃:]\s*/);
+  if (pm){ r.prefix = pm[1].toUpperCase(); s = s.slice(pm[0].length); }
+  s = s.replace(SUP_RUN, run => { r.tags.push(run.normalize("NFKC").replace(/\s+/g," ").trim()); return " "; });
+  s = s.normalize("NFKC").replace(/\p{Extended_Pictographic}|\uFE0F/gu," ").replace(DECOR," ").replace(/[\[\]{}()]/g," ");
+  const words = [];
+  for (const w of s.split(/\s+/).filter(Boolean)){
+    const parts = w.split("/").filter(Boolean);
+    if (parts.length && parts.every(p => TECH.test(p))) r.tags.push(w); else words.push(w);
+  }
+  for (const tag of r.tags) for (const t of tag.split(/[\s/]+/)){
+    const q = qOf(t); if (q > r.q) r.q = q;
+    const f = /^(\d{2,3})fps$/i.exec(t); if (f) r.fps = +f[1];
+  }
+  r.mixed = r.tags.some(t => /\b(?:SD|HD|FHD)\s*\/\s*(?:4K|UHD)\b/i.test(t));
+  if (r.prefix){
+    const q = qOf(r.prefix);
+    if (q >= 0){ r.qPrefix = true; if (q > r.q) r.q = q; }
+    else if (r.prefix !== "8K") r.region = REGIONS[r.prefix] || r.prefix;
+  }
+  r.name = titleCase(words.join(" "));
+  r.badge = (r.q >= 2 && !r.mixed) ? QLABEL[r.q] : null;
+  return r;
+}
+function catInfo(raw){
+  const p = parseIPTV(raw);
+  const group = p.qPrefix ? "Ultra HD" : (p.region || "Other");
+  let name = p.name;
+  if (!name || name.toLowerCase() === group.toLowerCase() || group.toLowerCase().startsWith(name.toLowerCase())) name = "General";
+  const badge = p.qPrefix ? (p.q === 3 ? "8K" : null) : p.badge;
+  return {group, name, badge, key:`c:${group}:${name}`, parsed:p};
+}
+
+/* ---- raw provider data (as received) ---- */
+const RAW_CATS = [
+  ["4K| 24/7 ᵁᴴᴰ ³⁸⁴⁰ᴾ",46],["4K| RELAX ᵁᴴᴰ ³⁸⁴⁰ᴾ ☼",27],["4K| ᵁᴴᴰ ³⁸⁴⁰ᴾ",45],["8K| SPORT ON AIR ⁸ᴷ",605],
+  ["AFR| AFRICA VIP HD/4K",408],["AFR| AZAM NETWORK",88],["AFR| CABO VERDE ⱽᴵᴾ",25],["AFR| CANAL+ VIP HD/4K",123],
+  ["AFR| DSTV VIP HD/4K",181],["AFR| ETHIOPIA & ERITREA",8],
+  ["CA| ENTERTAINMENT ᴴᴰ",204],["CA| SPORTS ᴴᴰ/ᵁᴴᴰ",143],["CA| NEWS",38],["CA| KIDS",27],
+  ["UK| NOW TV ᴴᴰ/ᴿᴬᵂ",64],["UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",212],["UK| ENTERTAINMENT ᴴᴰ",341],["UK| NEWS & DOCUMENTARY",58],
+  ["US| ENTERTAINMENT ᴴᴰ",522],["US| 24/7 ᴿᴬᵂ ⁶⁰ᶠᵖˢ",310]
+];
+/*__SCHED__*/
+// logo: tvg-logo as supplied. "flag:" entries are country flags the provider used as logos.
+const RAW_CH = [
+  {raw:"## NOW TV ENTERTAINMENT ᴴᴰ/ᴿᴬᵂ ##",cat:"UK| NOW TV ᴴᴰ/ᴿᴬᵂ",num:101,logo:"now-tv",art:["studio",{h:300}],sched:"nowEnt"},
+  {raw:"## NOW TV SPORT ᴴᴰ/ᴿᴬᵂ ##",cat:"UK| NOW TV ᴴᴰ/ᴿᴬᵂ",num:102,logo:"now-tv",art:["f1"],sched:"nowSport"},
+  {raw:"## NOW TV SPORT ᵁᴴᴰ ³⁸⁴⁰ᴾ ##",cat:"UK| NOW TV ᴴᴰ/ᴿᴬᵂ",num:103,logo:"now-tv",art:["f1"],sched:"nowSport"},
+  {raw:"## PARAMOUNT+ ORIGINAL ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##",cat:"US| ENTERTAINMENT ᴴᴰ",num:104,logo:"paramount-plus-us",art:["drama"],sched:"paramount"},
+  {raw:"## 24/7 ACTION/ADVENTURE ᴿᴬᵂ ⁶⁰ᶠᵖˢ ##",cat:"US| 24/7 ᴿᴬᵂ ⁶⁰ᶠᵖˢ",num:120,logo:"flag:us",art:["movie"],sched:null},
+  {raw:"###### DSTV VIP HD/4K ######",cat:"AFR| DSTV VIP HD/4K",num:0,logo:"flag:za",art:null,sched:null},
+  {raw:"UK| ## SKY SPORTS MAIN EVENT ᵁᴴᴰ ³⁸⁴⁰ᴾ ##",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:401,logo:"sky-sports-main-event-uk",art:["football"],sched:"mainEvent"},
+  {raw:"UK| ## SKY SPORTS MAIN EVENT ᴴᴰ/ᴿᴬᵂ ##",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:402,logo:"sky-sports-main-event-uk",art:["football"],sched:"mainEvent"},
+  {raw:"UK| ## SKY SPORTS F1 ᵁᴴᴰ ³⁸⁴⁰ᴾ ##",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:403,logo:"sky-sports-f1-uk",art:["f1",{car:"#ff8a00"}],sched:"skyF1"},
+  {raw:"UK| ★ TNT SPORTS 1 ᴴᴰ ★",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:405,logo:"tnt-sports-1-uk",art:["football",{k1:"#ffffff",k2:"#d4232b",seed:23,g1:"#2b7f45",g2:"#21663a"}],sched:"tnt"},
+  {raw:"UK| EUROSPORT 1 ᵁᴴᴰ ³⁸⁴⁰ᴾ",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:410,logo:"eurosport-1-uk",art:["cycling"],sched:"euro"},
+  {raw:"UK| SKY SPORTS GOLF ᴴᴰ",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:412,logo:"sky-sports-golf-uk",art:["golf"],sched:"golf"},
+  {raw:"UK| SKY SPORTS TENNIS ᴴᴰ ⁵⁰ᶠᵖˢ",cat:"UK| SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ",num:414,logo:"sky-sports-tennis-uk",art:["tennis"],sched:"tennis"},
+  {raw:"UK| BBC ONE ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:501,logo:"bbc-one-uk",art:["news",{h:214,acc:"#c01818"}],sched:"bbc1"},
+  {raw:"UK| ITV1 ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:503,logo:"itv-1-uk",art:["quiz"],sched:"itv1"},
+  {raw:"UK| CHANNEL 4 ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:504,logo:"channel-4-uk",art:["home"],sched:"c4"},
+  {raw:"UK| COMEDY CENTRAL ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:507,logo:"comedy-central-uk",art:["studio",{h:28}],sched:"comedy"},
+  {raw:"UK| SKY NEWS ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:601,logo:"sky-news-uk",art:["news"],sched:"skyNews"},
+  {raw:"UK| BBC NEWS ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:602,logo:"bbc-news-uk",art:["news",{h:352,acc:"#b80000"}],sched:"bbcNews"},
+  {raw:"UK| SKY CINEMA PREMIERE ᴴᴰ",cat:"UK| ENTERTAINMENT ᴴᴰ",num:701,logo:"sky-cinema-premiere-uk",art:["movie"],sched:"cinema"},
+  {raw:"UK| DISCOVERY ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:801,logo:"discovery-channel-uk",art:["ocean"],sched:"discovery"},
+  {raw:"UK| NAT GEO WILD ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:805,logo:"national-geographic-wild-uk",art:["savanna"],sched:"natgeo"},
+  {raw:"UK| HISTORY ᴴᴰ",cat:"UK| NEWS & DOCUMENTARY",num:806,logo:"sky-history-light-uk",art:["drama",{warm:"#ffcf8a",h:25}],sched:"history"},
+  {raw:"CA| CBC TORONTO ᴴᴰ",cat:"CA| ENTERTAINMENT ᴴᴰ",num:301,logo:"cbc-ca",art:["news",{h:0,acc:"#e51a1a"}],sched:"cbcTo"},
+  {raw:"CA| CTV ᴴᴰ",cat:"CA| ENTERTAINMENT ᴴᴰ",num:302,logo:"ctv-ca",art:["quiz"],sched:"ctv"},
+  {raw:"CA| GLOBAL ᴴᴰ",cat:"CA| ENTERTAINMENT ᴴᴰ",num:303,logo:"global-ca",art:["home"],sched:"global"},
+  {raw:"CA| CBC NEWS NETWORK ᴴᴰ",cat:"CA| NEWS",num:304,logo:"cbc-news-network-ca",art:["news",{h:355,acc:"#d71920"}],sched:"cbcNN"},
+  {raw:"CA| TSN 1 ᴴᴰ",cat:"CA| SPORTS ᴴᴰ/ᵁᴴᴰ",num:305,logo:"tsn-1-ca",art:["football",{k1:"#ffffff",k2:"#c8102e",seed:41,g1:"#3a8a46",g2:"#2c7038"}],sched:"tsn1"},
+  {raw:"CA| SPORTSNET ᵁᴴᴰ ³⁸⁴⁰ᴾ",cat:"CA| SPORTS ᴴᴰ/ᵁᴴᴰ",num:306,logo:"sportsnet-sn-ca",art:["studio",{h:205}],sched:"sn4k"},
+  {raw:"CA| YTV ᴴᴰ",cat:"CA| KIDS",num:307,logo:"ytv-ca",art:["ocean"],sched:"ytv"},
+  {raw:"UK: ABSOLUTE RADIO 80S",cat:"UK| RADIO",num:901,logo:null,art:["studio",{h:265}],sched:null},
+  {raw:"UK: CAPITAL FM ᴴᴰ",cat:"UK| RADIO",num:902,logo:null,art:["studio",{h:200}],sched:null}
+];
+// Event slots exactly as the provider names them. Status and start time live in the name.
+const RAW_EV = [
+  "Live | Arsenal vs. Chelsea | Premier League | 2026-11-14 | 17:30 (GMT) | 8K EXCLUSIVE | UK: DAZN PPV 12",
+  "LIVE | #22 MISSOURI VS. #1 GEORGIA | Sat 14 Nov 19:40 CET (SE) | 8K EXCLUSIVE | SE: DISNEY+ PPV 29",
+  "(Fanatiz 005) | Chapecoense vs Vasco da Gama (2026-11-14 18:30:00)",
+  "Ice Hockey: Comet Halden vs Furuset Ishockey IF @ Nov 14 18:15 :Viaplay NO  40",
+  "Next | Cheshire Phoenix vs. Newcastle Eagles | Super League Basketball | 2026-11-14 | 19:30 (GMT) | 8K EXCLUSIVE | UK: DAZN PPV 78",
+  "US (ESPN+ 252) | #8 Tennessee vs Texas A&M (2026-11-14 20:00:00)",
+  "- NO EVENT STREAMING - | 8K EXCLUSIVE | US: ESPN+ PPV 864",
+  "ENDED | KRISTIANSAND - TROMSØ | Sat 14 Nov 16:55 CET (NO) | 8K EXCLUSIVE | NO: TV2 PLAY PPV 15",
+  "(Fanatiz 062) |  (2098-12-31 08:00:01)"
+];
+
+/* ---- clean model ---- */
+const CAT_GROUPS = [];
+for (const [raw,count] of RAW_CATS){
+  const c = catInfo(raw);
+  let g = CAT_GROUPS.find(x => x.name === c.group);
+  if (!g){ g = {name:c.group, items:[]}; CAT_GROUPS.push(g); }
+  g.items.push({...c, count, raw});
+}
+const CH = [], HIDDEN = [];
+for (const r of RAW_CH){
+  const p = parseIPTV(r.raw), cat = catInfo(r.cat);
+  if (p.separator){ HIDDEN.push(r); continue; }
+  const region = p.region || cat.parsed.region;
+  const key = (region || "") + "|" + p.name.toLowerCase();
+  const variant = {q:Math.max(p.q,1), fps:p.fps, num:r.num, raw:r.raw};
+  let ch = CH.find(c => c.key === key);
+  if (ch){ ch.variants.push(variant); if (p.q > ch.q) ch.q = p.q; ch.badge = ch.q >= 2 ? QLABEL[ch.q] : null; continue; }
+  CH.push({key, name:p.name, num:r.num, q:p.q, badge:p.badge, region, cat:cat.key,
+    logo:r.logo && !r.logo.startsWith("flag:") ? r.logo : null, flag:!!(r.logo && r.logo.startsWith("flag:")),
+    art:r.art, progs:r.sched ? [...SCHED[r.sched]].sort((a,b) => a.s - b.s) : [], variants:[variant]});
+}
+// Mock data: after a channel's last listing, its own programmes repeat overnight.
+for (const ch of CH){
+  if (!ch.progs.length) continue;
+  const base = ch.progs.filter(q => !q.live && q.d <= 120);
+  let end = Math.max(...ch.progs.map(q => q.s + q.d)), i = 0;
+  let last = ch.progs.reduce((m, q) => q.s > m.s ? q : m).t;
+  while (base.length && end < 30*60){
+    let b = base[i++ % base.length];
+    if (b.t === last && base.some(x => x.t !== last)) while (b.t === last) b = base[i++ % base.length];  // no back-to-back repeats
+    ch.progs.push({...b, s:end, live:false, sub:"Repeat", desc:b.desc}); end += b.d; last = b.t;
+  }
+}
+// Channels that share one logo show the part of the name the logo doesn't say ("NOW TV" + "Sport").
+const byLogo = {};
+CH.forEach(ch => { if (ch.logo) (byLogo[ch.logo] ||= []).push(ch); });
+for (const list of Object.values(byLogo)) if (list.length > 1){
+  const words = list.map(c => c.name.split(" ")); let n = 0;
+  while (words.every(w => w[n] && w[n].toLowerCase() === words[0][n].toLowerCase())) n++;
+  list.forEach((c,i) => c.suffix = words[i].slice(n).join(" ") || c.name);
+}
+const byNum = n => CH.find(c => c.variants.some(v => v.num === n));
+
+/* ---- Sources: your providers. "All Sources" merges them with the rule above — same region and cleaned name (a
+   matching guide ID wins when there is one) — so a channel two providers carry is one row holding both feeds; it
+   plays from the first source in your order and can fall back to the other. The second source is a stand-in: its
+   channels are a subset of the first's, and its totals are illustrative. ---- */
+const SOURCES = [{id:"q19", name:"cf.q-19.com"}, {id:"p2", name:"Provider 2"}];
+const P2 = {all:12480, only:3215};                     // stand-in totals: its channels, and those no other source has
+for (const ch of CH){
+  ch.variants.forEach(v => v.src = "q19");
+  if (ch.logo && ch.num % 3) ch.variants.push({...ch.variants[0], num:null, src:"p2"});
+}
+const srcOf = ch => [...new Set((ch.variants || []).map(v => v.src || "q19"))];
+const inSource = ch => !S.src || !ch.variants || srcOf(ch).includes(S.src);
+const srcName = id => (SOURCES.find(s => s.id === id) || {}).name || "All";
+
+/* ---- labels: what a channel is, read from its own name. These drive the filters and search. ----
+   Type     channel · 24/7 · radio · event        name shape                 every entry
+   Country  "UK:", "CA FR:" via an alias table    ("AR" is Arabic, not Argentina; "AF" is Africa, not Afghanistan)
+   Language language prefix or name word, else the country's one language (never guessed for BE, CH, CA, IN)
+   Genre    name keywords; provider category names and EPG programme categories when available
+   4K       ᵁᴴᴰ, ³⁸⁴⁰ᴾ, UHD, 4K. HD and SD are the default and get no label; 8K is ignored. */
+const CC = {UK:"United Kingdom",GB:"United Kingdom",US:"United States",SE:"Sweden",NO:"Norway",BR:"Brazil",IE:"Ireland"};
+const MAIN_LANG = {"Canada":"English","United Kingdom":"English","United States":"English","Ireland":"English","Sweden":"Swedish","Norway":"Norwegian","Brazil":"Portuguese"};
+const GENRE_RULES = [
+  ["Sport",/SPORT|ESPN|BEIN|DAZN|EUROSPORT|FOOTBALL|SOCCER|GOLF|TENNIS|CRICKET|RACING|HOCKEY|\bF1\b|\bNBA\b|\bNFL\b|\bUFC\b|\bWWE\b/],
+  ["News",/NEWS|\bCNN\b|AL ?JAZEERA|BLOOMBERG|CNBC/],
+  ["Kids",/KIDS|JUNIOR|CARTOON|NICK|BOOMERANG|BABY|CBEEBIES|CBBC/],
+  ["Movies",/MOVIE|CINEMA|\bFILM|\bHBO\b|STARZ|ACTION\/ADVENTURE/],
+  ["Documentary",/DISCOVERY|NAT ?GEO|HISTORY|DOCU|ANIMAL PLANET/],
+  ["Music",/MUSIC|\bMTV\b|\bFM\b|RADIO/],
+  ["Entertainment",/ENTERTAIN|COMEDY|DRAMA|BBC ONE|\bITV|CHANNEL 4|PARAMOUNT/]];
+const genreOf = (...names) => { for (const n of names){ const u = (n || "").toUpperCase(); for (const [g, re] of GENRE_RULES) if (re.test(u)) return g; } return null; };
+const kindOf = raw => /\b24\/7\b/.test(raw) ? "247" : /\b(FM|RADIO)\b/i.test(raw) ? "radio" : "tv";
+for (const ch of CH){
+  const r = ch.variants[0].raw;
+  ch.kind = kindOf(r); ch.country = ch.region || null; ch.lang = MAIN_LANG[ch.country] || null;
+  ch.genre = genreOf(ch.name, RAW_CH.find(x => x.raw === r).cat);
+}
+
+/** One event slot → title, competition, service and start time. Empty, ended and placeholder slots are hidden. */
+function parseEvent(raw){
+  const s = raw.normalize("NFKC").replace(/\s+/g, " ").trim();
+  const e = {raw, hidden:null, status:null, title:"", sub:null, service:"", country:null, s:null};
+  if (/NO EVENT STREAMING/i.test(s)){ e.hidden = "Empty slot"; return e; }
+  const st = s.match(/^(LIVE|NEXT|UPCOMING|ENDED|END)\s*\|/i); if (st) e.status = st[1].toUpperCase();
+  if (e.status === "ENDED" || e.status === "END"){ e.hidden = "Ended"; return e; }
+  let m;   // start time, in the mock's clock (UK)
+  if ((m = s.match(/(\d{4})-\d\d-\d\d(?: \| | )(\d\d):(\d\d)/))){ if (+m[1] > 2030){ e.hidden = "Placeholder"; return e; } e.s = +m[2]*60 + +m[3]; }
+  else if ((m = s.match(/\b\d{1,2} \w{3} (\d\d):(\d\d) (CET|GMT)/))) e.s = +m[1]*60 + +m[2] - (m[3] === "CET" ? 60 : 0);
+  else if ((m = s.match(/@ \w{3} \d{1,2} (\d{1,2}):(\d\d)(?: ?(AM|PM))?/))){ let h = +m[1]; if (m[3] === "PM" && h < 12) h += 12; if (m[3] === "AM" && h === 12) h = 0; e.s = h*60 + +m[2]; }
+  const parts = s.split("|").map(x => x.trim()).filter(Boolean); let svc = "";
+  if (e.status){ e.title = parts[1] || ""; if (parts[2] && !/\d|^all$/i.test(parts[2])) e.sub = parts[2]; svc = parts[parts.length - 1]; }
+  else if ((m = s.match(/^(?:([A-Z]{2}) )?\(([^)]+?) (\d{1,3})\) \| (.*)$/))){ e.country = m[1] || null; svc = m[2] + " " + m[3]; e.title = m[4]; }
+  else if ((m = s.match(/^([^:|]{3,24}): (.*?) @ .* :(.+)$/))){ e.sub = m[1]; e.title = m[2]; svc = m[3]; }
+  const sm = svc.match(/^(?:([A-Z]{2}): )?(.+?)(?: PPV)?(?: ([A-Z]{2}))? (\d{1,3})$/);
+  if (sm){ e.country = e.country || sm[1] || sm[3] || null; e.service = titleCase(sm[2]); }
+  let ti = e.title.replace(/\(\d{4}-[^)]*\)/g, "").replace(/#\d+\s*/g, "").trim();
+  const caps = ti === ti.toUpperCase();
+  ti = ti.replace(/\s+vs\.?\s+/gi, " vs ").replace(/\s+/g, " ");
+  e.title = caps ? titleCase(ti) : ti;
+  if (!e.title || !e.service){ e.hidden = "Placeholder"; return e; }
+  if (e.s == null) e.s = NOW - 30;
+  e.status = e.s <= NOW ? "live" : "next";
+  return e;
+}
+
+/* Counts in the panel are the real subscription (56,761 entries, variants merged). The guide shows the sample channels. */
+const SUB = {all:31330, fav:12, recent:8, events:729, "247":1833, radio:724, uhd:3928,
+  countries:[["United States", 3545], ["United Kingdom", 1317], ["India", 1157], ["Germany", 979], ["France", 888], ["Turkey", 845], ["Netherlands", 727], ["Italy", 697], ["Canada", 495], ["Spain", 478], ["Albania", 461], ["Poland", 393], ["Belgium", 367], ["Serbia", 299], ["Iran", 298], ["Greece", 276], ["Israel", 274], ["Russia", 273], ["Portugal", 271], ["Sweden", 257], ["Mexico", 234], ["Montenegro", 227], ["Brazil", 198], ["Croatia", 195], ["Austria", 184], ["Saudi Arabia", 174], ["Bulgaria", 166], ["Pakistan", 158], ["Philippines", 156], ["Denmark", 155], ["Norway", 146], ["Finland", 131], ["Czechia", 129], ["Thailand", 124], ["Argentina", 113], ["Romania", 111], ["Hungary", 109], ["Azerbaijan", 107], ["North Macedonia", 97], ["Australia", 91], ["Bosnia", 89], ["Bangladesh", 86], ["Switzerland", 84], ["Somalia", 77], ["Haiti", 61], ["Colombia", 59], ["Uganda", 58], ["Cyprus", 56], ["New Zealand", 56], ["South Korea", 51], ["Vietnam", 49], ["Malaysia", 45], ["Ukraine", 45], ["Latvia", 41], ["Japan", 40], ["Ethiopia", 31], ["Slovenia", 27], ["Sri Lanka", 25], ["Singapore", 24], ["Lithuania", 23], ["Nigeria", 23], ["Ghana", 22], ["Cabo Verde", 21], ["Honduras", 21], ["China", 20], ["Senegal", 20], ["Armenia", 19], ["Costa Rica", 18], ["Hong Kong", 18], ["Chile", 17], ["Ireland", 16], ["Cambodia", 16], ["Taiwan", 15], ["Afghanistan", 14], ["Puerto Rico", 14], ["Venezuela", 14], ["Kazakhstan", 13], ["Georgia", 12], ["Dominican Republic", 12], ["Uruguay", 12], ["Congo", 10], ["Cameroon", 9], ["El Salvador", 9]], regions:[["Arabic", 2387], ["Africa", 466], ["Latin America", 192], ["Balkans", 113]], languages:[["English", 5431], ["Arabic", 2604], ["Spanish", 1227], ["German", 1165], ["Turkish", 1088], ["French", 1052], ["Dutch", 1024], ["Italian", 696], ["Serbian", 638], ["Portuguese", 493], ["Albanian", 461], ["Polish", 396], ["Greek", 338], ["Persian", 313], ["Russian", 272], ["Hebrew", 269], ["Swedish", 258], ["Croatian", 195], ["Hindi", 179], ["Bulgarian", 166], ["Urdu", 158], ["Filipino", 157], ["Danish", 152], ["Norwegian", 143], ["Punjabi", 140], ["Czech", 128], ["Finnish", 127], ["Bengali", 125], ["Thai", 124], ["Kurdish", 115], ["Tamil", 114], ["Romanian", 111], ["Hungarian", 109], ["Azerbaijani", 106], ["Macedonian", 97], ["Bosnian", 89], ["Somali", 77], ["Haitian Creole", 62], ["Korean", 52], ["Chinese", 51], ["Kannada", 50], ["Vietnamese", 49], ["Malayalam", 45], ["Ukrainian", 45], ["Latvian", 41], ["Japanese", 40], ["Telugu", 33], ["Amharic", 31], ["Gujarati", 31], ["Armenian", 28], ["Slovenian", 27], ["Lithuanian", 23], ["Khmer", 16], ["Marathi", 14], ["Kazakh", 13], ["Georgian", 12]], genres:[["Sport", 4067], ["Movies", 2160], ["Entertainment", 1443], ["News", 1046], ["Kids", 800], ["Documentary", 772], ["Music", 691], ["Religion", 135]]};
+const SHORT = {"United Kingdom":"UK","United States":"US"};
+const COLL_ORDER = [["all","All Channels"],["fav","Favourites"],["recent","Recently Watched"],["events","Live Events"],["247","24/7"],["radio","Radio"]];
+const COLL = Object.fromEntries(COLL_ORDER);
+
+/* ---- Tags: about 100 curated tags. Pick any number; a channel shows only when it has every tag picked
+   (Family + 4K = channels that are both). A combination can be kept as a Favourite Filter. ---- */
+const TAG_SECTIONS = [
+  ["Genre", ["Sports","Movies","Entertainment","News","Kids","Family","Documentary","Music","Comedy","Drama","Reality","Lifestyle","Food","Nature","History","Religion"]],
+  ["Sport", ["Football","Formula 1","Motorsport","Golf","Tennis","Cricket","Rugby","Basketball","American Football","Ice Hockey","Baseball","Boxing & MMA","Cycling","Darts & Snooker"]],
+  ["Channels", ["Favourite Channels","Recently Watched","Live Events","4K","24/7","Radio","Pay-per-view"]],
+  ["Country & Region", ["United Kingdom","Ireland","United States","Canada","Australia","New Zealand","France","Germany","Spain","Italy","Portugal","Netherlands","Belgium","Switzerland","Austria","Sweden","Norway","Denmark","Finland","Poland","Turkey","Greece","India","Pakistan","Brazil","Mexico","Argentina","Philippines","Israel","Saudi Arabia","Africa","Arabic","Latin America","Balkans"]],
+  ["Language", ["English","Arabic","Spanish","German","Turkish","French","Dutch","Italian","Portuguese","Polish","Greek","Russian","Persian","Hindi","Urdu","Punjabi","Tamil","Swedish"]],
+  ["Network", ["Sky","BBC","ITV","Channel 4","Now TV","TNT Sports","Eurosport","DAZN","ESPN","beIN Sports","Canal+","SuperSport","Paramount+","Discovery","National Geographic","Comedy Central","CNN","Fox","NBC","DStv","CBC","CTV","TSN","Sportsnet"]]];
+// Near the top for quick picks: your region and what you watch most.
+const SUGGESTED = ["Favourite Channels","Recently Watched","Live Events","United Kingdom","Sports","Football","Formula 1","News","Movies","Family","Kids","4K"];
+const tagId = s => s.toLowerCase().replace(/&/g, "and").replace(/\+/g, "plus").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const TAGS = {};
+for (const [sec, ts] of TAG_SECTIONS) for (const s of ts) TAGS[tagId(s)] = {id:tagId(s), t:s, sec};
+const NET_RULES = [["Sky",/\bSKY\b/],["BBC",/\bBBC\b/],["ITV",/\bITV/],["Channel 4",/CHANNEL 4/],["Now TV",/NOW TV/],["TNT Sports",/TNT SPORTS/],
+  ["Eurosport",/EUROSPORT/],["Paramount+",/PARAMOUNT/],["Discovery",/DISCOVERY/],["National Geographic",/NAT ?GEO/],["Comedy Central",/COMEDY CENTRAL/],
+  ["CBC",/\bCBC\b/],["CTV",/\bCTV\b/],["TSN",/\bTSN\b/],["Sportsnet",/SPORTSNET/]];
+const GENRE_TAG = {Sport:"Sports", Movies:"Movies", News:"News", Kids:"Kids", Documentary:"Documentary", Music:"Music", Entertainment:"Entertainment"};
+// What a curator adds on top of what the name and category already say.
+const CURATED = {101:["Reality","Lifestyle"], 102:["Formula 1","Motorsport"], 104:["Drama"], 401:["Football"], 403:["Formula 1","Motorsport"],
+  405:["Football"], 410:["Cycling","Darts & Snooker"], 412:["Golf"], 414:["Tennis"], 501:["Family","Drama"], 503:["Family"],
+  504:["Lifestyle","Reality","Food"], 507:["Comedy"], 801:["Family","Nature"], 805:["Family","Nature"], 806:["History"],
+  301:["Ice Hockey"], 302:["Family","Food"], 303:["Family","Lifestyle","Drama"], 306:["Ice Hockey"], 307:["Family"]};
+function chTags(ch){
+  if (ch._tags) return ch._tags;
+  const s = [], n = ((ch.variants || []).map(v => v.raw).join(" ") + " " + ch.name).toUpperCase();
+  if (ch.country) s.push(ch.country); if (ch.lang) s.push(ch.lang); if (GENRE_TAG[ch.genre]) s.push(GENRE_TAG[ch.genre]);
+  if (ch.q >= 2) s.push("4K"); if (ch.kind === "247") s.push("24/7"); if (ch.kind === "radio") s.push("Radio");
+  if (String(ch.key || "").startsWith("ev:")){                   // an event's sport comes from its competition, when it has one
+    s.push("Live Events");
+    const comp = ch.progs[0].sub || ""; for (const [tg, re] of EVENT_SPORT) if (re.test(comp)) s.push(tg);
+  }
+  for (const [tg, re] of NET_RULES) if (re.test(n)) s.push(tg);
+  s.push(...(CURATED[ch.num] || []));
+  return ch._tags = new Set(s.map(tagId));
+}
+const EVENT_SPORT = [["Football",/premier league|la liga|serie a|bundesliga|ligue 1|champions league|europa league|fa cup|\bmls\b|football|soccer/i],
+  ["Ice Hockey",/hockey|\bnhl\b/i],["Basketball",/basketball|\bnba\b/i],["Tennis",/tennis|\batp\b|\bwta\b/i],["Formula 1",/formula 1|\bf1\b|grand prix/i],
+  ["American Football",/\bnfl\b|american football/i],["Rugby",/rugby/i],["Cricket",/cricket/i],["Golf",/golf|\bpga\b/i],["Boxing & MMA",/boxing|\bufc\b|\bmma\b/i]];
+const FAV_TAG = "favourite-channels";
+const TAG_SHORT = {"Favourite Channels":"Favourites"};
+/* ---- Your Lineup: which channels are imported at all. Set in Manage Channels; everything outside it is dropped
+   right after the channel list is read — no guide, sorting or search work for it. Built to keep good channels:
+   groups with no country (the 4K groups among them) are listed and kept unless you remove them; favourites,
+   recently watched and live events always stay; Search can still find a left-out channel by name. ---- */
+const NOCOUNTRY = [["nc-uhd247","Ultra HD · 24/7",46],["nc-uhdrelax","Ultra HD · Relax",27],["nc-uhd","Ultra HD",45],
+  ["nc-onair","Sport On Air",605],["nc-rest","Everything Else",SUB.all - SUB.countries.reduce((a, b) => a + b[1], 0) - SUB.regions.reduce((a, b) => a + b[1], 0) - 723]];
+const PLACES = [...SUB.countries, ...SUB.regions].map(([n, c]) => ({id:tagId(n), t:n, n:c}));
+const PLACE = Object.fromEntries(PLACES.map(p => [p.id, p]));
+const LINEUP0 = () => ({c:["united-kingdom","united-states","canada"], nc:NOCOUNTRY.map(x => x[0]), fav:true, events:true, search:true});
+const lineupCount = L => !L ? SUB.all : L.c.reduce((a, id) => a + (PLACE[id] ? PLACE[id].n : 0), 0)
+  + NOCOUNTRY.filter(x => L.nc.includes(x[0])).reduce((a, x) => a + x[2], 0);
+function inLineup(ch, L = S.lineup){
+  if (!L) return true;
+  if (L.fav && (FAV.includes(ch) || ch === S.playing)) return true;
+  if (ch.kind === "event" || ch.key && String(ch.key).startsWith("ev:")){ if (L.events) return true; }
+  if (!ch.country) return L.nc.includes("nc-rest");
+  return L.c.includes(tagId(ch.country));
+}
+const lineupName = L => !L ? "Everything" : L.c.map(id => PLACE[id] ? SHORT[PLACE[id].t] || PLACE[id].t : id).join(", ");
+const sameLineup = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const tagNames = ids => ids.map(i => TAG_SHORT[TAGS[i].t] || SHORT[TAGS[i].t] || TAGS[i].t);
+// Favourite Channels follows your stars as they change, so it is checked live rather than stored on the channel.
+const RECENT_TAG = "recently-watched";
+const recentChs = () => [...new Set([S.v === "playing" ? S.playing : null, byNum(401), byNum(501)].filter(Boolean))];
+// Favourites and Recently Watched change as you use the app, so they are checked live, not stored on the channel.
+const hasTag = (ch, id) => id === FAV_TAG ? FAV.includes(ch) : id === RECENT_TAG ? recentChs().includes(ch) : chTags(ch).has(id);
+const sameTags = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+const NOFLT = () => ({country:null, lang:null, genre:null, uhd:false});
+const FAV = [401, 403, 501, 601].map(byNum);
+const TOTAL = 56761;
+
+/* ---- logos: tvg-logo images, trimmed to their ink so they can be sized optically ---- */
+const LOGO = {};
+// Provider metadata (logoNeedsDarkBackground's counterpart): marks too dark for a dark UI are drawn light.
+const LIGHTEN = new Set(["paramount-plus-us"]);
+function prepLogos(){
+  return Promise.all(Object.entries(LOGO_SRC).map(([k,src]) => new Promise(done => {
+    const im = new Image();
+    im.onload = () => {
+      const c = document.createElement("canvas"); c.width = im.naturalWidth; c.height = im.naturalHeight;
+      const x = c.getContext("2d"); x.drawImage(im,0,0);
+      const d = x.getImageData(0,0,c.width,c.height).data;
+      let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+      for (let y = 0; y < c.height; y++) for (let i = 0; i < c.width; i++) if (d[(y*c.width+i)*4+3] > 12){ if (i<x0) x0=i; if (i>x1) x1=i; if (y<y0) y0=y; if (y>y1) y1=y; }
+      if (x1 < 0){ LOGO[k] = {src, a:im.naturalWidth/im.naturalHeight}; return done(); }
+      const w = x1-x0+1, h = y1-y0+1, o = document.createElement("canvas"); o.width = w; o.height = h;
+      o.getContext("2d").drawImage(c, x0, y0, w, h, 0, 0, w, h);
+      // Mean ink luminance: a dark mark (navy Paramount+) is drawn as a light monochrome mark
+      // instead of being put on a light plate (logoNeedsDarkBackground inverse).
+      let L = 0, n = 0;
+      for (let i = 0; i < d.length; i += 16) if (d[i+3] > 128){ L += .2126*d[i] + .7152*d[i+1] + .0722*d[i+2]; n++; }
+      // Optical centre: where the ink's weight sits, as a fraction of the height from the box's centre
+      // (CTV's downward V is top-heavy, so the mark looks high when only its box is centred).
+      let s = 0, sy = 0;
+      for (let y = y0; y <= y1; y++) for (let i = x0; i <= x1; i++){ const a = d[(y*c.width+i)*4+3]/255; s += a; sy += a*(y - y0 + .5); }
+      LOGO[k] = {src:o.toDataURL(), flat:flatten(o), a:w/h, oy:s ? sy/s/h - .5 : 0, dark:LIGHTEN.has(k) || (n > 0 && L/n/255 < .28)}; done();
+    };
+    im.onerror = done; im.src = src;
+  })));
+}
+/** Flat logo: every mark becomes one white ink, the way Apple's own channel art is drawn.
+    Coloured shapes turn white; white lettering *inside* a coloured shape (Sky Sports, BBC blocks,
+    the Eurosport "1") is cut out of it, while free-standing white lettering stays white. */
+function flatten(o){
+  const w = o.width, h = o.height, ctx = o.getContext("2d"), d = ctx.getImageData(0, 0, w, h).data, n = w*h;
+  const lum = new Float32Array(n), tone = new Uint8Array(n), lv = new Int16Array(n).fill(-1);
+  // tone: 1 = paper (light and near-neutral: white/grey), 0 = ink (dark or any colour)
+  for (let i = 0; i < n; i++){
+    const r = d[i*4], g = d[i*4+1], b = d[i*4+2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    lum[i] = (.2126*r + .7152*g + .0722*b) / 255; tone[i] = lum[i] > .55 && (mx - mn) / (mx || 1) < .3 ? 1 : 0;
+  }
+  const op = i => d[i*4+3] >= 40;
+  // Nesting depth by tone: shapes touching the transparent background are depth 1 (white);
+  // a different-tone shape inside them is depth 2 (cut out); a shape inside that is depth 3 (white again)…
+  let cur = [], L = 0;
+  for (let i = 0; i < n; i++) if (!op(i)){ lv[i] = 0; cur.push(i); }
+  while (cur.length){
+    const st = cur.slice(), next = [];
+    while (st.length){
+      const i = st.pop(), x = i % w, y = (i - x) / w;
+      for (const j of [x > 0 ? i-1 : -1, x < w-1 ? i+1 : -1, y > 0 ? i-w : -1, y < h-1 ? i+w : -1]){
+        if (j < 0 || lv[j] >= 0) continue;
+        if (L === 0 ? !op(j) : op(j) && tone[j] === tone[i]){ lv[j] = L; st.push(j); } else next.push(j);
+      }
+    }
+    cur = []; L++;
+    for (const j of next) if (lv[j] < 0){ lv[j] = L; cur.push(j); }
+  }
+  const out = ctx.createImageData(w, h), q = out.data;
+  for (let i = 0; i < n; i++){
+    const r = d[i*4], g = d[i*4+1], b = d[i*4+2], mx = Math.max(r, g, b), sat = (mx - Math.min(r, g, b)) / (mx || 1);
+    const a = d[i*4+3], s = Math.min(1, Math.max(0, (lum[i] - .4) / .3)) * Math.min(1, Math.max(0, (.45 - sat) / .3)), l = s*s*(3 - 2*s);
+    q[i*4] = q[i*4+1] = q[i*4+2] = 255;
+    q[i*4+3] = lv[i] > 0 && lv[i] % 2 === 0 ? Math.round(a * (tone[i] ? 1 - l : l)) : a;
+  }
+  const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").putImageData(out, 0, 0);
+  return c.toDataURL();
+}
+/** One place draws every logo: colour (dark marks drawn light) or flat white. */
+function logoTag(k, w, h, extra = "", alt = ""){
+  const L = LOGO[k], fl = S.logos === "flat" && L.flat;
+  return `<img src="${fl ? L.flat : L.src}" alt="${alt}" style="${fl ? "opacity:.9;" : L.dark ? MONO : ""}width:${(+w).toFixed(1)}px;height:${(+h).toFixed(1)}px;${extra}">`;
+}
+/** Equal visual area, clamped to the box: wide wordmarks and square marks read at the same weight. */
+function logoSize(key, bw, bh, k){
+  const a = LOGO[key].a; let h = Math.sqrt(k*bw*bh/a), w = h*a;
+  const s = Math.min(1, bw/w, bh/h); return {w:w*s, h:h*s};
+}
+const MONO = "filter:brightness(0) invert(1);opacity:.9;";
+const logoImg = (ch,bw,bh,k=.4) => { const z = logoSize(ch.logo,bw,bh,k); return logoTag(ch.logo, z.w, z.h, "", ch.name); };
+const hasLogo = ch => ch.logo && LOGO[ch.logo];
+
+/* =====================================================================
+   2. TIME
+   ===================================================================== */
+const NOW = T("18:52");
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const hm = m => { const h = Math.floor(m/60)%24; return `${h%12||12}:${String(m%60).padStart(2,"0")}`; };
+const ap = m => (Math.floor(m/60)%24) >= 12 ? "PM" : "AM";
+const fmtAP = m => `${hm(m)} ${ap(m)}`;
+/* When the guide last updated with valid data — the last import that produced programmes, not the last attempt, so a
+   failed refresh never makes old data look new. Mock: 11 minutes ago. */
+const GUIDE_OK = {daysAgo:0, m:NOW - 11};
+const guideUpdated = () => `Guide updated ${["today","yesterday"][GUIDE_OK.daysAgo] || GUIDE_OK.daysAgo + " days ago"} at ${fmtAP(GUIDE_OK.m)}`;
+const range = p => `${hm(p.s)} – ${hm(p.s+p.d)}`;
+const isNow = p => p && p.s <= NOW && NOW < p.s + p.d;
+const dur = m => m >= 60 ? `${Math.floor(m/60)} hr${m%60 ? " " + m%60 + " min" : ""}` : `${m} min`;
+const left = p => `${dur(p.s + p.d - NOW)} left`;
+const leftShort = p => { const m = p.s + p.d - NOW, h = Math.floor(m/60); return `${h ? h + "h" : ""}${h && m%60 ? " " : ""}${m%60 ? m%60 + "m" : ""} left`; };
+const nowProg = ch => ch.progs.find(isNow) || null;
+const inWin = (ch,t0,win) => ch.progs.filter(p => p.s < t0 + win && p.s + p.d > t0);
+const T0 = T("18:30");
+// Event slots need the clock: their status comes from the start time in the name.
+const EVENTS = [], EV_HIDDEN = [];
+for (const raw of RAW_EV){
+  const e = parseEvent(raw);
+  if (e.hidden){ EV_HIDDEN.push(e); continue; }
+  const country = CC[e.country] || null, d = 120;
+  const desc = "";   // providers give no synopsis for event slots; the competition is already on the time line
+  EVENTS.push({key:"ev:" + raw, name:e.service, num:"", q:-1, badge:null, region:country, country, lang:MAIN_LANG[country] || null,
+    genre:"Sport", kind:"event", cat:"events", logo:null, flag:false, art:/hockey|basketball/i.test(e.sub || "") ? ["studio",{h:210}] : ["football"],
+    progs:[{t:e.title, s:e.s, d, sub:e.sub || "", desc, live:false}], variants:[{q:1, fps:null, num:0, raw}], ev:e});
+}
+EVENTS.sort((a, b) => a.progs[0].s - b.progs[0].s);
+
+/* =====================================================================
+   3. LIVE PICTURE STAND-INS (vector "video frames")
+   ===================================================================== */
+/*__ART__*/
+
+/* =====================================================================
+   4. TV COMPONENTS
+   ===================================================================== */
+const IC = {
+  search:'<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20 20"/></svg>',
+  plus:'<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  multiview:'<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M12 4.5v15M3 12h18"/></svg>',
+  sliders:'<svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
+  antenna:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.7"/><path d="M8.6 15.4a4.8 4.8 0 0 1 0-6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M5.8 18.2a8.8 8.8 0 0 1 0-12.4M18.2 5.8a8.8 8.8 0 0 1 0 12.4"/></svg>',
+  star:'<svg viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.6.7-4.1 3.9 1 5.6L12 16.5l-5 2.7 1-5.6-4.1-3.9 5.6-.7z"/></svg>',
+  clock:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  check:'<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  chevR:'<svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg>',
+  chevD:'<svg viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></svg>',
+  sidebar:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3.2"/><path d="M9.5 5v14"/></svg>',
+  speaker:'<svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.5a7.6 7.6 0 0 1 0 11"/></svg>',
+  play:'<svg viewBox="0 0 24 24"><path d="M7 5.5l11 6.5-11 6.5z" fill="currentColor" stroke="none"/></svg>',
+  playH:'<svg viewBox="0 0 24 24"><path d="M7.2 4.6v14.8l12-7.4z" fill="currentColor" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg>',
+  playpause:'<svg viewBox="0 0 24 24"><path d="M3.5 6.5l7 5.5-7 5.5z" fill="currentColor" stroke="none"/><path d="M15 6.5v11M19.5 6.5v11"/></svg>',
+  bell:'<svg viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg>'
+};
+const r1 = v => Math.round(v*10)/10;
+const B = (x,y,w,h) => `left:${r1(x)}px;top:${r1(y)}px;${w!=null?`width:${r1(w)}px;`:""}${h!=null?`height:${r1(h)}px;`:""}`;
+const tag = (kind, text, px, extra = "") => `<span class="tag ${kind}" style="font-size:${Math.round(px)}px;${extra}">${text}</span>`;
+const chFps = ch => Math.max(0, ...ch.variants.map(v => v.fps || 0)) || null;
+const EQ = '<span class="eq"><i></i><i></i><i></i></span>';
+const progBar = (p,w,h) => `<span class="prog" style="width:${w}px;height:${h}px"><i style="width:${clamp((NOW-p.s)/p.d,0,1)*100}%"></i></span>`;
+const PLATE = -99;
+
+// 4K is denser (more rows, three hours) at a size that still reads from the sofa.
+const LAYOUT = {
+  "1080":{PX:80, LX:60, PY:60, hdrH:252, pvW:448, picR:22, gap:44, gGap:40,
+          plateW:244, numW:52, qW:42, pPad:8, logoPad:30, rowH:88, rowGap:12, cg:12, cellR:24, rulerH:52, win:120,
+          title:54, meta:24, desc:29, descW:1040, logoH:60, brandW:260, brandH:128, barW:170, fsCell:27, fsRuler:22, fsCat:28, fsNum:25, fsQ4:22, fsQ4c:18.5, sfx:16, fb:19, hint:22},
+  "4k":  {PX:96, LX:72, PY:68, hdrH:270, pvW:480, picR:22, gap:48, gGap:44,
+          plateW:250, numW:49, qW:40, pPad:8, logoPad:22, rowH:74, rowGap:10, cg:10, cellR:22, rulerH:50, win:180,
+          title:56, meta:24, desc:29, descW:1160, logoH:60, brandW:340, brandH:150, barW:220, fsCell:25, fsRuler:22, fsCat:27, fsNum:23, fsQ4:21, fsQ4c:20.5, sfx:15, fb:17, hint:22}
+};
+
+/* ---- the guide: channels, programmes, one focus ---- */
+function collection(){
+  const k = S.cat.key;
+  if (k === "all") return CH.filter(c => c.kind !== "radio");
+  if (k === "fav") return FAV;
+  if (k === "recent") return recentChs();
+  if (k === "events") return EVENTS.filter(e => e.progs[0].s + e.progs[0].d > NOW);
+  if (k === "247" || k === "radio") return CH.filter(c => c.kind === k);
+  return CH.filter(ch => ch.cat === k);
+}
+const filtering = () => !!(S.flt.country || S.flt.lang || S.flt.genre || S.flt.uhd || S.tags.length);
+const LIVE_TAG = "live-events";
+const liveEvents = () => EVENTS.filter(e => e.progs[0].s + e.progs[0].d > NOW);
+/** What tags choose from: every channel (radio too) — and live events, but only when the Live Events tag asks for them,
+    as All Channels leaves them out. */
+const tagPool = T => T.includes(LIVE_TAG) ? [...CH, ...liveEvents()] : CH;
+function guideRows(){
+  const F = S.flt, T = S.tags;
+  const base = T.length && S.cat.key === "all" ? tagPool(T) : collection();
+  return base.filter(c => inLineup(c) && inSource(c) && (!F.country || c.country === F.country) && (!F.lang || c.lang === F.lang)
+    && (!F.genre || c.genre === F.genre) && (!F.uhd || c.q >= 2) && T.every(id => hasTag(c, id)));
+}
+/** Every tag must match, so a combination can leave nothing: say which, plainly. */
+function emptyMsg(){
+  const tn = tagNames(S.tags);
+  if (!tn.length) return `Nothing in ${viewLabel()}`;
+  const out = S.lineup && S.tags.find(id => PLACE[id] && !S.lineup.c.includes(id));   // a saved filter can outlive its country
+  if (out) return `${SHORT[PLACE[out].t] || PLACE[out].t} isn't in your lineup — add it in Manage Channels`;
+  if (S.tags.length === 1 && S.tags[0] === LIVE_TAG) return "No live events right now";
+  if (S.tags.includes(RECENT_TAG) && !recentChs().length) return "You haven't watched anything yet";
+  if (S.tags.includes(FAV_TAG)){
+    const rest = tagNames(S.tags.filter(id => id !== FAV_TAG));
+    if (!FAV.length) return "You haven't added any favourite channels yet";
+    if (rest.length) return `None of your favourites are tagged ${rest.length > 1 ? rest.slice(0, -1).join(", ") + " and " + rest[rest.length - 1] : rest[0]}`;
+  }
+  return `No channels are tagged ${tn.length > 1 ? tn.slice(0, -1).join(", ") + " and " + tn[tn.length - 1] : tn[0]}`;
+}
+/** What the guide is showing, in a few words: "All Channels", "Live Events", "UK · Sport · 4K". */
+function viewLabel(){
+  const F = S.flt, parts = [];
+  if (S.cat.key !== "all" || !filtering()) parts.push(S.cat.label);
+  if (F.country) parts.push(SHORT[F.country] || F.country);
+  if (F.lang) parts.push(F.lang);
+  if (F.genre) parts.push(F.genre);
+  if (F.uhd) parts.push("4K");
+  const tn = tagNames(S.tags);
+  parts.push(...(tn.length > 3 ? [...tn.slice(0, 2), `+${tn.length - 2}`] : tn));
+  return parts.join(" · ");
+}
+/** Index of the focused programme in a row, or -1 when the channel plate has focus. */
+function rowFocus(ch, win){
+  const ps = inWin(ch, T0, win);
+  if (S.col === PLATE || !ps.length) return {ps, i:-1};
+  let n = ps.findIndex(isNow); if (n < 0) n = 0;
+  return {ps, i:clamp(n + S.col, 0, ps.length - 1)};
+}
+function logoMark(ch, bw, bh, c){
+  if (hasLogo(ch) && ch.suffix) return logoImg(ch, bw, bh*.56, .5) + `<span class="sfx one" style="font-size:${c.sfx}px">${ch.suffix}</span>`;
+  if (hasLogo(ch)) return logoImg(ch, bw, bh, .42);
+  return `<span class="lfb" style="font-size:${c.fb}px;max-width:${bw}px">${ch.name.replace(/\//g, "/\u200b")}</span>`;
+}
+/** Channel plate: a quiet number, then the real logo. */
+function plate(ch, x, y, c, f){
+  if (S.st === "apple") return applePlate(ch, x, y, c, f);
+  // Quality · number · logo on one line. Every plate keeps the quality slot, so numbers and logos line up down the guide.
+  const bw = c.plateW - c.pPad - c.numW - c.qW - 20, bh = c.rowH - c.logoPad;
+  return `<div class="a plate${f?" lg f":""}" style="${B(x, y, c.plateW, c.rowH)};border-radius:${c.cellR}px;--fs:1.05;padding-left:${c.pPad}px"><span class="pq" style="width:${c.qW}px">${ch.badge ? tag("q", ch.badge, c.fsQ4*.7) : ""}</span>`
+    + `<span class="pn tnum" style="width:${c.numW}px;font-size:${c.fsNum}px">${ch.num}</span><div class="pl" style="padding:0 12px 0 8px">${logoMark(ch, bw, bh, c)}</div></div>`;
+}
+function cell(o){
+  const c = o.c;
+  const ti = o.w < 110 ? "" : `<div class="ti" style="position:relative;font-size:${c.fsCell}px">${o.eq?EQ:""}<span>${o.title}</span></div>`;
+  const fs = o.w > 600 ? 1.02 : 1.04, ip = o.prog != null;
+  // Only the focused programme shows its progress, filled up to the time now. Focus scales the cell from its
+  // centre, so the fill is drawn narrower to still end under the tick in the ruler.
+  const pw = ip ? Math.min(o.prog, o.w) : 0, pwf = Math.max(0, o.w/2 + (pw - o.w/2)/fs);
+  const pg = ip && o.f ? `<i class="pg" style="width:${pwf.toFixed(1)}px"></i>` : "";
+  return `<div class="a cell${o.nd?" nd":""}${o.f?" lg f":""}${o.ended?" ended":ip?" ip":""}" style="${B(o.x, o.y, o.w, c.rowH)};border-radius:${c.cellR}px;padding:0 24px;--fs:${fs}">${pg}${ti}</div>`;
+}
+function guide(o){
+  const {c, x, y, w, h} = o, win = o.win || c.win, playing = S.v === "playing" ? S.playing : null;
+  const tlX = c.plateW + c.cg, tlW = w - tlX, ppm = tlW / win;
+  // The view's name reads as the guide's heading: larger than the times beside it.
+  const label = viewLabel(), labW = o.head ? o.head.w + 8 : Math.max(c.plateW, Math.round((label.length*.56 + 2.6)*c.fsCat));
+  let out = o.head ? (o.head.open ? "" : o.head.html(x, y)) : `<div class="a gcat sh" style="${B(x, y, labW, c.rulerH)};font-size:${c.fsCat}px;padding:0 ${c.pPad}px"><span class="ic">${IC.sidebar}</span><span class="one">${label}</span></div>`;
+  // Ruler: the half-hours (those already gone are quieter), and a small caret under them pointing down at the exact
+  // minute — where the focused programme's fill ends. Apple style: neither (the time is the clock under the rail, and
+  // the focused programme's fill shows how far in it is; the heading sits above, on the line of the hero's buttons).
+  // Current design: the time in white over the caret, sliding right just clear of the heading early in a half hour.
+  const nx = x + tlX + (NOW - T0)*ppm, cw = Math.round(c.fsRuler*.5), ch = Math.round(c.fsRuler*.3);
+  const btnR = x + (o.head ? o.head.pillW : labW - 8), tickY = y + c.rulerH - ch + Math.round(c.fsRuler*.16);
+  let nr = -1e9;
+  if (o.head){
+    // Apple style: no marker on the ruler — the clock under the rail and the focused programme's fill say where now is.
+  } else {
+    const nowT = fmtAP(NOW), nw = textW(nowT, 650, c.fsRuler), nl = Math.max(nx - nw/2, btnR + Math.round(c.fsRuler*.7));
+    nr = nl + nw + Math.round(c.fsRuler*1.4);
+    out += `<div class="a ruler now tnum sh" style="${B(nl, y, null, c.rulerH)};font-size:${c.fsRuler}px">${nowT}</div>`
+      + (nx - cw/2 < btnR + Math.round(c.fsRuler*.3) ? "" : `<div class="a nowtick" style="${B(nx - cw/2, tickY, cw, ch)}"></div>`);
+  }
+  for (let t = T0; t < T0 + win; t += 30){
+    const lx = x + tlX + (t - T0)*ppm + 6;
+    if ((!o.head && lx < x + labW + 8) || lx < nr) continue;   // Apple style: the heading is above, so every half-hour shows
+    out += `<div class="a ruler tnum sh${t + 30 <= NOW ? " gone" : " t2"}" style="${B(lx, y, null, c.rulerH)};font-size:${c.fsRuler}px">${fmtAP(t)}</div>`;
+  }
+  const rows = guideRows(), PAD = 24, vy = y + c.rulerH + 14, vh = y + h - vy;
+  out += `<div class="a gv" style="${B(x - PAD, vy - PAD/2, w + 2*PAD, vh + PAD/2)}">`;
+  if (!rows.length) return out + `<div class="a empty sh" style="${B(PAD, PAD, w, 200)};font-size:${c.fsCell}px">${emptyMsg()}</div></div>`;
+  const per = c.rowH + c.rowGap, vis = Math.floor(vh / per);
+  const scroll = Math.max(0, S.f - Math.max(1, vis - 2)) * per;
+  rows.forEach((ch, r) => {
+    const ry = r*per - scroll + PAD/2;
+    if (ry + c.rowH < 0 || ry > vh + PAD) return;
+    const on = r === S.f && !S.side && !o.nof, {ps, i} = rowFocus(ch, win), gx = x - PAD, gy = vy - PAD/2;
+    out += plate(ch, PAD, ry, c, on && S.col === PLATE);
+    if (on) FOCUS_RECT = S.col === PLATE || !ps.length ? {x:gx + PAD + (S.col === PLATE ? 0 : tlX), y:gy + ry, h:c.rowH}
+      : {x:gx + PAD + tlX + (Math.max(ps[i].s, T0) - T0)*ppm, y:gy + ry, h:c.rowH};
+    if (!ps.length) out += cell({c, x:PAD + tlX, y:ry, w:tlW - c.cg, title:"No guide information", nd:1, f:on && S.col !== PLATE});
+    else ps.forEach((p, k) => {
+      const a = Math.max(p.s, T0), b = Math.min(p.s + p.d, T0 + win);
+      out += cell({c, x:PAD + tlX + (a - T0)*ppm, y:ry, w:(b - a)*ppm - c.cg, title:p.t, f:on && k === i, eq:playing === ch && isNow(p),
+        prog:p.s < NOW && NOW < p.s + p.d ? (NOW - a)*ppm : null, ended:p.s + p.d <= NOW});
+    });
+  });
+  return out + `</div>`;
+}
+
+/** Apple style: no badge column — the number, then the logo, with 4K as a word just outside the logo's top-right
+ *  corner, its top level with the logo's, never over the logo (a wide logo gives up the word's width so both fit). */
+function applePlate(ch, x, y, c, f){
+  const qfs = c.fsQ4c, bh = c.rowH - c.logoPad;
+  const badge4 = ch.badge || (S.q4t ? "4K" : "");   // q4t: test the badge on every channel
+  const padR = 12 + (c.padR || 0), bw = c.plateW - c.pPad - c.numW - 8 - padR, room = bw - (badge4 ? Math.round(qfs*2.5) : 0);
+  const q = badge4 ? tag("q", badge4, qfs) : "";
+  const pin = s => q ? `<span class="lgw">${s}<span class="pqc">${q}</span></span>` : s;
+  // Same optical size as every other logo; only a logo too wide to leave the badge room is scaled down to fit.
+  let lh = 0;
+  const img = (h, k) => { const z = logoSize(ch.logo, bw, h, k), s = Math.min(1, room/z.w); lh = z.h*s; return logoTag(ch.logo, z.w*s, z.h*s, "", ch.name); };
+  let mark;
+  if (hasLogo(ch) && ch.suffix) mark = pin(img(bh*.56, .5)) + `<span class="sfx one" style="font-size:${c.sfx}px">${ch.suffix}</span>`;
+  else if (hasLogo(ch)) mark = pin(img(bh, .42));
+  else mark = pin(`<span class="lfb" style="font-size:${c.fb}px;max-width:${room}px">${ch.name.replace(/\//g, "/\u200b")}</span>`);
+  // Centred optically, not by the box: the logo moves toward its visual weight (capped, so two-line marks stay put),
+  // and the digits lift the .03em their ink sits below the line's centre.
+  const cap = c.rowH*.03, oy = hasLogo(ch) && !ch.suffix ? Math.max(-cap, Math.min(cap, -(LOGO[ch.logo].oy || 0)*lh)) : 0;
+  // Focused, the plate only lightens: no lift, so the number and logo never shift.
+  return `<div class="a plate${f?" lg f":""}" style="${B(x, y, c.plateW, c.rowH)};border-radius:${c.cellR}px;--fs:1;padding-left:${c.pPad}px">`
+    + `<span class="pn tnum" style="width:${c.numW}px;font-size:${c.fsNum}px;position:relative;top:-.028em">${ch.num}</span><div class="pl" style="padding:0 ${padR + 10}px 0 0${oy ? `;transform:translateY(${oy.toFixed(2)}px)` : ""}">${mark}</div></div>`;   // logos sit a little nearer their numbers
+}
+
+/** Logo, title, one line of time. Nothing else. */
+/** The channel's mark, large, at the right end of the header (with its missing word underneath, as in the plates).
+    Optical size: wide marks run long, compact ones stand tall, so every channel carries the same weight. */
+function heroBrand(ch, c){
+  const z = logoSize(ch.logo, c.brandW, c.brandH, .5);
+  // Its missing word and the feed's quality belong to the channel, so they sit under the mark.
+  const under = (ch.suffix ? `<span class="sfx sh">${ch.suffix}</span>` : "") + (ch.badge ? tag("q", ch.badge, c.meta*.82) : "");
+  return `<div class="hbrand">${logoTag(ch.logo, z.w, z.h)}${under ? `<div class="meta" style="font-size:${c.meta + 2}px">${under}</div>` : ""}</div>`;
+}
+/** The channel itself, on the left of the header: its logo, then its name and the feed's quality. Nothing else.
+    Without a logo the name stands alone, larger. */
+function heroIdent(ch, w, lh, fs){
+  const logo = hasLogo(ch) ? (() => { const q = logoSize(ch.logo, w, lh, .5); return logoTag(ch.logo, q.w, q.h, "display:block"); })() : "";
+  const q = ch.badge ? tag("q", ch.badge, fs*.72) : "";
+  return `<div class="hid" style="width:${w}px;gap:${Math.round(fs*.5)}px">${logo}`
+    + `<div class="hidn sh" style="font-size:${hasLogo(ch) ? fs : Math.round(fs*1.25)}px"><span>${ch.name.replace(/\//g, "/\u200b")}</span>${q}</div></div>`;
+}
+/** Title, one line of time (+ episode, quality, remote actions), then the synopsis at body size.
+    Without a logo the channel name sits above the title instead. */
+function heroInfo(ch, p, c, acts = "", id = false){
+  const q = ch.badge && !hasLogo(ch) && !id ? tag("q", ch.badge, c.meta*.82) : "";
+  const name = !hasLogo(ch) && p && !id ? `<div class="sh one" style="font-size:${c.meta + 6}px;font-weight:650;margin-bottom:6px">${ch.name}</div>` : "";
+  if (!p && id) return `<div class="meta t2 sh" style="font-size:${c.desc}px">No guide information</div>`;
+  if (!p) return `<div class="htitle one sh" style="font-size:${c.title}px">${ch.name}</div><div class="meta t2 sh" style="font-size:${c.meta}px;margin-top:8px">No guide information${q}</div>`;
+  const time = isNow(p) ? `${progBar(p, c.barW, 6)}<span class="t2 tnum sh">${left(p)}</span>` : `<span class="t2 tnum sh">${range(p)}</span>`;
+  // A long episode line gives way (ellipsis) before the remote actions do.
+  const sub = p.sub ? `<span class="t3 sh">·</span><span class="t2 sh shrink">${p.sub}</span>` : "";
+  const desc = p.desc ? `<div class="hdesc t2 sh" style="font-size:${c.desc}px;max-width:${c.descW}px">${p.desc}</div>` : "";
+  return `${name}<div class="htitle one sh" style="font-size:${c.title}px">${p.t}</div>`
+    + `<div class="meta" style="font-size:${c.meta}px;margin-top:8px;min-height:${Math.round(c.meta*1.85)}px">${time}${sub}${q}${acts}</div>${desc}`;
+}
+
+/* ---- LEFT: categories. Back, or ← from the channel plates ---- */
+function panelEntries(){
+  const F = S.flt, n = x => x.toLocaleString("en-GB");
+  const opt = (facet, [v, c]) => ({key:`o:${facet}:${v}`, t:v, kind:"opt", facet, val:v, n:c, sel:F[facet] === v});
+  const az = (list, skip) => list.filter(([v]) => !skip.includes(v)).sort((a, b) => a[0].localeCompare(b[0]));
+  if (S.lp === "country"){
+    const sug = ["United Kingdom","Ireland","United States"];
+    return [{title:1, t:"Country"}, {key:"o:country:", t:"All Countries", kind:"opt", facet:"country", val:null, sel:!F.country},
+      {label:"Suggested"}, ...sug.map(v => opt("country", SUB.countries.find(c => c[0] === v))),
+      {label:"Regions"}, ...SUB.regions.map(r => opt("country", r)),
+      {label:"All Countries"}, ...az(SUB.countries, sug).map(c => opt("country", c))];
+  }
+  if (S.lp === "lang"){
+    return [{title:1, t:"Language"}, {key:"o:lang:", t:"All Languages", kind:"opt", facet:"lang", val:null, sel:!F.lang},
+      {label:"Suggested"}, opt("lang", SUB.languages.find(l => l[0] === "English")),
+      {label:"All Languages"}, ...az(SUB.languages, ["English"]).map(l => opt("lang", l))];
+  }
+  if (S.lp === "genre"){
+    return [{title:1, t:"Genre"}, {key:"o:genre:", t:"All Genres", kind:"opt", facet:"genre", val:null, sel:!F.genre},
+      {gap:1}, ...SUB.genres.map(g => opt("genre", g))];
+  }
+  if (S.lp === "coll"){
+    const grp = S.cat.key.startsWith("c:");
+    return [{title:1, t:"Channels"}, ...COLL_ORDER.map(([k, v]) => ({key:k, t:v, kind:"cat"})),
+      {gap:1}, {key:"f:group", t:"Provider Groups", kind:"facet", val:grp ? S.cat.label : ""}];
+  }
+  if (S.lp === "group"){
+    const E = [{title:1, t:"Provider Groups"}];
+    for (const g of CAT_GROUPS){
+      E.push({label:g.name});
+      for (const it of g.items) E.push({key:it.key, t:it.name, kind:"sub", n:it.count, cl:it.name === "General" ? g.name : it.name});
+    }
+    return E;
+  }
+  const grp = S.cat.key.startsWith("c:");
+  const E = [
+    {key:"a:search", t:"Search", ic:"search", kind:"search"},
+    {key:"a:mv", t:"Multiview", ic:"multiview", kind:"act"},
+    {key:"a:manage", t:"Manage Channels", ic:"sliders", kind:"act"},
+    {label:"Channels"},
+    ...COLL_ORDER.map(([k, v]) => ({key:k, t:v, kind:"cat", n:SUB[k]})),
+    {key:"f:group", t:"Provider Groups", kind:"facet", val:grp ? S.cat.label : "", sel:grp},
+    {label:"Filter"},
+    {key:"f:country", t:"Country", kind:"facet", val:F.country ? (SHORT[F.country] || F.country) : "All"},
+    {key:"f:lang", t:"Language", kind:"facet", val:F.lang || "All"},
+    {key:"f:genre", t:"Genre", kind:"facet", val:F.genre || "All"},
+    {key:"f:uhd", t:"4K Only", kind:"toggle", val:F.uhd ? "On" : "Off"}
+  ];
+  if (filtering()) E.push({key:"f:clear", t:"Clear Filters", kind:"clear"});
+  return E;
+}
+function leftPanel(K, H){
+  const s = K ? 1.2 : 1, z = n => Math.round(n*s);
+  const x = 40, y = 40, w = K ? 620 : 500, h = H - 2*y, pad = z(24), rh = z(62), lh = z(58), fs = z(29), iw = w - 2*pad;
+  const E = [...panelEntries(), ...(S.lp ? [] : [{gap:1}, {foot:guideUpdated()}])]; let yy = pad; const items = [];
+  for (const e of E){
+    const eh = e.gap ? z(14) : e.label || e.foot ? lh : e.kind === "search" ? z(68) : rh;
+    items.push({e, y:yy, h:eh}); yy += eh + (e.kind === "search" ? z(10) : 0);
+  }
+  // keep the focused row in view; the list scrolls under a soft fade at the bottom
+  const fq = items.find(q => q.e.key === S.pkey);
+  const off = fq ? Math.max(0, fq.y + fq.h + rh*2 - (h - pad)) : 0;
+  let rows = "";
+  for (const {e, y:ey, h:eh} of items){
+    const top = ey - off; if (top + eh < 0 || top > h) continue;
+    if (e.gap) continue;
+    if (e.title){ rows += `<div class="a" style="${B(pad + z(14), top, iw - z(28), eh)};display:flex;align-items:center;gap:${z(12)}px;font-size:${z(34)}px;font-weight:700"><span class="ic t3" style="font-size:${z(26)}px;transform:scaleX(-1)">${IC.chevR}</span>${e.t}</div>`; continue; }
+    if (e.label){ rows += `<div class="a t3" style="${B(pad + z(24), top, iw - z(48), eh)};display:flex;align-items:flex-end;padding-bottom:${z(8)}px;font-size:${z(23)}px;font-weight:600">${e.label}</div>`; continue; }
+    if (e.foot){ rows += `<div class="a t3 one" style="${B(pad + z(24), top, iw - z(48), eh)};display:flex;align-items:center;font-size:${z(23)}px;font-weight:500">${e.foot}</div>`; continue; }
+    const f = e.key === S.pkey, sel = e.kind === "opt" ? e.sel : e.kind === "facet" ? false : e.key === S.cat.key;
+    if (e.kind === "search"){
+      rows += `<div class="a prow hl${f?" f":""}" style="${B(pad, top, iw, eh)};font-size:${fs}px;${f?"":"background:rgba(255,255,255,.08);"}--fs:1.03"><span class="ic">${IC.search}</span><span class="nm t2">Search</span></div>`;
+      continue;
+    }
+    const tail = e.n != null ? `<span class="tnum t3" style="font-size:${z(25)}px">${e.n.toLocaleString("en-GB")}</span>`
+      : e.val != null ? `<span class="t3 one" style="font-size:${z(25)}px;max-width:${Math.round(iw*.42)}px">${e.val}</span>${e.kind === "facet" ? `<span class="ic t3" style="width:auto;font-size:${z(22)}px">${IC.chevR}</span>` : ""}` : "";
+    rows += `<div class="a prow${sel?" sel":""} hl${f?" f":""}" style="${B(pad, top, iw, eh)};font-size:${fs}px;--fs:1.03">${e.ic?`<span class="ic">${IC[e.ic]}</span>`:""}<span class="nm" style="display:flex;align-items:center;gap:.45em"><span class="one">${e.t}</span>${e.badge ? tag("q", e.badge, fs*.56) : ""}</span>${tail}${sel?`<span class="ic" style="width:auto">${IC.check}</span>`:""}</div>`;
+  }
+  return `<div class="a lg panel" style="${B(x, y, w, h)};border-radius:${z(44)}px"><div class="a" style="inset:0;-webkit-mask-image:linear-gradient(180deg,#000 calc(100% - ${z(90)}px),transparent);mask-image:linear-gradient(180deg,#000 calc(100% - ${z(90)}px),transparent)">${rows}</div></div>`;
+}
+
+/* ---- RIGHT: channel details. Select on a channel plate (or hold Select) ---- */
+const upcoming = ch => ch.progs.filter(p => p.s + p.d > NOW);
+/* Channel panel. One column, read top to bottom: what's on → act on it → what's on after it.
+   The channel itself is the plate it opened from, still in view, so the panel doesn't repeat its logo.
+   tvOS text sizes (body 29, title 52) so it reads from the sofa; 4K scales up, never down. */
+// What's on after it: a handful, not a schedule — the panel fits as many of these as it has room for.
+const UPCOMING_MAX = 6;
+const laterOf = ch => upcoming(ch).slice(1, 1 + UPCOMING_MAX);
+const dayOf = m => m >= 24*60 ? "Tomorrow" : null;
+function rightPanel(K, W, H, ch, c){
+  const s = K ? 1.2 : 1, z = n => Math.round(n*s);
+  const w = K ? 760 : 600, x = W - 40 - w, y = 40, h = H - 2*y, pad = z(56), iw = w - 2*pad;
+  const ps = upcoming(ch), p = ps[0] || null, later = laterOf(ch);
+  // Apple style: the channel heads the panel, large — its logo, with its name (and 4K) under it; a channel with no
+  // logo shows its name in bold instead. Then what's on now.
+  let top = "", used = 0;
+  if (S.st === "apple"){
+    // Its number first, dimmer, as in the guide's rows: "102  Now TV Sport  4K".
+    // 4K as in the guide: the word at the logo's top-right corner.
+    const b4 = ch.badge || (S.q4t ? "4K" : ""), q = "", gap = z(44), no = ch.num != null ? `<span class="tnum t3">${ch.num}</span>` : "";
+    // All Sources: a channel more than one provider carries says which (it plays from the first).
+    const srcs = S.src ? [] : srcOf(ch), sl = srcs.length > 1 ? `<div class="t3 one" style="margin-top:${z(8)}px;font-size:${z(23)}px;font-weight:500">${srcs.map(srcName).join(" · ")}</div>` : "";
+    used += sl ? z(36) : 0;
+    const pin = (s, block) => b4 ? `<span class="lgw"${block ? ' style="display:flex;width:max-content"' : ""}>${s}<span class="pqc">${tag("q", b4, z(27))}</span></span>` : s;
+    if (hasLogo(ch)){
+      const s = logoSize(ch.logo, Math.round(iw*.72), z(124), .5);
+      top = `<div style="flex:none;margin-bottom:${gap}px">${pin(logoTag(ch.logo, s.w, s.h, "display:block"), true)}`
+        + `<div class="meta t2" style="margin-top:${z(16)}px;font-size:${z(27)}px;font-weight:600">${no}${ch.name}${q}</div>${sl}</div>`;
+      used += s.h + z(16) + z(36) + gap;
+    } else {
+      top = `<div style="flex:none;margin-bottom:${gap}px"><div style="font-size:${z(36)}px;font-weight:700;letter-spacing:-.01em;max-width:${iw - z(60)}px">${pin(`<span class="one" style="display:block">${ch.name}</span>`, true)}</div>`
+        + (no || q ? `<div class="meta" style="margin-top:${z(12)}px;font-size:${z(27)}px;font-weight:600">${no}${q}</div>` : "") + `${sl}</div>`;
+      used += z(44) + (no || q ? z(48) : 0) + gap;
+    }
+  }
+  // what's on now
+  let body = "";
+  if (!p){ body = `<div class="t2" style="font-size:${z(29)}px">No guide information</div>`; used += z(44); }
+  else {
+    const when = (isNow(p) ? `${progBar(p, z(140), z(6))}<span class="tnum">${left(p)}</span>` : `<span class="tnum">Starts ${hm(p.s)}</span>`);
+    const tl = p.t.length * z(52) * .52 > iw ? 2 : 1;
+    const cpl = iw / (z(29) * .5), dl = p.desc ? Math.min(3, Math.ceil(p.desc.length / cpl)) : 0;
+    body = `<div style="font-size:${z(52)}px;font-weight:700;line-height:1.1;letter-spacing:-.015em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;flex:none">${p.t}</div>`
+      + `<div class="meta t2" style="font-size:${z(29)}px;margin-top:${z(16)}px;flex:none">${when}</div>`
+      + (dl ? `<div class="t2" style="font-size:${z(29)}px;line-height:1.35;margin-top:${z(24)}px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;flex:none">${p.desc}</div>` : "");
+    used += tl*z(57) + z(16) + z(36) + (dl ? z(24) + dl*z(39) : 0);
+  }
+  // act on it
+  const bh = z(76);
+  const btn = (ic, label, i) => {
+    const f = S.rf === 0 && S.ra === i;
+    return `<div class="gcat hl btn${f?" f":""}" style="position:relative;height:${bh}px;${label?"flex:1":`width:${bh}px;flex:none`};padding:0;border-radius:999px;font-size:${z(30)}px;justify-content:center;color:#fff;--fs:1.05"><span class="ic">${IC[ic]}</span>${label?`<span>${label}</span>`:""}</div>`;
+  };
+  let acts = `<div style="display:flex;gap:${z(16)}px;margin-top:${z(40)}px;flex:none">${btn("play","Watch",0)}${btn("multiview",null,1)}${btn("star",null,2)}</div>`;
+  let ah = bh;
+  if (S.st === "apple"){
+    // The same buttons as the hero, at the same size: Watch sized to its label, not stretched across the panel.
+    const A = AL(K), on = ch === playingCh(), fav = FAV.includes(ch);
+    const ab = (ic, label, i) => { const f = S.rf === 0 && S.ra === i ? " f" : "";
+      return label ? `<div class="abtn pill${f}" style="height:${A.btnH}px;padding:0 ${z(30)}px 0 ${z(24)}px;gap:${z(12)}px;font-size:${A.btnFs}px"><span class="ic">${IC[ic]}</span>${label}</div>`
+                   : `<div class="abtn${f}" style="width:${A.btnH}px;height:${A.btnH}px;font-size:${z(26)}px"><span class="ic">${IC[ic]}</span></div>`; };
+    acts = `<div class="abtns" style="gap:${z(16)}px;margin-top:${z(40)}px;flex:none">${ab("playH", on ? "Resume" : "Watch", 0)}${ab("multiview", null, 1)}${ab(fav ? "starF" : "star", null, 2)}</div>`;
+    ah = A.btnH;
+  }
+  used += z(40) + ah;
+  // what's on after it: as many as fit, one line each — title left, time right
+  const rowH = z(54), lab = z(42), room = h - 2*pad - used - z(36) - lab;
+  let list = "";
+  if (later.length){
+    let k = 0, left_ = room, prevDay = dayOf(p ? p.s : NOW), rows = "";
+    const top = Math.max(0, S.rf - 1 - 3);           // keep the focused one in view
+    for (const q of later.slice(top)){
+      const d = dayOf(q.s), sep = d && d !== prevDay;
+      const need = rowH + (sep ? lab : 0);
+      if (need > left_) break;
+      left_ -= need; prevDay = d;
+      const f = S.rf === top + k + 1;
+      if (sep) rows += `<div class="t3" style="font-size:${z(23)}px;font-weight:600;height:${lab}px;display:flex;align-items:flex-end;padding:0 0 ${z(6)}px ${z(20)}px">${d}</div>`;
+      rows += `<div class="hl${f?" f":""}" style="position:relative;height:${rowH}px;border-radius:${z(18)}px;padding:0 ${z(20)}px;display:flex;align-items:center;gap:${z(20)}px;font-size:${z(29)}px;white-space:nowrap;--fs:1.03">
+        <span style="flex:1;min-width:0;display:flex;align-items:center;gap:${z(12)}px"><span class="one" style="color:rgba(255,255,255,${f?1:.85});font-weight:${f?600:500}">${q.t}</span></span><span class="tnum ${f?"t2":"t3"}">${hm(q.s)}</span></div>`;
+      k++;
+    }
+    list = `<div class="t3" style="margin-top:${z(36)}px;height:${lab}px;display:flex;align-items:flex-end;padding-bottom:${z(6)}px;font-size:${z(23)}px;font-weight:600;flex:none">Upcoming</div><div style="margin:0 -${z(20)}px">${rows}</div>`;
+  }
+  return `<div class="a" style="${B(x, y, w, h)};display:flex;align-items:center;z-index:20"><div class="lg panel" style="position:relative;width:100%;max-height:100%;border-radius:${z(48)}px;padding:${pad}px;display:flex;flex-direction:column">${top}${body}${acts}${list}</div></div>`;
+}
+
+/* =====================================================================
+   5. THE SCREEN — nothing playing / already playing
+   The big picture is always live: the channel you are watching, or, when nothing
+   is on, a muted preview of the focused channel. The guide floats over it in glass.
+   ===================================================================== */
+/* One app-wide background (AppBackground), picked in Settings › Appearance › Background.
+   A near-black floor with a few large, very soft pools of colour. Text never sits on anything
+   bright, but every piece of Liquid Glass has a little colour to pick up and bend. */
+const WALLS = {
+  // The app's real default (every other page): Theme "Pure Black" + Gradient Backgrounds on →
+  // AmbientGradientBackground(palette: .pureBlack): the stock dark 3×3 mesh at 32% brightness
+  // (CoreModels/ThemeSettings.swift AppTheme.default, CoreUI/AmbientGradientBackground.swift).
+  plozz:{name:"Default", base:"#0e0f10", mesh:[[.196,.227,.251],[.188,.208,.235],[.212,.208,.220],[.192,.216,.231],[.165,.163,.165],[.190,.182,.176],[.165,.149,.114],[.129,.129,.118],[.149,.165,.149]].map(c => c.map(v => v*.32*255))},
+  midnight:{name:"Midnight", base:"#0a0b10", pools:[["44,84,196",.4,"8% 2%","62% 74%"],["30,54,140",.36,"98% 100%","58% 68%"],["92,56,170",.18,"76% 12%","40% 46%"]]},
+  aurora:{name:"Aurora", base:"#080d0f", pools:[["18,128,116",.32,"2% 100%","60% 70%"],["104,58,176",.3,"96% 2%","56% 64%"],["30,92,160",.14,"50% 48%","46% 52%"]]},
+  dusk:{name:"Dusk", base:"#0f0a0d", pools:[["140,46,104",.34,"96% 4%","58% 68%"],["176,94,34",.24,"2% 100%","56% 64%"],["120,34,52",.14,"48% 56%","42% 50%"]]},
+  graphite:{name:"Graphite", base:"#0f1012", pools:[["140,150,172",.14,"8% 0%","72% 82%"],["110,114,130",.12,"98% 100%","62% 72%"]]},
+  black:{name:"Black", base:"#0b0b0c", pools:[]}
+};
+const WALL_KEYS = Object.keys(WALLS);
+/* MeshGradient(3×3, smoothsColors) drawn once into a small canvas and stretched: smooth stops, ordered dither so
+   the near-black steps never band. */
+const MESH_URL = {};
+function meshURL(k){
+  if (MESH_URL[k]) return MESH_URL[k];
+  const M = WALLS[k].mesh, w = 192, h = 108, cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  const g = cv.getContext("2d"), im = g.createImageData(w, h), sm = t => t*t*(3 - 2*t);
+  for (let y = 0; y < h; y++){
+    const v = y/(h - 1)*2, r = Math.min(1, Math.floor(v)), fv = sm(v - r);
+    for (let x = 0; x < w; x++){
+      const u = x/(w - 1)*2, q = Math.min(1, Math.floor(u)), fu = sm(u - q), d = ((x*7 + y*13) % 8)/8 - .44, i = (y*w + x)*4;
+      for (let ch = 0; ch < 3; ch++){
+        const top = M[r*3 + q][ch]*(1 - fu) + M[r*3 + q + 1][ch]*fu, bot = M[(r + 1)*3 + q][ch]*(1 - fu) + M[(r + 1)*3 + q + 1][ch]*fu;
+        im.data[i + ch] = Math.round(top*(1 - fv) + bot*fv + d);
+      }
+      im.data[i + 3] = 255;
+    }
+  }
+  g.putImageData(im, 0, 0);
+  return MESH_URL[k] = cv.toDataURL();
+}
+function wallCSS(k){
+  const w = WALLS[k];
+  if (w.mesh) return `url(${meshURL(k)}) 0 0/100% 100% no-repeat,${w.base}`;
+  return [...w.pools.map(([c, a, pos, size]) => `radial-gradient(${size} at ${pos},rgba(${c},${a}),rgba(${c},${(a*.42).toFixed(3)}) 45%,rgba(${c},0) 100%)`), w.base].join(",");
+}
+const wallBG = k => `<div class="a wall" style="background:${wallCSS(k)}"></div>`;
+
+/* Settings › Appearance › Background. Focus previews the background on the whole screen. */
+function bgPicker(m){
+  const K = m.k4, W = m.W, H = m.H, c = LAYOUT[K ? "4k" : "1080"];
+  const fk = WALL_KEYS[S.wf];
+  let h = wallBG(fk);
+  // left: the Appearance list, one piece of glass
+  const px = 40, py = 40, pw = K ? 520 : 470, ph = H - 2*py, rh = 66;
+  const rowsL = [["Theme","Pure Black"],["Background",WALLS[S.wall].name],["Liquid Glass","Standard"],["Channel Logos",S.logos === "flat" ? "Flat" : "Colour"]];
+  h += `<div class="a lg panel" style="${B(px, py, pw, ph)};border-radius:40px">`
+    + `<div class="a t2 sh" style="${B(36, 34, pw - 72, 40)};font-size:24px;font-weight:600">Appearance</div>`
+    + rowsL.map(([a, b], i) => `<div class="a lg prow${i===1?" f":""}" style="${B(14, 92 + i*(rh + 6), pw - 28, rh)};font-size:27px;--fs:1"><span class="nm">${a}</span><span class="t2" style="font-size:24px">${b}</span>${i===1?`<span class="ic" style="font-size:20px;color:rgba(255,255,255,.6)">${IC.chevR}</span>`:""}</div>`).join("")
+    + `</div>`;
+  // right: title + swatches
+  const rx = px + pw + 80, rw = W - rx - c.PX, cols = 3, gap = K ? 48 : 40;
+  const tw = Math.floor((rw - gap*(cols - 1)) / cols), th = Math.round(tw * 9/16), nameH = 64;
+  h += `<div class="a sh" style="${B(rx, 92, rw, 70)};font-size:${K?60:56}px;font-weight:700;letter-spacing:-.02em">Background</div>`;
+  h += `<div class="a t2 sh" style="${B(rx, 170, rw, 40)};font-size:${K?26:25}px">Behind every screen. Liquid Glass picks up its colour.</div>`;
+  const gy = 250;
+  WALL_KEYS.forEach((k, i) => {
+    const x = rx + (i % cols)*(tw + gap), y = gy + Math.floor(i / cols)*(th + nameH + gap*0.5), f = i === S.wf, sel = k === S.wall;
+    // each swatch carries a tiny guide made of the same glass, so you see the effect, not just a colour
+    const sx = Math.round(tw*.08), sw = tw - 2*sx, bh = Math.round(th*.14), bg = Math.round(th*.05);
+    const mini = [0,1,2].map(r => `<div class="a lg" style="${B(sx, Math.round(th*.3) + r*(bh + bg), Math.round(sw*.24), bh)};border-radius:${bh*.3}px"></div><div class="a lg${r===0?" mf":""}" style="${B(sx + Math.round(sw*.27), Math.round(th*.3) + r*(bh + bg), Math.round(sw*(r===1?.42:.73)), bh)};border-radius:${bh*.3}px"></div>`).join("");
+    h += `<div class="a swatch${f?" f":""}" style="${B(x, y, tw, th)};border-radius:${K?24:22}px;background:${wallCSS(k)}">${mini}</div>`;
+    h += `<div class="a sh${f?"":" t2"}" style="${B(x, y + th + 16, tw, 40)};font-size:${K?27:26}px;font-weight:${f?600:500};display:flex;align-items:center;gap:10px">${WALLS[k].name}${sel?`<span class="ic" style="font-size:22px">${IC.check}</span>`:""}</div>`;
+  });
+  return h;
+}
+
+function screen(m){
+  const K = m.k4, W = m.W, H = m.H, c = LAYOUT[K ? "4k" : "1080"];
+  const rows = guideRows(); S.f = clamp(S.f, 0, Math.max(0, rows.length - 1));
+  const fch = rows[S.f] || null, playing = S.v === "playing" ? S.playing : null;
+  // Playing: the channel stays full-screen under the glass. Nothing playing: a clean, dark canvas.
+  if (S.v === "bg") return bgPicker(m);
+  let h = playing ? `<div class="a art video">${art(playing)}</div>` : wallBG(S.wall);
+  if (playing && S.full) return h;
+  const gy = c.PY + c.hdrH + c.gGap;
+  // The blur fades in below the header, so it never cuts through the header's text.
+  if (playing) h += `<div class="a dim"></div><div class="a veil" style="${B(0, c.PY + c.hdrH - 10, W, H - c.PY - c.hdrH + 10)}"></div>`;
+  // The side panels float over whatever is on screen; nothing underneath moves or shrinks.
+  // A narrower left margin: most channels have no quality badge, so the badge column reads as indent on its own.
+  const LX = c.LX;
+  let ix = LX;
+  if (playing && fch && fch !== playing){
+    // Multiview preview: the focused channel plays muted in a glass frame; the big picture keeps its sound.
+    h += `<div class="a pic art" style="${B(LX, c.PY, c.pvW, c.hdrH)};border-radius:${c.picR}px">${art(fch)}</div>`;
+    ix += c.pvW + c.gap;
+  }
+  // Nothing playing: no preview — nothing loads until you press Watch. The channel (logo + name) takes the
+  // preview's place, so the details stay exactly where they are when something is playing.
+  const ident = !playing && fch;
+  if (ident){
+    if (S.side !== "right") h += `<div class="a" style="${B(LX, c.PY, c.pvW, c.hdrH)};display:flex;align-items:center;justify-content:center">${heroIdent(fch, Math.round(c.pvW*.78), Math.round(c.hdrH*.5), c.meta + 4)}</div>`;
+    ix += c.pvW + c.gap;
+  }
+  if (fch && S.side !== "right"){
+    const fr = rowFocus(fch, c.win), fp = fr.i >= 0 ? fr.ps[fr.i] : nowProg(fch);
+    // Remote actions sit on the time line, after a clear gap: they use the width instead of adding a row.
+    const acts = playing && fch !== playing
+      ? `<span class="acts sh" style="margin-left:1.3em"><span><span class="ic key">${IC.play}</span>Watch</span><span><span class="ic key">${IC.playpause}</span>Add to Multiview</span></span>` : "";
+    // Text on the left, the channel's mark large at the right edge (flush with the guide), both centred on the preview.
+    const bw = hasLogo(fch) && !ident ? c.brandW + c.gap : 0, aw = W - ix - c.PX;
+    h += `<div class="a" style="${B(ix, c.PY, aw - bw, c.hdrH)};display:flex;flex-direction:column;justify-content:center">${heroInfo(fch, fp, c, acts, ident)}</div>`;
+    if (bw) h += `<div class="a" style="${B(W - c.PX - c.brandW, c.PY, c.brandW, c.hdrH)};display:flex;align-items:center;justify-content:flex-end">${heroBrand(fch, c)}</div>`;
+  }
+  h += guide({c, x:LX, y:gy, w:W - LX - c.PX, h:H - gy});
+  if (S.side === "left" || (S.side === "right" && fch)) h += `<div class="a recede"></div>`;
+  if (S.side === "left") h += leftPanel(K, H);
+  if (S.side === "right" && fch) h += rightPanel(K, W, H, fch, c);
+  return h;
+}
+
+/* =====================================================================
+   5b. APPLE STYLE — the same guide inside the app's own tvOS frame (toolbar: Apple style, #st=apple)
+   · the app sidebar as on Home: an icon rail with Live TV selected; Back or ← opens it, and the
+     guide's categories are the Live TV section inside it
+   · a Home-style hero: the focused programme edge to edge, title, info line, synopsis and real
+     buttons (white when focused), reached with ↑ from the guide — no remote-key hints
+   · Filter is a button beside the guide heading; hold Select on a programme for its context menu
+   ===================================================================== */
+Object.assign(IC, {
+  home:'<svg viewBox="0 0 24 24"><path d="M4 11.2 12 4.8l8 6.4"/><path d="M6.4 9.6V19h11.2V9.6"/><path d="M10 19v-4.6h4V19"/></svg>',
+  layers:'<svg viewBox="0 0 24 24"><path d="M12 4.2 3.8 8.4 12 12.6l8.2-4.2z"/><path d="M3.8 12.2 12 16.4l8.2-4.2"/><path d="M3.8 16 12 20.2l8.2-4.2"/></svg>',
+  film:'<svg viewBox="0 0 24 24"><rect x="4.5" y="3.8" width="15" height="16.4" rx="2.4"/><path d="M8.3 3.8v16.4M15.7 3.8v16.4M4.5 8.6h3.8M4.5 15.4h3.8M15.7 8.6h3.8M15.7 15.4h3.8M8.3 12h7.4"/></svg>',
+  tv:'<svg viewBox="0 0 24 24"><rect x="3" y="4.6" width="18" height="12.4" rx="2.4"/><path d="M8.6 20h6.8"/></svg>',
+  gear:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.2v2.4M12 18.4v2.4M3.2 12h2.4M18.4 12h2.4M5.8 5.8l1.7 1.7M16.5 16.5l1.7 1.7M5.8 18.2l1.7-1.7M16.5 7.5l1.7-1.7"/><circle cx="12" cy="12" r="6.3"/></svg>',
+  info:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.6"/><circle cx="12" cy="7.9" r=".7" fill="currentColor"/></svg>',
+  filter:'<svg viewBox="0 0 24 24"><path d="M4.5 7h15M7.5 12h9M10.5 17h3"/></svg>',
+  starF:'<svg viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.6.7-4.1 3.9 1 5.6L12 16.5l-5 2.7 1-5.6-4.1-3.9 5.6-.7z" fill="currentColor"/></svg>'
+});
+/** Apple-style sizes. 1080p in points; 4K scales them by 1.2 (never down), like the side panels. */
+const AL = K => { const k = K ? 1.2 : 1, z = n => Math.round(n*k);
+  return {k, z, LX:z(144), railX:z(60), railTop:z(82), railGap:z(92), railStep:z(78), railIc:z(29), railSel:z(64), av:z(50),
+    title:z(52), meta:z(25), desc:z(25), textW:z(680), btnH:z(60), btnFs:z(24), head:z(31), pillH:z(60), pillFs:z(28)}; };     // the guide heading: a shelf heading, a step above the hero's buttons
+let FOCUS_RECT = null;                                  // where guide() drew the focused cell or plate, on screen
+let _cv;
+const textW = (s, wt, px) => { _cv = _cv || document.createElement("canvas").getContext("2d");
+  _cv.font = `${wt} ${px}px -apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",sans-serif`; return Math.ceil(_cv.measureText(s).width); };
+const playingCh = () => S.v === "playing" ? S.playing : null;
+const focusedProg = ch => { if (!ch) return null; const fr = rowFocus(ch, LAYOUT[S.res === "4k" ? "4k" : "1080"].win); return fr.i >= 0 ? fr.ps[fr.i] : nowProg(ch); };
+const toggleFav = ch => { const i = FAV.indexOf(ch); if (i >= 0) FAV.splice(i, 1); else FAV.push(ch);
+  S.f = clamp(S.f, 0, Math.max(0, guideRows().length - 1)); };   // with Favourite Channels on, un-starring removes the row
+
+/* ---- the app's sidebar, collapsed: the rail from Home ---- */
+const TABS = [["t:search","search","Search"],["t:home","home","Home"],["t:live","antenna","Live TV"],["t:lib","layers","Library"],["t:movies","film","Movies"],["t:tv","tv","TV Shows"],["t:set","gear","Settings"]];
+function appleRail(A, H, open){
+  // tvOS shows no clock of its own, so the app carries one: at the foot of the rail, as far from the bottom as your
+  // picture is from the top. Nothing else ever sits there, so it never moves or collides, whatever is focused.
+  const [hh, ap] = fmtAP(NOW).split(" "), ck = A.z(84), z = A.z;
+  if (open){
+    // Expanded (Back or ← from the guide): one sheet of glass over the guide, which stays put. The icons keep their
+    // places and gain their names; the row you're on is lit, Live TV stays marked as the page you're on.
+    const px = z(16), pw = z(340), x0 = A.railX - A.railSel/2;
+    let r = `<div class="a aclock tnum" style="${B(A.railX - ck/2, H - A.railTop - ck/2, ck, ck)}"><b style="font-size:${z(31)}px">${hh}</b><i style="font-size:${z(20)}px">${ap}</i></div>`;
+    r += `<div class="a rav" style="${B(A.railX - A.av/2, A.railTop - A.av/2, A.av, A.av)};font-size:${Math.round(A.av*.56)}px">🦖</div>`;
+    TABS.forEach(([key, ic, name], i) => {
+      const cy = A.railTop + A.railGap + i*A.railStep, f = i === S.rt, sel = key === "t:live";
+      r += `<div class="a prow hl${f ? " f" : ""}${sel ? " sel" : ""}" style="${B(x0, cy - A.railSel/2, px + pw - z(12) - x0, A.railSel)};padding:0;gap:${z(14)}px;font-size:${z(29)}px;--fs:1.03${sel && !f ? ";background:rgba(255,255,255,.1)" : ""}">`
+        + `<span class="ic" style="width:${A.railSel}px;font-size:${A.railIc}px;color:#fff">${IC[ic]}</span><span class="nm">${name}</span></div>`;
+    });
+    return `<div class="a" style="inset:0;z-index:20;pointer-events:none"><div class="a lg panel" style="${B(px, z(22), pw, H - 2*z(22))};border-radius:${z(44)}px"></div>`
+      + `<div class="a" style="inset:0;z-index:21">${r}</div></div>`;
+  }
+  let h = `<div class="a aclock tnum" style="${B(A.railX - ck/2, H - A.railTop - ck/2, ck, ck)}"><b style="font-size:${A.z(31)}px">${hh}</b><i style="font-size:${A.z(20)}px">${ap}</i></div>`;
+  h += `<div class="a rav" style="${B(A.railX - A.av/2, A.railTop - A.av/2, A.av, A.av)};font-size:${Math.round(A.av*.56)}px">🦖</div>`;
+  TABS.forEach(([key, ic], i) => {
+    const cy = A.railTop + A.railGap + i*A.railStep, sel = key === "t:live";
+    h += `<div class="a ricon${sel ? " sel" : ""}" style="${B(A.railX - A.railSel/2, cy - A.railSel/2, A.railSel, A.railSel)};font-size:${A.railIc}px"><span class="ic">${IC[ic]}</span></div>`;
+  });
+  return h;
+}
+/* ---- Categories (Back, or ← from the plates): a column beside the rail, organised like the app's own —
+   search and the channel tools on top, then the channel lists, then every provider category in place.
+   Names are cleaned and grouped under short headings; counts are the real subscription. ---- */
+function collCount(k){
+  const L = S.lineup;
+  if (k === "all"){
+    const r = lineupCount(L) / SUB.all;                   // the stand-in source shrinks with your lineup too
+    return S.src === "p2" ? Math.round(P2.all*r) : lineupCount(L) + (S.src ? 0 : Math.round(P2.only*r));
+  }
+  if (k === "events" && L && !L.events) return Math.round(SUB.events * lineupCount(L) / SUB.all);
+  return SUB[k];
+}
+/* ---- Choose Tags: the column widens into a sheet of tags, in short sections, most useful first.
+   Pick as many as you like; the guide behind narrows to channels that have them all. ---- */
+let TAG_L = null;                                        // the last drawn sheet, for the remote to move across
+function tagLayout(K, A, W, H){
+  const z = A.z, x = A.LX - z(28), y = 40, w = Math.min(z(1180), W - x - 40), h = H - 80, pad = z(40);
+  const fs = z(26), ch = z(56), gx = z(14), gy = z(14), px = z(26), lab = z(50);
+  const items = [], labels = []; let line = 0;
+  // fixed top: the title and count, then search with the actions for what's picked
+  const topY = pad + z(52) + z(22), fw = z(520), E = S.fe;
+  items.push({key:"tg:search", kind:"search", x:pad, y:topY, w:fw, h:ch, line, fixed:true});
+  const sw = textW("Save", 600, fs) + 2*px;
+  items.push({key:"tg:save", kind:"save", t:"Save", x:pad + fw + gx*2, y:topY, w:sw, h:ch, line, fixed:true});
+  if (E.i >= 0){
+    const dw = textW("Delete", 600, fs) + 2*px;
+    items.push({key:"tg:del", kind:"del", t:"Delete", x:pad + fw + gx*3 + sw, y:topY, w:dw, h:ch, line, fixed:true});
+  }
+  const fixedH = topY + ch + z(18);
+  // the sections scroll beneath
+  const q = S.tq.trim().toLowerCase();
+  const inL = s => !S.lineup || S.lineup.c.includes(tagId(s));
+  const secs = (q ? [] : [["Suggested", SUGGESTED.filter(s => !PLACE[tagId(s)] || inL(s))]]).concat(TAG_SECTIONS.map(([sec, ts]) => [sec, sec === "Country & Region" ? ts.filter(inL) : ts]))
+    .map(([sec, ts]) => [sec, ts.filter(s => !q || s.toLowerCase().includes(q))]).filter(([, ts]) => ts.length);
+  let cy = 0;
+  for (const [sec, ts] of secs){
+    labels.push({t:sec, y:cy, h:lab}); cy += lab;
+    let cx = 0; line++;
+    for (const s of ts){
+      const cw = textW(s, 600, fs) + 2*px;
+      if (cx && cx + cw > w - 2*pad){ cx = 0; cy += ch + gy; line++; }
+      items.push({key:`tg:${sec}:${tagId(s)}`, kind:"tag", id:tagId(s), t:s, x:pad + cx, y:cy, w:cw, h:ch, line});
+      cx += cw + gx;
+    }
+    cy += ch + z(12);
+  }
+  if (!secs.length) labels.push({t:`No tags match “${S.tq}”`, y:0, h:lab});
+  return {x, y, w, h, pad, fs, ch, fixedH, contentH:cy, items, labels, z};
+}
+function tagSheet(K, A, W, H){
+  const L = TAG_L = tagLayout(K, A, W, H), z = L.z, vh = L.h - L.fixedH;
+  const fi = L.items.find(it => it.key === S.pkey);
+  const off = fi && !fi.fixed ? clamp(fi.y - vh*.4, 0, Math.max(0, L.contentH + z(30) - vh)) : 0;
+  // The title is the filter's name as it will be saved: its tags.
+  const E = S.fe, T = E.tags, n = tagCount(T), st = filterState();
+  const note = !T.length ? "Pick tags — channels must have them all" : st.dup ? "Already a favourite filter" : `${n.toLocaleString("en-GB")} ${n === 1 ? "channel" : "channels"}`;
+  let fixed = `<div class="a" style="${B(L.pad, L.pad, L.w - 2*L.pad, z(52))};display:flex;align-items:center;justify-content:space-between;gap:${z(20)}px">`
+    + `<span class="one" style="font-size:${z(38)}px;font-weight:700">${T.length ? tagNames(T).join(" · ") : "New Favourite Filter"}</span>`
+    + `<span class="t2 tnum one" style="font-size:${z(26)}px;flex:none">${note}</span></div>`;
+  let body = "";
+  for (const it of L.items){
+    const f = it.key === S.pkey ? " f" : "";
+    if (it.kind === "search"){
+      fixed += `<div class="tchip fld${f}" data-pk="${it.key}" style="${B(it.x, it.y, it.w, it.h)};font-size:${L.fs}px"><span class="ic">${IC.search}</span>`
+        + (S.tq ? `<span>${S.tq}</span>` : `<span class="t3">Find a tag</span>`) + `</div>`;
+    } else if (it.fixed){
+      fixed += `<div class="tchip${it.kind === "save" ? (st.ok ? " on" : " off") : ""}${f}" data-pk="${it.key}" style="${B(it.x, it.y, it.w, it.h)};font-size:${L.fs}px">${it.t}</div>`;
+    } else {
+      const top = it.y - off; if (top + it.h < -z(20) || top > vh + z(20)) continue;
+      body += `<div class="tchip${T.includes(it.id) ? " on" : ""}${f}" data-pk="${it.key}" style="${B(it.x, top, it.w, it.h)};font-size:${L.fs}px">${it.t}</div>`;
+    }
+  }
+  for (const lb of L.labels){
+    const top = lb.y - off; if (top + lb.h < 0 || top > vh) continue;
+    body += `<div class="tlab" style="${B(L.pad + z(4), top, L.w - 2*L.pad, lb.h - z(10))};font-size:${z(23)}px">${lb.t}</div>`;
+  }
+  const fade = `-webkit-mask-image:linear-gradient(180deg,${off ? `transparent,#000 ${z(60)}px,` : ""}#000 calc(100% - ${z(70)}px),transparent);mask-image:linear-gradient(180deg,${off ? `transparent,#000 ${z(60)}px,` : ""}#000 calc(100% - ${z(70)}px),transparent)`;
+  return `<div class="a lg panel" style="${B(L.x, L.y, L.w, L.h)};border-radius:${z(44)}px">${fixed}`
+    + `<div class="a" style="${B(0, L.fixedH, L.w, vh)};overflow:hidden;${fade}"><div class="a" style="inset:0;top:${z(10)}px">${body}</div></div></div>`;
+}
+/** The remote on the tag sheet: ←→ along a line, ↑↓ to the nearest tag on the line above or below. */
+/** Arrows on a sheet of chips: ←→ along a line, ↑↓ to the nearest chip on the line above or below. */
+function gridMove(L, k){
+  const its = L.items, cur = its.find(it => it.key === S.pkey) || its[0];
+  const cx = it => it.x + it.w/2;
+  if (k === "ArrowLeft" || k === "ArrowRight"){
+    const i = its.indexOf(cur) + (k === "ArrowLeft" ? -1 : 1);
+    if (its[i] && its[i].line === cur.line) S.pkey = its[i].key;
+    return true;
+  }
+  if (k === "ArrowUp" || k === "ArrowDown"){
+    const ln = cur.line + (k === "ArrowUp" ? -1 : 1), cand = its.filter(it => it.line === ln);
+    if (cand.length) S.pkey = cand.reduce((a, b) => Math.abs(cx(b) - cx(cur)) < Math.abs(cx(a) - cx(cur)) ? b : a).key;
+    return true;
+  }
+  return false;
+}
+function tagKey(k, back){
+  const L = TAG_L; if (!L) return;
+  const cur = L.items.find(it => it.key === S.pkey) || L.items[0];
+  if (gridMove(L, k)) return;
+  const E = S.fe, was = E.i >= 0 ? S.saved[E.i] : null, active = was && sameTags(was, S.tags);
+  if (k === "Enter"){
+    if (cur.kind === "tag") E.tags = E.tags.includes(cur.id) ? E.tags.filter(x => x !== cur.id) : [...E.tags, cur.id];
+    if (cur.kind === "save" && filterState().ok){
+      const i = E.i >= 0 ? E.i : S.saved.length;
+      S.saved[i] = [...E.tags];
+      if (active){ S.tags = [...E.tags]; S.f = 0; S.col = 0; }          // the guide is showing this filter: it follows the edit
+      closeFilter("sv:" + i);
+    }
+    if (cur.kind === "del"){
+      S.saved.splice(E.i, 1);
+      if (active){ S.tags = []; S.cat = {key:"all", label:"All Channels"}; S.f = 0; S.col = 0; }
+      closeFilter(S.saved.length ? "sv:" + Math.min(E.i, S.saved.length - 1) : "a:newf");
+    }
+  } else if (back) closeFilter(E.i >= 0 ? "sv:" + E.i : "a:newf");       // Back discards the edit
+}
+/** Save is on when the draft has tags, differs from what is saved, and isn't another filter already. */
+function filterState(){
+  const E = S.fe, T = E.tags, dup = T.length > 0 && S.saved.some((ids, j) => j !== E.i && sameTags(ids, T));
+  return {dup, ok:T.length > 0 && !dup && !(E.i >= 0 && sameTags(S.saved[E.i], T))};
+}
+/* ---- Your Lineup sheet: the same chip sheet as Tags. Nothing changes until Apply; Back discards. ---- */
+let LINE_L = null;
+const LN_KEEP = [["fav","Favourites and Recently Watched",null],["events","All Live Events","From every country"],["search","Left-out Channels in Search","By name only, without guide"]];
+function lineupLayout(K, A, W, H){
+  const E = S.lnEdit, z = A.z, x = A.LX - z(28), y = 40, w = Math.min(z(1180), W - x - 40), h = H - 80, pad = z(40);
+  const fs = z(26), ch = z(56), gx = z(14), gy = z(14), px = z(26), lab = z(50), iw = w - 2*pad;
+  const items = [], labels = []; let line = 0;
+  const topY = pad + z(52) + z(14) + z(34) + z(22), fw = z(520);
+  items.push({key:"ln:search", kind:"search", x:pad, y:topY, w:fw, h:ch, line, fixed:true});
+  const aw = textW("Apply", 600, fs) + 2*px;
+  items.push({key:"ln:apply", kind:"apply", t:"Apply", x:pad + fw + gx*2, y:topY, w:aw, h:ch, line, fixed:true});
+  const fixedH = topY + ch + z(18);
+  const q = S.lq.trim().toLowerCase(), m = s => !q || s.toLowerCase().includes(q);
+  const chipW = (s, n) => textW(s, 600, fs) + z(12) + textW(n.toLocaleString("en-GB"), 500, fs) + 2*px;
+  const secs = [
+    ["Countries", SUB.countries.filter(([n]) => m(n)).map(([n, c]) => ({id:tagId(n), t:n, n:c, kind:"c"}))],
+    ["Regions", SUB.regions.filter(([n]) => m(n)).map(([n, c]) => ({id:tagId(n), t:n, n:c, kind:"c"}))],
+    ["Without a Country", q ? [] : NOCOUNTRY.map(([id, n, c]) => ({id, t:n, n:c, kind:"nc"}))]].filter(([, ts]) => ts.length);
+  let cy = 0;
+  for (const [sec, ts] of secs){
+    labels.push({t:sec, y:cy, h:lab}); cy += lab;
+    if (sec === "Without a Country"){ labels.push({t:"Kept unless you remove them — the 4K groups are here.", y:cy - z(8), h:z(40), sub:1}); cy += z(36); }
+    let cx = 0; line++;
+    for (const it of ts){
+      const cw = chipW(it.t, it.n);
+      if (cx && cx + cw > iw){ cx = 0; cy += ch + gy; line++; }
+      items.push({key:`ln:${it.kind}:${it.id}`, ...it, x:pad + cx, y:cy, w:cw, h:ch, line}); cx += cw + gx;
+    }
+    cy += ch + z(12);
+  }
+  if (!q){
+    labels.push({t:"Always Keep", y:cy, h:lab}); cy += lab;
+    for (const [id, t, s] of LN_KEEP){ line++; items.push({key:"ln:k:" + id, kind:"keep", id, t, s, x:pad, y:cy, w:iw, h:z(s ? 76 : 60), line}); cy += z(s ? 76 : 60) + gy; }
+  }
+  if (!secs.length) labels.push({t:`No countries match “${S.lq}”`, y:0, h:lab});
+  return {x, y, w, h, pad, fs, ch, fixedH, contentH:cy, items, labels, z};
+}
+function lineupSheet(K, A, W, H){
+  const L = LINE_L = lineupLayout(K, A, W, H), z = L.z, vh = L.h - L.fixedH, E = S.lnEdit;
+  const fi = L.items.find(it => it.key === S.pkey);
+  const off = fi && !fi.fixed ? clamp(fi.y - vh*.4, 0, Math.max(0, L.contentH + z(80) - vh)) : 0;
+  const n = lineupCount(E), changed = !sameLineup(E, S.lineup);
+  let fixed = `<div class="a" style="${B(L.pad, L.pad, L.w - 2*L.pad, z(52))};display:flex;align-items:center;justify-content:space-between;gap:${z(20)}px">`
+    + `<span style="font-size:${z(38)}px;font-weight:700">Your Lineup</span>`
+    + `<span class="t2 tnum one" style="font-size:${z(26)}px">${n.toLocaleString("en-GB")} of ${SUB.all.toLocaleString("en-GB")} channels</span></div>`
+    + `<div class="tsub" style="${B(L.pad, L.pad + z(52) + z(10), L.w - 2*L.pad, null)};font-size:${z(25)}px">Only these channels are loaded, given guides and searched.</div>`;
+  let body = "";
+  const num = v => `<span class="cn tnum">${v.toLocaleString("en-GB")}</span>`;
+  for (const it of L.items){
+    const f = it.key === S.pkey ? " f" : "";
+    if (it.kind === "search"){
+      fixed += `<div class="tchip fld${f}" data-pk="${it.key}" style="${B(it.x, it.y, it.w, it.h)};font-size:${L.fs}px"><span class="ic">${IC.search}</span>`
+        + (S.lq ? `<span>${S.lq}</span>` : `<span class="t3">Find a country</span>`) + `</div>`;
+    } else if (it.kind === "apply"){
+      fixed += `<div class="tchip${changed ? " on" : " off"}${f}" data-pk="${it.key}" style="${B(it.x, it.y, it.w, it.h)};font-size:${L.fs}px">Apply</div>`;
+    } else {
+      const top = it.y - off; if (top + it.h < -z(20) || top > vh + z(20)) continue;
+      if (it.kind === "keep"){
+        body += `<div class="tchip row${f}" data-pk="${it.key}" style="${B(it.x, top, it.w, it.h)};font-size:${L.fs}px;border-radius:${z(22)}px"><span style="display:flex;flex-direction:column;gap:${z(2)}px"><span>${it.t}</span>`
+          + (it.s ? `<span class="cn" style="font-size:${z(22)}px">${it.s}</span>` : "") + `</span><span class="cn">${E[it.id] ? "On" : "Off"}</span></div>`;
+      } else {
+        const on = it.kind === "c" ? E.c.includes(it.id) : E.nc.includes(it.id);
+        body += `<div class="tchip${on ? " on" : ""}${f}" data-pk="${it.key}" style="${B(it.x, top, it.w, it.h)};font-size:${L.fs}px;gap:${z(12)}px">${it.t}${num(it.n)}</div>`;
+      }
+    }
+  }
+  for (const lb of L.labels){
+    const top = lb.y - off; if (top + lb.h < 0 || top > vh) continue;
+    body += lb.sub ? `<div class="tsub" style="${B(L.pad + z(4), top, L.w - 2*L.pad, null)};font-size:${z(23)}px">${lb.t}</div>`
+      : `<div class="tlab" style="${B(L.pad + z(4), top, L.w - 2*L.pad, lb.h - z(10))};font-size:${z(23)}px">${lb.t}</div>`;
+  }
+  const fade = `-webkit-mask-image:linear-gradient(180deg,${off ? `transparent,#000 ${z(60)}px,` : ""}#000 calc(100% - ${z(70)}px),transparent);mask-image:linear-gradient(180deg,${off ? `transparent,#000 ${z(60)}px,` : ""}#000 calc(100% - ${z(70)}px),transparent)`;
+  return `<div class="a lg panel" style="${B(L.x, L.y, L.w, L.h)};border-radius:${z(44)}px">${fixed}`
+    + `<div class="a" style="${B(0, L.fixedH, L.w, vh)};overflow:hidden;${fade}"><div class="a" style="inset:0;top:${z(10)}px">${body}</div></div></div>`;
+}
+function lineupKey(k, back){
+  const L = LINE_L; if (!L) return;
+  const cur = L.items.find(it => it.key === S.pkey) || L.items[0], E = S.lnEdit;
+  if (gridMove(L, k)) return;
+  if (k === "Enter"){
+    const flip = (arr, id) => arr.includes(id) ? arr.filter(x => x !== id) : [...arr, id];
+    if (cur.kind === "c") E.c = flip(E.c, cur.id);
+    if (cur.kind === "nc") E.nc = flip(E.nc, cur.id);
+    if (cur.kind === "keep") E[cur.id] = !E[cur.id];
+    if (cur.kind === "apply" && !sameLineup(E, S.lineup)){
+      S.lineup = E.c.length === PLACES.length && E.nc.length === NOCOUNTRY.length ? null : JSON.parse(JSON.stringify(E));
+      lineupDone(); S.f = 0; S.col = 0;
+    }
+  } else if (back) lineupDone();
+}
+/* The one button above the guide opens this: which channels (a list or a provider group), then the filters that
+   narrow them. Options open in place; Back steps out. */
+/* Apple style: the button only switches between what is already set up — the channel lists and your favourite
+   filters (and tags picked but not saved). Tags, the lineup and saving are set up in the left menu. */
+function quickEntries(){
+  // Your favourite filters are what you pick almost every time, so they come first and largest (hold Select on one to
+  // edit it). Then the other ways to browse, smaller; then, quietest, what you only set up now and then.
+  const T = S.tags, E = [];
+  const live = T.length && !S.saved.some(ids => sameTags(ids, T));
+  if (live) E.push({label:"Tags"}, {key:"q:tags", t:tagNames(T).join(" · "), kind:"qtags", n:tagCount(T), sel:true, sz:"p1"}, {label:"Favourite Filters"});
+  S.saved.forEach((ids, i) => E.push({key:"q:sv:" + i, t:tagNames(ids).join(" · "), kind:"qsaved", i, n:tagCount(ids), sel:sameTags(ids, T), sz:"p1"}));
+  const newf = {key:"a:newf", t:"New Favourite Filter", kind:"qact", ic:"plus"};
+  if (!S.saved.length) E.push({...newf, sz:"p1"});                  // none yet: making one is the first thing
+  // Only All Channels is built in. Favourites, Recently Watched and Live Events are tags — save them as favourite filters if you want them.
+  const grp = S.cat.key.startsWith("c:");
+  E.push({gap:1}, ...COLL_ORDER.filter(([k]) => k === "all")
+      .map(([k, v]) => ({key:"q:" + k, t:v, kind:"qlist", cat:k, n:collCount(k), sel:!T.length && S.cat.key === k, sz:"p2"})),
+    {key:"f:group", t:"Provider Groups", kind:"facet", val:grp && !T.length ? S.cat.label : "", sz:"p2"});
+  // With more than one provider: all of them merged (the default, so it says nothing), or one — then it's named.
+  if (SOURCES.length > 1) E.push({key:"f:src", t:"Providers", kind:"facet", val:S.src ? srcName(S.src) : "", sz:"p2"});
+  E.push({div:1}, {key:"a:search", t:"Search", kind:"qact", ic:"search", sz:"p3"}, {key:"a:mv", t:"Multiview", kind:"qact", ic:"multiview", sz:"p3"},
+    ...(S.saved.length ? [{...newf, sz:"p3"}] : []), {key:"a:manage", t:"Manage Channels", kind:"qact", ic:"sliders", sz:"p3"}, {foot:guideUpdated()});
+  return E;
+}
+/** How many channels a set of tags gives, inside your lineup. */
+const tagCount = ids => tagPool(ids).filter(c => inLineup(c) && inSource(c) && ids.every(id => hasTag(c, id))).length;
+/** The count for what the guide shows now: a list's own count, or the channels the tags leave. */
+const viewCount = () => S.tags.length ? guideRows().length : S.cat.key.startsWith("c:") ? (CAT_GROUPS.flatMap(g => g.items).find(i => i.key === S.cat.key) || {}).count ?? guideRows().length : collCount(S.cat.key);
+const quickKey = () => { const E = quickEntries().filter(e => e.key); return (E.find(e => e.sel) || (S.cat.key.startsWith("c:") && !S.tags.length && E.find(e => e.key === "f:group")) || E[0]).key; };
+function openQuick(){ S.zone = null; S.side = null; S.lp = null; S.menu = "filter"; S.pkey = quickKey(); }
+/* ---- The menu under the heading, in two designs to compare (qd): the tray (your favourite filters large on the glass,
+   the rest in a darker tray below) and the list (one menu). ---- */
+const qdGrid = () => S.st === "apple" && S.qd === "tray";
+const shortUpd = () => guideUpdated().replace(/^Guide updated (today )?at /, "Updated ").replace(/^Guide updated /, "Updated ");
+/** The tray: where everything sits on the sheet (sheet-local), for drawing and for the remote alike. */
+function qmLayout(K, avail){
+  const z = n => Math.round(n*(K ? 1.2 : 1)), A = AL(K), Q = quickEntries(), get = k => Q.find(e => e.key === k);
+  const favs = Q.filter(e => e.kind === "qsaved" || e.kind === "qtags"), L = [], top0 = A.pillH + z(30);
+  const w = z(560), pad = z(14), iw = w - 2*pad, fh = z(70); let y = top0 - z(10);
+  // You may have many favourite filters: they get the space that's left and scroll there, under the fixed title, while
+  // All Channels and the tray stay put below. (Positions here are unscrolled, which is what the remote moves through.)
+  const regTop = y;
+  favs.forEach(e => { L.push({key:e.key, e, t:"row", s:1, sc:1, x:pad, y, w:iw, h:fh}); y += fh; });
+  if (!favs.length){ const e = get("a:newf"); L.push({key:e.key, e, t:"row", s:1, sc:1, x:pad, y, w:iw, h:fh}); y += fh; }
+  const favH = y - regTop;
+  const all = get("q:all"); L.push({key:all.key, e:all, t:"row", s:2, x:pad, y, w:iw, h:z(60)}); y += z(60) + z(16);
+  const tp = z(10), ty = y; y += tp;
+  [get("f:group"), get("f:src")].filter(Boolean).forEach(e => { L.push({key:e.key, e, t:"row", s:3, x:pad + tp, y, w:iw - 2*tp, h:z(56)}); y += z(56); });
+  y += z(12);
+  const tools = [get("a:search"), get("a:mv"), ...(favs.length ? [get("a:newf")] : []), get("a:manage")], rb = z(58), rg = z(14);
+  tools.forEach((e, j) => L.push({key:e.key, e, t:"round", x:pad + tp + z(4) + j*(rb + rg), y, w:rb, h:rb}));
+  const cx = pad + tp + z(4) + tools.length*(rb + rg) + z(6);
+  L.push({cap:1, x:cx, y, w:pad + iw - tp - cx, h:rb}); y += rb + tp + z(4);
+  L.unshift({tray:1, x:pad, y:ty, w:iw, h:y - ty}); y += pad;
+  const rest = y - regTop - favH, regH = avail ? Math.max(fh*2.5, Math.min(favH, avail - regTop - rest)) : favH;
+  return {w, h:y - (favH - regH), items:L, regTop, regH, favH, fh};
+}
+/** The remote on a sheet: ← → along a line, ↑ ↓ to the nearest thing on the next line. */
+function qmNav(items, key, k){
+  const F = items.filter(i => i.key), cur = F.find(i => i.key === key) || F[0];
+  const cx = i => i.x + i.w/2, cy = i => i.y + i.h/2, near = (a, b) => Math.abs(cx(a) - cx(cur)) - Math.abs(cx(b) - cx(cur));
+  let C;
+  if (k === "ArrowLeft" || k === "ArrowRight")
+    C = F.filter(i => Math.abs(cy(i) - cy(cur)) < cur.h/2 && (k === "ArrowLeft" ? cx(i) < cx(cur) - 1 : cx(i) > cx(cur) + 1));
+  else {
+    const up = k === "ArrowUp"; C = F.filter(i => up ? cy(i) < cy(cur) - 1 : cy(i) > cy(cur) + 1);
+    if (C.length){ const ny = up ? Math.max(...C.map(cy)) : Math.min(...C.map(cy)); C = C.filter(i => Math.abs(cy(i) - ny) < 2); }
+  }
+  return C.length ? C.sort(near)[0].key : null;
+}
+function qmSheet(K, Lq, x, y){
+  const z = n => Math.round(n*(K ? 1.2 : 1)), fk = S.pkey, focusTool = Lq.items.find(i => i.key === fk && i.t === "round");
+  // The favourites' window: the one you're on stays in the middle of it (or, from below, the one you're using).
+  const {regTop, regH, favH, fh} = Lq, over = favH - regH;
+  const anchor = Lq.items.find(i => i.sc && i.key === fk) || Lq.items.find(i => i.sc && i.e.sel);
+  const off = over > 0 && anchor ? clamp(anchor.y - regTop + fh/2 - regH/2, 0, over) : 0;
+  let r = "", sr = "";
+  for (const i0 of Lq.items){
+    const i = over <= 0 ? i0 : i0.sc ? {...i0, y:i0.y - regTop - off} : {...i0, y:i0.y - over}, bx = B(i.x, i.y, i.w, i.h);
+    if (over > 0 && i0.sc && (i.y + i.h < 0 || i.y > regH)) continue;
+    if (i.tray){ r += `<div class="a qtray" style="${bx};border-radius:${z(30)}px"></div>`; continue; }
+    if (i.cap){ r += `<div class="a one" style="${bx};display:flex;align-items:center;font-size:${z(22)}px;font-weight:${focusTool ? 650 : 500};color:rgba(255,255,255,${focusTool ? .92 : .45})">${focusTool ? focusTool.e.t : shortUpd()}</div>`; continue; }
+    const e = i.e, f = i.key === fk, sel = !!e.sel, pk = ` data-pk="${e.key}"`;
+    if (i.t === "round"){ r += `<div class="a qrb${f ? " f" : ""}"${pk} style="${bx};cursor:pointer"><span class="ic" style="font-size:${z(27)}px">${IC[e.ic]}</span></div>`; continue; }
+    // tray rows
+    const fs = z([0, 31, 27, 25][i.s]), tail = e.n != null ? `<span class="cnt tnum" style="font-size:${z(24)}px">${shortCount(e.n)}</span>` : e.val ? `<span class="cnt one" style="font-size:${z(23)}px">${e.val}</span>` : "";
+    const acc = sel ? `<span class="ic ck" style="width:${z(28)}px;font-size:${z(25)}px">${IC.check}</span>` : e.kind === "facet" ? `<span class="ic cnt" style="width:${z(28)}px;font-size:${z(21)}px">${IC.chevR}</span>` : e.ic ? `<span class="ic" style="width:${z(28)}px;font-size:${z(25)}px">${IC[e.ic]}</span>` : `<span style="width:${z(28)}px"></span>`;
+    const row = `<div class="a qr s${i.s}${f ? " f" : ""}"${pk} style="${bx};cursor:pointer;font-size:${fs}px;padding:0 ${z(i.s === 3 ? 14 : 24)}px;gap:${z(14)}px"><span class="one" style="flex:1">${e.t}</span>${tail}${acc}</div>`;
+    if (i0.sc) sr += row; else r += row;
+  }
+  if (over > 0){
+    // Rows fade out where there are more above or below.
+    const fd = z(46), m = `linear-gradient(180deg,${off > 1 ? `transparent,#000 ${fd}px` : "#000"},${off < over - 1 ? `#000 calc(100% - ${fd}px),transparent` : "#000"})`;
+    r = `<div class="a" style="${B(0, regTop, Lq.w, regH)};overflow:hidden;-webkit-mask-image:${m};mask-image:${m}">${sr}</div>` + r;
+  } else r = sr + r;
+  return `<div class="a qg" style="${B(x, y, Lq.w, Lq.h)};border-radius:${z(40)}px;z-index:20">${r}</div>`;
+}
+/** The Providers page: all of them merged, or one. */
+function srcEntries(){
+  return [{title:1, t:"Providers"}, {key:"src:", t:"All Providers", kind:"srcopt", id:null, sel:!S.src},
+    ...SOURCES.map(s => ({key:"src:" + s.id, t:s.name, kind:"srcopt", id:s.id, sel:S.src === s.id})),
+    {foot:"A channel on several shows once"}];
+}
+function filterEntries(){
+  if (S.st === "apple") return S.lp === "group" ? panelEntries() : S.lp === "src" ? srcEntries() : quickEntries();
+  if (S.lp) return panelEntries();
+  const F = S.flt, E = [
+    {key:"f:coll", t:"Channels", kind:"facet", val:S.cat.key === "all" ? "All" : S.cat.label},
+    {key:"f:country", t:"Country", kind:"facet", val:F.country ? (SHORT[F.country] || F.country) : "All"},
+    {key:"f:lang", t:"Language", kind:"facet", val:F.lang || "All"},
+    {key:"f:genre", t:"Genre", kind:"facet", val:F.genre || "All"},
+    {key:"f:uhd", t:"4K Only", kind:"toggle", on:F.uhd}];
+  if (filtering() || S.cat.key !== "all") E.push({key:"f:clear", t:"Show All Channels", kind:"clear"});
+  return E;
+}
+/* Hold Select on a programme (or a plate): what you can do with it. */
+function ctxEntries(ch, p){
+  const on = ch === playingCh(), fav = FAV.includes(ch), E = [{key:"x:watch", t:on ? "Resume" : "Watch", ic:"play"}];
+  if (!on) E.push({key:"x:mv", t:"Add to Multiview", ic:"multiview"});
+  if (p && p.s > NOW) E.push({key:"x:remind", t:"Remind Me", ic:"bell"});
+  E.push({key:"x:fav", t:fav ? "Remove from Favourites" : "Add to Favourites", ic:fav ? "starF" : "star"}, {key:"x:info", t:"Channel Details", ic:"info"});
+  return E;
+}
+/** One list on one sheet of glass: the expanded sidebar and both menus. Scrolls under a fade when it overflows. */
+function listPanel(K, g, E){
+  const s = K ? 1.2 : 1, z = n => Math.round(n*s), pad = g.pad, iw = g.w - 2*pad;
+  const SZ = {p1:{rh:z(66), fs:z(31)}, p2:{rh:z(54), fs:z(26)}, p3:{rh:z(50), fs:z(24)}};
+  let yy = pad; const items = [];
+  for (const e of E){ const eh = e.sp ? e.sp : e.gap ? z(18) : e.div ? z(25) : e.label || e.foot ? g.lh : e.av ? z(86) : e.kind === "search" ? z(68) : e.sz ? SZ[e.sz].rh : g.rh; items.push({e, y:yy, h:eh}); yy += eh + (e.kind === "search" ? z(10) : 0); }
+  const total = yy + pad, h = Math.min(g.h, total), over = total > h;
+  const fq = items.find(q => q.e.key === S.pkey);
+  const off = over && fq ? clamp(fq.y + fq.h + g.rh*2 - (h - pad), 0, total - h) : 0;
+  const indent = Math.round(g.fs*1.15 + g.fs*.7);
+  let rows = "";
+  for (const {e, y:ey, h:eh} of items){
+    const top = ey - off; if (top + eh < 0 || top > h || e.gap || e.sp) continue;
+    if (e.div){ rows += `<div class="a" style="${B(pad + z(24), top + Math.round(eh/2), iw - z(48), 1)};background:rgba(255,255,255,.14)"></div>`; continue; }
+    if (e.title){ rows += `<div class="a" style="${B(pad + z(14), top, iw - z(28), eh)};display:flex;align-items:center;gap:${z(12)}px;font-size:${z(31)}px;font-weight:700"><span class="ic t3" style="font-size:${z(24)}px;transform:scaleX(-1)">${IC.chevR}</span>${e.t}</div>`; continue; }
+    if (e.label){ rows += `<div class="a t3" style="${B(pad + z(24), top, iw - z(48), eh)};display:flex;align-items:flex-end;padding-bottom:${z(8)}px;font-size:${z(23)}px;font-weight:600">${e.label}</div>`; continue; }
+    if (e.foot){ rows += `<div class="a t3 one ft" style="${B(pad + z(24), top, iw - z(48), eh)};display:flex;align-items:center;font-size:${z(23)}px;font-weight:500">${e.foot}</div>`; continue; }
+    const f = e.key === S.pkey;
+    if (e.av){ rows += `<div class="a prow hl${f ? " f" : ""}" style="${B(pad, top + z(6), iw, eh - z(12))};font-size:${g.fs}px;--fs:1.03"><span class="rav" style="width:${z(54)}px;height:${z(54)}px;font-size:${z(30)}px;flex:none">🦖</span><span class="nm">${e.t}</span></div>`; continue; }
+    if (e.kind === "search"){ rows += `<div class="a prow hl${f ? " f" : ""}" data-pk="${e.key}" style="${B(pad, top, iw, eh)};font-size:${g.fs}px;${f ? "" : "background:rgba(255,255,255,.08);"}--fs:1.03"><span class="ic">${IC.search}</span><span class="nm t2">Search</span></div>`; continue; }
+    const sel = e.sel != null ? e.sel : e.kind === "toggle" ? e.on : e.kind === "cat" || e.kind === "sub" ? e.key === S.cat.key : false;
+    const tail = e.n != null ? `<span class="tnum t3" style="font-size:${z(24)}px">${shortCount(e.n)}</span>`
+      : e.val ? `<span class="t3 one" style="font-size:${z(24)}px;max-width:${Math.round(iw*.42)}px">${e.val}</span>` : "";
+    const chev = e.kind === "facet" ? `<span class="ic t3" style="width:auto;font-size:${z(21)}px">${IC.chevR}</span>` : "";
+    const icon = e.ic ? `<span class="ic">${IC[e.ic]}</span>` : "";
+    if (g.acc){
+      // One trailing column for every row — the tick, the chevron or the icon, centred in it — with counts and values
+      // right-aligned just before it, so they all stand on one vertical line whatever the row's size.
+      const fs = e.sz ? SZ[e.sz].fs : g.fs;
+      const acc = sel ? IC.check : e.kind === "facet" ? IC.chevR : e.ic ? IC[e.ic] : "";
+      rows += `<div class="a prow${sel ? " sel" : ""}${e.sz ? " " + e.sz : ""} hl${f ? " f" : ""}"${e.key ? ` data-pk="${e.key}"` : ""} style="${B(pad, top, iw, eh)};font-size:${fs}px;padding:0 ${z(24)}px;gap:${z(14)}px;--fs:1">`
+        + `<span class="nm">${e.t}</span>${tail}<span class="ic${e.kind === "facet" ? " t3" : ""}" style="width:${z(28)}px;font-size:${z(e.kind === "facet" ? 21 : 25)}px">${acc}</span></div>`;
+      continue;
+    }
+    rows += `<div class="a prow${sel || e.cur ? " sel" : ""}${e.cur ? " cur" : ""} hl${f ? " f" : ""}"${e.key ? ` data-pk="${e.key}"` : ""} style="${B(pad, top, iw, eh)};font-size:${g.fs}px;--fs:1.03${e.ind ? `;padding-left:${Math.round(g.fs*.82) + indent}px` : ""}">`
+      + `${g.iconEnd ? "" : icon}<span class="nm">${e.t}</span>${tail}${chev}${sel ? `<span class="ic" style="width:auto">${IC.check}</span>` : ""}${g.iconEnd ? icon : ""}</div>`;
+  }
+  const fade = over ? `-webkit-mask-image:linear-gradient(180deg,#000 calc(100% - ${z(80)}px),transparent);mask-image:linear-gradient(180deg,#000 calc(100% - ${z(80)}px),transparent)` : "";
+  return {h, html:(x, y) => `<div class="a lg panel${g.cls ? " " + g.cls : ""}" style="${B(x, y, g.w, h)};border-radius:${g.r}px"><div class="a" style="inset:0;${fade}">${rows}</div></div>`};
+}
+
+/* ---- the hero: what the focused programme is, and what you can do with it ---- */
+function heroButtons(ch, p){
+  const on = ch === playingCh(), fav = FAV.includes(ch), end = [{k:"fav", ic:fav ? "starF" : "star"}, {k:"info", ic:"info"}];
+  // Not on yet: the programme can only be remembered; the channel itself can still be watched.
+  if (p && p.s > NOW) return [{k:"remind", ic:"bell", t:"Remind Me"}, ...(on ? [] : [{k:"watch", ic:"playH"}]), ...end];
+  return [{k:"watch", ic:"playH", t:on ? "Resume" : "Watch", left:isNow(p) ? leftShort(p) : ""}, ...(on ? [] : [{k:"mv", ic:"multiview"}]), ...end];
+}
+function heroAct(i, ch){
+  const b = heroButtons(ch, focusedProg(ch))[i]; if (!b) return;
+  if (b.k === "watch") watch(ch);
+  if (b.k === "fav") toggleFav(ch);
+  if (b.k === "info"){ S.zone = null; openRight(); }
+}
+function appleHero(ch, p, A){
+  const q = "";                                         // quality and name live with the channel, on the left
+  const name = false ? `<div class="sh one" style="font-size:${A.meta + 4}px;font-weight:650;margin-bottom:${A.z(8)}px">${ch.name}</div>` : "";
+  let meta, desc = "";
+  if (!p) meta = `<span class="sh">No guide information</span>${q}`;
+  else {
+    // On now: the time left is in the Watch button, so the line keeps only the episode (or goes). Later: when it's on.
+    const time = isNow(p) ? "" : `<span class="tnum sh">${range(p)}</span>`;
+    meta = time + (time && p.sub ? `<span class="sh">·</span>` : "") + (p.sub ? `<span class="sh shrink">${p.sub}</span>` : "") + q;
+    if (p.desc) desc = `<div class="adesc sh" style="font-size:${A.desc}px">${p.desc}</div>`;
+  }
+  const btns = heroButtons(ch, p).map((b, i) => {
+    const f = S.zone === "hero" && S.hb === i ? " f" : "";
+    return b.t ? `<div class="abtn pill${f}" style="height:${A.btnH}px;padding:0 ${A.z(30)}px 0 ${A.z(24)}px;gap:${A.z(12)}px;font-size:${A.btnFs}px"><span class="ic">${IC[b.ic]}</span>${b.t}${b.left ? `<span class="bl tnum">· ${b.left}</span>` : ""}</div>`
+               : `<div class="abtn${f}" style="width:${A.btnH}px;height:${A.btnH}px;font-size:${A.z(26)}px"><span class="ic">${IC[b.ic]}</span></div>`;
+  }).join("");
+  return (p ? `${name}<div class="atitle sh" style="font-size:${A.title}px">${p.t}</div>` : "")
+    + (meta ? `<div class="meta ameta" style="font-size:${p ? A.meta : A.desc}px;margin-top:${p ? A.z(12) : 0}px">${meta}</div>` : "") + desc
+    + `<div class="abtns" style="gap:${A.z(16)}px;margin-top:${A.z(26)}px">${btns}</div>`;
+}
+/* The channel, as the hero's art: its logo large, its name (and the feed's quality) under it. Without a logo the
+   name itself is set at title size. */
+function appleIdent(ch, A, w){
+  const z = A.z, q = ch.badge ? tag("q", ch.badge, A.meta*.8) : "";
+  if (!hasLogo(ch)) return `<div class="aid"><div class="atitle sh" style="font-size:${A.title}px">${ch.name.replace(/\//g, "/\u200b")}</div>${q ? `<div class="meta" style="margin-top:${z(14)}px;font-size:${A.meta}px">${q}</div>` : ""}</div>`;
+  const s = logoSize(ch.logo, w, z(120), .5);
+  return `<div class="aid">${logoTag(ch.logo, s.w, s.h, "display:block")}<div class="meta sh" style="margin-top:${z(16)}px;font-size:${z(29)}px;font-weight:650">${ch.name}${q}</div></div>`;
+}
+/** Counts where you switch, read at a glance: exact below a thousand, then thousands with one decimal (14,835 → 14.8k).
+ *  The decimal stays (4.0k, never 4k, which would read as the 4K badge); rounded down, so it never promises more. */
+function shortCount(n){
+  return n < 1000 ? String(n) : n < 100000 ? (Math.floor(n/100)/10).toFixed(1) + "k" : Math.floor(n/1000) + "k";
+}
+
+/* The guide heading, as the app's shelf headings (BrowseRowHeading): the name in bold and a grey chevron after it. */
+function appleHead(A, c, maxW, bottom){
+  // No icon and no glass at rest: it reads as the guide's heading, and the chevron says it opens something.
+  // Something is always chosen, even All Channels, so it never looks "on"; focus alone turns it into a white capsule,
+  // whose padding reaches out to the left so the name itself lines up with the channel numbers below.
+  // The count follows the name in smaller grey type: secondary to what you're looking at.
+  const label = viewLabel(), cnt = shortCount(viewCount()), fs = A.pillFs, cfs = Math.round(fs*.8), padX = A.z(22), ig = A.z(10);
+  const chW = Math.round(fs*.74), chG = Math.round(ig*.4);
+  const tw = textW(label, 700, fs) + ig + textW(cnt, 600, cfs) + Math.round(cfs*.3) + chG + chW;   // figures are tabular: a little wider than measured
+  const pw = Math.min(maxW + padX, tw + 2*padX);
+  const open = S.menu === "filter", f = S.zone === "filter" && !open;
+  // It sits on the line of the hero's buttons: the bottom of its letters (their baseline, about .375em below the
+  // capsule's centre) on the bottom edge of Watch. Focused, the capsule reaches a little below it.
+  const top = bottom - A.pillH/2 - fs*.375;
+  const inset = c.pPad;
+  return {w:pw - padX, pillX:inset - padX, pillW:inset + pw - padX, pillH:A.pillH, bottom:top + A.pillH, top, pw, open,
+    // The name starts where the rows' channel numbers do: the plate's own inset.
+    html:(x, y) => `<div class="a" style="${B(x + inset - padX, top, pw, A.pillH)};display:flex;align-items:center${open ? ";z-index:21" : ""}">`
+      + `<span class="abtn ahead${f ? " f" : ""}${open ? " open" : ""}" data-hit="filter" style="cursor:pointer;width:${pw}px;height:${A.pillH}px;padding:0 ${padX}px;font-size:${fs}px;gap:${ig}px;justify-content:flex-start">`
+      + `<span class="one">${label}</span><span class="cnt tnum" style="font-size:${cfs}px">${cnt}</span>`
+      + `<span class="ic chev" style="width:${chW}px;height:${chW}px;margin-left:${chG - ig}px">${IC.chevR}</span></span></div>`};
+}
+
+function appleScreen(m){
+  const K = m.k4, W = m.W, H = m.H, c = LAYOUT[K ? "4k" : "1080"], A = AL(K), z = A.z;
+  const rows = guideRows(); S.f = clamp(S.f, 0, Math.max(0, rows.length - 1));
+  const fch = rows[S.f] || null, playing = playingCh();
+  let h = playing ? `<div class="a art video">${art(playing)}</div>` : wallBG(S.wall);
+  if (playing && S.full) return h;
+  // A compact header: the guide is the page, so it starts high (7 rows at 1080p).
+  const hb = z(330), gy = hb + z(28), artH = gy + z(20), LX = A.LX;
+  // The plate is a little wider on its right, so the 4K badges keep clear of the programmes.
+  const gc = {...c, ...(K ? {} : {rowH:82, rowGap:10}), plateW:c.plateW + 8, padR:8};
+  // Nothing playing: no picture at all — your app background, and the channel's logo stands in as the art.
+  // Nothing loads (no stream, no connection) until you press Watch.
+  // Already playing: the focused channel's muted preview, edge to edge, fading into the picture you hear;
+  // browsing the channel you are watching, the hero is simply that picture.
+  if (playing){
+    h += `<div class="a adim"></div>`;
+    if (fch && fch !== playing) h += `<div class="a art ahero" style="${B(0, 0, W, artH)}">${art(fch)}</div>`;
+    h += `<div class="a aveil" style="${B(0, gy - z(60), W, H - gy + z(60))}"></div><div class="a ascrim" style="${B(0, 0, W, artH)}"></div>`;
+  }
+  if (S.side !== "left" && S.zone !== "rail") h += appleRail(A, H);
+  if (fch && S.side !== "right"){
+    // The whole width, like Home: the channel alone on the left half (its icon and name, large),
+    // what's on and what you can do with it on the right half. The ident's top meets the title's cap height.
+    const p = focusedProg(fch), rw = A.textW;
+    h += `<div class="a" style="${B(LX, 0, W - LX - c.PX, hb)};display:flex;flex-direction:column;justify-content:flex-end"><div style="display:flex;align-items:flex-start;justify-content:space-between">`
+      + `<div style="width:${rw}px;flex:none;margin-left:auto">${appleHero(fch, p, A)}</div></div></div>`;
+  }
+  // The heading may grow with the filters, up to the hero's details on the same line.
+  const tlX = gc.plateW + gc.cg, nextX = W - LX - c.PX - A.textW - z(48);
+  const head = appleHead(A, c, nextX, hb); head.w = tlX;    // the heading is above the times: they start with the programmes
+  FOCUS_RECT = null;
+  h += guide({c:gc, x:LX, y:gy, w:W - LX - c.PX, h:H - gy, head, nof:!!S.zone || S.menu === "filter"});
+  if (S.side === "left" || S.zone === "rail" || (S.side === "right" && fch)) h += `<div class="a recede"></div>`;
+  // Back, or ← from the plates: the app's own menu, as on every page — the rail expands over the guide.
+  if (S.zone === "rail") h += appleRail(A, H, true);
+  if (S.side === "left"){
+    // The set-up pages the menu opens (a favourite filter's tags, Your Lineup), beside the rail.
+    h += appleRail(A, H);
+    if (S.lp === "tags") h += tagSheet(K, A, W, H);
+    else if (S.lp === "lineup") h += lineupSheet(K, A, W, H);
+  }
+  if (S.side === "right" && fch) h += rightPanel(K, W, H, fch, c);
+  const g = {w:z(500), pad:z(14), rh:z(62), lh:z(52), fs:z(28), r:z(34)};
+  if (S.menu === "filter" && qdGrid() && !S.lp){
+    const Lq = qmLayout(K, H - (head.top - z(14)) - z(30)), w = Math.max(Lq.w, head.pw + z(28));
+    h += `<div class="a mscrim deep"></div>` + qmSheet(K, {...Lq, w}, LX + head.pillX - z(14) - (K ? 3 : 2), head.top - z(14)) + head.html(LX, 0);
+  }
+  else if (S.menu === "filter"){
+    // Liquid Glass menus grow out of the control that opens them: the heading becomes the menu's title (plain, its
+    // chevron turned down) at the top of one sheet of glass, and only the row you're on is lit. Everything behind
+    // recedes under a dimming layer, so the glass reads as the one thing on top.
+    const y = head.top - z(14), w = Math.max(g.w, head.pw + z(28));
+    // Inside a sub-page (Provider Groups) its own "‹ title" takes the heading's place: one title at a time.
+    const sub = !!S.lp, E = sub ? filterEntries() : [{sp:A.pillH + z(10)}, ...filterEntries()];
+    const L = listPanel(K, {...g, w, h:H - y - z(30), cls:"qm", iconEnd:true, acc:true}, E);
+    h += `<div class="a mscrim deep"></div>` + L.html(LX + head.pillX - z(14) - (K ? 3 : 2), y) + (sub ? "" : head.html(LX, 0));
+  }
+  if (S.menu === "ctx" && fch && FOCUS_RECT){
+    const L = listPanel(K, {...g, h:H, iconEnd:true}, ctxEntries(fch, focusedProg(fch))), R = FOCUS_RECT;
+    const x = clamp(R.x + z(12), LX, W - c.PX - g.w), below = R.y + R.h + z(14);
+    h += L.html(x, below + L.h <= H - z(24) ? below : R.y - L.h - z(14));
+  }
+  return h;
+}
+
+/** Remote keys in Apple style. Returns true when handled, "wait" while Select is held. */
+let HOLD = null;
+function appleKey(k, back, rows, fch){
+  if (S.menu === "filter" && qdGrid() && !S.lp){
+    const L = qmLayout(false).items.filter(i => i.key), it = L.find(i => i.key === S.pkey) || L[0];
+    if (k.startsWith("Arrow")){ const n = qmNav(L, it.key, k); if (n) S.pkey = n; }
+    else if (k === "Enter" && it.e.kind === "qsaved"){ const e = it.e; return holdSelect(() => choose(e), () => { S.menu = null; openFilter(e.i); }); }
+    else if (k === "Enter") choose(it.e);
+    else if (back){ S.zone = "filter"; S.menu = null; }
+    return true;
+  }
+  if (S.menu){
+    const E = (S.menu === "ctx" ? ctxEntries(fch, focusedProg(fch)) : filterEntries()).filter(x => x.key);
+    let i = E.findIndex(x => x.key === S.pkey); if (i < 0) i = 0;
+    if (k === "ArrowUp" || k === "ArrowDown") S.pkey = E[clamp(i + (k === "ArrowUp" ? -1 : 1), 0, E.length - 1)].key;
+    else if (k === "Enter" && S.menu === "ctx"){
+      const a = E[i].key; S.menu = null;
+      if (a === "x:watch") watch(fch);
+      if (a === "x:fav") toggleFav(fch);
+      if (a === "x:info") openRight();
+    }
+    else if (k === "Enter" && S.menu === "filter" && E[i].kind === "qsaved"){
+      const e = E[i]; return holdSelect(() => choose(e), () => { S.menu = null; openFilter(e.i); });   // held: edit it
+    }
+    else if (k === "Enter") choose(E[i]);
+    else if (S.menu === "filter" && S.lp === "group" && (back || k === "ArrowLeft")){ S.lp = S.st === "apple" ? null : "coll"; S.pkey = "f:group"; }
+    else if (S.menu === "filter" && S.lp && (back || k === "ArrowLeft")){ S.pkey = "f:" + S.lp; S.lp = null; }
+    else if (back){ if (S.menu === "filter" && S.st === "apple") S.zone = "filter"; S.menu = null; S.lp = null; }
+    return true;
+  }
+  if (S.side === "left" && S.lp === "tags"){ tagKey(k, back); return true; }
+  if (S.side === "left" && S.lp === "lineup"){ lineupKey(k, back); return true; }
+  if (S.side === "left"){ S.side = null; S.lp = null; return true; }   // (only the set-up pages above open on the left)
+  if (S.side) return false;
+  if (S.zone === "rail"){
+    if (k === "ArrowUp") S.rt = Math.max(0, S.rt - 1);
+    if (k === "ArrowDown") S.rt = Math.min(TABS.length - 1, S.rt + 1);
+    if (k === "ArrowRight" || (k === "Enter" && TABS[S.rt][0] === "t:live")) S.zone = null;
+    if (back) S.rt = TABS.findIndex(t => t[0] === "t:home");   // as on every page: Back goes Home, and from Home to the Home Screen
+    return true;
+  }
+  if (S.zone === "hero"){
+    if (k === "ArrowLeft") S.hb = Math.max(0, S.hb - 1);
+    if (k === "ArrowRight" && fch) S.hb = Math.min(heroButtons(fch, focusedProg(fch)).length - 1, S.hb + 1);
+    if (k === "ArrowDown") S.zone = "filter";
+    if (back) openRail();
+    if (k === "Enter" && fch){ heroAct(S.hb, fch); if (S.full) S.zone = null; }
+    return true;
+  }
+  if (S.zone === "filter"){
+    if (k === "ArrowUp" && fch){ S.zone = "hero"; S.hb = 0; }
+    if (k === "ArrowDown") S.zone = null;
+    if (back) openRail();
+    if (k === "Enter") openQuick();   // one menu: what the guide shows, then what sets it up
+    return true;
+  }
+  if (k === "ArrowUp" && S.f === 0){ S.zone = "filter"; return true; }
+  // Back, or ← from the plates, goes up to the app's menu (playing, Back first shows the picture full-screen).
+  if ((k === "ArrowLeft" && (S.col === PLATE || !fch)) || (back && S.v !== "playing")){ openRail(); return true; }
+  // Select plays; held, it opens the menu instead.
+  if (k === "Enter" && fch && S.col !== PLATE)
+    return holdSelect(() => { const ch = guideRows()[S.f]; if (ch) watch(ch); }, () => { S.menu = "ctx"; S.pkey = "x:watch"; });
+  return false;
+}
+/** Select: a press does one thing, a hold (450 ms) another. HOLD is {tap, t} while it is down, "held" once it fired. */
+function holdSelect(tap, hold){
+  if (!HOLD) HOLD = {tap, t:setTimeout(() => { HOLD = "held"; hold(); render(); }, 450)};
+  return "wait";
+}
+document.addEventListener("keyup", e => {
+  if (e.key !== "Enter" || !HOLD) return;
+  if (HOLD !== "held"){ clearTimeout(HOLD.t); HOLD.tap(); render(); }
+  HOLD = null;
+});
+const APPLE_NOTE = " <b>Apple style:</b> the app’s menu stays on the left as a rail with Live TV selected, as on Home. Back, or ← from the channel plates, opens it, as on every page: → returns to the guide, and Back again goes Home, then to the Home Screen. ↑ from the top row reaches the one button above the guide: it names what you’re seeing with its count and opens one menu — your favourite filters first and largest (hold Select on one to edit it), then All Channels, Provider Groups and Providers, then, quietest, Search, Multiview, New Favourite Filter and Manage Channels. Above it, the hero acts on the focused programme. Hold Select (or press M) on a programme for its menu.";
+
+/* =====================================================================
+   6. DATA PAGE
+   ===================================================================== */
+const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;");
+function dataPage(){
+  const fixes = [
+    ["## and symbols removed","##, ★, ☼, | and emoji are decoration, not part of a name."],
+    ["Superscript tags become metadata","ᵁᴴᴰ ³⁸⁴⁰ᴾ, ᴴᴰ/ᴿᴬᵂ, ⁶⁰ᶠᵖˢ, ⱽᴵᴾ are parsed, never shown. Only 4K earns a label; 8K is marketing here and is ignored."],
+    ["Prefixes become labels","UK|, AFR|, US| become a country or region; 4K| becomes Ultra HD; 8K| is not a resolution."],
+    ["Divider rows hidden","“###### DSTV VIP HD/4K ######” is a playlist separator. It is not listed or shown as a header."],
+    ["Real logos","tvg-logo artwork, trimmed and optically sized. Flags are rejected; no logo means a clean name plate. Shared logos add the missing word (NOW TV + Sport)."],
+    ["Variants merged","HD and UHD copies of a channel are one row with a 4K badge and an HD fallback."],
+    ["Title case","Brand-aware: BBC, ITV1, DStv, Canal+, Paramount+."],
+    ["No raw strings in the header","The header is logo + programme. The raw group-title (“AFR| DSTV VIP HD/4K”) is never a subtitle."]
+  ];
+  let h = `<div class="data"><h2>Data fixes</h2><p>Every surface renders through <code>parseIPTV()</code> in this file; the tables are produced live from the raw strings.</p>
+    <div class="fixes">${fixes.map(([a,b]) => `<div class="fx"><b>${a}</b><span>${esc(b)}</span></div>`).join("")}</div>
+    <h3>Channels</h3><table><tr><th>Raw from provider</th><th>Shown as</th><th>Logo</th><th>Badge</th><th>Region</th><th>Notes</th></tr>`;
+  for (const r of RAW_CH){
+    const p = parseIPTV(r.raw);
+    if (p.separator){ h += `<tr><td class="raw">${esc(r.raw)}</td><td class="t3">Hidden</td><td class="lo"><span class="t3">—</span></td><td class="t3">—</td><td class="t3">—</td><td class="nt">Divider row, not a channel</td></tr>`; continue; }
+    const ch = byNum(r.num), notes = [];
+    if (ch.variants.length > 1) notes.push(ch.variants[0].num === r.num ? `Merged with ${ch.variants.length-1} variant` : `Merged into ${ch.name}`);
+    if (ch.flag) notes.push("Flag rejected → name plate");
+    if (ch.suffix) notes.push(`Shared logo → “${ch.suffix}”`);
+    if (!ch.progs.length) notes.push("No listings");
+    const lo = hasLogo(ch) ? logoImg(ch, 90, 28, .5) : `<span class="lfb" style="font-size:11px">${ch.name}</span>`;
+    h += `<tr><td class="raw">${esc(r.raw)}</td><td class="cl">${esc(p.name)}</td><td class="lo"><span>${lo}</span></td><td>${ch.badge?tag("q", ch.badge, 11):'<span class="t3">—</span>'}</td><td>${ch.region||"—"}</td><td class="nt">${notes.join(" · ")}</td></tr>`;
+  }
+  h += `</table><h3>Categories</h3><table><tr><th>Raw from provider</th><th>Group</th><th>Shown as</th><th>Badge</th><th>Count</th></tr>`;
+  for (const g of CAT_GROUPS) for (const it of g.items)
+    h += `<tr><td class="raw">${esc(it.raw)}</td><td>${g.name}</td><td class="cl">${esc(it.name)}</td><td>${it.badge?tag("q", it.badge, 11):'<span class="t3">—</span>'}</td><td class="nt">${it.count.toLocaleString("en-US")}</td></tr>`;
+  h += `</table><h3>Event slots</h3><table><tr><th>Raw from provider</th><th>Shown as</th><th>Service</th><th>Starts</th><th>Status</th></tr>`;
+  for (const raw of RAW_EV){
+    const ev = EVENTS.find(x => x.ev.raw === raw), e = ev ? ev.ev : EV_HIDDEN.find(x => x.raw === raw);
+    h += ev ? `<tr><td class="raw">${esc(raw)}</td><td class="cl" style="min-width:300px">${esc(e.title)}${e.sub ? `<span class="t3"> · ${esc(e.sub)}</span>` : ""}</td><td>${esc(e.service)}</td><td class="nt">${hm(e.s)}</td><td class="nt">${e.status === "live" ? "On now" : "Later"}</td></tr>`
+            : `<tr><td class="raw">${esc(raw)}</td><td class="t3">Hidden</td><td class="t3">—</td><td class="t3">—</td><td class="nt">${e.hidden}</td></tr>`;
+  }
+  // Labels: measured on the real subscription (56,761 live entries), not the sample above.
+  const L = [
+    ["Type","Name shape: “24/7:”, FM/RADIO, event-slot formats, ## dividers","Every entry","Channels list: All, 24/7, Radio, Live Events"],
+    ["Live","Event slots only: “Live |”, “Next |”, “Ended |” and the start time in the name","14,782 slots: 729 on now, ~2,300 later; 5,704 empty and ~2,300 ended are hidden","Live Events, sorted by start time"],
+    ["Country","Prefix via an alias table — AR is Arabic (ARG is Argentina), AF is Africa, SR is Serbia","70% (83 countries, 4 regions). Package prefixes — VIP, PRIME, GOLD, TV — say nothing","Filter · Country; search “uk”, “united kingdom”"],
+    ["Language","Language prefixes (HINDI, TAMIL, CA FR) 11%, name words 1%, else the country’s one language 54%","66%; never guessed for BE, CH, CA or IN","Filter · Language"],
+    ["Genre","Name keywords. Provider category names and EPG categories are sealed in the on-device cache","36% from names alone","Filter · Genre"],
+    ["4K","ᵁᴴᴰ, ³⁸⁴⁰ᴾ, UHD, 4K","3,928 channels (12%). HD and SD get no label. 8K: 8,317 of 8,429 mentions are “8K EXCLUSIVE”","4K label; Filter · 4K Only"],
+    ["Feed details","ᴿᴬᵂ 13,187 · ⱽᴵᴾ 2,895 · HEVC 813 · backup ⁽ᴮᴷ⁾ 118 · +nH time-shift 188 · 50/60 fps ~90","Variants","Pick the best feed; never shown or filtered"]
+  ];
+  h += `</table><h3>Labels for filtering and search</h3><table><tr><th>Label</th><th>Where it comes from</th><th>Coverage in this subscription</th><th>Used for</th></tr>${L.map(r => `<tr><td class="cl">${r[0]}</td><td class="nt">${esc(r[1])}</td><td class="nt">${esc(r[2])}</td><td class="nt">${esc(r[3])}</td></tr>`).join("")}`;
+  h += `</table><p style="margin-top:30px;font-size:12px">Logos: tv-logo/tv-logos sample artwork, used here only to stand in for provider tvg-logo URLs. Marks belong to their owners.</p></div>`;
+  return h;
+}
+
+/* =====================================================================
+   7. VIEWER
+   ===================================================================== */
+const MODES = {
+  "1080":{k4:false,W:1920,H:1080,ui:1,pw:1920,ph:1080,label:"1080p",sub:"1920×1080 · UI scale 1×"},
+  "4k":{k4:true,W:2560,H:1440,ui:1.5,pw:3840,ph:2160,label:"4K",sub:"3840×2160 · UI scale 1.5× (2560×1440 pt layout)"}
+};
+const LEDE = {
+  bg:"<b>Settings › Appearance › Background.</b> One background for the whole app (it replaces the Gradient Backgrounds switch). ←/→ moves; focus previews it on the whole screen; Select keeps it.",
+  browse:"<b>Nothing playing.</b> The app background you picked behind a flat guide; only the focus and the side panels are glass. Nothing loads until you press Watch: no preview, no stream.",
+  playing:"<b>Already playing.</b> Your channel keeps playing full-screen with sound under the glass. Browse another channel and it previews muted at the top — Select switches, Play/Pause adds it to Multiview."
+};
+const SIDE_NOTE = {
+  leftA:" <b>Set-up pages:</b> New Favourite Filter, or holding Select on a favourite filter, opens about 100 tags — channels must have every tag you pick; Save keeps it, Back discards. Manage Channels opens Your Lineup. Either way, Back returns to the menu.",
+  left:" <b>Left:</b> Back or ← from the channel plates opens a column beside the rail: search, Multiview and Manage Channels, then your favourite filters. It sets things up and never changes the guide: Manage Channels opens Your Lineup, and a favourite filter (or New Favourite Filter) opens about 100 tags — channels must have every tag you pick; Save keeps it, Back discards. → or Back closes it.",
+  right:" <b>Right:</b> Select on a channel plate (or hold Select on a programme) shows that channel: what’s on and what’s next."
+};
+const S = {v:"browse", wall:"plozz", logos:"colour", wf:0, res:"1080", side:null, full:false, f:0, col:0, rf:0, ra:0, cat:{key:"all", label:"All Channels"}, flt:NOFLT(), lp:null, pkey:"all", pg:null, playing:byNum(401), data:false, st:"apple", zone:null, hb:0, menu:null, tags:[], tq:"", saved:[["canada"],["sports","4k"]], lineup:LINEUP0(), lnEdit:null, lq:"", fe:null, rt:2, src:null, qd:"tray"};
+function refocus(ch){ const i = guideRows().indexOf(ch); S.f = i < 0 ? 0 : i; }
+(function readHash(){
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (SOURCES.some(s => s.id === q.get("src"))) S.src = q.get("src");
+  if (["tray","list"].includes(q.get("qd"))) S.qd = q.get("qd");
+  if (q.get("v")) S.v = ["playing","bg"].includes(q.get("v")) ? q.get("v") : "browse";
+  if (q.get("r")) S.res = q.get("r");
+  if (q.get("lg") === "flat") S.logos = "flat";
+  if (q.get("d") === "1") S.data = true;
+  if (WALLS[q.get("w")]) S.wall = q.get("w");
+  S.wf = WALL_KEYS.indexOf(S.wall);
+  if (q.get("wf")) S.wf = clamp(+q.get("wf"), 0, WALL_KEYS.length - 1);
+  if (COLL[q.get("cat")]) S.cat = {key:q.get("cat"), label:COLL[q.get("cat")]};
+  for (const [h, f] of [["fc","country"],["fl","lang"],["fg","genre"]]) if (q.get(h)) S.flt[f] = q.get(h);
+  if (q.get("uhd") === "1") S.flt.uhd = true;
+  if (q.get("ln")) S.lineup = q.get("ln") === "all" ? null : {...LINEUP0(), c:q.get("ln").split(",").filter(id => PLACE[id])};
+  // Apple style opens on your Canada favourite filter (tg=all for All Channels). The Current design has no
+  // favourite filters, so it opens on All Channels.
+  if (q.get("st") !== "current" && !q.get("cat")) S.tags = ["canada"];
+  if (q.get("q4t") === "1") S.q4t = true;
+  if (q.get("tg")) S.tags = q.get("tg") === "all" ? [] : q.get("tg").split(",").filter(id => TAGS[id]);
+  refocus(byNum(+(q.get("ch") || 102)));
+  if (q.get("col")) S.col = q.get("col") === "plate" ? PLATE : +q.get("col");
+  if (q.get("s") === "left" && S.st === "apple" && ["tags","lineup"].includes(q.get("lp"))){
+    S.side = "left"; if (q.get("lp") === "tags") openTags(); else openLineup(); if (q.get("tq")) S.tq = q.get("tq"); if (q.get("pk")) S.pkey = q.get("pk"); }
+  else if (q.get("s") === "left"){ openLeft(); if (q.get("lp") === "tags") openTags(); else if (q.get("lp") === "lineup") openLineup(); else if (q.get("lp")) openPage(q.get("lp")); if (q.get("tq")) S.tq = q.get("tq"); if (q.get("pk")) S.pkey = q.get("pk"); }
+  if (q.get("s") === "right") openRight();
+  if (q.get("rf")) S.rf = +q.get("rf");
+  if (q.get("st")) S.st = q.get("st") === "current" ? "current" : "apple";
+  if (["hero","filter"].includes(q.get("z"))){ S.zone = q.get("z"); S.hb = +(q.get("hb") || 0); }
+  if (q.get("z") === "rail") openRail();
+  if (q.get("m") === "filter"){ S.menu = "filter"; S.pkey = S.st === "apple" ? quickKey() : "f:coll";
+    if (q.get("lp") === "src" && S.st === "apple"){ S.lp = "src"; S.pkey = "src:" + (S.src || ""); } else if (q.get("lp")) openPage(q.get("lp")); if (q.get("pk")) S.pkey = q.get("pk"); }
+  if (q.get("m") === "ctx"){ S.menu = "ctx"; S.pkey = q.get("pk") || "x:watch"; }
+})();
+// The page reads its address once; a link pasted into an open tab changes only the part after #, so read it again.
+// (render() rewrites the address with replaceState, which doesn't fire this.)
+addEventListener("hashchange", () => location.reload());
+
+function renderBar(){
+  const seg = (id, items) => document.getElementById(id).innerHTML = items.map(([k,l,on]) => `<button data-a="${k}" aria-pressed="${on}">${l}</button>`).join("");
+  seg("sty", [["st:apple","Apple style",S.st==="apple"],["st:current","Current design",S.st!=="apple"]]);
+  seg("ver", [["v:browse","Nothing playing",!S.data && S.v==="browse"],["v:playing","Already playing",!S.data && S.v==="playing"],["v:bg","Background picker",!S.data && S.v==="bg"]]);
+  seg("wal", WALL_KEYS.map(k => ["w:" + k, WALLS[k].name, S.wall === k]));
+  const ap = S.st === "apple";
+  seg("pan", [["s:","Guide",!S.side && !(ap && S.zone === "rail")],["s:left",ap ? "← App menu" : "← Categories",ap ? S.zone === "rail" : S.side==="left"],["s:right","Channel →",S.side==="right"]]);
+  seg("res", [["r:1080","1080p",S.res==="1080"],["r:4k","4K",S.res==="4k"],["r:both","Both",S.res==="both"]]);
+  seg("lgo", [["lg:colour","Colour logos",S.logos==="colour"],["lg:flat","Flat logos",S.logos==="flat"]]);
+  seg("dat", [["data","Data fixes",S.data]]);
+  seg("q4b", [["q4t","4K on every channel (test)",!!S.q4t]]);
+  seg("qdb", [["qd:tray","Tray menu",S.qd==="tray"],["qd:list","List menu",S.qd==="list"]]);
+  document.getElementById("qdb").style.display = S.st === "apple" ? "" : "none";
+  document.getElementById("q4b").style.display = S.st === "apple" ? "" : "none";
+}
+function render(){
+  renderBar();
+  const main = document.getElementById("main");
+  history.replaceState(null, "", `#v=${S.v}${S.wall!=="plozz"?"&w="+S.wall:""}${S.logos==="flat"?"&lg=flat":""}&r=${S.res}${S.side?"&s="+S.side:""}${S.zone==="rail"?"&z=rail":""}${S.src?"&src="+S.src:""}${S.qd!=="tray"?"&qd="+S.qd:""}${S.data?"&d=1":""}${S.st!=="apple"?"&st=current":""}${S.q4t?"&q4t=1":""}`);
+  if (S.data){ main.innerHTML = dataPage(); return; }
+  const modes = S.res === "both" ? ["1080","4k"] : [S.res];
+  main.innerHTML = `<p class="lede">${LEDE[S.v]}${S.st === "apple" && S.v !== "bg" ? APPLE_NOTE : ""}${S.side ? SIDE_NOTE[S.side === "left" && S.st === "apple" ? "leftA" : S.side] : ""}</p><div class="frames${S.res==="both"&&innerWidth<1500?" stack":""}">` + modes.map(k => {
+    const m = MODES[k];
+    return `<figure class="frame"><figcaption><b>${m.label}</b><span>${m.sub}</span></figcaption><div class="fit"><div class="screen${S.v!=="playing"?" wp":""}${S.st === "apple" && S.v !== "bg" ? " ap" : ""}" data-mode="${k}" style="width:${m.W}px;height:${m.H}px">${S.st === "apple" && S.v !== "bg" ? appleScreen(m) : screen(m)}</div></div></figure>`;
+  }).join("") + `</div>`;
+  fit();
+}
+function fit(){
+  const bar = document.querySelector(".bar").offsetHeight;
+  document.querySelectorAll(".frame").forEach(fr => {
+    const scr = fr.querySelector(".screen"); if (!scr) return;
+    const m = MODES[scr.dataset.mode], stacked = fr.parentElement.classList.contains("stack");
+    let s = fr.clientWidth / m.pw;
+    if (S.res !== "both" || !stacked) s = Math.min(s, (innerHeight - bar - 90) / m.ph);
+    const f = fr.querySelector(".fit"); f.style.width = m.pw*s + "px"; f.style.height = m.ph*s + "px";
+    scr.style.transform = `scale(${s*m.ui})`;
+  });
+}
+function openRail(){ S.zone = "rail"; S.rt = TABS.findIndex(t => t[0] === "t:live"); S.side = null; S.menu = null; S.lp = null; }
+function openLeft(){
+  if (S.st === "apple") return openRail();         // Apple style: the left is the app's own menu
+  S.side = "left"; S.lp = null; S.pkey = S.st === "apple" || !S.cat.key.startsWith("c:") ? S.cat.key : "f:group";
+  if (S.st === "apple"){                             // land on the favourite filter the guide shows, else the top
+    const i = S.saved.findIndex(ids => sameTags(ids, S.tags)); S.pkey = S.tags.length && i >= 0 ? "sv:" + i : "a:search";
+  }
+}
+function openPage(lp){
+  S.lp = lp;
+  const E = panelEntries().filter(x => x.key), cur = E.find(x => x.sel) || E.find(x => x.key === S.cat.key);
+  S.pkey = (cur || E[0]).key;
+}
+function openLineup(){ S.lp = "lineup"; S.lq = ""; S.lnEdit = JSON.parse(JSON.stringify(S.lineup || {...LINEUP0(), c:PLACES.map(p => p.id)})); S.pkey = "ln:c:" + (S.lnEdit.c[0] || PLACES[0].id); }
+function openFilter(i){ S.zone = null; S.side = "left"; S.lp = "tags"; S.tq = ""; S.fe = {i, tags:i >= 0 ? [...S.saved[i]] : []}; S.pkey = "tg:Suggested:" + tagId(SUGGESTED[0]); }
+function openTags(){ openFilter(S.tags.length ? S.saved.findIndex(ids => sameTags(ids, S.tags)) : -1); }
+function closeFilter(key){
+  S.lp = null; S.tq = ""; S.fe = null; S.pkey = key;
+  if (S.st === "apple"){ S.side = null; S.menu = "filter"; S.pkey = key.startsWith("sv:") ? "q:" + key : key; }   // back to the menu, same row
+}
+const lineupDone = () => { S.lp = null; S.lnEdit = null; S.lq = ""; S.pkey = "a:manage"; if (S.st === "apple"){ S.side = null; S.menu = "filter"; } };
+function openRight(){ S.side = "right"; S.rf = 0; S.ra = 0; S.col = PLATE; }
+function choose(e){
+  if (S.st === "apple" && S.menu === "filter" && e.kind === "srcopt"){
+    S.src = e.id; S.lp = null; S.menu = null; S.zone = null; S.f = 0; S.col = 0; return;   // like any switch: back to the guide
+  }
+  if (S.st === "apple" && S.menu === "filter" && e.key === "f:src"){ S.lp = "src"; S.pkey = "src:" + (S.src || ""); return; }
+  if (S.st === "apple" && S.menu === "filter" && e.kind === "qact"){
+    if (e.key === "a:newf"){ S.menu = null; return openFilter(-1); }
+    if (e.key === "a:manage"){ S.menu = null; S.side = "left"; return openLineup(); }
+    return;                                                // Search and Multiview aren't part of this mockup
+  }
+  if (S.st === "apple" && S.menu === "filter" && e.kind === "sub"){
+    S.cat = {key:e.key, label:e.cl || e.t}; S.tags = []; S.lp = null; S.menu = null; S.zone = null; S.f = 0; S.col = 0; return;
+  }
+  if (e.kind === "qlist" || e.kind === "qsaved" || e.kind === "qtags"){
+    if (e.kind === "qlist"){ S.cat = {key:e.cat, label:COLL[e.cat]}; S.tags = []; }
+    if (e.kind === "qsaved"){ S.cat = {key:"all", label:"All Channels"}; S.tags = [...S.saved[e.i]]; }
+    S.menu = null; S.zone = null; S.f = 0; S.col = 0; return;     // focus goes back to the guide
+  }
+  if (e.key === "a:tags") return openTags();
+  if (e.key === "a:manage") return openLineup();
+  if (e.kind === "tagsel"){ S.tags = S.tags.filter(id => "ts:" + id !== e.key); S.pkey = S.tags.length ? e.key.replace(/:.*/, ":") + S.tags[0] : "a:tags"; S.f = 0; S.col = 0; return; }
+  if (e.kind === "tagclear"){ S.tags = []; S.pkey = "a:tags"; S.f = 0; S.col = 0; return; }
+  if (e.kind === "saved"){ S.tags = [...S.saved[+e.key.slice(3)]]; S.cat = {key:"all", label:"All Channels"}; S.side = null; S.f = 0; S.col = 0; return; }
+  if (e.kind === "cat" || e.kind === "sub"){ S.cat = {key:e.key, label:e.cl || e.t}; S.lp = null; S.side = null; S.f = 0; S.col = 0; if (S.menu === "filter") S.pkey = "f:coll"; return; }
+  // Filters stay open so they can be combined; the guide updates behind the glass.
+  if (e.kind === "facet") return openPage(e.key.slice(2));
+  if (e.kind === "toggle"){ S.flt.uhd = !S.flt.uhd; S.f = 0; return; }
+  if (e.kind === "clear"){ S.flt = NOFLT(); if (S.menu === "filter") S.cat = {key:"all", label:"All Channels"}; S.pkey = S.menu === "filter" ? "f:coll" : "f:country"; S.f = 0; return; }
+  if (e.kind === "opt"){ S.flt[e.facet] = e.val; S.lp = null; S.pkey = "f:" + e.facet; S.f = 0; S.col = 0; }
+}
+function watch(ch){ S.v = "playing"; S.playing = ch; S.full = true; S.side = null; S.col = 0; }
+addEventListener("resize", () => { if (!S.data) render(); });
+const press = key => document.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true, cancelable:true}));
+// The wheel scrolls a sheet the way the remote does: by moving focus a line at a time.
+let wheelAt = 0;
+document.addEventListener("wheel", e => {
+  if (S.side !== "left" || !["tags","lineup"].includes(S.lp) || !e.target.closest(".panel")) return;
+  e.preventDefault();
+  if (performance.now() - wheelAt < 90 || Math.abs(e.deltaY) < 4) return;
+  wheelAt = performance.now(); press(e.deltaY > 0 ? "ArrowDown" : "ArrowUp");
+}, {passive:false});
+document.addEventListener("click", e => {
+  const hit = e.target.closest("[data-hit],[data-pk]");
+  if (hit && !S.data){
+    if (hit.dataset.hit === "filter"){
+      if (S.menu === "filter"){ S.menu = null; S.lp = null; }               // a second click closes it again
+      else if (S.st === "apple") openQuick(); else { S.side = null; S.menu = "filter"; S.pkey = "f:coll"; }
+      return render();
+    }
+    if (hit.dataset.pk){ S.pkey = hit.dataset.pk; press("Enter"); document.dispatchEvent(new KeyboardEvent("keyup", {key:"Enter", bubbles:true})); return; }
+  }
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  const a = b.dataset.a;
+  if (a.startsWith("v:")){ const ch = guideRows()[S.f]; S.v = a.slice(2); S.full = false; S.data = false; if (ch) refocus(ch); }
+  else if (a.startsWith("r:")) S.res = a.slice(2);
+  else if (a.startsWith("lg:")) S.logos = a.slice(3);
+  else if (a === "q4t") S.q4t = !S.q4t;
+  else if (a.startsWith("qd:")){ S.qd = a.slice(3); S.menu = null; S.lp = null; }
+  else if (a.startsWith("w:")){ S.wall = a.slice(2); S.wf = WALL_KEYS.indexOf(S.wall); if (S.v === "playing") S.v = "browse"; S.full = false; S.data = false; }
+  else if (a.startsWith("s:")){ const s = a.slice(2); if (!s){ S.side = null; if (S.zone === "rail") S.zone = null; if (S.col === PLATE) S.col = 0; } else if (s === "left") openLeft(); else openRight(); S.data = false; S.full = false; }
+  else if (a === "data") S.data = !S.data;
+  else if (a.startsWith("st:")){
+    // Favourite filters are Apple style only: the Current design shows All Channels, and coming back restores the filter.
+    const to = a.slice(3);
+    if (to !== S.st){ if (to === "current"){ S.tagsA = S.tags; S.tags = []; } else if (S.tagsA){ S.tags = S.tagsA; S.tagsA = null; } S.f = 0; S.col = 0; }
+    S.st = to; S.zone = null; S.menu = null; S.lp = null; S.data = false; }
+  if (S.side) S.menu = S.zone = null;
+  render();
+});
+// Mouse: right-click a favourite filter in the menu to edit it (the remote holds Select).
+document.addEventListener("contextmenu", e => {
+  const hit = e.target.closest('[data-pk^="q:sv:"]'); if (!hit || S.data) return;
+  e.preventDefault(); S.menu = null; openFilter(+hit.dataset.pk.slice(5)); render();
+});
+document.addEventListener("keydown", e => {
+  const k = e.key;
+  const typing = S.st === "apple" && S.side === "left" && !S.data && !e.metaKey && !e.ctrlKey
+    && ((S.lp === "tags" && S.pkey === "tg:search") || (S.lp === "lineup" && S.pkey === "ln:search"));
+  if (typing){
+    const f = S.lp === "tags" ? "tq" : "lq";
+    if (k.length === 1 && /[\p{L}\p{N} &+\/-]/u.test(k)){ e.preventDefault(); S[f] += k; return render(); }
+    if (k === "Backspace" && S[f]){ e.preventDefault(); S[f] = S[f].slice(0, -1); return render(); }
+  }
+  if (k === "l" || k === "L"){ S.logos = S.logos === "flat" ? "colour" : "flat"; return render(); }
+  if (k === "r" || k === "R"){ S.res = {"1080":"4k","4k":"both","both":"1080"}[S.res]; return render(); }
+  if (k === "d" || k === "D"){ S.data = !S.data; return render(); }
+  if (k === "p" || k === "P"){ const ch = guideRows()[S.f]; S.v = S.v === "playing" ? "browse" : "playing"; S.full = false; if (ch) refocus(ch); return render(); }
+  if (S.data) return;
+  if (S.st === "apple" && (k === "m" || k === "M") && !S.side && !S.menu && !S.full && S.v !== "bg" && guideRows()[S.f]){ S.zone = null; S.menu = "ctx"; S.pkey = "x:watch"; return render(); }
+  const nav = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter","Escape","Backspace"];
+  if (!nav.includes(k)) return;
+  e.preventDefault();
+  const back = k === "Escape" || k === "Backspace";
+  if (S.v === "bg"){
+    const n = WALL_KEYS.length;
+    if (k === "ArrowRight") S.wf = Math.min(n - 1, S.wf + 1);
+    if (k === "ArrowLeft") S.wf = Math.max(0, S.wf - 1);
+    if (k === "ArrowDown") S.wf = Math.min(n - 1, S.wf + 3);
+    if (k === "ArrowUp") S.wf = Math.max(0, S.wf - 3);
+    if (k === "Enter") S.wall = WALL_KEYS[S.wf];
+    if (back){ S.v = "browse"; }
+    return render();
+  }
+  if (S.full){ S.full = false; return render(); }                       // any button brings the guide back
+  const rows = guideRows(), fch = rows[S.f];
+  if (S.st === "apple"){
+    if (k === "Enter" && e.repeat) return;                               // still holding Select
+    const r = appleKey(k, back, rows, fch); if (r === "wait") return; if (r) return render();
+  }
+  if (S.side === "left"){
+    const E = panelEntries().filter(x => x.key); let i = E.findIndex(x => x.key === S.pkey); if (i < 0) i = 0;
+    if (k === "ArrowUp" || k === "ArrowDown") S.pkey = E[clamp(i + (k === "ArrowUp" ? -1 : 1), 0, E.length - 1)].key;
+    else if (k === "Enter") choose(E[i]);
+    else if (S.lp && (back || k === "ArrowLeft")){ S.pkey = "f:" + S.lp; S.lp = null; }
+    else if (k === "ArrowRight" || back) S.side = null;
+    return render();
+  }
+  if (S.side === "right"){
+    const n = fch ? laterOf(fch).length : 0;
+    if (k === "ArrowUp") S.rf = Math.max(0, S.rf - 1);
+    if (k === "ArrowDown") S.rf = Math.min(n, S.rf + 1);
+    if (k === "ArrowRight" && S.rf === 0) S.ra = Math.min(2, S.ra + 1);
+    if (k === "ArrowLeft"){ if (S.rf === 0 && S.ra > 0) S.ra--; else S.side = null; }
+    if (back) S.side = null;
+    if (k === "Enter" && fch && S.rf === 0 && S.ra === 0) watch(fch);
+    return render();
+  }
+  if (k === "ArrowUp") S.f = Math.max(0, S.f - 1);
+  if (k === "ArrowDown") S.f = Math.min(rows.length - 1, S.f + 1);
+  if (k === "ArrowLeft"){
+    if (S.col === PLATE || !fch) openLeft();
+    else { const {ps} = rowFocus(fch, LAYOUT["1080"].win); let n = ps.findIndex(isNow); if (n < 0) n = 0; S.col = (!ps.length || n + S.col - 1 < 0) ? PLATE : S.col - 1; }
+  }
+  if (k === "ArrowRight") S.col = S.col === PLATE ? 0 : Math.min(S.col + 1, 4);
+  if (k === "Enter" && fch){ if (S.col === PLATE) openRight(); else watch(fch); }
+  if (back){ if (S.v === "playing") S.full = true; else openLeft(); }
+  render();
+});
+prepLogos().then(render);
+</script>
+</body>
+</html>

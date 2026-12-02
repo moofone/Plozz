@@ -252,6 +252,17 @@ struct NavigationRailView: View {
         )
         .frame(width: animatedRailWidth, alignment: .leading)
         .frame(maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .bottomLeading) {
+            if selection == .liveTV, !isExpanded {
+                NavigationRailClock()
+                    .offset(
+                        x: NavigationRailClock.centerX - NavigationRailClock.size / 2,
+                        // The rail sits inside the safe area; the clock is placed from the screen's bottom edge.
+                        y: -(NavigationRailClock.centerFromBottom - NavigationRailClock.size / 2
+                            - physicalVerticalInset)
+                    )
+            }
+        }
         .onGeometryChange(for: CGFloat.self) { proxy in
             max(proxy.frame(in: .global).minY, 0)
         } action: { inset in
@@ -587,7 +598,8 @@ struct NavigationRailView: View {
             NavigationRailItemStyle(
                 expansionProgress: expansionProgress,
                 isSelected: selection == destination,
-                accent: palette.accent
+                accent: palette.accent,
+                usesNeutralSelection: destination == .liveTV
             )
         )
         .padding(.vertical, NavigationRailMetrics.itemVerticalPadding)
@@ -619,6 +631,7 @@ struct NavigationRailView: View {
         if focused {
             return colorScheme == .dark ? .black : .white
         }
+        if isSelected, case .destination(.liveTV) = target { return .primary }
         return isSelected ? palette.accent : .primary
     }
 
@@ -724,6 +737,8 @@ struct NavigationRailItemStyle: ButtonStyle {
     let expansionProgress: CGFloat
     let isSelected: Bool
     let accent: Color
+    /// A quiet white disc instead of the accent wash (the Live TV glass screen).
+    var usesNeutralSelection = false
     var horizontalPadding: CGFloat = NavigationRailMetrics.rowHorizontalPadding
     var verticalPadding: CGFloat = NavigationRailMetrics.rowInnerPadding
     @Environment(\.isFocused) private var isFocused
@@ -734,12 +749,12 @@ struct NavigationRailItemStyle: ButtonStyle {
         let invertedText: Color = colorScheme == .dark ? .black : .white
         let foreground: AnyShapeStyle = isFocused
             ? AnyShapeStyle(invertedText)
-            : AnyShapeStyle(isSelected ? AnyShapeStyle(accent) : AnyShapeStyle(.primary))
+            : AnyShapeStyle(isSelected && !usesNeutralSelection ? AnyShapeStyle(accent) : AnyShapeStyle(.primary))
         let fill: AnyShapeStyle = isFocused
             ? AnyShapeStyle(invertedFill)
             : AnyShapeStyle(
                 isSelected
-                    ? accent.opacity(0.20)
+                    ? (usesNeutralSelection ? invertedFill.opacity(0.20) : accent.opacity(0.20))
                     : Color.clear
             )
         return configuration.label
@@ -757,6 +772,58 @@ struct NavigationRailItemStyle: ButtonStyle {
                             * expansionProgress
                     )
             )
+    }
+}
+
+/// The time, shown at the foot of the collapsed rail on Live TV: the guide has no
+/// "now" marker, so this is the screen's only clock.
+struct NavigationRailClock: View {
+    static let size: CGFloat = 84
+    static let centerX: CGFloat = 60
+    /// The two-line column's centre, 40 pt above the screen's bottom edge at 1080p: "6:52" is
+    /// centred at y 1031 and "PM" at 1054, as drawn in the mockup.
+    static let centerFromBottom: CGFloat = 40
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            let parts = Self.parts(for: context.date, locale: locale)
+            // Line boxes of 1.05 × the font size, pulled together so "6:52" and "PM" sit 23 pt
+            // apart (centres at 1031 and 1054), as in the mockup.
+            VStack(spacing: -3.8) {
+                Text(verbatim: parts.time)
+                    .font(.system(size: 31, weight: .semibold))
+                    .frame(height: 31 * 1.05)
+                if let period = parts.period {
+                    Text(verbatim: period)
+                        .font(.system(size: 20, weight: .semibold))
+                        .tracking(0.8)
+                        .opacity(0.62)
+                        .frame(height: 20 * 1.05)
+                }
+            }
+            .monospacedDigit()
+            .foregroundStyle(.white.opacity(0.9))
+            .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
+            .frame(width: Self.size, height: Self.size)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// "6:52" over "PM"; a 24-hour locale has no period.
+    static func parts(for date: Date, locale: Locale) -> (time: String, period: String?) {
+        let pattern = DateFormatter.dateFormat(fromTemplate: "j:mm", options: 0, locale: locale) ?? "h:mm a"
+        let uses12Hour = pattern.contains("a")
+        var calendar = Calendar.current
+        calendar.locale = locale
+        let components = calendar.dateComponents([.hour, .minute], from: date)
+        let hour = components.hour ?? 0, minute = components.minute ?? 0
+        let minuteText = String(format: "%02d", minute)
+        guard uses12Hour else { return ("\(hour):\(minuteText)", nil) }
+        let display = hour % 12 == 0 ? 12 : hour % 12
+        let period = hour < 12 ? calendar.amSymbol : calendar.pmSymbol
+        return ("\(display):\(minuteText)", period)
     }
 }
 #endif

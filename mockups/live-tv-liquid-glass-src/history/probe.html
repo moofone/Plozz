@@ -1,0 +1,15 @@
+<!doctype html><body><pre id=o></pre><script>
+const H=["st=plozz&r=1080&v=playing&z=filter","st=plozz&r=1080&v=playing&m=filter","st=plozz&r=1080&v=browse&z=filter","st=plozz&r=1080&v=browse&m=filter","st=plozz&r=4k&v=playing&z=filter","st=plozz&r=4k&v=playing&m=filter"];
+let out=[],i=0;
+function next(){ if(i>=H.length){document.getElementById("o").textContent=out.join("\n");return;}
+ const f=document.createElement("iframe");f.style="width:2000px;height:1340px";f.src="../../live-tv-liquid-glass.html?v="+Math.random()+"#"+H[i];
+ f.onload=()=>setTimeout(()=>{const d=f.contentDocument,w=f.contentWindow;
+  const L=[...d.querySelectorAll("span,div")].filter(e=>e.children.length===0&&e.textContent.trim()==="Canada"&&e.getBoundingClientRect().width>0);
+  const r=x=>{const b=x.getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(v=>v.toFixed(1)).join(",")};
+  L.forEach(e=>{const cs=w.getComputedStyle(e);let p=e.parentElement,plate=null;while(p&&p!==d.body){const bg=w.getComputedStyle(p).backgroundColor;if(/255, 255, 255(, 0\.[89]|\))|rgb\(2[34]\d/.test(bg)){plate=p;break}p=p.parentElement}
+   const c=e.nextElementSibling;const cc=c?w.getComputedStyle(c):null;
+   out.push(H[i]+" | txt "+r(e)+" fs "+cs.fontSize+" fw "+cs.fontWeight+" ls "+cs.letterSpacing+" ff "+cs.fontFamily.slice(0,40)+" fvs "+cs.fontVariationSettings+" cls "+e.className+"<"+e.parentElement.className+" | cnt "+(c?r(c)+" fs "+cc.fontSize+" ml "+cc.marginLeft:"-")+" | plate "+(plate?r(plate)+" pad "+w.getComputedStyle(plate).padding+" gap "+w.getComputedStyle(plate).gap+" bg "+w.getComputedStyle(plate).backgroundColor:"-")+" scale "+(d.querySelector(".screen")?w.getComputedStyle(d.querySelector(".screen")).transform:""));});
+  f.remove();i++;next();},1500);
+ document.body.appendChild(f);}
+next();
+</script>
