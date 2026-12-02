@@ -92,7 +92,7 @@ struct SeerSignInForm: View {
                     SettingsSectionGroup(passwordTitle) {
                         SettingsInputRow(mode == .local ? "Email" : "Username") {
                             TextField(mode == .local ? "Email" : "Username", text: $username)
-                                .textContentType(mode == .local ? .emailAddress : .username)
+                                .textContentType(accountContentType)
                                 .keyboardType(mode == .local ? .emailAddress : .default)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -208,6 +208,17 @@ struct SeerSignInForm: View {
                 .accessibilityIdentifier("seerr-server-address")
                 .onSubmit { if canSubmit { continueSignIn() } }
         }
+    }
+
+    /// tvOS hosts `.username` entry in the system credential keyboard, which
+    /// ignores Mac hardware keys in the simulator, so keep plain text there.
+    private var accountContentType: UITextContentType? {
+        if mode == .local { return .emailAddress }
+        #if os(tvOS)
+        return nil
+        #else
+        return .username
+        #endif
     }
 
     private func editAddress(_ value: String) {

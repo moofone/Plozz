@@ -49,6 +49,169 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         #endif
     }
 
+    /// Remote text entry must keep the native keyboard open for a whole value.
+    func testSeerrAddressAcceptsMultiCharacterTextEntry() throws {
+        let app = try launchSettings(style: "rail", syncEnabled: false)
+        defer { app.terminate() }
+        try focus(section("seerr", in: app), in: app)
+        XCUIRemote.shared.press(.select)
+        let field = app.textFields["seerr-server-address"].firstMatch
+        try focus(field, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        let address = "http://192.168.2.192:5055"
+        for character in address {
+            app.typeText(String(character))
+            XCTAssertTrue(app.keyboards.firstMatch.exists,
+                          "The keyboard closed while typing \(character). \(app.debugDescription)")
+        }
+        capture("seerr-address-entry", in: app)
+        let typed = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "value == %@", address)).firstMatch
+        XCTAssertTrue(typed.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    /// Opt-in: types into the already-running app without relaunching or submitting.
+    func testExistingAppSeerrAddressEntry() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["PLOZZ_EXISTING_TEXT_ENTRY"] == "1")
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz")
+        app.activate()
+        let field = app.textFields["seerr-server-address"].firstMatch
+        if !field.waitForExistence(timeout: 3) {
+            let settings = app.buttons.matching(NSPredicate(format: "label == %@", "Settings")).firstMatch
+            try focus(settings, in: app)
+            XCUIRemote.shared.press(.select)
+            try focus(section("seerr", in: app), in: app)
+            XCUIRemote.shared.press(.select)
+            capture("existing-seerr-page", in: app)
+        }
+        if !app.keyboards.firstMatch.exists {
+            try focus(field, in: app)
+            capture("existing-seerr-before-entry", in: app)
+            XCUIRemote.shared.press(.select)
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        // Replace whatever the form discovered, one key at a time like a person would.
+        for _ in 0..<60 {
+            app.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard closed while deleting.")
+        }
+        for character in "http://192.168.2.192:5055" {
+            app.typeText(String(character))
+            Thread.sleep(forTimeInterval: 0.4)
+            guard app.keyboards.firstMatch.exists else {
+                capture("existing-seerr-keyboard-closed", in: app)
+                XCTFail("The keyboard closed after \(character). \(app.debugDescription)")
+                return
+            }
+        }
+        capture("existing-seerr-after-entry", in: app)
+    }
+
+    /// Opt-in: repeatedly selects the focused on-screen key in the running app.
+    func testExistingAppRepeatedRemoteKeySelect() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["PLOZZ_EXISTING_TEXT_ENTRY"] == "1")
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz")
+        app.activate()
+        if let target = ProcessInfo.processInfo.environment["PLOZZ_EXISTING_TEXT_FIELD"] {
+            if app.keyboards.firstMatch.exists {
+                XCUIRemote.shared.press(.menu)
+                Thread.sleep(forTimeInterval: 1)
+            }
+            // Leave and reopen Seerr so the form rediscovers its server and account fields.
+            if pageBack("settings-category-back", in: app).exists {
+                try focus(pageBack("settings-category-back", in: app), in: app)
+                XCUIRemote.shared.press(.select)
+            } else {
+                try focus(app.buttons.matching(NSPredicate(format: "label == %@", "Settings")).firstMatch, in: app)
+                XCUIRemote.shared.press(.select)
+            }
+            try focus(section("seerr", in: app), in: app)
+            XCUIRemote.shared.press(.select)
+            Thread.sleep(forTimeInterval: 4)
+            let field = app.textFields.matching(NSPredicate(format: "label == %@ OR placeholderValue == %@", target, target)).firstMatch
+            try focus(field, in: app)
+            capture("repeat-select-target", in: app)
+            XCUIRemote.shared.press(.select)
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        if let typed = ProcessInfo.processInfo.environment["PLOZZ_EXISTING_TYPE"] {
+            capture("type-before", in: app)
+            for character in typed {
+                app.typeText(String(character))
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+            capture("type-after", in: app)
+            return
+        }
+        for press in 1...6 {
+            XCUIRemote.shared.press(.select)
+            Thread.sleep(forTimeInterval: 0.8)
+            capture("repeat-select-\(press)", in: app)
+            guard app.keyboards.firstMatch.exists else {
+                XCTFail("The keyboard closed after select \(press). \(app.debugDescription)")
+                return
+            }
+        }
+    }
+
+    /// Opt-in: records the running app's current accessibility tree without input.
+    func testExistingAppSnapshot() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["PLOZZ_EXISTING_TEXT_ENTRY"] == "1")
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz")
+        app.activate()
+        capture("existing-snapshot", in: app)
+    }
+
+    /// Opt-in: drives the installed app with PLOZZ_EXISTING_SCRIPT, a comma list of
+    /// up/down/left/right/select/menu/playpause, `wN` (sleep N s), `t:text` (type) and `s:name` (capture).
+    func testExistingAppRemoteScript() throws {
+        let script = try XCTUnwrap(ProcessInfo.processInfo.environment["PLOZZ_EXISTING_SCRIPT"])
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz")
+        app.activate()
+        let keys: [String: XCUIRemote.Button] = ["up": .up, "down": .down, "left": .left, "right": .right,
+                                                 "select": .select, "menu": .menu, "playpause": .playPause]
+        for step in script.split(separator: ",").map(String.init) {
+            if let key = keys[step] {
+                XCUIRemote.shared.press(key)
+                Thread.sleep(forTimeInterval: 0.6)
+            } else if step.hasPrefix("w"), let seconds = Double(step.dropFirst()) {
+                Thread.sleep(forTimeInterval: seconds)
+            } else if step.hasPrefix("t:") {
+                app.typeText(String(step.dropFirst(2)))
+            } else if step.hasPrefix("s:") {
+                capture(String(step.dropFirst(2)), in: app)
+            } else if step.hasPrefix("f:") || step.hasPrefix("o:") {
+                // f: focus by identifier or label; o: focus then select.
+                let key = String(step.dropFirst(2))
+                let match = NSPredicate(format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@", key, key, key + ",")
+                let element = app.descendants(matching: .any).matching(match).firstMatch
+                XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing \(key)")
+                try focus(element, in: app)
+                if step.hasPrefix("o:") { XCUIRemote.shared.press(.select); Thread.sleep(forTimeInterval: 1) }
+            } else {
+                XCTFail("Unknown script step \(step)")
+            }
+        }
+    }
+
+    /// Opt-in: searches the running app for PLOZZ_EXISTING_QUERY and records results.
+    func testExistingAppSearch() throws {
+        let query = try XCTUnwrap(ProcessInfo.processInfo.environment["PLOZZ_EXISTING_QUERY"])
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz")
+        app.activate()
+        if !app.keyboards.firstMatch.exists {
+            let search = app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch
+            try focus(search, in: app)
+            XCUIRemote.shared.press(.select)
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<30 { app.typeText(XCUIKeyboardKey.delete.rawValue) }
+        app.typeText(query)
+        Thread.sleep(forTimeInterval: 6)
+        capture("existing-search", in: app)
+    }
+
     func testNewRowExitOnlyPromptsForChangesAndCanDiscard() throws {
         let app = try launchCollectionExitFixture()
         defer { app.terminate() }
