@@ -231,6 +231,12 @@ public actor LiveTVGuideIndex {
             .updateDue(interval: interval)
     }
 
+    /// The debug snapshot's guide half for the saved guide at `url` (`LiveTVGuideSnapshot`); nil when none is saved.
+    public func snapshotRecords(from url: URL, range: DateInterval) async throws -> [LiveTVGuideSnapshot.GuideRecord]? {
+        guard !closed else { return nil }
+        return try await cache.guideSnapshotRecords(sourceID: Self.sourceID(url), sourceURL: url, range: range)
+    }
+
     public func invalidate() async {
         epoch = UUID()
         cachedProjection = nil
@@ -426,7 +432,7 @@ public actor LiveTVGuideIndex {
     private static func projection(_ catalog: [LiveTVPrototypeChannel], language: String?) throws -> String {
         var hasher = SHA256()
         hasher.update(data: try JSONEncoder().encode([
-            "account-xmltv-stations-v2", String(LiveTVXMLTVParser.cacheVersion), language
+            "account-xmltv-stations-v3", String(LiveTVXMLTVParser.cacheVersion), language
         ]))
         // Only a channel with a guide ID can be given listings. Leaving the others out keeps
         // a saved guide usable when a provider renames its event channels through the day.

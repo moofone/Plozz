@@ -20,6 +20,42 @@ final class LiveTVPreviewControllerTests: XCTestCase {
         XCTAssertNil(preview.requestInitialGuideFocus(isActive: true, hasOverlay: false))
     }
 
+    /// Back from the guide while a channel plays behind it expands the picture through `watch` on the
+    /// playing channel (the coordinator's `expandPreview`): a presentation change, not a tune.
+    func testBackFromTheGuideShowsTheWatchedChannelFullScreenWithoutRetuning() {
+        let model = LiveTVPrototypeModel()
+        let preview = LiveTVPreviewController(model: model)
+        let channelID = model.channels[1].id
+        preview.watch(channelID, expandsPlayer: false)
+        XCTAssertFalse(preview.isExpanded)
+        XCTAssertEqual(model.playingChannelID, channelID)
+
+        preview.watch(channelID, origin: preview.watchOrigin)
+        XCTAssertTrue(preview.isExpanded)
+        XCTAssertFalse(preview.isWatchingInline)
+        XCTAssertFalse(preview.isRestoringGuideFocus, "the guide behind keeps its position, nothing is restored")
+        XCTAssertFalse(model.tuneFailed)
+        XCTAssertNil(model.previousChannelID, "the playing channel is not replaced, so nothing is retuned")
+        XCTAssertEqual(model.playingChannelID, channelID)
+    }
+
+    func testFullScreenAndBackToTheGuideRoundTripsWithTheSameChannelPlaying() {
+        let model = LiveTVPrototypeModel()
+        let preview = LiveTVPreviewController(model: model)
+        let channelID = model.channels[2].id
+        preview.watch(channelID, expandsPlayer: false)
+        for _ in 0..<3 {
+            preview.watch(channelID, origin: preview.watchOrigin)
+            XCTAssertTrue(preview.isExpanded)
+            preview.returnToGuide()
+            XCTAssertFalse(preview.isExpanded)
+            XCTAssertTrue(preview.isRestoringGuideFocus)
+            preview.completeGuideFocusRestore(preview.focusRestoreRequest, focusedChannelID: channelID)
+            XCTAssertEqual(model.playingChannelID, channelID)
+            XCTAssertNil(model.previousChannelID)
+        }
+    }
+
     func testInitialFocusWaitsForChannelsAndAnActiveUnobscuredGuide() {
         let empty = LiveTVPreviewController(model: LiveTVPrototypeModel(channels: []))
         XCTAssertNil(empty.requestInitialGuideFocus(isActive: true, hasOverlay: false))

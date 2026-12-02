@@ -48,6 +48,8 @@ struct NavigationRailShell<Content: View>: View {
         }
         .accessibilityElement(children: .contain)
         .ignoresSafeArea()
+        // The Live TV page and the rail's clock read the same layout tokens, recomputed on a display-mode change.
+        .liveTVGlassLayoutTracking()
     }
 }
 
@@ -297,6 +299,7 @@ private struct NavigationRailShellContent<Content: View>: View {
         }
         .onChange(of: railExpanded, initial: true) { _, expanded in
             onNavigationFocusChanged(expanded)
+            pinnedSidebarInteraction.setRailExpanded(expanded)
             HeroFocusDiagnostics.emit("sidebar.shell expanded=\(expanded) opening=\(isOpeningNavigation) waiting=\(destinationFocus.isWaiting)")
             isOpeningNavigation = false
             if !expanded && !isStartupEntry {
@@ -346,6 +349,7 @@ private struct NavigationRailShellContent<Content: View>: View {
         .onDisappear {
             if startupFocusAllowed { isStartupEntry = false }
             onNavigationFocusChanged(false)
+            pinnedSidebarInteraction.setRailExpanded(false)
             destinationFocus.cancel()
             contentFocusRequest = nil
             contentReturnFocus.clear()

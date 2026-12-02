@@ -255,6 +255,9 @@ final class VideoPresentationView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func attach(_ engine: any VideoEngine, deferringOffscreenAttachment: Bool = false) {
+        #if DEBUG
+        LiveChannelMountRegistry.register(self)
+        #endif
         defersOffscreenAttachment = deferringOffscreenAttachment
         let changesEngine = self.engine !== engine
         if changesEngine { stopPictureSampling() }
@@ -274,6 +277,54 @@ final class VideoPresentationView: UIView {
         }
         attachOutput(output)
     }
+
+    #if DEBUG
+    /// Where this view mounts `candidate`'s picture, for `LiveChannelAVProbe`; `nil` for another engine's view.
+    /// `kind` is `fullscreen` when the view covers its window, `inline` otherwise, `windowless` when it has none.
+    func mountProbe(for candidate: AnyObject) -> String? {
+        guard let engine, engine === candidate else { return nil }
+        func size(_ rect: CGRect) -> String { "\(Int(rect.width))x\(Int(rect.height))" }
+        func chain(from start: UIView?) -> (types: String, alpha: CGFloat, anyHidden: Bool) {
+            var types: [String] = []
+            var alpha: CGFloat = 1
+            var hidden = false
+            var view = start
+            while let current = view, types.count < 14 {
+                types.append(String(describing: type(of: current)))
+                alpha *= current.alpha
+                hidden = hidden || current.isHidden
+                view = current.superview
+            }
+            return (types.joined(separator: "<"), alpha, hidden)
+        }
+        let kind: String
+        var frameInWindow = CGRect.zero
+        if let window {
+            frameInWindow = convert(bounds, to: window)
+            kind = frameInWindow.height >= window.bounds.height * 0.95
+                && frameInWindow.width >= window.bounds.width * 0.95 ? "fullscreen" : "inline"
+        } else {
+            kind = "windowless"
+        }
+        let viewChain = chain(from: self)
+        var fields = "kind=\(kind) viewWindow=\(window != nil) viewBounds=\(size(bounds))"
+            + " frameInWindow=\(size(frameInWindow))@\(Int(frameInWindow.minX)),\(Int(frameInWindow.minY))"
+            + " windowSize=\(window.map { size($0.bounds) } ?? "none")"
+            + " effectiveAlpha=\(String(format: "%.2f", Double(viewChain.alpha))) anyHidden=\(viewChain.anyHidden)"
+            + " chain=[\(viewChain.types)]"
+        if let surface {
+            let outputFrame = window.map { surface.convert(surface.bounds, to: $0) } ?? .zero
+            fields += " attached=\(surface.superview === surfaceHost) outputWindow=\(surface.window != nil)"
+                + " outputBounds=\(size(surface.bounds)) outputFrame=\(size(outputFrame))"
+                + "@\(Int(outputFrame.minX)),\(Int(outputFrame.minY))"
+                + " outputHidden=\(surface.isHidden) outputAlpha=\(String(format: "%.2f", Double(surface.alpha)))"
+                + " outputLayer=\(type(of: surface.layer)) sublayers=\(surface.layer.sublayers?.count ?? 0)"
+        } else {
+            fields += " output=none"
+        }
+        return fields
+    }
+    #endif
 
     private func attachOutput(_ output: UIView) {
         guard output.superview !== surfaceHost else { return }

@@ -1,3 +1,4 @@
+import FeatureLiveTV
 import Foundation
 import Observation
 
@@ -213,6 +214,12 @@ public final class ScreenshotDirector {
         case "tab":
             guard let name = query("name") else { return false }
             tab = name
+        case "livetv":
+            // `livetv?tune=…`, `?back`, `?guide`, `?focus=…`, `?search=…`, `?filter=…`. The Live TV
+            // screen performs it and the ack carries its result; see ``LiveTVAutomation``.
+            let items = (components.queryItems ?? []).map { (name: $0.name, value: $0.value) }
+            guard let command = LiveTVAutomationCommand(queryItems: items) else { return false }
+            LiveTVAutomation.shared.submit(command) { [weak self] in self?.finish($0) }
         default:
             return false
         }

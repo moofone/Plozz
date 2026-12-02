@@ -500,11 +500,11 @@ let package = Package(
         ),
         .target(
             name: "FeatureLiveTVCore",
-            dependencies: ["CoreModels", "CoreNetworking"]
+            dependencies: ["CoreModels", "CoreNetworking", "MetadataKit"]
         ),
         .target(
             name: "FeatureLiveTV",
-            dependencies: ["CoreModels", "CoreUI", "FeatureLiveTVCore"]
+            dependencies: ["CoreModels", "CoreUI", "FeatureLiveTVCore", "MetadataKit"]
         ),
         .target(
             name: "FeatureSettings",
@@ -1034,7 +1034,7 @@ let package = Package(
         .testTarget(
             name: "AppRuntimeTests",
             dependencies: [
-                "AppRuntime", "CoreModels", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore",
+                "AppRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore",
                 .target(name: "FeatureHome", condition: .when(platforms: [.tvOS])),
                 "FeatureSyncCloud", "TestSupportPerformance"
             ]
@@ -1049,7 +1049,8 @@ let package = Package(
         ),
         .testTarget(
             name: "CoreUITests",
-            dependencies: ["CoreUI", "CoreModels", "TopShelfKit", "TestSupportPerformance"]
+            dependencies: ["CoreUI", "CoreModels", "TopShelfKit", "TestSupportPerformance"],
+            resources: [.copy("Fixtures")]
         ),
         .testTarget(
             name: "CoreNetworkingTests",
@@ -1137,7 +1138,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FeatureLiveTVCoreTests",
-            dependencies: ["CoreModels", "FeatureLiveTVCore", "TestSupportPerformance"]
+            dependencies: ["CoreModels", "FeatureLiveTVCore", "MetadataKit", "TestSupportPerformance"]
         ),
         .testTarget(
             name: "FeatureLiveTVTests",

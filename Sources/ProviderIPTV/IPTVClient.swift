@@ -658,8 +658,10 @@ actor IPTVClient: ApplicationStorageParticipant {
     struct SavedGuideLineup: Sendable {
         /// Changes whenever the lineup does.
         let revision: String
-        /// Only channels with a guide ID; the others cannot have listings.
+        /// Only channels with a guide ID: what the saved guide's station selection is built from.
         let guided: [String: IPTVProvider.IPTVGuideChannel]
+        /// Every channel: one without a guide ID is read by name and country.
+        let all: [String: IPTVProvider.IPTVGuideChannel]
     }
 
     /// Nil until a lineup has been committed. Never starts a catalogue refresh.
@@ -670,12 +672,15 @@ actor IPTVClient: ApplicationStorageParticipant {
            cachedGuideLineup.dataVersion == dataVersion { return cachedGuideLineup.lineup }
         guard let channels = try savedGuideChannels() else { return nil }
         var guided: [String: IPTVProvider.IPTVGuideChannel] = [:]
-        for channel in channels
-        where channel.guideID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-            guided[channel.id] = guided[channel.id] ?? channel
+        var all: [String: IPTVProvider.IPTVGuideChannel] = [:]
+        for channel in channels {
+            all[channel.id] = all[channel.id] ?? channel
+            if channel.guideID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                guided[channel.id] = guided[channel.id] ?? channel
+            }
         }
         let lineup = SavedGuideLineup(
-            revision: revision ?? "legacy", guided: guided
+            revision: revision ?? "legacy", guided: guided, all: all
         )
         cachedGuideLineup = (revision, try catalog.dataVersion(), lineup)
         return lineup
@@ -686,7 +691,8 @@ actor IPTVClient: ApplicationStorageParticipant {
         guard entries.count <= 100_000 else { throw LiveTVSourceImportError.guideTooLarge }
         return entries.map {
             IPTVProvider.IPTVGuideChannel(
-                id: $0.id, name: $0.title, guideID: $0.guideID, guideName: $0.guideName, country: $0.guideCountry
+                id: $0.id, name: $0.title, guideID: $0.guideID, guideName: $0.guideName, country: $0.guideCountry,
+                groups: $0.tags
             )
         }
     }
@@ -818,7 +824,8 @@ actor IPTVClient: ApplicationStorageParticipant {
             ServerLiveTVChannel(
                 id: entry.id, name: entry.title,
                 number: entry.channelNumber.map(String.init) ?? String(index + 1),
-                imageURL: entry.posterURL, groups: entry.tags
+                imageURL: entry.posterURL, groups: entry.tags,
+                guideID: entry.guideID, guideName: entry.guideName, guideCountry: entry.guideCountry
             )
         }
     }
