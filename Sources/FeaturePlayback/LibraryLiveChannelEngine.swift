@@ -80,7 +80,6 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     private var loadFailure: AppError?
     private var outputPolicy = LiveChannelOutputPolicy()
     private var appliedOutputPolicy: LiveChannelOutputPolicy?
-    private var reportedFirstFrameReadiness = false
 
     public init(
         engine: any LiveChannelEngine,
@@ -413,17 +412,10 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
 
     private func applyOutputPolicy() {
         var effective = outputPolicy
-        let allowsAudioBeforeFirstFrame: Bool
-        if case .stream? = currentInput, outputPolicy.allowsFastJoin {
-            allowsAudioBeforeFirstFrame = true
-        } else {
-            allowsAudioBeforeFirstFrame = false
-        }
         effective.isAudible = outputPolicy.isAudible
-            && hasSource && decoderGeneration == generation
-            && loadFailure == nil && !intendedPause
-            && (allowsAudioBeforeFirstFrame
-                || (!isLoading && status == .ready && (liveSnapshot.firstFrameReady || isAudioOnlyPlaybackReady)))
+            && hasSource && decoderGeneration == generation && !isLoading
+            && loadFailure == nil && !intendedPause && status == .ready
+            && (liveSnapshot.firstFrameReady || isAudioOnlyPlaybackReady)
         guard effective != appliedOutputPolicy else { return }
         appliedOutputPolicy = effective
         underlyingEngine.configureLiveOutput(effective)
@@ -500,21 +492,10 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     private func installCallbacks(stamp: UUID, scheduled: Bool) {
         decoderGeneration = stamp
         callbackGeneration = UUID()
-        reportedFirstFrameReadiness = false
         let callbackStamp = callbackGeneration
         underlyingEngine.onLiveOutputReadinessChanged = { [weak self] in
             guard let self, self.generation == stamp, self.callbackGeneration == callbackStamp else { return }
-            let previousPolicy = self.appliedOutputPolicy
             self.applyOutputPolicy()
-            // Fast-join streams unmute before firstFrameReady, so firstFrameReady arriving does not
-            // change `appliedOutputPolicy`; forward the false->true transition once so the UI clears
-            // loading immediately without emitting duplicate readiness notifications.
-            if self.hasPresentedVideoFrame, !self.reportedFirstFrameReadiness {
-                self.reportedFirstFrameReadiness = true
-                if self.appliedOutputPolicy == previousPolicy {
-                    self.onLiveOutputReadinessChanged?()
-                }
-            }
         }
         #if os(iOS)
         installPresentationCallback(stamp: stamp)
