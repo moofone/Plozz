@@ -253,17 +253,25 @@ struct PrototypeGuideCellTitle: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Pauses continuous guide animations (like playing-row EQ bars) while the guide
+    /// is covered by fullscreen playback or inactive so SwiftUI doesn't burn 60fps
+    /// `ViewGraphDisplayLink` cycles on hidden views.
+    @Entry var prototypeGuideAnimationsPaused = false
+}
+
 /// Three bars that dance while the channel plays (static under Reduce Motion).
 struct PrototypeGuideEqBars: View {
     let fontSize: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.prototypeGuideAnimationsPaused) private var animationsPaused
 
     var body: some View {
         Group {
             if reduceMotion {
                 bars { PrototypeGuideEqMetrics.restingScales[$0] }
             } else {
-                TimelineView(.animation) { context in
+                TimelineView(.animation(paused: animationsPaused)) { context in
                     bars { PrototypeGuideEqMetrics.scale(bar: $0, at: context.date.timeIntervalSinceReferenceDate) }
                 }
             }

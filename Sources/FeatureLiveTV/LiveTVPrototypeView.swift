@@ -620,6 +620,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 #endif
 
                 guideContent(layout, canvasWidth: geometry.size.width)
+                .environment(\.prototypeGuideAnimationsPaused, expanded || hidesGuideForPopup || !isActive)
                 #if os(tvOS)
                 .environment(\.prototypeGuideSheetPlan, guideSheetPlan(layout))
                 .focusSection()
@@ -737,9 +738,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             ))
             #endif
         }
-        #if os(tvOS)
-        .onPreferenceChange(LiveTVPreviewActivityKey.self) { previewActivity = $0 }
-        #endif
         .environment(\.themePalette, palette)
         .tint(palette.accent)
         .environment(\.colorScheme, palette.isLight ? .light : .dark)
@@ -1328,12 +1326,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .onChange(of: playback.acceptedWatchID) { _, _ in
             handleWatchAcceptance()
         }
-        .onChange(of: model.channels) { _, _ in
+        .onChange(of: model.channelsRevision) { _, _ in
             playback.validateAuthorization()
             multiview.validateAuthorization()
             updatePlaybackAvailability()
         }
-        .onChange(of: imports.serverChannelReferences) { _, _ in
+        .onChange(of: imports.serverChannelReferencesRevision) { _, _ in
             playback.validateAuthorization()
             multiview.validateAuthorization()
             updatePlaybackAvailability()
