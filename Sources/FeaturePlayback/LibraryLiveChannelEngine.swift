@@ -80,6 +80,7 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     private var loadFailure: AppError?
     private var outputPolicy = LiveChannelOutputPolicy()
     private var appliedOutputPolicy: LiveChannelOutputPolicy?
+    private var reportedFirstFrameReadiness = false
 
     public init(
         engine: any LiveChannelEngine,
@@ -131,6 +132,7 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
             switch input {
             case .stream(let url, let headers):
                 installCallbacks(stamp: stamp, scheduled: false)
+                applyOutputPolicy()
                 await underlyingEngine.loadLive(url: url, httpHeaders: headers)
             case .libraryChannel(let id, let authorizationID):
                 guard !authorizationID.isEmpty else { throw LibraryChannelError.authorizationChanged }
@@ -191,7 +193,7 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         isLoading = true
         self.initialErrorsAreThrown = initialErrorsAreThrown
         let next = Task { @MainActor [weak self] in
-            await barrier.value
+            if let barrier { await barrier.value }
             guard let self else { throw CancellationError() }
             try self.check(stamp)
             try await load(stamp)
@@ -250,7 +252,7 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     /// Every source waits for the preceding load AND teardown, including loads
     /// whose provider ignores cancellation. No old task can stop a newer pane.
     @discardableResult
-    private func invalidateSource(preserveDisplayMode: Bool) -> Task<Void, Never> {
+    private func invalidateSource(preserveDisplayMode: Bool) -> Task<Void, Never>? {
         generation = UUID()
         let previous = operation
         let previousCleanup = cleanup
@@ -275,6 +277,10 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
             session.stop()
         } else if hadSource {
             underlyingEngine.stop(preserveDisplayMode: preserveDisplayMode || outputPolicy.sharesAudioSession)
+        }
+        guard previousCleanup != nil || previous != nil || session != nil || hadSource else {
+            cleanup = nil
+            return nil
         }
         let engine = underlyingEngine
         let preserve = preserveDisplayMode || outputPolicy.sharesAudioSession
@@ -407,10 +413,17 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
 
     private func applyOutputPolicy() {
         var effective = outputPolicy
+        let allowsAudioBeforeFirstFrame: Bool
+        if case .stream? = currentInput, outputPolicy.allowsFastJoin {
+            allowsAudioBeforeFirstFrame = true
+        } else {
+            allowsAudioBeforeFirstFrame = false
+        }
         effective.isAudible = outputPolicy.isAudible
-            && hasSource && decoderGeneration == generation && !isLoading
-            && loadFailure == nil && !intendedPause && status == .ready
-            && (liveSnapshot.firstFrameReady || isAudioOnlyPlaybackReady)
+            && hasSource && decoderGeneration == generation
+            && loadFailure == nil && !intendedPause
+            && (allowsAudioBeforeFirstFrame
+                || (!isLoading && status == .ready && (liveSnapshot.firstFrameReady || isAudioOnlyPlaybackReady)))
         guard effective != appliedOutputPolicy else { return }
         appliedOutputPolicy = effective
         underlyingEngine.configureLiveOutput(effective)
@@ -487,10 +500,21 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     private func installCallbacks(stamp: UUID, scheduled: Bool) {
         decoderGeneration = stamp
         callbackGeneration = UUID()
+        reportedFirstFrameReadiness = false
         let callbackStamp = callbackGeneration
         underlyingEngine.onLiveOutputReadinessChanged = { [weak self] in
             guard let self, self.generation == stamp, self.callbackGeneration == callbackStamp else { return }
+            let previousPolicy = self.appliedOutputPolicy
             self.applyOutputPolicy()
+            // Fast-join streams unmute before firstFrameReady, so firstFrameReady arriving does not
+            // change `appliedOutputPolicy`; forward the false->true transition once so the UI clears
+            // loading immediately without emitting duplicate readiness notifications.
+            if self.hasPresentedVideoFrame, !self.reportedFirstFrameReadiness {
+                self.reportedFirstFrameReadiness = true
+                if self.appliedOutputPolicy == previousPolicy {
+                    self.onLiveOutputReadinessChanged?()
+                }
+            }
         }
         #if os(iOS)
         installPresentationCallback(stamp: stamp)

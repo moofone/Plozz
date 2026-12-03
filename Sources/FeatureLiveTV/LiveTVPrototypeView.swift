@@ -415,7 +415,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
                 // Stable pane IDs retain renderers through single/multiple layouts and promotion.
                 ForEach(multiview.panes) { pane in
-                    if let prepared = pane.preparation.current {
+                    if let prepared = pane.preparation.current ?? pane.preparation.retainedForReplacement {
                         let slotFrame = usesMultiviewLayout
                             ? LiveTVMultiviewGeometry.frame(
                                 for: pane.id, panes: multiview.panes.map(\.id),
@@ -541,8 +541,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     }
                 }
                 #if os(tvOS)
+                .onPreferenceChange(LiveTVPreviewActivityKey.self) { previewActivity = $0 }
                 .animation(playerTransition, value: multiview.panes.map(\.id))
-                .animation(playerTransition, value: multiview.panes.map { $0.preparation.current != nil })
+                .animation(playerTransition, value: multiview.panes.map { ($0.preparation.current ?? $0.preparation.retainedForReplacement) != nil })
                 #endif
 
                 #if os(tvOS)
@@ -1186,12 +1187,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .onChange(of: playback.acceptedWatchID) { _, _ in
             handleWatchAcceptance()
         }
-        .onChange(of: model.channels) { _, _ in
+        .onChange(of: model.channelsRevision) { _, _ in
             playback.validateAuthorization()
             multiview.validateAuthorization()
             updatePlaybackAvailability()
         }
-        .onChange(of: imports.serverChannelReferences) { _, _ in
+        .onChange(of: imports.serverChannelReferencesRevision) { _, _ in
             playback.validateAuthorization()
             multiview.validateAuthorization()
             updatePlaybackAvailability()
