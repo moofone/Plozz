@@ -567,7 +567,14 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         func update(_ parent: PrototypeNativeGuideList, environment: EnvironmentValues) {
             parentView = parent
             swiftUIEnvironment = environment
-            let rowsChanged = guideOpenTraced("list.rowsCompare", { rowIDs != parent.rows })
+            let rowsChanged = guideOpenTraced("list.rowsCompare") {
+                let sameBuffer = rowIDs.withUnsafeBufferPointer { lhs in
+                    parent.rows.withUnsafeBufferPointer { rhs in
+                        lhs.count == rhs.count && lhs.baseAddress == rhs.baseAddress
+                    }
+                }
+                return sameBuffer ? false : rowIDs != parent.rows
+            }
             let heldAnchor = rowsChanged && holdsAnchorOnReplacement ? currentViewport() : nil
             if rowsChanged {
                 rowIDs = parent.rows
@@ -588,7 +595,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             if rowsChanged {
                 placeViewport(initial: parent.initialViewport, held: heldAnchor)
                 guideOpenTraced("list.reloadData") { collectionView.reloadData() }
-            } else {
+            } else if !environment.prototypeGuideAnimationsPaused {
                 for case let cell as Cell in collectionView.visibleCells {
                     guard let path = collectionView.indexPath(for: cell), rowIDs.indices.contains(path.item) else { continue }
                     configure(cell, row: rowIDs[path.item])
