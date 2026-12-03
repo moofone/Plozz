@@ -165,8 +165,14 @@ public final class AccountsProvidersModel {
         ).downloadUserID
     }
 
+    public func profileUnlockAccount(for error: AppError) -> Account? {
+        guard case let .profilePINRequired(id, revision) = error, !accountSelectionIsUnavailable else { return nil }
+        return navigationAccounts.first { $0.id == id && $0.credentialRevision == revision && $0.server.provider == .silo }
+    }
+
     public func makeAccountReauthentication(
-        account: Account, isAuthorized: @escaping () -> Bool, onComplete: @escaping () -> Void
+        account: Account, profilePINOnly: Bool = false,
+        isAuthorized: @escaping () -> Bool, onComplete: @escaping () -> Void
     ) -> AccountReauthenticationModel {
         let profile = AutomaticSignInStore.Session.ProfileAccess(profilesModel.activeProfile)
         let generation = profilesModel.selectionGeneration
@@ -178,9 +184,16 @@ public final class AccountsProvidersModel {
                     && profile == .init(self.profilesModel.activeProfile) && isAuthorized()
                     && (try? self.profilesModel.confirmedSourceMembership(for: profile.id).contains(account.id)) == true
             },
+            profileVerifier: profilePINOnly ? { [weak self] in
+                guard let self, self.accounts.contains(account),
+                      let verifier = self.provider(forAccountID: account.id) as? any ServerProfilePINVerifying
+                else { throw AppError.conflict }
+                return verifier
+            } : nil,
+            onAuthenticated: { [weak self] in self?.onLocalAccountAuthentication(account.id) },
             onComplete: { [weak self] in
                 guard let self else { return }
-                self.didAuthenticateLocally(accountID: account.id)
+                if self.activeAccountIDs.contains(account.id) { self.activeSignInGeneration &+= 1 }
                 self.registry.invalidate(accountID: account.id)
                 self.reloadAccounts()
                 onComplete()
@@ -754,29 +767,6 @@ public final class AccountsProvidersModel {
         guard provider == .plex, accounts.allSatisfy({ $0.server.provider == .plex }),
               try profilesModel.confirmedSourceRoster().count == 1 else { return false }
         return try profilesModel.confirmedSourceMembership(for: profilesModel.activeProfileID).isEmpty
-    }
-
-    /// A URL manufactured as a fallback ID is not a verified server identity.
-    /// Only offer a credential back to its original endpoint, never a lookalike
-    /// host, a LAN advertisement, a playlist or an unverified redirect.
-    public func savedSignIns(for verified: MediaServer) -> [Account] {
-        guard verified.provider.usesMediaBrowserAPI, !verified.id.isEmpty,
-              URL(string: verified.id)?.scheme == nil else { return [] }
-        let authorized = Set(activeAccountIDs(forProfile: profilesModel.activeProfileID))
-        return accounts.filter {
-            authorized.contains($0.id) && $0.server.provider == verified.provider &&
-            $0.server.id == verified.id && $0.server.baseURL == verified.baseURL &&
-            !$0.userName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            accountStore.token(for: $0.id)?.isEmpty == false
-        }
-    }
-
-    public func confirmSavedSignIn(_ account: Account, for verified: MediaServer) throws {
-        try profilesModel.confirmPersistedProfile(profilesModel.activeProfile)
-        guard try profilesModel.confirmedSourceMembership(for: profilesModel.activeProfileID).contains(account.id),
-              !removedAccountIDs().contains(account.id),
-              savedSignIns(for: verified).contains(account),
-              accountStore.loadAccounts().contains(account) else { throw AppError.unauthorized }
     }
 
     public func recoverablePlaylistAccountIDs(referencedBy configuration: LiveTVSourcesConfiguration) -> Set<String> {

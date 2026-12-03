@@ -846,7 +846,8 @@ actor IPTVPlaybackProxy {
             }
             var attempts: [Attempt] = []
             var seenURLs = Set<URL>()
-            if let redirectedLive {
+            if let redirectedLive, redirectedLive != origin, redirectedLive != activeOrigin,
+               !alternateOrigins.contains(where: { $0.url == redirectedLive }) {
                 attempts.append(.init(portal: originPortal, url: redirectedLive, isRedirectedLive: true))
                 seenURLs.insert(redirectedLive)
             }

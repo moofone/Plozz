@@ -202,7 +202,7 @@ actor IPTVPortalPool {
         case AppError.serverUnreachable:
             return true
         case IPTVError.httpStatus(let status):
-            return status == 408 || (500...599).contains(status)
+            return status == 408 || ((500...599).contains(status) && status != 501 && status != 509)
         default:
             break
         }

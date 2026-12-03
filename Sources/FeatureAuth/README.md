@@ -14,6 +14,11 @@ account/session persistence.
     poll until accepted; clean cancel / retry / expiry).
   - `PlexAuthService` + `PlexAuthViewModel` + `PlexLinkView` — Plex
     **Link** (`plex.tv/link`) PIN-code OAuth flow, polling for activation.
+  - Native Silo setup and profile recovery use the standard four-digit profile
+    keypad. The fourth digit submits; a rejected PIN clears for another attempt.
+    Back during setup returns to the approved profile list. Recovery unlocks
+    only the saved profile, without pairing the device again. Successful unlock
+    refreshes Home and libraries without changing the saved account selection.
   - `PasswordSignInService` + `PasswordSignInViewModel` +
     `PasswordSignInView` — username/password sign-in for Emby and the
     fallback for Jellyfin servers without Quick Connect.
@@ -70,9 +75,8 @@ account/session persistence.
   discovery and sign-in. Seeded server/user, synced-server, and IPTV reconnect
   routes skip the chooser. Discovery never lists household accounts or saved
   addresses. Manual and discovered addresses pass through `ServerPickerViewModel`
-  validation. On a verified Jellyfin or Emby server, fresh sign-in is primary;
-  a separate action can use an authorized saved login for that exact server and
-  endpoint. It never uses a hostname match or silently selects a saved login.
+  validation. Adding a Jellyfin or Emby account uses the provider's sign-in
+  flow on both platforms, without listing saved usernames.
   `ServerOnboardingPage` keeps mobile discovery, Quick Connect, password, and
   Plex screens scrollable and width-capped on iPhone and iPad. Plex keeps browser
   linking and manual codes. No servers start checked, even if only one is
@@ -151,8 +155,9 @@ in the default suite.
   unchanged credentials keep their revision. Server names, addresses, and library
   overlap are not identities. Different users on the same server remain separate,
   and Plex Home bindings remain attached to their existing Plozz profiles.
-  If the current profile already selected a Plex server but still needs a Home
-  user, signing in again reopens the viewer choice. The picker uses selected
+  If a saved Plex server needs a Home user after an update, Plozz asks the
+  active viewer without making them link Plex again. A declined choice stays
+  dismissed; explicitly signing in again can reopen it. The picker uses selected
   servers, not resolved providers: the provider becomes available only after
   the viewer authenticates, including any required Plex PIN. On mobile a
   successful relink refreshes Home and its libraries even when the server

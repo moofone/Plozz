@@ -208,6 +208,32 @@ final class MobileServerOnboardingInteractionTests: XCTestCase {
         }
     }
 
+    func testSiloKeypadReturnsToProfilesAndRetriesOnTheFourthDigit() {
+        let app = launch("silo-pin")
+        defer { app.terminate() }
+        let sam = app.buttons["silo-profile-sam"]
+        XCTAssertTrue(sam.waitForExistence(timeout: 10))
+        sam.tap()
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "Cancel").count, 1)
+        cancel.tap()
+        XCTAssertTrue(sam.waitForExistence(timeout: 5))
+        sam.tap()
+        for digit in 0...9 { XCTAssertTrue(app.buttons[String(digit)].isHittable) }
+        XCTAssertFalse(app.buttons["Continue"].exists)
+        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+        let wrong = app.staticTexts["That profile PIN did not match. Try again."]
+        for _ in 0..<3 { app.buttons["0"].tap() }
+        XCTAssertFalse(wrong.exists)
+        app.buttons["0"].tap()
+        XCTAssertTrue(wrong.waitForExistence(timeout: 5))
+        for digit in ["0", "2", "4", "6"] { app.buttons[digit].tap() }
+        let completion = app.staticTexts["onboarding-completed"]
+        XCTAssertTrue(completion.waitForExistence(timeout: 5))
+        XCTAssertEqual(completion.label, "Added: fixture:sam")
+    }
+
     func testProviderChoiceBackAndSeededAddress() throws {
         let app = launch("chooser")
         defer { app.terminate() }
@@ -317,11 +343,15 @@ final class MobileServerOnboardingInteractionTests: XCTestCase {
         XCTAssertTrue(app.buttons["add-server-provider-jellyfin"].waitForExistence(timeout: 5))
     }
 
-    func testQuickConnectSwitchesToPasswordAndBack() throws {
-        let app = launch("quick")
+    func testConnectedServerOffersQuickConnectAndPasswordWithoutSavedAccountShortcut() throws {
+        let app = launch("discovery")
         defer { app.terminate() }
+        let server = app.buttons["discovered-server-living-room"]
+        XCTAssertTrue(server.waitForExistence(timeout: 5))
+        server.tap()
         let password = app.buttons["Use Password"]
         XCTAssertTrue(password.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Sign in as Alex"].exists)
         password.tap()
         XCTAssertTrue(app.textFields["server-sign-in-username"].waitForExistence(timeout: 5))
         app.buttons["Use Quick Connect"].tap()
@@ -429,6 +459,18 @@ final class MobileServerOnboardingInteractionTests: XCTestCase {
         attach(app, name: "Onboarding-quick-error")
         app.buttons["Try Again"].tap()
         XCTAssertTrue(app.staticTexts["654321"].waitForExistence(timeout: 8))
+    }
+
+    func testMultipleSavedAccountsDoNotAddAMenuToEitherSignInForm() {
+        let app = launch("saved-many")
+        defer { app.terminate() }
+        let password = app.buttons["Use Password"]
+        XCTAssertTrue(password.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Saved Sign-ins"].exists)
+        password.tap()
+        XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Saved Sign-ins"].exists)
+        XCTAssertTrue(app.buttons["Use Quick Connect"].exists)
     }
 
     func testPlexStartsWithNoServersSelectedAndAddsOnlyExplicitChoices() throws {

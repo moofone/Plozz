@@ -1048,7 +1048,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CrashReportingTests",
-            dependencies: ["CrashReporting"]
+            dependencies: ["CrashReporting", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "FeatureWatchlistCoreTests",

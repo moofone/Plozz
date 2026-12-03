@@ -947,14 +947,29 @@ private actor IPTVPlaybackSessions {
             let now = ProcessInfo.processInfo.systemUptime
             if let lastWarmedAt, now - lastWarmedAt < 30 { return }
             let credential = client.credential
-            guard credential.mode != .file,
-                  credential.mode != .playlist || !credential.alternateAddresses.isEmpty else { return }
+            let hasAlternates = !credential.alternateAddresses.isEmpty
+            guard credential.mode == .xtream || (credential.mode == .playlist && hasAlternates) else { return }
             let pooledHTTP = playbackHTTP(sensitiveValues: [credential.password])
             let id = UUID()
             warmupID = id
-            warmupTask = Task { [client, pooledHTTP] in
-                let completed = await client.warmPortals(using: pooledHTTP)
-                await self.finishWarmup(id: id, recordTimestamp: completed && !Task.isCancelled)
+            warmupTask = Task { [client, pooledHTTP, credential] in
+                let recordTimestamp: Bool
+                do {
+                    if hasAlternates {
+                        await client.warmPortals(using: pooledHTTP)
+                    }
+                    try Task.checkCancellation()
+                    if credential.mode == .xtream {
+                        try await client.authenticate()
+                    }
+                    if !hasAlternates, !Task.isCancelled {
+                        await pooledHTTP.warmOrigin(credential.address)
+                    }
+                    recordTimestamp = !Task.isCancelled
+                } catch {
+                    recordTimestamp = !Task.isCancelled && !(error is CancellationError)
+                }
+                await self.finishWarmup(id: id, recordTimestamp: recordTimestamp)
             }
         }
         await waitForWarmup()

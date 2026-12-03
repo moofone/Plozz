@@ -278,9 +278,9 @@ private struct IPTVAdvancedFields: View {
     @Bindable var model: IPTVAuthViewModel
     var body: some View {
         if model.mode != .file {
-            SettingsSectionGroup("Backup server addresses") {
+            SettingsSectionGroup("Alternate server addresses") {
                 ForEach($model.alternateAddresses) { $alternate in
-                    IPTVAddressField(title: "Backup server URL", value: $alternate.address)
+                    IPTVAddressField(title: "Alternate server URL", value: $alternate.address)
                     Button(role: .destructive) { [id = alternate.id] in
                         model.alternateAddresses.removeAll { $0.id == id }
                     } label: {
@@ -294,7 +294,7 @@ private struct IPTVAdvancedFields: View {
                 .buttonStyle(SettingsFormButtonStyle())
                 .disabled(model.alternateAddresses.count >= IPTVCredential.maximumAlternateAddresses)
             } footer: {
-                Text("Add extra server URLs from your provider. Plozz automatically uses the fastest reachable server and fails over if one goes down.")
+                Text("Plozz prefers the address that responds quickest and tries another if it can’t connect.")
             }
         }
         SettingsSectionGroup("Program guides") {

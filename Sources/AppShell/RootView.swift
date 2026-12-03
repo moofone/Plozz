@@ -28,7 +28,8 @@ private struct RuntimeHomeContentSnapshot: HomeContentSnapshotProviding {
         let key = HomeRuntimeScope.homeScopeKey(
             profileID: appState.profilesModel.activeProfileID,
             accounts: appState.accountsProviders.homeAccounts.map(\.account),
-            plexIdentityGeneration: appState.plexHomeUsers.plexIdentityGeneration
+            plexIdentityGeneration: appState.plexHomeUsers.plexIdentityGeneration,
+            signInGeneration: appState.accountsProviders.activeSignInGeneration
         )
         return models.existingValue(forKey: key)?.recommendationScope
     }
@@ -37,7 +38,8 @@ private struct RuntimeHomeContentSnapshot: HomeContentSnapshotProviding {
         let key = HomeRuntimeScope.homeScopeKey(
             profileID: appState.profilesModel.activeProfileID,
             accounts: appState.accountsProviders.homeAccounts.map(\.account),
-            plexIdentityGeneration: appState.plexHomeUsers.plexIdentityGeneration
+            plexIdentityGeneration: appState.plexHomeUsers.plexIdentityGeneration,
+            signInGeneration: appState.accountsProviders.activeSignInGeneration
         )
         guard let model = models.existingValue(forKey: key) else { throw AppError.notFound }
         return try model.contentSnapshot(for: kind, visibility: visibility)
@@ -79,9 +81,10 @@ enum HomeRuntimeScope {
     static func homeScopeKey(
         profileID: String,
         accounts: [Account],
-        plexIdentityGeneration: Int = 0
+        plexIdentityGeneration: Int = 0, signInGeneration: UInt64 = 0
     ) -> String {
         "\(profileID)|\(plexIdentityGeneration)|" + accountScopeKey(accounts)
+            + (signInGeneration == 0 ? "" : "#auth:\(signInGeneration)")
     }
 }
 
@@ -163,7 +166,8 @@ public struct RootView: View {
         let key = HomeRuntimeScope.homeScopeKey(
             profileID: appState.profilesModel.activeProfileID,
             accounts: appState.accountsProviders.homeAccounts.map(\.account),
-            plexIdentityGeneration: appState.plexHomeUsers.plexIdentityGeneration
+            plexIdentityGeneration: appState.plexHomeUsers.plexIdentityGeneration,
+            signInGeneration: appState.accountsProviders.activeSignInGeneration
         )
         return episodeDiagnosticBox.value(forKey: key, onDiscard: { $0.invalidate() }) { EpisodeRailDiagnosticStore() }
     }
@@ -477,7 +481,7 @@ public struct RootView: View {
             if let account = providerSetupRouter.reauthenticationAccount {
                 AccountReauthenticationView(
                     model: appState.accountsProviders.makeAccountReauthentication(
-                        account: account,
+                        account: account, profilePINOnly: providerSetupRouter.profilePINOnly,
                         isAuthorized: {
                             appState.isLiveTVProfileAuthorized
                                 && !appState.profileFlow.managementRequiresParentalPIN
@@ -679,8 +683,8 @@ public struct RootView: View {
                     canCancel: appState.profileFlow.isProfileSelectionCancelable
                 )
             } else if let setupProfile = appState.profileFlow.pendingSetupProfile,
-                      !(appState.profileFlow.profilePickerOwnsAuthorization
-                        && appState.profileFlow.isPresentingProfileSelection) {
+                      setupProfile.id == appState.profilesModel.activeProfileID,
+                      !appState.profileFlow.isPresentingProfileSelection {
                 ProfileSetupFlowView(
                     appState: appState,
                     profile: setupProfile,
@@ -829,7 +833,8 @@ public struct RootView: View {
                                 profileID: appState.profilesModel.activeProfileID,
                                 accounts: accounts.map(\.account),
                                 plexIdentityGeneration:
-                                    appState.plexHomeUsers.plexIdentityGeneration
+                                    appState.plexHomeUsers.plexIdentityGeneration,
+                                signInGeneration: appState.accountsProviders.activeSignInGeneration
                             ),
                             topShelf: appState.topShelfPublication,
                             pendingPlay: appState.pendingPlay,
@@ -952,6 +957,10 @@ public struct RootView: View {
         .environment(\.themePalette, resolvedPalette)
         .environment(contentRefreshCoordinator)
         .environment(\.managedProviderSetupRouter, providerSetupRouter)
+        .environment(\.profileUnlockAccount, { error in
+            guard appState.isActiveProfileAuthorized, !appState.profileFlow.managementRequiresParentalPIN else { return nil }
+            return appState.accountsProviders.profileUnlockAccount(for: error)
+        })
         .onChange(of: appState.profilesModel.activeProfileID) { _, _ in
             providerSetupRouter.addressAccount = nil
             providerSetupRouter.reauthenticationAccount = nil
@@ -1108,7 +1117,6 @@ public struct RootView: View {
                 .environment(appState.profilesModel)
         }
         .task {
-            appState.topShelfPublication.start()
             while case .launching = appState.state {
                 let namespace = appState.profilesModel.activeNamespace
                 await HomeContentPrewarmer.shared.prepare {
@@ -1118,6 +1126,7 @@ public struct RootView: View {
                 guard namespace == appState.profilesModel.activeNamespace else { continue }
                 if case .launching = appState.state { appState.bootstrap() }
             }
+            appState.topShelfPublication.start()
             ScreenshotSeed.applyIfRequested(to: appState)
             appState.drainWatchOutbox()
             reconcileCrashReporting()
@@ -1281,7 +1290,7 @@ private enum OnboardingPage: Equatable {
         switch step {
         case .selectingServer:
             self = .selectingServer(canReturnToApp: canReturnToApp)
-        case let .authenticating(server, _):
+        case let .authenticating(server):
             self = .authenticating(server)
         case .selectPlexUser:
             self = .selectPlexUser(plexUserSelection)
@@ -1457,7 +1466,17 @@ private struct OnboardingPageContent: View {
 
     @ViewBuilder
     var body: some View {
-        let permitsSetup = { appState.permitsSourceSetup(generation: generation) }
+        let visit = appState.onboardingVisit
+        let ownsPage = {
+            guard visit == appState.onboardingVisit, generation == appState.profilesModel.selectionGeneration,
+                  case let .onboarding(step, canReturn) = appState.state else { return false }
+            return page == OnboardingPage(step: step, canReturnToApp: canReturn,
+                                          plexUserSelection: appState.plexHomeUsers.pendingPlexUserSelection)
+        }
+        let permitsSetup = { ownsPage() && appState.permitsSourceSetup(generation: generation) }
+        let cancel = { if ownsPage() { appState.cancelAuthentication() } }
+        let setupID = appState.profilesModel.activeProfileID
+        let setupVisit = appState.profileFlow.setupVisit
         switch page {
         case let .selectingServer(canReturnToApp):
             AddAccountView(
@@ -1552,8 +1571,14 @@ private struct OnboardingPageContent: View {
                     }
 
                 },
-                onCancel: { appState.cancelAuthentication() },
-                onSetUpFromAnotherDevice: onSetUpFromAnotherDevice
+                onCancel: cancel,
+                onSetUpFromAnotherDevice: onSetUpFromAnotherDevice,
+                onSkipSource: appState.canSkipFirstProfileSource(generation: generation)
+                    ? { if permitsSetup() { appState.skipFirstProfileSource(generation: generation) } } : nil,
+                onCloseSetup: appState.isConnectingFirstProfileSource
+                    ? { appState.closeProfileSetup(for: setupID, visit: setupVisit) } : nil,
+                onLeaveProvider: appState.isConnectingFirstProfileSource
+                    ? { if ownsPage() { appState.plexHomeUsers.clearUserSelection() } } : nil
             )
 
         case let .authenticating(server):
@@ -1565,37 +1590,28 @@ private struct OnboardingPageContent: View {
                         guard permitsSetup() else { throw AppError.cancelled }
                         guard appState.didAuthenticate(session) else { throw AppError.invalidResponse }
                     },
-                    onCancel: { appState.cancelAuthentication() }
+                    onCancel: cancel
                 )
             } else if server.provider == .plex {
                 ProgressView("Finishing Plex sign-in…")
                     .font(.title2)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                let complete: (UserSession) throws -> Void = { session in
+                AuthView(server: server, deviceID: appState.accountsProviders.deviceID, onAuthenticated: { session in
                     guard permitsSetup() else { throw AppError.cancelled }
                     guard appState.didAuthenticate(session) else { throw AppError.invalidResponse }
-                }
-                SavedServerSignInChoices(
-                    accounts: permitsSetup() && appState.verifiedOnboardingServer == server
-                        ? appState.accountsProviders.savedSignIns(for: server) : [],
-                    use: {
-                        guard permitsSetup() else { throw AppError.cancelled }
-                        try appState.useSavedSignIn($0, for: server)
-                    }
-                ) {
-                    AuthView(server: server, deviceID: appState.accountsProviders.deviceID,
-                             onAuthenticated: complete, onCancel: appState.cancelAuthentication)
-                }
+                }, onCancel: cancel)
             }
 
         case let .selectPlexUser(selection):
             if let selection {
                 PlexUserSelectionView(
                     selection: selection,
-                    onImportAll: appState.importPlexHomeProfilesDuringOnboarding,
+                    onSetupBack: appState.isConnectingFirstProfileSource
+                        ? { if ownsPage() { appState.backInProfileSetup(for: setupID, visit: setupVisit) } } : nil,
+                    onImportAll: { ownsPage() ? appState.importPlexHomeProfilesDuringOnboarding() : .failed },
                     onSelect: { user, addAll in
-                        appState.selectPlexUserDuringOnboarding(user, addAllProfiles: addAll)
+                        ownsPage() && appState.selectPlexUserDuringOnboarding(user, addAllProfiles: addAll)
                     }
                 )
             } else {
@@ -1681,13 +1697,12 @@ struct AccountSetupOverlay: ViewModifier {
 }
 
 /// Keeps PIN and add-account detours inside the new-profile setup cover.
-private struct ProfileSetupFlowView: View {
+struct ProfileSetupFlowView: View {
     let appState: AppState
     let profile: Profile
     @State private var librariesStore = ProfileSetupLibrariesLoader()
     let deviceColorScheme: ColorScheme
     let onAppearanceSelected: () -> Void
-    @State private var stage: ProfileSetupStage = .libraries
     @StateObject private var librariesNavigation = ProfileSetupNavigationState()
 
     private var setupPalette: ThemePalette {
@@ -1698,23 +1713,28 @@ private struct ProfileSetupFlowView: View {
     }
 
     var body: some View {
+        let flow = appState.profileFlow
+        let visit = flow.setupVisit
+        let back = { appState.backInProfileSetup(for: profile.id, visit: visit) }
+        let close = { appState.closeProfileSetup(for: profile.id, visit: visit) }
+        let advance = { appState.advanceProfileSetup(for: profile.id, visit: visit) }
+        let managesLibraries = flow.setupStep == .libraries && !appState.isConnectingFirstProfileSource
+            && (flow.usesSetupLibraryManagement || appState.accountsProviders.navigationAccounts.isEmpty)
         ZStack {
             // Permanent cover backdrop. Every page change happens above this, so
             // even a frame with neither outgoing nor incoming content cannot
             // reveal the profile picker/Home below.
             AppBackground(palette: setupPalette)
-            .ignoresSafeArea()
+                .ignoresSafeArea()
 
-            ProfileSetupLibrariesView(
-                scope: appState.profileLibrariesScope(librariesStore: librariesStore),
-                navigationState: librariesNavigation
-            ) {
-                appState.completeProfileLibrariesInsideSetup(for: profile.id)
-                stage = .seerr
+            if managesLibraries {
+                ProfileSetupLibrariesView(
+                    scope: appState.profileLibrariesScope(librariesStore: librariesStore),
+                    navigationState: librariesNavigation, onBack: back, onClose: close, onDone: advance
+                )
+                .disabled(showsDetour)
+                .opacity(showsDetour ? 0 : 1).accessibilityHidden(showsDetour)
             }
-            .task { await librariesStore.reload(appState: appState) }
-            .opacity(stage == .libraries ? 1 : 0)
-            .allowsHitTesting(stage == .libraries && !showsDetour)
 
             if let request = appState.plexHomeUsers.pendingPlexPINRequest {
                 PlexPINEntryView(
@@ -1725,91 +1745,187 @@ private struct ProfileSetupFlowView: View {
                     onSubmit: { appState.plexHomeUsers.submitPlexPIN($0) },
                     onCancel: { appState.plexHomeUsers.cancelPlexPIN() }
                 )
+            } else if appState.isConnectingFirstProfileSource,
+                      appState.state == .onboarding(.selectLibraries, canReturnToApp: true) {
+                librarySelection(visit: visit, advance: advance, back: back, close: close)
             } else if case let .onboarding(step, canReturnToApp) = appState.state {
-                ZStack {
-                    // Embedded onboarding normally inherits RootView's backdrop.
-                    // Here it is an overlay inside another cover, so own an
-                    // opaque surface across every transition frame.
-                    AppBackground(palette: setupPalette).ignoresSafeArea()
-                    OnboardingFlowView(
-                        appState: appState,
-                        step: step,
-                        canReturnToApp: canReturnToApp,
-                        deviceColorScheme: deviceColorScheme
-                    )
+                let onboarding = OnboardingFlowView(
+                    appState: appState,
+                    step: step,
+                    canReturnToApp: canReturnToApp,
+                    deviceColorScheme: deviceColorScheme
+                )
+                if appState.isChoosingSetupPlexIdentity {
+                    onboarding.onExitCommand(perform: back)
+                        .modifier(ProfileSetupControls(back: back, close: close))
+                } else {
+                    onboarding
                 }
-            } else {
-                stageContent
+            } else if case let .failed(error, _) = appState.state {
+                FailureView(message: error.userMessage) { appState.retry() }
+                    .modifier(ProfileSetupControls(back: back, close: close))
+                    .onExitCommand(perform: back)
+            } else if !managesLibraries, flow.ownsSetup(for: profile.id, visit: visit) {
+                stageContent(visit: visit, advance: advance, back: back, close: close)
             }
         }
         // Explicitly disable implicit fades between stage enum values.
         .transaction { $0.animation = nil }
+        .onChange(of: flow.setupStep == .source && appState.state == .ready
+                  && appState.profilesModel.sourceMembershipsPrepared
+                  && !appState.profilesModel.unconfirmedAccountSelectionProfileIDs.contains(profile.id)
+                  && flow.ownsSetup(for: profile.id, visit: visit), initial: true) { _, ready in
+            if ready { appState.beginFirstProfileSourceIfNeeded(for: profile.id) }
+        }
         .prepareSeerrSetup(appState.seerService)
     }
 
     private var showsDetour: Bool {
         if appState.plexHomeUsers.pendingPlexPINRequest != nil { return true }
         if case .onboarding = appState.state { return true }
+        if case .failed = appState.state { return true }
         return false
     }
 
     @ViewBuilder
-    private var stageContent: some View {
-        let liveProfile = appState.profilesModel.profiles
-            .first(where: { $0.id == profile.id }) ?? profile
-        switch stage {
+    private func stageContent(
+        visit: UUID, advance: @escaping () -> Void, back: @escaping () -> Void, close: @escaping () -> Void
+    ) -> some View {
+        let liveProfile = appState.profilesModel.activeProfile
+        switch appState.profileFlow.setupStep {
+        case .details:
+            ProfileEditorView(
+                editingProfile: liveProfile,
+                photoSourceAccounts: appState.profileFlow.canEditSetupSource ? appState.accountsProviders.navigationAccounts : [],
+                plexHomeUsersFetcher: { await appState.plexHomeUsers.plexHomeUsers(forAccountID: $0) },
+                isSetupStep: true,
+                onSave: { appState.saveSetupDetails($0, for: profile.id, visit: visit) },
+                onLiveChange: { draft in
+                    guard draft.id == profile.id, appState.profileFlow.ownsSetup(for: profile.id, visit: visit) else { return }
+                    appState.profileFlow.updateProfileCosmetics(draft)
+                },
+                onCancel: close
+            )
+        case .source:
+            ScrollView {
+                VStack(spacing: 28) {
+                    let accounts = appState.profileFlow.canEditSetupSource ? appState.accountsProviders.navigationAccounts : []
+                    let staged = appState.stagedPlexSourceAccounts(for: profile.id, visit: visit)
+                    Text(accounts.isEmpty && staged.isEmpty ? SettingsCopy.addSource : SettingsCopy.sources)
+                        .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    if !appState.profilesModel.sourceMembershipsPrepared
+                        || appState.profilesModel.unconfirmedAccountSelectionProfileIDs.contains(profile.id) {
+                        Text("Couldn't load your sources.")
+                        Button("Try Again") { appState.accountsProviders.reloadAccounts() }
+                            .plozzActionButton(role: .secondary)
+                    } else if staged.isEmpty, accounts.isEmpty, appState.isReviewingStagedPlexSource(visit: visit) {
+                        Button { appState.beginFirstProfileSourceIfNeeded(for: profile.id) } label: { Text(SettingsCopy.addSource) }
+                            .plozzActionButton()
+                    } else if accounts.isEmpty && staged.isEmpty {
+                        ProgressView()
+                    } else {
+                        if !accounts.isEmpty { Text("Connected").font(.headline) }
+                        ForEach(accounts) { account in
+                            Label {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: account.server.name)
+                                    Text(verbatim: liveProfile.homeUserBinding(forPlexAccount: account.id)?.name
+                                         ?? account.userName).font(.callout).plozzForeground(.secondary)
+                                }
+                            } icon: {
+                                ProviderBrandMark(provider: account.server.provider, size: 48)
+                            }
+                        }
+                        if !staged.isEmpty {
+                            Text("Choose your Plex user").font(.headline)
+                            ForEach(staged) { account in
+                                Label {
+                                    Text(verbatim: account.server.name)
+                                } icon: { ProviderBrandMark(provider: .plex, size: 48) }
+                            }
+                        }
+                        Button("Continue", action: advance).plozzActionButton()
+                        if !appState.profileFlow.managementRequiresParentalPIN {
+                            Button {
+                                appState.addAnotherSetupSource(for: profile.id, visit: visit)
+                            } label: { Text(SettingsCopy.addSource) }
+                            .plozzActionButton(role: .secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.center, for: .alignment)
+            .modifier(ProfileSetupControls(back: back, close: close))
+            .onExitCommand(perform: back)
         case .libraries:
-            EmptyView()
+            librarySelection(visit: visit, advance: advance, back: back, close: close)
         case .seerr:
             ProfileSeerrSetupView(
                 seer: appState.seerService,
                 profile: liveProfile,
                 onSelect: { user in
+                    guard appState.profileFlow.ownsSetup(for: profile.id, visit: visit) else { return }
                     appState.setSeerrUserForProfile(profileID: profile.id, user: user)
                 },
-                onContinue: { stage = .theme }
+                onContinue: advance, onSetupBack: back
             )
+            .modifier(ProfileSetupControls(back: back, close: close))
         case .theme:
             SelectThemeView(
                 appState: appState,
-                onContinue: { stage = .navigation },
+                setupBack: back, onContinue: advance,
                 deviceColorScheme: deviceColorScheme
             )
+            .modifier(ProfileSetupControls(back: back, close: close))
         case .navigation:
             SelectNavigationStyleView(
                 appState: appState,
+                setupBack: back,
                 onContinue: {
-                    appState.completeProfileAppearanceSetup(for: profile.id)
+                    guard appState.profileFlow.ownsSetup(for: profile.id, visit: visit) else { return }
                     onAppearanceSelected()
-                    stage = .lock
+                    advance()
                 }
             )
-        case .lock:
-            ProfileLockOfferView(
-                profile: liveProfile,
-                syncEnabled: SyncSetupFeatureFlag().isEnabled,
-                validatePlexPIN: {
-                    await appState.plexHomeUsers.validatePlexPIN(
-                        $0,
-                        forProfile: profile.id
-                    )
-                },
-                onComplete: { lock in
-                    appState.setLock(lock, forProfile: profile.id)
-                    appState.finishProfileSetupFlow()
-                },
-                onSkip: { appState.finishProfileSetupFlow() }
-            )
+            .modifier(ProfileSetupControls(back: back, close: close))
+        case .lockOffer:
+            if liveProfile.isLocked {
+                VStack(spacing: 28) {
+                    ProfileChip(profile: liveProfile)
+                    Label("PIN is set", systemImage: "lock.fill")
+                    Button("Done") { appState.finishProfileSetupFlow(for: profile.id, visit: visit) }
+                        .plozzActionButton()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(ProfileSetupControls(back: back, close: close))
+                .onExitCommand(perform: back)
+            } else {
+                ProfileLockOfferView(
+                    profile: liveProfile,
+                    syncEnabled: SyncSetupFeatureFlag().isEnabled,
+                    validatePlexPIN: {
+                        guard appState.profileFlow.ownsSetup(for: profile.id, visit: visit) else { return .unavailable }
+                        return await appState.plexHomeUsers.validatePlexPIN($0, forProfile: profile.id)
+                    },
+                    onComplete: { appState.finishProfileSetupFlow(for: profile.id, visit: visit, lock: $0) },
+                    onSkip: { appState.finishProfileSetupFlow(for: profile.id, visit: visit) },
+                    onBack: back, onClose: close
+                )
+            }
         }
     }
-}
 
-private enum ProfileSetupStage {
-    case libraries
-    case seerr
-    case theme
-    case navigation
-    case lock
+    private func librarySelection(
+        visit: UUID, advance: @escaping () -> Void, back: @escaping () -> Void, close: @escaping () -> Void
+    ) -> some View {
+        SelectLibrariesView(appState: appState, setup: .init(
+            accountIDs: appState.accountsProviders.navigationAccounts.map(\.id),
+            isCurrent: { appState.profileFlow.ownsSetup(for: profile.id, visit: visit) },
+            onContinue: advance, onBack: back
+        ))
+        .modifier(ProfileSetupControls(back: back, close: close))
+    }
 }
 
 struct ForegroundProfileGateView: View {

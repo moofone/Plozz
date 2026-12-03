@@ -79,8 +79,7 @@ public struct NavigationLibrariesDetailView: View {
         #if os(iOS)
         let keys = NavigationDestinationDefaults.iOS(
             visibleLibraries: includesIndividualLibraries ? visible : [],
-            hasMusic: !excludedKeys.contains(NavigationLibraryLayout.musicKey)
-                && AppReleaseChannel.current.isBeta && visible.contains { $0.library.isMusic }
+            hasMusic: AppReleaseChannel.current.isBeta
         )
         let automaticallyHiddenDestinations = NavigationDestinationDefaults.iOSAutomaticallyHiddenKeys(available: keys)
         #else
@@ -142,10 +141,15 @@ public struct NavigationLibrariesDetailView: View {
                 } icon: {
                     Image(systemName: "arrow.uturn.backward")
                 }
+                #if !os(iOS)
                 .frame(maxWidth: .infinity)
+                #endif
             }
             #if os(iOS)
-            .buttonStyle(.borderless)
+            .plozzInlineActionButton()
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .contain)
+            .padding(.bottom, MobileSettingsMetrics.rowInset - MobileSettingsMetrics.controlVerticalInset)
             #else
             .buttonStyle(SettingsFormButtonStyle())
             #endif

@@ -696,7 +696,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         #endif
         streamingFailure = nil
         hasReachedSessionReadiness = false
-        if let streaming = request.streamingOptions, request.isTranscoding, !request.audioTracks.isEmpty {
+        if let streaming = request.serverRenditionAudioOptions {
             serverRenditionAudio = (
                 request.audioTracks,
                 streaming.selectedAudio(in: request.audioTracks)?.id
@@ -1088,9 +1088,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             // AetherPlayerView has no AVPlayerViewController to do it for us,
             // while Aether remains the sole owner of category configuration.
             try await Self.activateLiveAudioSession(
-                isStillCurrent: { [activeLiveAttempt] in
-                    activeLiveAttempt.withLock { $0 == liveGeneration }
-                }
+                for: liveGeneration, current: activeLiveAttempt
             )
             guard liveAttemptGate.accepts(liveGeneration), !Task.isCancelled else { return }
             if intendsPause {
@@ -1393,7 +1391,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     }
 
     nonisolated static func activateLiveAudioSession(
-        isStillCurrent: @escaping @Sendable () -> Bool = { true },
+        for generation: UInt64, current: OSAllocatedUnfairLock<UInt64?>,
         activate: @escaping @Sendable () throws -> Void = {
             #if os(iOS) || os(tvOS)
             try AVAudioSession.sharedInstance().setActive(true)
@@ -1401,35 +1399,18 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         }
     ) async throws {
         try Task.checkCancellation()
-        guard isStillCurrent() else { throw CancellationError() }
         #if os(iOS) || os(tvOS)
-        let state = OSAllocatedUnfairLock<(cancelled: Bool, task: Task<Void, Error>?)>(
-            initialState: (false, nil)
-        )
-        try await withTaskCancellationHandler {
-            let task: Task<Void, Error> = try state.withLock { box in
-                if box.cancelled || Task.isCancelled {
-                    box.cancelled = true
-                    throw CancellationError()
-                }
-                let detached = Task.detached(priority: .userInitiated) {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask(priority: .userInitiated) {
+                // Stop and channel replacement use this same lock. Neither can
+                // invalidate the attempt between admission and setActive(true).
+                try current.withLock { active in
                     try Task.checkCancellation()
-                    if state.withLock({ $0.cancelled }) { throw CancellationError() }
-                    guard isStillCurrent() else { throw CancellationError() }
-                    try Task.checkCancellation()
-                    if state.withLock({ $0.cancelled }) { throw CancellationError() }
+                    guard active == generation else { throw CancellationError() }
                     try activate()
                 }
-                box.task = detached
-                return detached
             }
-            try await task.value
-        } onCancel: {
-            let task = state.withLock { box -> Task<Void, Error>? in
-                box.cancelled = true
-                return box.task
-            }
-            task?.cancel()
+            try await group.waitForAll()
         }
         #endif
         try Task.checkCancellation()

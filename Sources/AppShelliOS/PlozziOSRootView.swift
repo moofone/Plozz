@@ -234,6 +234,10 @@ public struct PlozziOSRootView: View {
             showAddServer()
         }))
         .environment(\.managedProviderSetupRouter, providerSetupRouter)
+        .environment(\.profileUnlockAccount, { error in
+            guard appModel.isLiveTVProfileAuthorized, !appModel.managementRequiresParentalPIN else { return nil }
+            return appModel.accountsProviders.profileUnlockAccount(for: error)
+        })
         .background { downloadSelectionPresenter }
         .onChange(of: appModel.isActiveProfileAuthorized) { _, authorized in
             if !authorized { appModel.pendingDownloadSelection = nil }
@@ -254,7 +258,7 @@ public struct PlozziOSRootView: View {
             ).presentationSizing(.page)
         }
         .plozzSheet(item: $providerSetupRouter.reauthenticationAccount) { account in
-            PlozziOSAccountReauthenticationView(appModel: appModel, account: account)
+            PlozziOSAccountReauthenticationView(appModel: appModel, account: account, profilePINOnly: providerSetupRouter.profilePINOnly)
                 .presentationSizing(.page)
         }
         .onChange(of: appModel.profiles.activeProfileID) { _, _ in
@@ -789,7 +793,7 @@ public struct PlozziOSRootView: View {
                 // Suppressed during first run: the flow cover renders this step
                 // inline, so presenting it here too would stack a sheet on the
                 // cover (and reintroduce the dismiss-to-Home hand-off).
-                showingSettings || appModel.pendingFirstRunStep != nil
+                showingSettings || appModel.pendingFirstRunStep != nil || appModel.profileSetupOwnsSourcePresentation
                     ? nil
                     : appModel.plexHomeUsers.pendingPlexUserSelection
             },
@@ -809,7 +813,7 @@ public struct PlozziOSRootView: View {
                 if appModel.lockedSwitch != nil { return true }
                 if appModel.parentalSwitch != nil { return true }
                 guard !showingSettings,
-                      appModel.profileOnboardingStep != .libraries
+                      !appModel.profileSetupOwnsSourcePresentation
                 else { return false }
                 return appModel.plexPINRequestForAppPresentation != nil
             },
@@ -830,7 +834,7 @@ public struct PlozziOSRootView: View {
             get: {
                 // Same as the Plex-user step: inline during first run, its own
                 // sheet when adding a server later.
-                showingSettings || appModel.pendingFirstRunStep != nil
+                showingSettings || appModel.pendingFirstRunStep != nil || appModel.profileSetupOwnsSourcePresentation
                     ? nil
                     : appModel.pendingLibrarySelection
             },

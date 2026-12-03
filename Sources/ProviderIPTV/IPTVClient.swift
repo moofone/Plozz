@@ -265,28 +265,12 @@ actor IPTVClient: ApplicationStorageParticipant {
     /// Probes all configured server origins in parallel using lightweight bare-origin `HEAD`
     /// requests (0 stream slots, no credentials or custom headers sent, no redirects followed,
     /// avoids API anti-flood rate limiting) on the pooled playback HTTP session to measure RTT,
-    /// select the fastest healthy server, and leave its TCP/TLS keep-alive socket warm; then
-    /// pre-authenticates account-based providers once on the winning server.
-    /// Returns `false` when the warmup was cancelled or abandoned before it finished, so callers
-    /// do not throttle the next attempt.
-    @discardableResult
-    func warmPortals(using pooledHTTP: IPTVHTTP, timeout: TimeInterval = 3.0) async -> Bool {
-        guard !isClosed, credential.mode != .file else { return false }
-        if credential.mode == .playlist, credential.alternateAddresses.isEmpty { return false }
+    /// select the most responsive healthy server, and leave its connection warm.
+    func warmPortals(using pooledHTTP: IPTVHTTP, timeout: TimeInterval = 3.0) async {
+        guard !isClosed, credential.mode != .file else { return }
+        if credential.mode == .playlist, credential.alternateAddresses.isEmpty { return }
         let portals = credential.portalAddresses
-        guard !portals.isEmpty else { return false }
-        let ranksServers = portals.count > 1
-        if credential.mode == .xtream, !ranksServers {
-            // A single server has nothing to rank: authenticate first (shared single-flight auth)
-            // so a warmup cancelled during authentication never sends the origin HEAD, and a
-            // failed authentication skips the origin warmup.
-            do {
-                try await authenticate()
-            } catch {
-                return !(Task.isCancelled || error is CancellationError)
-            }
-            guard !Task.isCancelled, !isClosed else { return false }
-        }
+        guard !portals.isEmpty else { return }
         let results: [IPTVPortalPool.ProbeResult] = await withTaskGroup(
             of: IPTVPortalPool.ProbeResult.self
         ) { group in
@@ -328,14 +312,8 @@ actor IPTVClient: ApplicationStorageParticipant {
             for await result in group { collected.append(result) }
             return collected
         }
-        guard !Task.isCancelled, !isClosed else { return false }
+        guard !Task.isCancelled, !isClosed else { return }
         let winner = await portalPool.applyProbeResults(results)
-        if credential.mode == .xtream, ranksServers {
-            // Pre-authenticate through the shared single-flight account authentication, which
-            // fails over to the server the probe just selected. Best effort: channel open
-            // authenticates again and surfaces any real error.
-            try? await authenticate()
-        }
         let activePortal = await portalPool.activePortal()
         let healthyCount = results.filter { !$0.failed && $0.rtt != nil }.count
         let activeIndex = portals.firstIndex(of: activePortal) ?? winner.flatMap { portals.firstIndex(of: $0) } ?? 0
@@ -347,7 +325,6 @@ actor IPTVClient: ApplicationStorageParticipant {
         }.joined(separator: ",")
         PlozzLog.networking.info("IPTV_PORTAL event=warm count=\(portals.count) healthy=\(healthyCount) active=\(activeIndex) rtt=\(summary)")
         HandoffDiagnostics.emit("IPTV_PORTAL event=warm count=\(portals.count) healthy=\(healthyCount) active=\(activeIndex) rtt=\(summary)")
-        return !Task.isCancelled
     }
 
     func ensureCatalog(_ library: String, force: Bool = false) async throws {
@@ -538,6 +515,7 @@ actor IPTVClient: ApplicationStorageParticipant {
             var attemptedImport = false
             try await withPortalFailover { portal in
                 if attemptedImport {
+                    try self.catalog.checkImport(importID)
                     try self.catalog.execute("DELETE FROM incoming")
                     try self.catalog.execute("DELETE FROM incoming_keep")
                 }
@@ -1632,7 +1610,7 @@ actor IPTVClient: ApplicationStorageParticipant {
             (bytes, response) = try await withPortalFailover { portal in
                 let target = IPTVPortalPool.rewriting(url, from: self.credential.primaryServerAddress, to: portal) ?? url
                 return try await self.http.bytes(
-                    url: target, headers: self.credential.guideHeaders(for: target), guideRequest: true,
+                    url: target, headers: self.credential.guideHeaders(for: url), guideRequest: true,
                     guideCache: previous,
                     receivedResponse: receivedResponse
                 )
@@ -1903,10 +1881,10 @@ actor IPTVClient: ApplicationStorageParticipant {
     }
 
     private func object(
-        url: URL, using httpOverride: IPTVHTTP? = nil, receivedResponse: (@Sendable (HTTPURLResponse) -> Void)? = nil
+        url: URL, receivedResponse: (@Sendable (HTTPURLResponse) -> Void)? = nil
     ) async throws -> IPTVObject {
         var data = Data()
-        try await read(url: url, using: httpOverride, receivedResponse: receivedResponse) { bytes in
+        try await read(url: url, receivedResponse: receivedResponse) { bytes in
             guard data.count + bytes.count <= 16 * 1_024 * 1_024 else { throw IPTVError.oversizedRecord }
             data.append(bytes)
         }
@@ -1916,10 +1894,9 @@ actor IPTVClient: ApplicationStorageParticipant {
     }
 
     private func read(
-        url: URL, using httpOverride: IPTVHTTP? = nil, receivedResponse: (@Sendable (HTTPURLResponse) -> Void)? = nil, consume: (Data) throws -> Void
+        url: URL, receivedResponse: (@Sendable (HTTPURLResponse) -> Void)? = nil, consume: (Data) throws -> Void
     ) async throws {
-        let transport = httpOverride ?? http
-        let (bytes, _) = try await transport.bytes(
+        let (bytes, _) = try await http.bytes(
             url: url, headers: credential.headers(for: url), receivedResponse: receivedResponse
         )
         defer { bytes.task.cancel() }

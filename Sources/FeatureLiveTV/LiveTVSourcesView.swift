@@ -1160,7 +1160,7 @@ struct LiveTVProfileAccountControls: View {
                     } label: {
                         SettingsDisclosureLabel {
                             HStack(spacing: 8) {
-                                Label("Backup server addresses", systemImage: "network")
+                                Label("Alternate server addresses", systemImage: "network")
                                 Spacer(minLength: 8)
                                 Text("\(alternates.count)").settingsRowSecondary()
                             }

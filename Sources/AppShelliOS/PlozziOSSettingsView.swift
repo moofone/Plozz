@@ -83,7 +83,7 @@ struct PlozziOSSettingsView: View {
             .presentationSizing(.page)
         }
         .plozzSheet(item: $providerSetupRouter.reauthenticationAccount) { account in
-            PlozziOSAccountReauthenticationView(appModel: appModel, account: account)
+            PlozziOSAccountReauthenticationView(appModel: appModel, account: account, profilePINOnly: providerSetupRouter.profilePINOnly)
                 .presentationSizing(.page)
         }
         .onChange(of: appModel.profiles.activeProfileID) { _, _ in
@@ -156,7 +156,9 @@ struct PlozziOSSettingsView: View {
         .plozzFullScreenCover(isPresented: Binding(
             get: { appModel.isPresentingProfileOnboarding(from: .settings) },
             set: { if !$0 { appModel.cancelProfileOnboarding() } }
-        )) {
+        ), onDismiss: {
+            if appModel.mustChooseProfile { onClose() }
+        }) {
             PlozziOSProfileOnboardingCover(appModel: appModel)
         }
     }
@@ -183,7 +185,7 @@ struct PlozziOSSettingsView: View {
         Binding<PlexHomeUsersModel.PendingPlexUserSelection?>
     {
         Binding(
-            get: { appModel.plexHomeUsers.pendingPlexUserSelection },
+            get: { appModel.profileSetupOwnsSourcePresentation ? nil : appModel.plexHomeUsers.pendingPlexUserSelection },
             set: { selection in
                 if selection == nil {
                     appModel.cancelPlexUserSelectionDuringOnboarding()
@@ -196,7 +198,7 @@ struct PlozziOSSettingsView: View {
         Binding<PlexHomeUsersModel.PlexPINRequest?>
     {
         Binding(
-            get: { appModel.plexPINRequestForAppPresentation },
+            get: { appModel.profileSetupOwnsSourcePresentation ? nil : appModel.plexPINRequestForAppPresentation },
             set: { request in
                 if request == nil {
                     appModel.plexHomeUsers.dismissPlexPINIfPresented()
@@ -209,7 +211,7 @@ struct PlozziOSSettingsView: View {
         Binding<PlozziOSAppModel.PendingLibrarySelection?>
     {
         Binding(
-            get: { appModel.pendingLibrarySelection },
+            get: { appModel.profileSetupOwnsSourcePresentation ? nil : appModel.pendingLibrarySelection },
             set: { selection in
                 if selection == nil {
                     appModel.completeLibrarySelection()
@@ -2209,7 +2211,7 @@ private struct PlozziOSNavigationSettingsView: View {
                 NavigationLibrariesDetailView(
                     scope: navigationLibrariesScope,
                     navigation: appModel.settings.navigation,
-                    excludedKeys: appModel.music == nil ? [NavigationLibraryLayout.musicKey] : []
+                    excludedKeys: appModel.music?.availability.hasMusic == true ? [] : [NavigationLibraryLayout.musicKey]
                 )
                 .id(appModel.navigationLibrariesScopeKey)
             }
@@ -2498,11 +2500,6 @@ struct PlozziOSPlaybackSettingsView: View {
     @State private var showsSkipMarkerSettings = false
 
     private static let policyCategories: [ContentCategory] = [.movie, .tvShow, .anime]
-    private static let audioOptions: [AudioLanguagePreference] =
-        [.original, .device] + SubtitleLanguageCatalog.languages.map {
-            .language($0.code)
-        }
-
     var body: some View {
         List {
             ForEach(PlaybackFormSection.allCases, id: \.self) { section in
@@ -2715,7 +2712,7 @@ struct PlozziOSPlaybackSettingsView: View {
     @ViewBuilder private var audioLanguageControls: some View {
         if audioPolicy.overrides.isEmpty {
             Picker("Preferred audio language", selection: $model.settings.audioLanguagePreference) {
-                ForEach(Self.audioOptions, id: \.self) { preference in
+                ForEach(AudioLanguagePreference.pickerOptions, id: \.self) { preference in
                     audioName(preference).tag(preference)
                 }
             }
@@ -2732,7 +2729,7 @@ struct PlozziOSPlaybackSettingsView: View {
                     ? $model.settings.audioLanguagePreference
                     : audioBinding(for: category)
                 ) {
-                    ForEach(Self.audioOptions, id: \.self) { preference in
+                    ForEach(AudioLanguagePreference.pickerOptions, id: \.self) { preference in
                         audioName(preference).tag(preference)
                     }
                 } label: {
@@ -2776,7 +2773,7 @@ struct PlozziOSPlaybackSettingsView: View {
             return Text("Device language")
         case .language(let code):
             return Text(
-                verbatim: SubtitleLanguageCatalog.displayName(
+                verbatim: TrackLabeling.trackLanguageName(
                     forCode: code,
                     in: locale
                 ) ?? code
