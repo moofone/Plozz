@@ -1066,7 +1066,9 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                 guard liveAttemptGate.accepts(liveGeneration), !Task.isCancelled else { return }
                 stage = .load
             }
-            var options = liveLoadOptions(httpHeaders: httpHeaders, url: url, sourceFormat: sourceFormat)
+            var options = liveLoadOptions(
+                httpHeaders: httpHeaders, url: url, sourceFormat: sourceFormat, outputPolicy: outputPolicy
+            )
             Self.applyLiveOutputPolicy(outputPolicy, to: &options)
             try await engine.load(url: url, options: options)
             guard liveAttemptGate.accepts(liveGeneration),
@@ -1271,6 +1273,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         )
         // Plozz displays server thumbnails or extracts a frame on demand; it never uses the idle preview cache.
         options.generatesBackgroundScrubPreviews = false
+        // The fork supports wider A/V offsets than upstream's progressive VOD path was tested with.
+        options.progressiveSegmentDelivery = false
         options.objectAudioRendering = .off
         options.readsContainerAttachmentsAtOpen = true
         options.preferDualLayerDolbyVision = false
@@ -1297,7 +1301,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
 
     func liveLoadOptions(
         httpHeaders: [String: String], url: URL? = nil,
-        sourceFormat: PlozzigenLiveSourceProbe.Format? = nil
+        sourceFormat: PlozzigenLiveSourceProbe.Format? = nil,
+        outputPolicy: LiveChannelOutputPolicy = .init()
     ) -> LoadOptions {
         let buffer = liveBufferPreference()
         liveStartupBuffer = buffer
@@ -1306,7 +1311,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         return Self.liveLoadOptions(
             httpHeaders: httpHeaders, url: url, sourceFormat: sourceFormat,
             buffer: buffer, adaptiveCushionSeconds: adaptive, losslessAudioEnabled: losslessAudioPreference(),
-            videoUpscaling: videoUpscalingPreference(), decodeHint: liveDecodeHint
+            videoUpscaling: videoUpscalingPreference(), decodeHint: liveDecodeHint,
+            outputPolicy: outputPolicy
         )
     }
 
@@ -1321,7 +1327,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         adaptiveCushionSeconds: TimeInterval? = nil,
         losslessAudioEnabled: Bool = LosslessAudioSettingsStore.defaultEnabled,
         videoUpscaling: VideoUpscaling = .default,
-        decodeHint: LiveChannelDecodeHint = .automatic
+        decodeHint: LiveChannelDecodeHint = .automatic,
+        outputPolicy: LiveChannelOutputPolicy = .init()
     ) -> LoadOptions {
         let suffix = url?.pathExtension.lowercased() ?? ""
         let format = sourceFormat ?? (["ts", "m2ts", "mts"].contains(suffix)
@@ -1345,6 +1352,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         options.foldsDolbyVisionFEL = false
         options.readsContainerAttachmentsAtOpen = true
         options.dolbyVisionHandling = .profile7MELOnly
+        // Single-channel Live TV opts into Aether's faster join (multiview clears it in
+        // applyLiveOutputPolicy). Single-channel raw MPEG-TS also routes onto Aether's direct
+        // sample-buffer host (SoftwarePlaybackHost) to avoid loopback HLS fMP4 GOP buffering
+        // and AVPlayer's stall-avoidance join wait, keeping audio and video on one clock.
+        options.liveFastJoin = outputPolicy.allowsFastJoin
+        if format == .transportStream && outputPolicy.allowsFastJoin {
+            options.preferredDecodePath = .software
+        }
         applyVideoUpscaling(videoUpscaling, to: &options)
         if decodeHint == .software {
             // AVPlayer decodes the bypass itself, so a decode-path preference only acts on a session
@@ -1366,6 +1381,11 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         #endif
         options.suppressDisplayCriteria = policy.suppressesDisplayMatching
         options.matchContentEnabled = !policy.suppressesDisplayMatching
+        // Explicit single-channel vs multiview policy: do not infer multiview from display-matching
+        // suppression, because tvOS guide-hold initial watch and previews also suppress display matching.
+        if !policy.allowsFastJoin {
+            options.liveFastJoin = false
+        }
     }
 
     private nonisolated static func configureOnDemandAudioSession(
