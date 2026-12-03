@@ -911,6 +911,7 @@ private actor IPTVPlaybackSessions {
     /// Per-account pooled playback HTTP client so channel switches reuse DNS, TCP sockets,
     /// and TLS session tickets on the same IPTV origin without sharing state across accounts.
     private var sharedPlaybackHTTP: IPTVHTTP?
+    private let liveRedirectCache = IPTVLiveRedirectCache()
     private var lastWarmedAt: TimeInterval?
     private var warmupTask: Task<Void, Never>?
     private var warmupID: UUID?
@@ -1033,7 +1034,8 @@ private actor IPTVPlaybackSessions {
             entries[id]?.record = nil
             let credential = client.credential
             let pooledHTTP = playbackHTTP(sensitiveValues: [credential.password])
-            task = Task { [client, pooledHTTP, cachedRecord, isLive = entry.isLive] in
+            let redirectCache = entry.isLive ? liveRedirectCache : nil
+            task = Task { [client, pooledHTTP, redirectCache, cachedRecord, isLive = entry.isLive] in
                 let delivery: IPTVStreamDelivery
                 if let cachedRecord {
                     delivery = try await client.delivery(for: cachedRecord)
@@ -1046,6 +1048,7 @@ private actor IPTVPlaybackSessions {
                     originPortal: delivery.originPortal,
                     alternateOrigins: delivery.alternateOrigins,
                     portalPool: client.portalPool,
+                    redirectCache: redirectCache,
                     sensitiveValues: [credential.password], content: isLive ? .live : .onDemand
                 )
                 do { return try await Delivery(url: proxy.start(), proxy: proxy) }
@@ -1110,5 +1113,6 @@ private actor IPTVPlaybackSessions {
         for id in Array(entries.keys) { await close(id) }
         sharedPlaybackHTTP?.cancel()
         sharedPlaybackHTTP = nil
+        liveRedirectCache.clear()
     }
 }
