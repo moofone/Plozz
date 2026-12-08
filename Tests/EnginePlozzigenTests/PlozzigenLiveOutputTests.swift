@@ -194,21 +194,28 @@ final class PlozzigenLiveOutputTests: XCTestCase {
     }
 
     @MainActor
-    func testLocalRewindAndManualCushionTakePrecedenceOverFastJoin() throws {
+    func testLocalRewindPreservesFastJoinAndSoftwareRoutingWhileManualCushionAndMultiviewStayAutomatic() throws {
         let tsURL = try XCTUnwrap(URL(string: "http://127.0.0.1/live/channel.ts"))
+        let hlsURL = try XCTUnwrap(URL(string: "http://127.0.0.1/live/channel.m3u8"))
         let singleChannelPolicy = LiveChannelOutputPolicy(
             isAudible: true, sharesAudioSession: false, suppressesDisplayMatching: false, allowsFastJoin: true
         )
+        let multiviewPolicy = LiveChannelOutputPolicy(
+            isAudible: true, sharesAudioSession: true, suppressesDisplayMatching: true, allowsFastJoin: false
+        )
 
+        // Preview (localRewind: false, automatic buffer): fast-join + software decode + zero-disk standby DVR.
         let defaultEngine = try PlozzigenVideoEngine()
         defer { defaultEngine.stop() }
-        let defaultTSOptions = defaultEngine.liveLoadOptions(
-            httpHeaders: [:], url: tsURL, outputPolicy: singleChannelPolicy
+        let previewTSOptions = defaultEngine.liveLoadOptions(
+            httpHeaders: [:], url: tsURL, localRewind: false, outputPolicy: singleChannelPolicy
         )
-        XCTAssertNil(defaultTSOptions.dvrWindowSeconds)
-        XCTAssertTrue(defaultTSOptions.liveFastJoin)
-        XCTAssertEqual(defaultTSOptions.preferredDecodePath, .software)
+        XCTAssertNil(previewTSOptions.dvrWindowSeconds)
+        XCTAssertTrue(previewTSOptions.liveFastJoin)
+        XCTAssertEqual(previewTSOptions.preferredDecodePath, .software)
+        XCTAssertTrue(previewTSOptions.liveStandbyDVR)
 
+        // Fullscreen single-channel with localRewind ON (default): keeps fast-join + software decode + 30-min DVR!
         var buffer = LivePlaybackBuffer.automatic
         let engine = try PlozzigenVideoEngine(
             liveBufferPreference: { buffer }
@@ -218,13 +225,36 @@ final class PlozzigenLiveOutputTests: XCTestCase {
             httpHeaders: [:], url: tsURL, localRewind: true, outputPolicy: singleChannelPolicy
         )
         XCTAssertEqual(dvrOptions.dvrWindowSeconds, LiveChannelRewindPolicy.maximumLocalSeconds)
-        XCTAssertFalse(dvrOptions.liveFastJoin)
-        XCTAssertEqual(dvrOptions.preferredDecodePath, .automatic)
+        XCTAssertNotNil(dvrOptions.softwareDVRRetention)
+        XCTAssertTrue(dvrOptions.liveFastJoin, "Local rewind must not disable liveFastJoin on automatic buffer.")
+        XCTAssertEqual(dvrOptions.preferredDecodePath, .software, "Raw TS with local rewind must keep direct sample-buffer/VT H.264 routing.")
+        XCTAssertFalse(dvrOptions.liveStandbyDVR, "Active DVR already allocates the disk ring directly.")
 
+        // HLS with localRewind ON keeps liveFastJoin for automatic buffer without forcing software decode.
+        let hlsDVROptions = engine.liveLoadOptions(
+            httpHeaders: [:], url: hlsURL, localRewind: true, ingestHLS: true, outputPolicy: singleChannelPolicy
+        )
+        XCTAssertEqual(hlsDVROptions.dvrWindowSeconds, LiveChannelRewindPolicy.maximumLocalSeconds)
+        XCTAssertTrue(hlsDVROptions.liveFastJoin)
+        XCTAssertEqual(hlsDVROptions.preferredDecodePath, .automatic)
+        XCTAssertFalse(hlsDVROptions.liveStandbyDVR)
+
+        // Multiview stays off fast-join, automatic decode path, and no standby DVR.
+        let multiviewOptions = engine.liveLoadOptions(
+            httpHeaders: [:], url: tsURL, localRewind: false, outputPolicy: multiviewPolicy
+        )
+        XCTAssertFalse(multiviewOptions.liveFastJoin)
+        XCTAssertEqual(multiviewOptions.preferredDecodePath, .automatic)
+        XCTAssertFalse(multiviewOptions.liveStandbyDVR)
+
+        // Manual startup cushion still disables liveFastJoin and keeps automatic decode routing.
         buffer = .tenSeconds
-        let manualBufferOptions = engine.liveLoadOptions(httpHeaders: [:], url: tsURL, outputPolicy: singleChannelPolicy)
+        let manualBufferOptions = engine.liveLoadOptions(
+            httpHeaders: [:], url: tsURL, localRewind: true, outputPolicy: singleChannelPolicy
+        )
         XCTAssertEqual(manualBufferOptions.liveEdgeCushionSeconds, 10)
         XCTAssertFalse(manualBufferOptions.liveFastJoin)
         XCTAssertEqual(manualBufferOptions.preferredDecodePath, .automatic)
+        XCTAssertFalse(manualBufferOptions.liveStandbyDVR)
     }
 }

@@ -132,6 +132,10 @@ public protocol LiveChannelEngine: VideoEngine {
     var currentLibraryItem: LibraryChannelItem? { get }
     func configureLiveOutput(_ policy: LiveChannelOutputPolicy)
     func setWatching(_ isWatching: Bool)
+    /// Hot-enables or disables local DVR rewind on an active stream without reloading.
+    /// Returns `false` when the active route requires a full reload.
+    @discardableResult
+    func setLocalRewind(_ enabled: Bool) -> Bool
     func loadChannel(_ input: LiveChannelInput) async throws
     func loadChannel(_ input: LiveChannelInput, localRewind: Bool) async throws
     func loadLive(url: URL, httpHeaders: [String: String]) async
@@ -160,6 +164,8 @@ public extension LiveChannelEngine {
     }
     func configureLiveOutput(_ policy: LiveChannelOutputPolicy) {}
     func setWatching(_ isWatching: Bool) {}
+    @discardableResult
+    func setLocalRewind(_ enabled: Bool) -> Bool { false }
     func liveScrubThumbnail(secondsIntoWindow seconds: TimeInterval, maxWidth: Int) async -> CGImage? { nil }
     func loadChannel(_ input: LiveChannelInput, localRewind: Bool) async throws {
         try await loadChannel(input)

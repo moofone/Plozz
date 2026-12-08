@@ -64,6 +64,51 @@ final class LiveChannelPlayerModelTests: XCTestCase {
         }
     }
 
+    func testInPlaceLocalRewindToggleAvoidsStreamReconnectAndFallsBackWhenUnsupported() async throws {
+        let engine = LiveEngineSpy()
+        engine.supportsInPlaceLocalRewind = true
+        let channel = LibraryLiveChannelEngine(engine: engine)
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/live.ts"))
+        let input = LiveChannelInput.stream(url: url, httpHeaders: [:])
+        let model = LiveChannelPlayerModel(
+            engine: channel, channelID: "one", input: input, localRewind: false, isAudible: false
+        )
+        defer { model.stop() }
+
+        await model.start()
+        engine.status = .ready
+        engine.liveSnapshot.phase = .playing
+        engine.liveSnapshot.firstFrameReady = true
+        engine.liveSnapshot.route = .software
+        model.refreshFromEngine()
+
+        let loadsBeforeExpand = engine.liveLoads
+        XCTAssertFalse(model.localRewind)
+
+        // Expanding preview -> fullscreen toggles local rewind in place with ZERO stream reload.
+        let start = ContinuousClock.now
+        XCTAssertTrue(model.setLocalRewindInPlace(true))
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(50))
+        XCTAssertTrue(model.localRewind)
+        XCTAssertEqual(engine.liveLoads, loadsBeforeExpand, "Preview -> fullscreen must not reconnect.")
+        XCTAssertEqual(engine.inPlaceLocalRewindCalls, [true])
+
+        // Collapsing fullscreen -> preview disables local rewind in place and clears seek window.
+        engine.liveSnapshot.seekableRange = 0...120
+        model.refreshFromEngine()
+        XCTAssertNotNil(model.seekableWindow)
+        XCTAssertTrue(model.setLocalRewindInPlace(false))
+        XCTAssertFalse(model.localRewind)
+        XCTAssertNil(model.seekableWindow)
+        XCTAssertEqual(engine.liveLoads, loadsBeforeExpand, "Fullscreen -> preview must not reconnect.")
+        XCTAssertEqual(engine.inPlaceLocalRewindCalls, [true, false])
+
+        // When an engine route (e.g. native HLS) declines in-place toggle, model reports false so caller reloads.
+        engine.supportsInPlaceLocalRewind = false
+        XCTAssertFalse(model.setLocalRewindInPlace(true))
+        XCTAssertFalse(model.localRewind)
+    }
+
     func testVolumeBoostRollbackRefreshesLiveControlsWithoutChangingTracks() async {
         let engine = LiveEngineSpy()
         let model = LiveChannelPlayerModel(
@@ -2264,6 +2309,14 @@ final class LiveEngineSpy: LiveChannelEngine {
     func setWatching(_ isWatching: Bool) { watching = isWatching }
 
     private(set) var localRewindLoads: [Bool] = []
+    var supportsInPlaceLocalRewind = false
+    private(set) var inPlaceLocalRewindCalls: [Bool] = []
+
+    func setLocalRewind(_ enabled: Bool) -> Bool {
+        guard supportsInPlaceLocalRewind else { return false }
+        inPlaceLocalRewindCalls.append(enabled)
+        return true
+    }
 
     func loadChannel(_ input: LiveChannelInput, localRewind: Bool) async throws {
         localRewindLoads.append(localRewind)

@@ -161,6 +161,46 @@ final class PlozzigenLiveSourceProbeTests: XCTestCase {
         }
     }
 
+    func testHLSInspectionCacheEliminatesRepeatProbesAndHonorsTTLBoundsAndInvalidation() throws {
+        var now: TimeInterval = 1_000
+        let cache = PlozzigenLiveSourceProbe.InspectionCache(maxEntries: 2, ttlSeconds: 60, clock: { now })
+        let urlA = try XCTUnwrap(URL(string: "http://127.0.0.1:8080/tok/a.m3u8"))
+        let urlB = try XCTUnwrap(URL(string: "http://127.0.0.1:8080/tok/b.m3u8"))
+        let urlC = try XCTUnwrap(URL(string: "http://127.0.0.1:8080/tok/c.m3u8"))
+        let inspectionA = PlozzigenLiveSourceProbe.Inspection(format: .hls, localHLS: true, advertisesVideo: true)
+        let inspectionB = PlozzigenLiveSourceProbe.Inspection(format: .hls, localHLS: false, advertisesVideo: false)
+
+        // Miss -> store -> hit without touching network; distinct headers stay isolated.
+        XCTAssertNil(cache.lookup(url: urlA, headers: ["Authorization": "Bearer one"]))
+        cache.store(inspectionA, for: urlA, headers: ["Authorization": "Bearer one"])
+        XCTAssertEqual(cache.lookup(url: urlA, headers: ["Authorization": "Bearer one"]), inspectionA)
+        XCTAssertNil(cache.lookup(url: urlA, headers: ["Authorization": "Bearer two"]))
+
+        // LRU eviction honors maxEntries=2.
+        cache.store(inspectionB, for: urlB, headers: [:])
+        _ = cache.lookup(url: urlA, headers: ["Authorization": "Bearer one"]) // touch A so B is LRU
+        cache.store(inspectionA, for: urlC, headers: [:])
+        XCTAssertEqual(cache.lookup(url: urlA, headers: ["Authorization": "Bearer one"]), inspectionA)
+        XCTAssertNil(cache.lookup(url: urlB, headers: [:]))
+        XCTAssertEqual(cache.lookup(url: urlC, headers: [:]), inspectionA)
+
+        // Invalidation clears entries for the failing URL immediately.
+        cache.invalidate(url: urlA)
+        XCTAssertNil(cache.lookup(url: urlA, headers: ["Authorization": "Bearer one"]))
+
+        // TTL expiry clears stale entries.
+        now += 61
+        XCTAssertNil(cache.lookup(url: urlC, headers: [:]))
+
+        // Performance gate: 500 cache lookups stay comfortably sub-100ms.
+        cache.store(inspectionA, for: urlA, headers: ["User-Agent": "Plozz"])
+        let start = ContinuousClock.now
+        for _ in 0..<500 {
+            XCTAssertEqual(cache.lookup(url: urlA, headers: ["User-Agent": "Plozz"]), inspectionA)
+        }
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(100))
+    }
+
     private actor StartupGate {
         private var continuation: CheckedContinuation<Void, Never>?
         private(set) var creations = 0

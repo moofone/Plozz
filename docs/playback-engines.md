@@ -803,11 +803,14 @@ evidence until that attempt ends. Recoverable request failures are not latched
 as terminal engine errors. The relay does not automatically retry a provider
 refusal or substitute an unadvertised stream format.
 
-Single-channel Live TV requests Aether's fast join when the buffer is Automatic
-and no local rewind window is requested. In that case raw MPEG-TS uses the
-direct sample-buffer host, which can hardware-decode eligible H.264; HLS keeps
-its native route. Multiview, a manual buffer, and local rewind keep their normal
-buffering and routing. A stream probe takes precedence over the URL extension.
+Single-channel Live TV requests Aether's fast join when the buffer is Automatic,
+including when local rewind is on. In that case raw MPEG-TS uses the direct
+sample-buffer host (`SoftwarePlaybackHost`), which can hardware-decode eligible
+H.264 while spooling into Aether's local packet ring (or keeping a zero-disk
+standby ring in guide previews so expanding to fullscreen hot-enables rewind
+without reconnecting); HLS keeps its native route (caching declared `.m3u8`
+window inspections for the session). Multiview and a manual buffer keep their
+normal buffering and routing. A stream probe takes precedence over the URL extension.
 
 On the ingest route, raw live transport streams (`ts`, `m2ts`, `mts`) use Aether's `fastZap`
 join profile. Unlike HLS, these sources have no existing playlist window to
@@ -867,8 +870,8 @@ headers when updating the vendored sources, and update sources, public headers,
 binary checksums, and bundled notices together.
 
 Plozz pins the playback-corrected
-[AetherEngine fork](https://github.com/brandomoore/AetherEngine/tree/af9cc63b7cb43361bd9a4d612347ce0c13de270c)
-at commit `af9cc63b7cb43361bd9a4d612347ce0c13de270c`, integrating upstream
+[AetherEngine fork](https://github.com/moofone/AetherEngine/tree/8704065882764ec38660c3235c61b17d055d5455)
+at commit `8704065882764ec38660c3235c61b17d055d5455`, integrating upstream
 **7.78.0** (`be269bb8ce92bd983bb9210636accbbc88060b70`).
 Playback diagnostics show `AetherEngine v7.78.0`, read from the linked engine
 rather than a duplicated version constant. The exact fork commit remains in

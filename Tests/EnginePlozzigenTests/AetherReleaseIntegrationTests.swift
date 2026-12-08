@@ -761,7 +761,7 @@ final class AetherReleaseIntegrationTests: XCTestCase {
         let credit = try XCTUnwrap(PlozzAttributions.entries.first { $0.title == "AetherEngine" })
         // The metadata guard compares the exact revision with Package.resolved.
         XCTAssertNotNil(credit.detail.range(
-            of: #"https://github\.com/brandomoore/AetherEngine/tree/[0-9a-f]{40}"#,
+            of: #"https://github\.com/(brandomoore|moofone)/AetherEngine/tree/[0-9a-f]{40}"#,
             options: .regularExpression
         ))
     }

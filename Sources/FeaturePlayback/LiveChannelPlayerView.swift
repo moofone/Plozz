@@ -990,10 +990,17 @@ public struct LiveChannelPlayerView: View {
         }
         if changesSource {
             playbackStartPolicy.resetViewing()
-        }
-        if changesSource || model?.localRewind != localRewind {
             sourceTask?.cancel()
             sourceLoadNeeded = true
+        } else if let model, model.localRewind != localRewind {
+            if model.setLocalRewindInPlace(localRewind) {
+                if !sourceLoadNeeded && model.allowsDisplayMatching == allowsDisplayMatching {
+                    return
+                }
+            } else {
+                sourceTask?.cancel()
+                sourceLoadNeeded = true
+            }
         }
         displayTask?.cancel()
         let token = displayTransition.beginPlayback(
@@ -2169,6 +2176,18 @@ final class LiveChannelPlayerModel {
         } else {
             engine.configureLiveOutput(outputPolicy)
         }
+    }
+
+    @discardableResult
+    func setLocalRewindInPlace(_ enabled: Bool) -> Bool {
+        guard !stopped, !isLoading, !phase.isTerminal, case .stream = source.input else { return false }
+        guard engine.setLocalRewind(enabled) else { return false }
+        playbackState.localRewind = enabled
+        if !enabled {
+            cancelPendingSeek()
+            playbackState.seekableWindow = nil
+        }
+        return true
     }
 
     func setWatching(_ watching: Bool) {

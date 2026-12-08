@@ -410,6 +410,14 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
         underlyingEngine.setWatching(isWatching)
     }
 
+    @discardableResult
+    public func setLocalRewind(_ enabled: Bool) -> Bool {
+        guard hasSource, case .stream? = currentInput, librarySession == nil, !isLoading else {
+            return false
+        }
+        return underlyingEngine.setLocalRewind(enabled)
+    }
+
     public var supportsConcurrentPlayback: Bool { underlyingEngine.supportsConcurrentPlayback }
     public var liveStartupBuffer: LivePlaybackBuffer {
         guard hasSource, case .stream? = currentInput else { return .automatic }

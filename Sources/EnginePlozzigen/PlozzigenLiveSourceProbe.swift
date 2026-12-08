@@ -1,5 +1,6 @@
 import CoreNetworking
 import CoreModels
+import CryptoKit
 import FeaturePlayback
 import Foundation
 import os
@@ -15,10 +16,117 @@ final class PlozzigenLiveSourceProbe: Sendable {
         case native, local, variant(URL, advertisesVideo: Bool)
     }
 
-    struct Inspection: Sendable {
+    struct Inspection: Equatable, Sendable {
         let format: Format
         var localHLS = false
         var advertisesVideo = false
+    }
+
+    /// Bounded, secret-safe session cache for declared HLS manifest classifications so repeat
+    /// channel zaps skip the extra 1-2 HTTP GET manifest probe before `engine.load`.
+    final class InspectionCache: Sendable {
+        private struct Entry {
+            let inspection: Inspection
+            let expiresAt: TimeInterval
+            let touchedAt: UInt64
+        }
+        private struct State {
+            var entries: [String: Entry] = [:]
+            var urlsByKey: [String: String] = [:]
+            var counter: UInt64 = 0
+        }
+
+        static let shared = InspectionCache()
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        private let maxEntries: Int
+        private let ttlSeconds: TimeInterval
+        private let clock: @Sendable () -> TimeInterval
+
+        init(
+            maxEntries: Int = 64,
+            ttlSeconds: TimeInterval = 10 * 60,
+            clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        ) {
+            self.maxEntries = max(1, maxEntries)
+            self.ttlSeconds = max(1, ttlSeconds)
+            self.clock = clock
+        }
+
+        private static func cacheKey(url: URL, headers: [String: String]) -> String {
+            var hasher = SHA256()
+            hasher.update(data: Data(url.absoluteString.utf8))
+            for key in headers.keys.sorted() {
+                hasher.update(data: Data([0]))
+                hasher.update(data: Data(key.lowercased().utf8))
+                hasher.update(data: Data([1]))
+                hasher.update(data: Data((headers[key] ?? "").utf8))
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+
+        func lookup(url: URL, headers: [String: String]) -> Inspection? {
+            let key = Self.cacheKey(url: url, headers: headers)
+            let now = clock()
+            return state.withLock { s in
+                guard let entry = s.entries[key] else { return nil }
+                guard entry.expiresAt > now else {
+                    s.entries.removeValue(forKey: key)
+                    s.urlsByKey.removeValue(forKey: key)
+                    return nil
+                }
+                s.counter &+= 1
+                s.entries[key] = Entry(
+                    inspection: entry.inspection,
+                    expiresAt: entry.expiresAt,
+                    touchedAt: s.counter
+                )
+                return entry.inspection
+            }
+        }
+
+        func store(_ inspection: Inspection, for url: URL, headers: [String: String]) {
+            let key = Self.cacheKey(url: url, headers: headers)
+            let now = clock()
+            state.withLock { s in
+                s.counter &+= 1
+                s.entries[key] = Entry(
+                    inspection: inspection,
+                    expiresAt: now + ttlSeconds,
+                    touchedAt: s.counter
+                )
+                s.urlsByKey[key] = url.absoluteString
+                if s.entries.count > maxEntries {
+                    let expired = s.entries.filter { $0.value.expiresAt <= now }.map(\.key)
+                    for k in expired {
+                        s.entries.removeValue(forKey: k)
+                        s.urlsByKey.removeValue(forKey: k)
+                    }
+                }
+                while s.entries.count > maxEntries,
+                      let oldest = s.entries.min(by: { $0.value.touchedAt < $1.value.touchedAt })?.key {
+                    s.entries.removeValue(forKey: oldest)
+                    s.urlsByKey.removeValue(forKey: oldest)
+                }
+            }
+        }
+
+        func invalidate(url: URL) {
+            let target = url.absoluteString
+            state.withLock { s in
+                let keys = s.urlsByKey.filter { $0.value == target }.map(\.key)
+                for k in keys {
+                    s.entries.removeValue(forKey: k)
+                    s.urlsByKey.removeValue(forKey: k)
+                }
+            }
+        }
+
+        func clear() {
+            state.withLock { s in
+                s.entries.removeAll()
+                s.urlsByKey.removeAll()
+            }
+        }
     }
 
     private let session: URLSession

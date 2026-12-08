@@ -1068,7 +1068,11 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             var inspection: PlozzigenLiveSourceProbe.Inspection?
             let declaredHLS = url.pathExtension.lowercased() == "m3u8"
                 && LiveTVPlaylistSource.isSupportedURL(url)
-            if PlozzigenLiveSourceProbe.isRequired(for: url) || (localRewind && declaredHLS) {
+            let requiresOpaqueProbe = PlozzigenLiveSourceProbe.isRequired(for: url)
+            if !requiresOpaqueProbe, localRewind, declaredHLS,
+               let cached = PlozzigenLiveSourceProbe.InspectionCache.shared.lookup(url: url, headers: httpHeaders) {
+                inspection = cached
+            } else if requiresOpaqueProbe || (localRewind && declaredHLS) {
                 engine.stop(resetDisplayCriteria: false)
                 stage = .response
                 let probe = PlozzigenLiveSourceProbe()
@@ -1080,6 +1084,9 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                 do {
                     inspection = try await probe.inspect(url: url, headers: httpHeaders, forLocalRewind: localRewind)
                     if declaredHLS, inspection?.format == .other { inspection = .init(format: .hls) }
+                    if declaredHLS, !requiresOpaqueProbe, localRewind, let resolved = inspection {
+                        PlozzigenLiveSourceProbe.InspectionCache.shared.store(resolved, for: url, headers: httpHeaders)
+                    }
                 } catch where declaredHLS && !Task.isCancelled && liveDeliveryFailure?.error == nil {
                     // Optional window inspection is not playback admission. AVPlayer may have
                     // native delivery/session capabilities that the manifest probe does not.
@@ -1165,6 +1172,17 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             return created
         }()
         return await thumbnails.thumbnail(secondsIntoWindow: seconds, maxWidth: maxWidth)
+    }
+
+    @discardableResult
+    public func setLocalRewind(_ enabled: Bool) -> Bool {
+        let retention: SoftwareDVRRetentionOptions? = enabled
+            ? .init(startupMaximumBytes: 2 << 30, playbackCushionBytes: 0, playbackCushionSeconds: 0)
+            : nil
+        return engine.setSoftwareLiveRewind(
+            windowSeconds: enabled ? LiveChannelRewindPolicy.maximumLocalSeconds : nil,
+            retention: retention
+        )
     }
 
     public func seekToLiveEdge() async {
@@ -1399,9 +1417,12 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         options.foldsDolbyVisionFEL = false
         options.readsContainerAttachmentsAtOpen = true
         options.dolbyVisionHandling = .profile7MELOnly
-        options.liveFastJoin = outputPolicy.allowsFastJoin && buffer == .automatic && !localRewind
+        options.liveFastJoin = outputPolicy.allowsFastJoin && buffer == .automatic
         if options.liveFastJoin && format == .transportStream {
             options.preferredDecodePath = .software
+            if !localRewind {
+                options.liveStandbyDVR = true
+            }
         }
         applyLiveOutputPolicy(outputPolicy, to: &options)
         applyVideoUpscaling(PlaybackVideoUpscaling(videoUpscaling), to: &options)
@@ -1572,6 +1593,9 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         fallbackError: Error? = nil
     ) {
         guard liveAttemptGate.consumeFailure(for: generation) else { return }
+        if let url = liveScrubThumbnailSource?.url {
+            PlozzigenLiveSourceProbe.InspectionCache.shared.invalidate(url: url)
+        }
         // A queued state publication may outlive its errorInfo. Never classify
         // an older message using a replacement session's failure.
         let info = stage == .response ? nil : engine.errorInfo.flatMap { $0.message == detail ? $0 : nil }
