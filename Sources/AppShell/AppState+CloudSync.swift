@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
 import AppRuntime
 import CoreModels
 import CoreUI
@@ -252,34 +255,54 @@ extension AppState {
         offer.deviceID + ":" + offer.publicKeyData.base64EncodedString()
     }
 
-    /// Poll for rendezvous offers every few seconds while the app is open, so the TV
-    /// prompts within seconds of the phone opening its "set up from another device"
-    /// screen — iCloud KVS delivery to a foreground-idle tvOS app is otherwise
-    /// best-effort. Also pulls config changes roughly every 30s so household edits
-    /// made elsewhere (e.g. a "Remove Everywhere") converge on an idle, already-open
-    /// Apple TV without the user backgrounding the app (tvOS push is unreliable).
-    /// Idempotent; guarded on the feature flag each tick.
+    /// Observes external iCloud KVS change notifications for immediate pairing
+    /// offers, backed by a light 60-second active-only fallback poll so household
+    /// edits converge on an idle Apple TV without waking every 8 seconds during
+    /// playback or backgrounding.
     func startSyncSetupOfferPolling() {
         guard SyncSetupFeatureFlag().allowsAutomaticSync, syncSetupOfferPollTask == nil else { return }
         syncSetupOfferPollTask = Task { [weak self] in
-            var tick = 0
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                guard !Task.isCancelled else { return }
-                tick += 1
-                let fetchConfig = tick % 4 == 0   // ~every 32s
-                let keepGoing = await MainActor.run { () -> Bool in
-                    guard let self, SyncSetupFeatureFlag().allowsAutomaticSync else { return self != nil }
-                    self.checkForSyncSetupOffer()
-                    if fetchConfig {
-                        let config = self.cloudSync
-                        Task {
-                            await config?.fetchNow()
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { [weak self] in
+                    let notifications = NotificationCenter.default.notifications(
+                        named: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+                        object: NSUbiquitousKeyValueStore.default
+                    )
+                    for await _ in notifications {
+                        guard !Task.isCancelled else { return }
+                        let keepGoing = await MainActor.run { () -> Bool in
+                            guard let self else { return false }
+                            guard SyncSetupFeatureFlag().allowsAutomaticSync else { return true }
+                            self.checkForSyncSetupOffer()
+                            return true
                         }
+                        if !keepGoing { return }
                     }
-                    return true
                 }
-                if !keepGoing { return }
+                group.addTask { [weak self] in
+                    while !Task.isCancelled {
+                        do {
+                            try await Task.sleep(for: .seconds(60))
+                        } catch {
+                            return
+                        }
+                        guard !Task.isCancelled else { return }
+                        let keepGoing = await MainActor.run { () -> Bool in
+                            guard let self else { return false }
+                            guard SyncSetupFeatureFlag().allowsAutomaticSync else { return true }
+                            #if canImport(UIKit)
+                            guard UIApplication.shared.applicationState == .active else { return true }
+                            #endif
+                            self.checkForSyncSetupOffer()
+                            let config = self.cloudSync
+                            Task {
+                                await config?.fetchNow()
+                            }
+                            return true
+                        }
+                        if !keepGoing { return }
+                    }
+                }
             }
         }
     }
