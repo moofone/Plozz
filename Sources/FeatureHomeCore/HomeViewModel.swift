@@ -611,7 +611,7 @@ public final class HomeViewModel: HomeContentSnapshotProviding {
     /// back-navigation. Comparing the whole value (not just `disabledKeys`) means a
     /// disable/enable or a merged↔unmerged flip correctly forces a re-aggregation,
     /// since both change what Home fetches and renders.
-    private var lastLoadedVisibility: HomeLibraryVisibility?
+    @ObservationIgnored private var lastLoadedVisibility: HomeLibraryVisibility?
     /// When the currently-loaded content was aggregated.
     ///
     /// Home has no way to hear that a title was watched, finished or dismissed on
@@ -621,7 +621,7 @@ public final class HomeViewModel: HomeContentSnapshotProviding {
     /// which is the reported "Continue Watching isn't in sync" — the row was right
     /// when it was built and nothing ever asked again. Recording the time lets a
     /// reappearance tell ordinary navigation apart from a genuine absence.
-    private var lastLoadedAt: Date?
+    @ObservationIgnored private var lastLoadedAt: Date?
     /// A load is running right now. See ``load(showLoadingState:)``.
     @ObservationIgnored private var isLoading = false
     @ObservationIgnored private var loadingVisibility: HomeLibraryVisibility?
@@ -2545,7 +2545,7 @@ public final class HomeViewModel: HomeContentSnapshotProviding {
     ///
     /// A fresh play removes its targets again, because that is a new prediction
     /// awaiting a new acknowledgement.
-    private var serverConfirmedTargets: Set<String> = []
+    @ObservationIgnored private var serverConfirmedTargets: Set<String> = []
 
     /// Cards on the row that no server has returned yet — placed from a play we
     /// just made, or carried while a server catches up.
@@ -2557,11 +2557,11 @@ public final class HomeViewModel: HomeContentSnapshotProviding {
     /// still on disk — so the card re-carries itself indefinitely and survives even
     /// a force restart. Bounded prediction, unbounded persistence, and the
     /// persistence wins. Keeping them out of the snapshot is what bounds it.
-    private var unconfirmedContinueWatchingIDs: Set<String> = []
+    @ObservationIgnored private var unconfirmedContinueWatchingIDs: Set<String> = []
 
     /// Coalesces playback-driven refreshes without losing a completion that
     /// arrives after the current fetch started.
-    private var playbackReloadInFlight = false
+    @ObservationIgnored private var playbackReloadInFlight = false
 
     /// The scope keys a mutation addresses. `scopedItemIDs` already carries the
     /// exact `(account, item)` pairs the fan-out targeted; the played card

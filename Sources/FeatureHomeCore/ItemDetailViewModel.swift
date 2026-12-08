@@ -285,10 +285,10 @@ public final class ItemDetailViewModel {
     /// Every invalidation advances the generation. A reload permits callers from
     /// its generation to follow a replacement; suspend/source-switch invalidation
     /// records a stop generation so older waiters can never retry after an ABA.
-    private var seasonLoadGeneration: UInt64 = 0
-    private var lastNonRetrySeasonLoadGeneration: UInt64 = 0
-    private var seasonLoadingSuspended = false
-    private var seasonLoadingResumeSourceGeneration: UInt64?
+    @ObservationIgnored private var seasonLoadGeneration: UInt64 = 0
+    @ObservationIgnored private var lastNonRetrySeasonLoadGeneration: UInt64 = 0
+    @ObservationIgnored private var seasonLoadingSuspended = false
+    @ObservationIgnored private var seasonLoadingResumeSourceGeneration: UInt64?
     private let seasonEpisodeRosters = SeasonEpisodeRosterModel()
     /// Full per-item episode facts used by the hero. Deliberately separate from
     /// `seasonEpisodes`: enriching a focused hero must not replace the visible rail.
@@ -605,7 +605,7 @@ public final class ItemDetailViewModel {
     /// The fully-loaded item enrichment is keyed to, so a page returned to (popped
     /// back onto) can resume the speculative discovery that was suspended on
     /// disappear.
-    private var enrichmentItem: MediaItem?
+    @ObservationIgnored private var enrichmentItem: MediaItem?
     /// Set once speculative discovery (alternate sources + cross-server) has been
     /// kicked off, so resuming on reappear doesn't restart already-running work.
     @ObservationIgnored private var enrichmentComplete = false
@@ -614,7 +614,7 @@ public final class ItemDetailViewModel {
     /// with an older token before it hits the network, so tapping quickly through
     /// titles collapses to just the page landed on instead of piling a dozen
     /// cross-server search fan-outs onto the cooperative pool.
-    private var enrichmentGeneration: UInt64 = 0
+    @ObservationIgnored private var enrichmentGeneration: UInt64 = 0
 
     /// Persistent stale-while-revalidate store of this title's resolved detail
     /// (item + children + episodes + cross-server sources). On a revisit `load()`

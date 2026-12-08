@@ -16,6 +16,11 @@ public final class SeriesTrackPreferenceStore: SeriesTrackPreferenceStoring, @un
     private let key: String
     private static let lock = NSLock()
     private static let logger = Logger(subsystem: "com.plozz.app", category: "settings")
+    /// Decoded snapshot cache keyed by raw `Data` so repeated lookups skip
+    /// `JSONDecoder` while remaining coherent across instances and external
+    /// `UserDefaults` writes.
+    private var cachedData: Data?
+    private var cachedMap: [String: SeriesTrackPreference]?
 
     /// - Parameter namespace: per-profile scope. `nil` (the default/primary
     ///   profile) uses the un-suffixed key; other profiles pass their
@@ -62,9 +67,19 @@ public final class SeriesTrackPreferenceStore: SeriesTrackPreferenceStoring, @un
     }
 
     private func loadAll() -> [String: SeriesTrackPreference]? {
-        guard let data = defaults.data(forKey: key) else { return [:] }
+        guard let data = defaults.data(forKey: key) else {
+            cachedData = nil
+            cachedMap = [:]
+            return [:]
+        }
+        if let cachedData, cachedData == data, let cachedMap {
+            return cachedMap
+        }
         do {
-            return try JSONDecoder().decode([String: SeriesTrackPreference].self, from: data)
+            let decoded = try JSONDecoder().decode([String: SeriesTrackPreference].self, from: data)
+            cachedData = data
+            cachedMap = decoded
+            return decoded
         } catch {
             Self.logger.error("Unable to decode title playback preferences; preserving the stored data.")
             return nil
@@ -73,7 +88,10 @@ public final class SeriesTrackPreferenceStore: SeriesTrackPreferenceStoring, @un
 
     private func saveAll(_ map: [String: SeriesTrackPreference]) {
         do {
-            defaults.set(try JSONEncoder().encode(map), forKey: key)
+            let encoded = try JSONEncoder().encode(map)
+            defaults.set(encoded, forKey: key)
+            cachedData = encoded
+            cachedMap = map
         } catch {
             Self.logger.error("Unable to encode title playback preferences.")
         }

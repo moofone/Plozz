@@ -67,6 +67,7 @@ public actor RelatedTitlesStore {
     private let fileURL: URL?
     private let maxRecords: Int
     private var loaded = false
+    private var loadTask: Task<Void, Never>?
 
     private static let fileName = "plozz-related-titles-v1.json"
     private static let filePrefix = "plozz-related-titles"
@@ -80,22 +81,24 @@ public actor RelatedTitlesStore {
         self.maxRecords = max(1, maxRecords)
     }
 
-    public func record(for key: String) -> RelatedTitlesRecord? {
-        loadIfNeeded()
+    private static let ioQueue = DispatchQueue(label: "com.plozz.metadata.related-titles.io", qos: .utility)
+
+    public func record(for key: String) async -> RelatedTitlesRecord? {
+        await loadIfNeeded()
         return records[key]
     }
 
-    public func store(_ record: RelatedTitlesRecord) {
-        loadIfNeeded()
+    public func store(_ record: RelatedTitlesRecord) async {
+        await loadIfNeeded()
         records[record.seedKey] = record
         evictIfNeeded()
-        persist()
+        await persist()
     }
 
-    public func clear() {
-        loadIfNeeded()
+    public func clear() async {
+        await loadIfNeeded()
         records = [:]
-        persist()
+        await persist()
     }
 
     private func evictIfNeeded() {
@@ -106,29 +109,66 @@ public actor RelatedTitlesStore {
         }
     }
 
-    private func loadIfNeeded() {
+    private func loadIfNeeded() async {
         if loaded { return }
-        loaded = true
-        guard let directory, let fileURL else { return }
-        // A version bump orphans its predecessors; sweep them so they don't sit in
-        // Caches forever.
-        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            for file in files where file.lastPathComponent != Self.fileName
-                && file.lastPathComponent.hasPrefix(Self.filePrefix)
-                && file.pathExtension == "json" {
-                try? FileManager.default.removeItem(at: file)
-            }
+        if let loadTask {
+            await loadTask.value
+            return
         }
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([String: RelatedTitlesRecord].self, from: data)
-        else { return }
-        records = decoded
+        guard let directory, let fileURL else {
+            loaded = true
+            return
+        }
+        let fileName = Self.fileName
+        let filePrefix = Self.filePrefix
+        let task = Task<Void, Never> {
+            let decoded: [String: RelatedTitlesRecord]? = await withCheckedContinuation { continuation in
+                Self.ioQueue.async {
+                    // A version bump orphans its predecessors; sweep them so they don't sit in
+                    // Caches forever.
+                    if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                        for file in files where file.lastPathComponent != fileName
+                            && file.lastPathComponent.hasPrefix(filePrefix)
+                            && file.pathExtension == "json" {
+                            try? FileManager.default.removeItem(at: file)
+                        }
+                    }
+                    guard let data = try? Data(contentsOf: fileURL),
+                          let map = try? JSONDecoder().decode([String: RelatedTitlesRecord].self, from: data)
+                    else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: map)
+                }
+            }
+            self.finishLoad(decoded)
+        }
+        loadTask = task
+        await task.value
     }
 
-    private func persist() {
+    private func finishLoad(_ decoded: [String: RelatedTitlesRecord]?) {
+        if let decoded {
+            for (key, value) in decoded where records[key] == nil {
+                records[key] = value
+            }
+        }
+        loaded = true
+        loadTask = nil
+    }
+
+    private func persist() async {
         guard let fileURL else { return }
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        let snapshot = records
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Self.ioQueue.async {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: fileURL, options: .atomic)
+                }
+                continuation.resume()
+            }
+        }
     }
 
     public static func defaultDirectory() -> URL? {

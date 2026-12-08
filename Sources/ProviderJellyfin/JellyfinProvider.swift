@@ -350,11 +350,7 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
     }
 
     private static func parseJellyfinDate(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        parseDate(value)
     }
 
     /// Orders Continue Watching items by **effective recency** before any cap is
@@ -2664,29 +2660,29 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
         )
     }
 
-    private static let iso8601Fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
+    private static let iso8601FractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let iso8601PlainStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
-    private static let iso8601Plain: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-
-    /// Parses a Jellyfin ISO-8601 timestamp (e.g. `LastPlayedDate`). Jellyfin
-    /// emits .NET-style 7-digit fractional seconds, which `ISO8601DateFormatter`
-    /// rejects, so the fraction is trimmed to 3 digits before parsing; a plain
-    /// (fraction-free) parse is tried as a fallback.
+    /// Parses a Jellyfin ISO-8601 timestamp (e.g. `LastPlayedDate`) using
+    /// thread-safe value-type `Date.ISO8601FormatStyle`. Jellyfin emits
+    /// .NET-style 7-digit fractional seconds, so any fractional component is
+    /// trimmed to 3 digits before parsing; a fraction-free parse is tried as
+    /// a fallback.
     static func parseDate(_ raw: String?) -> Date? {
         guard var value = raw, !value.isEmpty else { return nil }
-        if let dot = value.range(of: #"\.\d+"#, options: .regularExpression) {
-            let digits = value[dot].dropFirst().prefix(3)
-            value.replaceSubrange(dot, with: "." + digits)
+        if let dotIndex = value.firstIndex(of: ".") {
+            let fracStart = value.index(after: dotIndex)
+            var fracEnd = fracStart
+            while fracEnd < value.endIndex, value[fracEnd].isASCII, value[fracEnd].isNumber {
+                fracEnd = value.index(after: fracEnd)
+            }
+            if fracEnd > fracStart {
+                let digits = value[fracStart..<fracEnd].prefix(3)
+                value.replaceSubrange(fracStart..<fracEnd, with: digits)
+                if let date = try? iso8601FractionalStyle.parse(value) { return date }
+            }
         }
-        return iso8601Fractional.date(from: value) ?? iso8601Plain.date(from: value)
+        return try? iso8601PlainStyle.parse(value)
     }
 
     /// Recovers a leaf's runtime from its own progress when the server omitted it.

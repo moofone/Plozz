@@ -150,6 +150,7 @@ public actor SeriesScheduleStore {
     /// records (by refreshedAt) are evicted first.
     private let maxRecords: Int
     private var loaded = false
+    private var loadTask: Task<Void, Never>?
 
     private static let fileName = "plozz-series-schedule-v1.json"
     private static let filePrefix = "plozz-series-schedule"
@@ -164,30 +165,32 @@ public actor SeriesScheduleStore {
     }
 
     /// The stored record for `key`, if any — regardless of freshness.
-    public func record(for key: String) -> SeriesScheduleRecord? {
-        loadIfNeeded()
+    public func record(for key: String) async -> SeriesScheduleRecord? {
+        await loadIfNeeded()
         return records[key]
     }
 
+    private static let ioQueue = DispatchQueue(label: "com.plozz.metadata.series-schedule.io", qos: .utility)
+
     /// Every stored record (for Home rows). Cheap: the map is small and in-memory.
-    public func allRecords() -> [SeriesScheduleRecord] {
-        loadIfNeeded()
+    public func allRecords() async -> [SeriesScheduleRecord] {
+        await loadIfNeeded()
         return Array(records.values)
     }
 
-    /// Stores (replaces) a record and persists the map atomically.
-    public func store(_ record: SeriesScheduleRecord) {
-        loadIfNeeded()
+    /// Stores (replaces) a record and persists the map atomically off the cooperative pool.
+    public func store(_ record: SeriesScheduleRecord) async {
+        await loadIfNeeded()
         records[record.seriesKey] = record
         evictIfNeeded()
-        persist()
+        await persist()
     }
 
     /// Drops every stored record (settings "clear cache").
-    public func clear() {
-        loadIfNeeded()
+    public func clear() async {
+        await loadIfNeeded()
         records = [:]
-        persist()
+        await persist()
     }
 
     private func evictIfNeeded() {
@@ -198,29 +201,64 @@ public actor SeriesScheduleStore {
         }
     }
 
-    private func loadIfNeeded() {
+    private func loadIfNeeded() async {
         if loaded { return }
-        loaded = true
-        guard let directory, let fileURL else { return }
-        // A version bump leaves predecessors orphaned; sweep them like MetadataDiskCache.
-        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            for file in files where file.lastPathComponent != Self.fileName
-                && file.lastPathComponent.hasPrefix(Self.filePrefix)
-                && file.pathExtension == "json" {
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([String: SeriesScheduleRecord].self, from: data) else {
+        if let loadTask {
+            await loadTask.value
             return
         }
-        records = decoded
+        guard let directory, let fileURL else {
+            loaded = true
+            return
+        }
+        let fileName = Self.fileName
+        let filePrefix = Self.filePrefix
+        let task = Task<Void, Never> {
+            let decoded: [String: SeriesScheduleRecord]? = await withCheckedContinuation { continuation in
+                Self.ioQueue.async {
+                    // A version bump leaves predecessors orphaned; sweep them like MetadataDiskCache.
+                    if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                        for file in files where file.lastPathComponent != fileName
+                            && file.lastPathComponent.hasPrefix(filePrefix)
+                            && file.pathExtension == "json" {
+                            try? FileManager.default.removeItem(at: file)
+                        }
+                    }
+                    guard let data = try? Data(contentsOf: fileURL),
+                          let map = try? JSONDecoder().decode([String: SeriesScheduleRecord].self, from: data) else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: map)
+                }
+            }
+            self.finishLoad(decoded)
+        }
+        loadTask = task
+        await task.value
     }
 
-    private func persist() {
+    private func finishLoad(_ decoded: [String: SeriesScheduleRecord]?) {
+        if let decoded {
+            for (key, value) in decoded where records[key] == nil {
+                records[key] = value
+            }
+        }
+        loaded = true
+        loadTask = nil
+    }
+
+    private func persist() async {
         guard let fileURL else { return }
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        let snapshot = records
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Self.ioQueue.async {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: fileURL, options: .atomic)
+                }
+                continuation.resume()
+            }
+        }
     }
 
     public static func defaultDirectory() -> URL? {

@@ -683,6 +683,7 @@ struct PlozziOSDetailHeroSection: View {
     /// Forwarded to the action row — see `presentsEpisodeStill` there.
     var presentsEpisodeStill: Bool = false
     var pullDistance: CGFloat = 0
+    var pullModel: PlozziOSHomeHeroPullModel? = nil
 
     var body: some View {
         let style: HeroArtworkStyle = horizontalSizeClass == .compact
@@ -710,6 +711,7 @@ struct PlozziOSDetailHeroSection: View {
             textSize: appModel.settings.detailPage.settings.textSize,
             scheduleLine: scheduleLine,
             pullDistance: pullDistance,
+            pullModel: pullModel,
             trailerController: trailerController,
             backgroundSettings: appModel.settings.heroBackground,
             trailerResolver: appModel.heroTrailerResolver()
@@ -801,6 +803,26 @@ struct PlozziOSSeriesLoadingHero: View {
     }
 }
 
+/// Leaf observer for overscroll pull stretch on `PlozziOSHeroStage`. Reading
+/// `pullModel.distance` here keeps 120 Hz overscroll invalidation scoped to the
+/// backdrop transform instead of re-evaluating the enclosing detail page.
+private struct PlozziOSPullResponsiveStageBackdrop<Content: View>: View {
+    let height: CGFloat
+    let staticPullDistance: CGFloat
+    let pullModel: PlozziOSHomeHeroPullModel?
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    var body: some View {
+        let pullDistance = pullModel?.distance ?? staticPullDistance
+        let pullScale = 1 + (pullDistance / max(height, 1))
+        let pullOffset = max(pullDistance - (pullScale - 1) * height / 2, 0)
+            + (pullDistance > 0 ? 2 : 0)
+        content(pullScale)
+            .scaleEffect(pullScale, anchor: .center)
+            .offset(y: -pullOffset)
+    }
+}
+
 struct PlozziOSHeroStage<Foreground: View>: View {
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -826,6 +848,7 @@ struct PlozziOSHeroStage<Foreground: View>: View {
     /// Overscroll pull (points) from the enclosing scroll view. Stretches the
     /// backdrop just like the Home hero; 0 leaves the hero at rest.
     var pullDistance: CGFloat = 0
+    var pullModel: PlozziOSHomeHeroPullModel? = nil
     let trailerController: HeroTrailerController
     let backgroundSettings: HeroBackgroundSettingsModel
     let trailerResolver: HeroTrailerResolving
@@ -867,16 +890,6 @@ struct PlozziOSHeroStage<Foreground: View>: View {
     }
 
     var body: some View {
-        // Overscroll stretch, mirroring the Home hero: grow the backdrop by the
-        // pull distance and pull it up so its top tracks the finger while the
-        // bottom stays put. `ancestorScale` keeps the reflection geometry correct.
-        // The extra 2pt top over-scan while pulling guarantees the scaled image
-        // covers the screen's top edge — without it, subpixel rounding briefly
-        // exposes the window background (a white hairline in light mode). The
-        // matching shift at the bottom is invisible: it's inside the fade mask.
-        let pullScale = 1 + (pullDistance / max(height, 1))
-        let pullOffset = max(pullDistance - (pullScale - 1) * height / 2, 0)
-            + (pullDistance > 0 ? 2 : 0)
         let artworkItem = item
         let onlineArtworkFallback: @Sendable () async -> URL? = { [style, surfaceRole, language = locale.identifier] in
             await PlozziOSHeroArtworkFallback.resolve(
@@ -885,7 +898,11 @@ struct PlozziOSHeroStage<Foreground: View>: View {
         }
         let background = Group {
             if showsBackdrop {
-                Group {
+                PlozziOSPullResponsiveStageBackdrop(
+                    height: height,
+                    staticPullDistance: pullDistance,
+                    pullModel: pullModel
+                ) { pullScale in
                     if surfaceRole == .detail {
                         PlozziOSDetailHeroArtwork(
                             presentation: presentation, style: style, seedArtwork: seedArtwork,
@@ -902,8 +919,6 @@ struct PlozziOSHeroStage<Foreground: View>: View {
                         reflectedArtwork(onlineArtworkFallback: onlineArtworkFallback, pullScale: pullScale)
                     }
                 }
-                .scaleEffect(pullScale, anchor: .center)
-                .offset(y: -pullOffset)
             } else {
                 Color.clear
             }

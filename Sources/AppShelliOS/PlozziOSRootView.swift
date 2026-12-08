@@ -174,18 +174,6 @@ public struct PlozziOSRootView: View {
         }
     }
 
-    private var themeMusicAuthorization: ThemeMusicPlaybackAuthorization {
-        let scope = appModel.accountsProviders.liveTVAuthorizationID
-        return ThemeMusicPlaybackAuthorization(
-            id: appModel.isActiveProfileAuthorized ? scope : nil,
-            provider: { accountID in
-                guard appModel.isActiveProfileAuthorized,
-                      appModel.accountsProviders.liveTVAuthorizationID == scope else { return nil }
-                return appModel.accountsProviders.homeAccounts.first { $0.account.id == accountID }?.provider
-            }
-        )
-    }
-
     private var needsDiagnosticConsent: Bool {
         appModel.crashReportingController.isConfigured && appModel.crashReporting.needsConsent
     }
@@ -571,17 +559,13 @@ public struct PlozziOSRootView: View {
         .environment(appModel.extraGuides)
         .background { PlozziOSMusicLifecycle(appModel: appModel) }
         .environment(heroTrailerController)
-        .themeMusicScope(
-            controller: themeMusicController,
-            model: appModel.settings.themeMusic,
-            background: appModel.settings.heroBackground.settings,
-            isBlocked: heroTrailerController.isPlaying || heroTrailerController.isPlaybackSuppressed
-                || isLiveTVSelected || appModel.music?.player.controller.hasActivePlayback == true,
-            detailAllowed: !appModel.isSettingsPresented && !showingProfileSwitcher
-                && appModel.isActiveProfileAuthorized,
-            authorization: themeMusicAuthorization,
-            authenticatedHTTPResolver: appModel.authenticatedHTTPResolver
-        )
+        .modifier(PlozziOSRootThemeMusicScope(
+            appModel: appModel,
+            themeMusicController: themeMusicController,
+            heroTrailerController: heroTrailerController,
+            isLiveTVSelected: isLiveTVSelected,
+            showingProfileSwitcher: showingProfileSwitcher
+        ))
         .environment(sidebarGeometry)
         .syncsWindowInterfaceStyle(appModel.settings.theme.theme.preferredColorScheme)
         .modifier(PlozziOSDownloadNotificationRouting(
@@ -1003,6 +987,43 @@ public struct PlozziOSRootView: View {
     }
 }
 
+/// Isolates high-frequency trailer/music playback and profile-authorization
+/// reads from `PlozziOSRootView.body` so starting a trailer or music track
+/// never re-evaluates the entire app root and its environment chain.
+private struct PlozziOSRootThemeMusicScope: ViewModifier {
+    let appModel: PlozziOSAppModel
+    let themeMusicController: ThemeMusicController
+    let heroTrailerController: HeroTrailerController
+    let isLiveTVSelected: Bool
+    let showingProfileSwitcher: Bool
+
+    private var themeMusicAuthorization: ThemeMusicPlaybackAuthorization {
+        let scope = appModel.accountsProviders.liveTVAuthorizationID
+        return ThemeMusicPlaybackAuthorization(
+            id: appModel.isActiveProfileAuthorized ? scope : nil,
+            provider: { accountID in
+                guard appModel.isActiveProfileAuthorized,
+                      appModel.accountsProviders.liveTVAuthorizationID == scope else { return nil }
+                return appModel.accountsProviders.homeAccounts.first { $0.account.id == accountID }?.provider
+            }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content.themeMusicScope(
+            controller: themeMusicController,
+            model: appModel.settings.themeMusic,
+            background: appModel.settings.heroBackground.settings,
+            isBlocked: heroTrailerController.isPlaying || heroTrailerController.isPlaybackSuppressed
+                || isLiveTVSelected || appModel.music?.player.controller.hasActivePlayback == true,
+            detailAllowed: !appModel.isSettingsPresented && !showingProfileSwitcher
+                && appModel.isActiveProfileAuthorized,
+            authorization: themeMusicAuthorization,
+            authenticatedHTTPResolver: appModel.authenticatedHTTPResolver
+        )
+    }
+}
+
 /// Keeps scene-environment invalidation out of the full app root. Process
 /// lifecycle admission is driven independently by UIKit scene notifications.
 private struct PlozziOSScenePhaseEffects: View {
@@ -1011,10 +1032,19 @@ private struct PlozziOSScenePhaseEffects: View {
 
     var body: some View {
         Color.clear
-            .onChange(of: scenePhase, initial: true) { _, newPhase in
-                if newPhase == .active {
-                    appModel.accountsProviders.retryUnconfirmedCredentials()
+            .onChange(of: scenePhase, initial: true) { oldPhase, newPhase in
+                guard newPhase == .active else { return }
+                appModel.accountsProviders.retryUnconfirmedCredentials()
+                // On cold launch (`oldPhase == .active`), `PlozziOSAppModel.init()`
+                // already started cloud sync, heartbeat, and credential publication;
+                // calling `syncCloudOnForeground()` here immediately cancels and
+                // duplicates that work. Only run full foreground resync when
+                // genuinely returning from `.inactive` / `.background`.
+                if oldPhase != .active {
                     appModel.syncCloudOnForeground()
+                } else {
+                    appModel.checkForSyncSetupOffer()
+                    appModel.refreshPendingSyncedServers()
                 }
             }
             .onChange(of: appModel.isActiveProfileAuthorized) { _, authorized in

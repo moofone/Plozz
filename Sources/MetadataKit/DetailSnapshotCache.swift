@@ -139,6 +139,21 @@ public final class DetailSnapshotCache: Sendable {
         return (300, 16 << 20)
     }()
 
+    private static let cleanupQueue = DispatchQueue(
+        label: "com.plozz.metadata.detail-snapshot-cleanup",
+        qos: .utility
+    )
+    private static let cleanupLock = NSLock()
+    nonisolated(unsafe) private static var cleanedDirectories: Set<URL> = []
+
+    private static func scheduleRemoveSupersededCaches(in directory: URL) {
+        let shouldClean = cleanupLock.withLock { cleanedDirectories.insert(directory).inserted }
+        guard shouldClean else { return }
+        cleanupQueue.async {
+            Self.removeSupersededCaches(in: directory)
+        }
+    }
+
     public init(
         directory: URL? = DetailSnapshotCache.defaultDirectory(),
         scope: String? = nil,
@@ -165,7 +180,7 @@ public final class DetailSnapshotCache: Sendable {
             directoryContents: contents,
             debounce: .milliseconds(500)
         )
-        if let directory { Self.removeSupersededCaches(in: directory) }
+        if let directory { Self.scheduleRemoveSupersededCaches(in: directory) }
         if resolved != nil { pruneCoordinator.schedule() }
     }
 
@@ -191,7 +206,7 @@ public final class DetailSnapshotCache: Sendable {
             directoryContents: directoryContents,
             debounce: debounce
         )
-        if let directory { Self.removeSupersededCaches(in: directory) }
+        if let directory { Self.scheduleRemoveSupersededCaches(in: directory) }
         if resolved != nil { pruneCoordinator.schedule() }
     }
 

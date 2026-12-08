@@ -296,7 +296,7 @@ private struct PlozziOSCanonicalItemDetailView: View {
     @State private var seriesPlayTarget: MediaItem?
     @State private var hasResolvedSeriesPlayTarget = false
     @State private var seasonSheet: PlozziOSSeasonPickerMode?
-    @State private var heroPullDistance: CGFloat = 0
+    @State private var heroPullModel = PlozziOSHomeHeroPullModel()
     /// True for the duration of a native edge back-swipe. A small vertical
     /// component of that pan used to reach the scroll view and stretch the hero
     /// while the page was leaving, so the picture appeared to resize/bounce.
@@ -671,7 +671,7 @@ private struct PlozziOSCanonicalItemDetailView: View {
                     // a way over to its show.
                     offersParentNavigation: showsEpisodeSubjectHero(detail.item),
                     presentsEpisodeStill: showsEpisodeSubjectHero(detail.item),
-                    pullDistance: heroPullDistance
+                    pullModel: heroPullModel
                 )
                 .environment(\.plozzArtworkSourceReady, viewModel.artworkSourceIsReady)
                 .detailHeroLogoVisit(scope: appModel.detailArtworkScopeID, subject: detail.item.stablePresentationID)
@@ -767,7 +767,7 @@ private struct PlozziOSCanonicalItemDetailView: View {
                 .allowsHitTesting(false)
         }
         .onChange(of: isInteractivePopActive) { _, active in
-            if active { heroPullDistance = 0 }
+            if active { heroPullModel.update(0) }
         }
         .onScrollPhaseChange { _, phase in
             isHeroScrollActive = phase == .interacting || phase == .decelerating
@@ -786,7 +786,7 @@ private struct PlozziOSCanonicalItemDetailView: View {
             // back-swipe owns the touch, the page must stay fixed.
             guard !isInteractivePopActive else { return }
             guard pullDistance == 0 || isHeroScrollActive else { return }
-            heroPullDistance = pullDistance
+            heroPullModel.update(pullDistance)
         }
         .ignoresSafeArea(.container, edges: .top)
         .modifier(PlozziOSNavigationBackground())

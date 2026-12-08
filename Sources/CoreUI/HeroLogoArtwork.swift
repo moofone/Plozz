@@ -1156,6 +1156,38 @@ actor HeroLogoPipeline {
     private let capacity = 48
     private static let backgroundLimiter = ConcurrencyLimiter(limit: 2)
 
+    /// Dedicated off-pool queues for CPU-bound RGBA pixel analysis/cropping
+    /// (`preparedAsHeroLogo()` and `HeroBackgroundSampler.sampleImage`). Mirrors
+    /// `ArtworkImageCache.decodeQueueFG/BG` so multi-megapixel logo loops never
+    /// starve Swift's cooperative thread pool on tvOS/iOS.
+    static let cpuQueueFG: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.plozz.artwork.hero-logo.fg"
+        queue.maxConcurrentOperationCount = 2
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    static let cpuQueueBG: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.plozz.artwork.hero-logo.bg"
+        queue.maxConcurrentOperationCount = 2
+        queue.qualityOfService = .utility
+        return queue
+    }()
+
+    static func runOffCooperativePool<T: Sendable>(
+        background: Bool,
+        _ work: @escaping @Sendable () -> T
+    ) async -> T {
+        let queue = background ? cpuQueueBG : cpuQueueFG
+        return await withCheckedContinuation { continuation in
+            queue.addOperation {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+
     func preparedLogo(
         for reference: ArtworkReference,
         priority: TaskPriority = .userInitiated
@@ -1290,11 +1322,14 @@ actor HeroLogoPipeline {
     }
 
     private static func fetchAndPrepare(_ reference: ArtworkReference, background: Bool) async -> PreparedLogo? {
+        guard !Task.isCancelled else { return nil }
         switch reference {
         case .remote(let url):
             if url.isFileURL {
-                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-                return decodeAndPrepare(data)
+                return await runOffCooperativePool(background: background) {
+                    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+                    return decodeAndPrepare(data)
+                }
             }
             guard let (data, response) = try? await ArtworkSession.data(from: url) else {
                 return nil
@@ -1302,7 +1337,10 @@ actor HeroLogoPipeline {
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 return nil
             }
-            return decodeAndPrepare(data)
+            guard !Task.isCancelled else { return nil }
+            return await runOffCooperativePool(background: background) {
+                decodeAndPrepare(data)
+            }
         case .networkFile:
             guard let image = await ArtworkImageCache.shared.image(
                 for: reference,
@@ -1311,7 +1349,10 @@ actor HeroLogoPipeline {
             ) else {
                 return nil
             }
-            return image.preparedAsHeroLogo()
+            guard !Task.isCancelled else { return nil }
+            return await runOffCooperativePool(background: background) {
+                image.preparedAsHeroLogo()
+            }
         }
     }
 
@@ -1913,8 +1954,12 @@ public enum HeroBackgroundSampler {
             if let running = inFlight[key] {
                 return await running.value
             }
-            let task = Task.detached(priority: .utility) {
-                if let image { return HeroBackgroundSampler.sampleImage(image, region: region) }
+            let task = Task(priority: .utility) {
+                if let image {
+                    return await HeroLogoPipeline.runOffCooperativePool(background: true) {
+                        HeroBackgroundSampler.sampleImage(image, region: region)
+                    }
+                }
                 return await HeroBackgroundSampler.sampleOne(reference, region: region, variant: variant)
             }
             inFlight[key] = task
@@ -1948,7 +1993,10 @@ public enum HeroBackgroundSampler {
         variant: ArtworkImageVariant
     ) async -> HeroBackgroundSample? {
         guard let image = await ArtworkImageCache.shared.image(for: reference, variant: variant) else { return nil }
-        return sampleImage(image, region: region)
+        guard !Task.isCancelled else { return nil }
+        return await HeroLogoPipeline.runOffCooperativePool(background: true) {
+            sampleImage(image, region: region)
+        }
     }
 
     private static func sampleImage(_ image: UIImage, region: CGRect) -> HeroBackgroundSample? {
