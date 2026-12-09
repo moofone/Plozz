@@ -365,6 +365,27 @@ final class PrototypeGuideGlassRow {
         return cell
     }
 
+    /// Programme cells this row holds, shown and spare.
+    var cellCapacity: Int { shown.count + pool.count }
+    /// The most programme cells this row has on show.
+    var shownCellCount: Int { shown.count }
+
+    /// Adds spare programme cells until the row holds `count`, while `CACurrentMediaTime()` is before `deadline`. Run while the
+    /// guide is still, so a row reused for a busier channel mid-glide takes cells from its pool instead of building views on a
+    /// moving frame. Returns whether the row is full.
+    @discardableResult
+    func prewarm(to count: Int, until deadline: CFTimeInterval) -> Bool {
+        while cellCapacity < count {
+            guard CACurrentMediaTime() < deadline else { return false }
+            let cell = PrototypeGuideGlassCell()
+            cell.row = self
+            cell.isHidden = true
+            programmes.addSubview(cell)
+            pool.append(cell)
+        }
+        return true
+    }
+
     private func recycle(_ cell: PrototypeGuideGlassCell) {
         cell.slot = nil
         cell.setInk(nil, alpha: 0)
@@ -609,6 +630,11 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
     /// there, so the text neither truncates under the moving card nor shifts when the cell takes over the look.
     private var inkTitleFrame: CGRect = .zero
     private var inkTagFrame: CGRect = .zero
+    /// The ink is set up only when the card first passes over the cell (`prepareInk`), not for every cell a row builds:
+    /// a row coming into view mid-glide then sets and measures one label per programme, not two.
+    private var inkStale = true
+    private var inkFramesStale = true
+    private var inkLayout: (x: CGFloat, available: CGFloat, spacing: CGFloat, tagWidth: CGFloat, rtl: Bool)?
     private let hold = PrototypeGuideGlassHold()
     private var menuInteraction: UIContextMenuInteraction?
 
@@ -678,33 +704,26 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         switch content {
         case .program(let program, _, _, _):
-            title.text = program.title
-            inkTitle.text = program.title
+            if title.text != program.title { title.text = program.title }
             if program.isContinuousLoop {
                 let loopTag = self.loopTag ?? makeTag()
                 loopTag.text = LiveTVPrototypeProgram.loopTag
-                loopTag.font = .systemFont(ofSize: model.fontSize * 0.8, weight: .semibold)
+                Self.setFont(Self.font(model.fontSize * 0.8, .semibold), on: loopTag)
                 loopTag.isHidden = false
-                inkTag.text = loopTag.text
-                inkTag.font = loopTag.font
-                inkTag.isHidden = false
             } else {
                 loopTag?.isHidden = true
-                inkTag.isHidden = true
             }
         case .gap:
             let words: LocalizedStringResource = model.isIdleEvent ? "No event" : "No guide information"
-            title.text = model.text(words)
-            inkTitle.text = title.text
+            let text = model.text(words)
+            if title.text != text { title.text = text }
             loopTag?.isHidden = true
-            inkTag.isHidden = true
         }
-        title.textAlignment = model.isRightToLeft ? .right : .left
-        inkTitle.textAlignment = title.textAlignment
-        inkTitle.font = .systemFont(ofSize: model.fontSize, weight: isProgram ? .semibold : .medium)
-        let litInk = Self.ink(tone: tone, lit: true)
-        inkTitle.textColor = litInk
-        inkTag.textColor = litInk.withAlphaComponent(litInk.cgColor.alpha * 0.7)
+        let alignment: NSTextAlignment = model.isRightToLeft ? .right : .left
+        if title.textAlignment != alignment { title.textAlignment = alignment }
+        inkStale = true
+        inkFramesStale = true
+        if let inkRect, !inkClip.isHidden { placeInk(in: inkRect) }
         let showsBars = isProgram && PrototypeGuideEqMetrics.isShown(
             channelIsPlaying: model.playing, phase: programPhase(model))
         if showsBars {
@@ -778,10 +797,13 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         backgroundColor = lit ? .white : UIColor.white.withAlphaComponent(tone.fillOpacity)
         track.isHidden = !(lit && tone == .onNow)
         let weight: UIFont.Weight = lit && isProgram ? .semibold : .medium
-        title.font = .systemFont(ofSize: model.fontSize, weight: weight)
+        Self.setFont(Self.font(model.fontSize, weight), on: title)
         let ink = Self.ink(tone: tone, lit: lit, idleEvent: !isProgram && model.isIdleEvent)
-        title.textColor = ink
-        loopTag?.textColor = ink.withAlphaComponent(ink.cgColor.alpha * 0.7)
+        if title.textColor != ink { title.textColor = ink }
+        if let loopTag {
+            let tagInk = ink.withAlphaComponent(ink.cgColor.alpha * 0.7)
+            if loopTag.textColor != tagInk { loopTag.textColor = tagInk }
+        }
         bars?.tintColor = ink
         if isProgram, model.offersReminders, case .program(let program, _, _, _) = content {
             let mark = PrototypeGuideReminderMark.resolve(
@@ -801,6 +823,46 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         // The card over this cell is drawn in ink only while the cell is not lit: show or hide it in this same frame.
         if litChanged, inkRect != nil { setInk(inkRect, alpha: inkClip.alpha) }
         setNeedsLayout()
+    }
+
+    private struct FontKey: Hashable {
+        let size: CGFloat
+        let weight: CGFloat
+    }
+
+    private static var fonts: [FontKey: UIFont] = [:]
+
+    /// The guide's system font at `size` and `weight`, one instance per pair: setting a label's font to the instance it
+    /// already has is skipped (`setFont`), where a fresh equal font would rebuild the label's text.
+    static func font(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
+        let key = FontKey(size: size, weight: weight.rawValue)
+        if let font = fonts[key] { return font }
+        let font = UIFont.systemFont(ofSize: size, weight: weight)
+        fonts[key] = font
+        return font
+    }
+
+    private static func setFont(_ font: UIFont, on label: UILabel) {
+        if label.font !== font { label.font = font }
+    }
+
+    /// Sets the ink's labels to the cell's text in the focused look, once per content change.
+    private func prepareInk() {
+        guard inkStale, let model else { return }
+        inkStale = false
+        if inkTitle.text != title.text { inkTitle.text = title.text }
+        if inkTitle.textAlignment != title.textAlignment { inkTitle.textAlignment = title.textAlignment }
+        Self.setFont(Self.font(model.fontSize, isProgram ? .semibold : .medium), on: inkTitle)
+        let litInk = Self.ink(tone: tone, lit: true)
+        if inkTitle.textColor != litInk { inkTitle.textColor = litInk }
+        if let loopTag, case .program(let program, _, _, _) = content, program.isContinuousLoop {
+            inkTag.text = loopTag.text
+            Self.setFont(loopTag.font, on: inkTag)
+            inkTag.textColor = litInk.withAlphaComponent(litInk.cgColor.alpha * 0.7)
+            inkTag.isHidden = false
+        } else {
+            inkTag.isHidden = true
+        }
     }
 
     /// Black on the focused white card (a finished programme's, or a gap's, at 45%); otherwise the tone's white.
@@ -887,22 +949,34 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             loopTag.frame = CGRect(x: place(x + titleWidth + spacing, tagWidth), y: (height - tagHeight) / 2,
                                width: tagWidth, height: tagHeight)
         }
-        // The focused look's layout, for the ink: the same steps with the semibold title.
-        let inkTitleWidth = min(max(0, available), ceil(inkTitle.intrinsicContentSize.width))
-        let inkLineHeight = ceil(inkTitle.font.lineHeight)
-        inkTitleFrame = CGRect(x: place(x, inkTitleWidth), y: (height - inkLineHeight) / 2,
-                               width: inkTitleWidth, height: inkLineHeight)
-        if let loopTag, tagWidth > 0 {
-            let tagHeight = ceil(loopTag.font.lineHeight)
-            inkTagFrame = CGRect(x: place(x + inkTitleWidth + spacing, tagWidth), y: (height - tagHeight) / 2,
-                                 width: tagWidth, height: tagHeight)
-        } else {
-            inkTagFrame = .zero
-        }
+        // The focused look's layout, for the ink, is worked out when the card next passes over the cell.
+        inkLayout = (x, available, spacing, tagWidth, rtl)
+        inkFramesStale = true
         if let inkRect, !inkClip.isHidden { placeInk(in: inkRect) }
     }
 
+    /// The focused look's layout: the same steps as `layoutSubviews` with the semibold title.
+    private func layOutInk() {
+        guard inkFramesStale, let layout = inkLayout else { return }
+        inkFramesStale = false
+        let width = bounds.width, height = bounds.height
+        func place(_ x: CGFloat, _ w: CGFloat) -> CGFloat { layout.rtl ? width - x - w : x }
+        let inkTitleWidth = min(max(0, layout.available), ceil(inkTitle.intrinsicContentSize.width))
+        let inkLineHeight = ceil(inkTitle.font.lineHeight)
+        inkTitleFrame = CGRect(x: place(layout.x, inkTitleWidth), y: (height - inkLineHeight) / 2,
+                               width: inkTitleWidth, height: inkLineHeight)
+        if let loopTag, layout.tagWidth > 0 {
+            let tagHeight = ceil(loopTag.font.lineHeight)
+            inkTagFrame = CGRect(x: place(layout.x + inkTitleWidth + layout.spacing, layout.tagWidth),
+                                 y: (height - tagHeight) / 2, width: layout.tagWidth, height: tagHeight)
+        } else {
+            inkTagFrame = .zero
+        }
+    }
+
     private func placeInk(in rect: CGRect) {
+        prepareInk()
+        layOutInk()
         inkTitle.frame = inkTitleFrame.offsetBy(dx: -rect.minX, dy: -rect.minY)
         inkTag.frame = inkTagFrame.offsetBy(dx: -rect.minX, dy: -rect.minY)
     }

@@ -23,6 +23,10 @@ final class GuideFramePacingProbe: NSObject {
     private var busyObserver: CFRunLoopObserver?
     private var busyStart: CFTimeInterval = 0
     private var longestBusy: CFTimeInterval = 0
+    /// Per window: the longest main-thread busy stretch of any frame, and how many frames had one over 8 / 12 ms.
+    private var maxBusy: CFTimeInterval = 0
+    private var busy8 = 0
+    private var busy12 = 0
 
     /// The guide moved (scroll, focus, timeline): keeps the probe counting for the next `idleStop` seconds.
     func noteMotion() {
@@ -83,6 +87,9 @@ final class GuideFramePacingProbe: NSObject {
                       max(0, lastTimestamp - lastMotion) * 1000, Date().timeIntervalSince1970)
             }
             worst = max(worst, gap)
+            maxBusy = max(maxBusy, longestBusy)
+            if longestBusy > 0.008 { busy8 += 1 }
+            if longestBusy > 0.012 { busy12 += 1 }
         }
         lastTimestamp = now
         // The busy stretch in progress (this tick runs inside it) counts towards the next frame.
@@ -99,7 +106,11 @@ final class GuideFramePacingProbe: NSObject {
 
     private func flush() {
         guard frames > 0 else { return }
-        NSLog("GUIDEPACE frames=%ld long=%ld dropped=%ld worstMs=%.1f", frames, long, dropped, worst * 1000)
+        NSLog("GUIDEPACE frames=%ld long=%ld dropped=%ld worstMs=%.1f maxBusyMs=%.1f busy8=%ld busy12=%ld",
+              frames, long, dropped, worst * 1000, maxBusy * 1000, busy8, busy12)
+        maxBusy = 0
+        busy8 = 0
+        busy12 = 0
         frames = 0
         long = 0
         dropped = 0

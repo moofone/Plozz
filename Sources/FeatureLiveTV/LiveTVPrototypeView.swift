@@ -230,8 +230,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @Environment(\.liveTVGlassLayout) private var glassLayout
     #if os(tvOS)
     /// The guide row's height at the current text size, the same metric the row list scales its rows by.
-    @ScaledMetric(relativeTo: .subheadline) private var nativeRowHeight = PrototypeLayout.rowHeight
-    @Environment(\.displayScale) private var displayScale
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -653,7 +651,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 guideContent(layout, canvasWidth: geometry.size.width)
                 .environment(\.prototypeGuideAnimationsPaused, expanded || hidesGuideForPopup || !isActive)
                 #if os(tvOS)
-                .environment(\.prototypeGuideSheetPlan, guideSheetPlan(layout))
                 .focusSection()
                 .focusScope(glassFocusScope)
                 .disabled(glassPresentation.trapsFocus)
@@ -662,7 +659,16 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 .environment(\.prototypeScrollTopBoundary, geometry.frame(in: .global).minY + layout.bounds.minY)
                 #endif
                 .frame(width: geometry.size.width, height: geometry.size.height)
-                // The guide's rows sit straight on the background: no glass sheet behind them (the plan still lays them out).
+                #if os(tvOS)
+                // Over a playing picture the times and rows sit on glass, placed from the same layout as without one.
+                .background(alignment: .topLeading) {
+                    if usesGuideSheet, !model.guideRowIDs.isEmpty, !isSearching {
+                        PrototypeGuideBacking(glass: glassLayout, canvas: layout.bounds.size, origin: layout.bounds.origin)
+                            .opacity(expanded || hidesGuideForPopup ? 0 : 1)
+                            .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
+                    }
+                }
+                #endif
                 #if os(iOS)
                 .contentShape(PrototypeGuideHitRegion(
                     top: layout.heroHeight > 0 ? max(0, layout.videoFrame.maxY) : 0,
@@ -2559,14 +2565,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             || multiview.panes.contains { $0.preparation.current != nil }
     }
 
-    /// The layout the guide is placed with: lower, with a shorter ruler, while it sits on the glass sheet.
-    private var guideGlassLayout: LiveTVGlassLayout {
-        #if os(tvOS)
-        usesGuideSheet ? glassLayout.withGuideSheet() : glassLayout
-        #else
-        glassLayout
-        #endif
-    }
+    /// The layout the guide is placed with. The same with or without a picture playing: the guide has no sheet to sit on, so
+    /// starting playback must not move, resize or re-row it.
+    private var guideGlassLayout: LiveTVGlassLayout { glassLayout }
 
     #if os(tvOS)
     /// A picture plays under the guide and the system glass can carry it: the times and rows sit on one glass sheet and the dark edge
@@ -2577,16 +2578,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         return PrototypePlayingGlass.usesSDKGlass(
             hasPicture: hasMountedPicture, isMultiview: multiview.isEnabled, reduceTransparency: reduceTransparency,
             increasedContrast: colorContrast == .increased, sdkHasLiquidGlass: sdkHasLiquidGlass)
-    }
-
-    /// The sheet's geometry while the guide is on it (nil when there are no rows to hold, or no sheet).
-    private func guideSheetPlan(_ layout: PrototypePreviewLayout) -> PrototypeGuideSheetPlan? {
-        guard usesGuideSheet, !model.guideRowIDs.isEmpty, !isSearching else { return nil }
-        // The rows are drawn at the scaled height (larger text), so the sheet is sized by that same pitch, not the unscaled one.
-        return PrototypeGuideSheetPlan(
-            glass: glassLayout, canvas: layout.bounds.size, rowCount: model.guideRowIDs.count,
-            rowHeight: PrototypeLayout.rowHeight(for: layout.bounds.size.width, scaledHeight: nativeRowHeight),
-            displayScale: displayScale)
     }
 
     private func requestPlateFromMenuRow(_ request: PrototypeGuidePlateRequest) {

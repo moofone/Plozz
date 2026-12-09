@@ -64,6 +64,9 @@ extension LiveTVPrototypeImportModel {
                     guard let nativePrograms = try? await context.provider.cachedLiveTVGuide(
                         channelIDs: nativeIDs, from: chunkStart, to: end
                     ), !nativePrograms.isEmpty else { continue }
+                    // Publishing re-renders the page (about a frame's work): never on a moving frame. Saved listings
+                    // still show the moment the glide stops, without the quiet period network loads wait for.
+                    await guideMotion.waitUntilStopped()
                     guard !Task.isCancelled,
                           acceptServerResult(
                             source, context: context, request: request, sourceRevision: sourceRevision, into: model

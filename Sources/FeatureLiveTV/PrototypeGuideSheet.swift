@@ -140,6 +140,44 @@ struct PrototypePanelGlass<S: InsettableShape>: View {
     }
 }
 
+/// The glass behind the guide while a picture plays under it: from just above the time ruler to past the screen's bottom edge (the
+/// list runs to it), round the plates and programmes. Placed from the plain layout, so playback starting adds it and moves nothing.
+/// One still layer behind the row list: Up/Down never re-renders it, and the system composites its glass over the picture.
+struct PrototypeGuideBacking: View {
+    let frame: CGRect
+    let cornerRadius: CGFloat
+    let canvasWidth: CGFloat
+    /// The origin of the screen's coordinates in this layer's (the layout's `bounds.origin`).
+    let origin: CGPoint
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    /// `glass` is the plain layout, `canvas` the layout's bounds.
+    init(glass: LiveTVGlassLayout, canvas: CGSize, origin: CGPoint) {
+        (frame, cornerRadius) = Self.placement(glass: glass, canvas: canvas)
+        canvasWidth = canvas.width
+        self.origin = origin
+    }
+
+    static func placement(glass: LiveTVGlassLayout, canvas: CGSize) -> (frame: CGRect, cornerRadius: CGFloat) {
+        let padding = PrototypePlayingGlass.sheetPadding * glass.pixelScale
+        let radius = glass.cellRadius + padding
+        let top = glass.guideTop - glass.ui(PrototypePlayingGlass.rulerInset)
+        // From the plates' leading edge less the gap, to the programmes' trailing edge plus it; the bottom corners off screen.
+        let left = glass.leadingInset - padding
+        let right = canvas.width - glass.trailingInset - glass.cellGap + padding
+        return (CGRect(x: left, y: top, width: right - left, height: canvas.height - top + radius), radius)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        PrototypePanelGlass(shape: shape)
+            .frame(width: frame.width, height: frame.height)
+            .position(
+                x: layoutDirection == .rightToLeft ? canvasWidth - (origin.x + frame.midX) : origin.x + frame.midX,
+                y: origin.y + frame.midY)
+    }
+}
+
 /// The fixed scrim over a playing picture (see `PrototypePlayingGlass.scrimTopHeight`).
 struct PrototypePlayingScrim: View {
     var body: some View {

@@ -1782,13 +1782,25 @@ public final class LiveTVGuideMotionGate {
     /// How long the guide must stay still before held work runs.
     nonisolated static let quietDelay: Duration = .milliseconds(900)
     /// The longest a wait holds work back: a guide moving continuously still gets its listings.
-    nonisolated static let longestWait: Duration = .seconds(8)
+    public nonisolated static let longestWait: Duration = .seconds(8)
+    /// The longest `waitUntilStopped` holds work back, should a glide never report its end.
+    public nonisolated static let longestStop: Duration = .seconds(1)
+    private let longestWait: Duration
+    private let longestStop: Duration
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var deadline: Task<Void, Never>?
+    private var stopDeadline: Task<Void, Never>?
     private var quiet: Task<Void, Never>?
     private var isQuiet = true
+    /// `longestWait` passed while the guide was mid-glide: the held work runs as that glide stops, not on its frames.
+    private var releasesAtStop = false
 
-    public init() {}
+    public init(longestWait: Duration = LiveTVGuideMotionGate.longestWait,
+                longestStop: Duration = LiveTVGuideMotionGate.longestStop) {
+        self.longestWait = longestWait
+        self.longestStop = longestStop
+    }
 
     public var isMoving = false {
         didSet {
@@ -1799,6 +1811,10 @@ public final class LiveTVGuideMotionGate {
                 isQuiet = false
                 return
             }
+            resumeStopWaiters()
+            if releasesAtStop {
+                resume()
+            }
             quiet = Task { [weak self] in
                 try? await Task.sleep(for: Self.quietDelay)
                 guard !Task.isCancelled, let self, !self.isMoving else { return }
@@ -1808,7 +1824,8 @@ public final class LiveTVGuideMotionGate {
         }
     }
 
-    /// Returns at once while the guide is quiet, else once it pauses (or after `longestWait`).
+    /// Returns at once while the guide is quiet, else once it pauses, or once `longestWait` has passed and no glide is
+    /// on screen.
     public func waitUntilStill() async {
         guard !isQuiet else { return }
         await withCheckedContinuation { continuation in
@@ -1817,7 +1834,26 @@ public final class LiveTVGuideMotionGate {
         }
     }
 
+    /// Returns at once unless the guide is mid-glide, else as soon as that glide stops (or after `longestStop`): for cheap
+    /// work that must not land on a moving frame but shouldn't wait out the whole quiet period either.
+    public func waitUntilStopped() async {
+        guard isMoving else { return }
+        await withCheckedContinuation { continuation in
+            stopWaiters.append(continuation)
+            armStopDeadline()
+        }
+    }
+
+    private func resumeStopWaiters() {
+        stopDeadline?.cancel()
+        stopDeadline = nil
+        let resumed = stopWaiters
+        stopWaiters.removeAll()
+        for waiter in resumed { waiter.resume() }
+    }
+
     private func resume() {
+        releasesAtStop = false
         deadline?.cancel()
         deadline = nil
         let resumed = waiters
@@ -1827,10 +1863,23 @@ public final class LiveTVGuideMotionGate {
 
     private func armDeadline() {
         guard deadline == nil else { return }
-        deadline = Task { [weak self] in
-            try? await Task.sleep(for: Self.longestWait)
+        deadline = Task { [weak self, longestWait] in
+            try? await Task.sleep(for: longestWait)
+            guard !Task.isCancelled, let self else { return }
+            if self.isMoving {
+                self.releasesAtStop = true
+            } else {
+                self.resume()
+            }
+        }
+    }
+
+    private func armStopDeadline() {
+        guard stopDeadline == nil else { return }
+        stopDeadline = Task { [weak self, longestStop] in
+            try? await Task.sleep(for: longestStop)
             guard !Task.isCancelled else { return }
-            self?.resume()
+            self?.resumeStopWaiters()
         }
     }
 }

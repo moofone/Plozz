@@ -85,8 +85,9 @@ struct PrototypeGlassHero: View {
             PrototypeGlassHeading(inputs: inputs, items: menuItems)
                 .opacity(inputs.isHeadingOpen ? 0 : 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, Self.headingLeadingInset(layout, glass: glass, onSheet: inputs.glassBacking))
-                .offset(y: Self.headingDropPoints(glass, onSheet: inputs.glassBacking))
+                // Placed the same whether or not a picture plays (`glassBacking` only changes the look), so playback doesn't move it.
+                .padding(.leading, Self.headingLeadingInset(layout, glass: glass, onSheet: false))
+                .offset(y: Self.headingDropPoints(glass, onSheet: false))
             column
                 .frame(width: glass.ui(Self.columnWidth), alignment: .leading)
                 .background { if inputs.glassBacking { backing } }

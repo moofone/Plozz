@@ -346,6 +346,13 @@ struct PrototypeGuideTimelineJump: Equatable {
     let sequence: Int
 }
 
+/// Spare programme cells every built glass row should hold: its busiest neighbour's count and a margin, so a row reused for a
+/// busier channel mid-glide takes cells from its pool. Topped up only while the guide is still, `slice` per run-loop turn.
+enum PrototypeGuideCellWarmup {
+    static let slice: CFTimeInterval = 0.003
+    static func cellCount(busiestRow: Int) -> Int { min(32, max(16, busiestRow + 4)) }
+}
+
 /// Two focusable content planes in each reusable row, but only one scroll view.
 /// Stationary content gets the viewport width; scrolling content gets the full timeline width.
 struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling: View>: UIViewControllerRepresentable {
@@ -1393,11 +1400,43 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                     reportsMotion = false
                     parentView?.motionChanged(false)
                 }
+                if usesGlassRows { schedulePoolWarmup() }
             }
             settledWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + PrototypeGuideMotion.settleDelay, execute: work)
         }
         private var glassCache: [LiveTVGuideRowID: PrototypeGuideGlassRowInput] = [:]
+
+        // MARK: Spare programme cells
+
+        private var poolWarmupScheduled = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            if usesGlassRows { schedulePoolWarmup() }
+        }
+
+        private func schedulePoolWarmup() {
+            guard !poolWarmupScheduled else { return }
+            poolWarmupScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                poolWarmupScheduled = false
+                warmRowPools()
+            }
+        }
+
+        private func warmRowPools() {
+            guard collectionView.window != nil, !scroller.isGliding, !reportsMotion, cardRect == nil,
+                  verticalHoldRecognizer?.isTrackingPress != true else { return }
+            let rows = collectionView.visibleCells.compactMap { ($0 as? Cell)?.glass }
+            let target = PrototypeGuideCellWarmup.cellCount(busiestRow: rows.map(\.shownCellCount).max() ?? 0)
+            let deadline = CACurrentMediaTime() + PrototypeGuideCellWarmup.slice
+            for row in rows where !row.prewarm(to: target, until: deadline) {
+                schedulePoolWarmup()
+                return
+            }
+        }
         private var glassCacheKey: AnyHashable?
         /// The glass control UIKit focus is on now, and the one last reported to SwiftUI.
         private var glassFocused: LiveTVGuideFocusTarget?
