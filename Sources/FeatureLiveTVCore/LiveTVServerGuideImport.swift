@@ -8,6 +8,96 @@ extension LiveTVPrototypeImportModel {
     public static let maximumServerGuideChannelsPerRequest = 2_000
     private static let maximumServerGuideWindows = 128
 
+    /// Publishes already-saved local guide listings immediately without touching the network
+    /// or marking uncovered channels as empty, so scrolling stays populated even when a
+    /// background refresh or per-channel gap-fill is in progress.
+    public func preloadCachedServerGuides(
+        channelIDs: [String], from: Date, to: Date, into model: LiveTVPrototypeModel
+    ) async {
+        var seen = Set<String>()
+        let requestedIDs = channelIDs.filter { seen.insert($0).inserted && serverChannelReferences[$0] != nil }
+        guard !requestedIDs.isEmpty else { return }
+        let duration = to.timeIntervalSince(from)
+        guard from.timeIntervalSince1970.isFinite, to.timeIntervalSince1970.isFinite, duration > 0,
+              duration <= Self.maximumServerGuideRequestDuration * Double(Self.maximumServerGuideWindows) else {
+            return
+        }
+        let request = serverRevision
+        for source in configuration.servers where source.isEnabled {
+            guard request == serverRevision, !Task.isCancelled else { return }
+            let globalIDs = requestedIDs.filter {
+                serverChannelReferences[$0]?.sourceID == source.id
+                    && serverChannelReferences[$0]?.accountID == source.accountID
+            }
+            guard !globalIDs.isEmpty, cachedServerCatalogs[source.id] != nil,
+                  serverSources.first(where: { $0.id == source.id })?.availability?.supportsGuide == true
+            else { continue }
+            guard let context = authorizedContext(for: source),
+                  cachedServerCatalogs[source.id]?.authorizationID == context.authorizationID,
+                  cachedServerCatalogs[source.id]?.kind == context.kind else { continue }
+            let sourceRevision = serverSourceRevisions[source.id, default: 0]
+            var start = from
+            while start < to {
+                guard currentServerRequest(source, request: request, sourceRevision: sourceRevision),
+                      !Task.isCancelled else { return }
+                let end = min(to, start.addingTimeInterval(Self.maximumServerGuideRequestDuration))
+                guard end > start else { return }
+                let chunkStart = start
+                start = end
+                let missingIDs = globalIDs.filter {
+                    switch serverGuideState(channelID: $0, from: chunkStart, to: end) {
+                    case .noListings: return false
+                    case .loading:
+                        return !serverGuideCoveragePhases(channelID: $0, from: chunkStart, to: end)
+                            .allSatisfy { $0 == .loaded }
+                    default: return true
+                    }
+                }
+                for offset in stride(from: 0, to: missingIDs.count, by: Self.maximumServerGuideChannelsPerRequest) {
+                    guard currentServerRequest(source, request: request, sourceRevision: sourceRevision),
+                          !Task.isCancelled else { return }
+                    let batch = Array(missingIDs[offset..<min(
+                        missingIDs.count, offset + Self.maximumServerGuideChannelsPerRequest
+                    )])
+                    let nativeIDs = batch.compactMap { serverChannelReferences[$0]?.channelID }
+                    guard nativeIDs.count == batch.count else { continue }
+                    guard let nativePrograms = try? await context.provider.cachedLiveTVGuide(
+                        channelIDs: nativeIDs, from: chunkStart, to: end
+                    ), !nativePrograms.isEmpty else { continue }
+                    guard !Task.isCancelled,
+                          acceptServerResult(
+                            source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                          ),
+                          var catalog = cachedServerCatalogs[source.id] else { return }
+                    let requested = Set(batch)
+                    guard let programs = try? catalog.mapPrograms(nativePrograms, source: source).filter({
+                        requested.contains($0.channelID) && $0.end > chunkStart && $0.start < end
+                    }), !programs.isEmpty else { continue }
+                    let covered = Set(programs.map(\.channelID))
+                    var merged = Dictionary(uniqueKeysWithValues: catalog.programs.filter {
+                        !covered.contains($0.channelID) || $0.end <= chunkStart || $0.start >= end
+                    }.map { ($0.id, $0) })
+                    for program in programs { merged[program.id] = program }
+                    let previous = cachedServerCatalogs[source.id]
+                    let nextPrograms = merged.values.sorted {
+                        $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start
+                    }
+                    let pendingChanged = !catalog.pendingGuideChannelIDs.isDisjoint(with: covered)
+                    guard nextPrograms != catalog.programs || pendingChanged else { continue }
+                    catalog.programs = nextPrograms
+                    catalog.pendingGuideChannelIDs.subtract(covered)
+                    cachedServerCatalogs[source.id] = catalog
+                    do {
+                        try validateCacheBudget()
+                        try publishPlaylists(into: model)
+                    } catch {
+                        cachedServerCatalogs[source.id] = previous
+                    }
+                }
+            }
+        }
+    }
+
     /// Fills only the requested native channel/window coverage. Set force for an explicit refresh.
     public func reloadServerGuides(
         channelIDs: [String], from: Date, to: Date, into model: LiveTVPrototypeModel, force: Bool = false

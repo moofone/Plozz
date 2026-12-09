@@ -81,4 +81,35 @@ final class LiveChannelMeasuredQualityTests: XCTestCase {
         XCTAssertEqual(IPTVChannelTag.guideBadge(in: [.k4], measured: .ultraHD), .k4)
         XCTAssertNil(IPTVChannelTag.guideBadge(in: [.hd], measured: .ultraHD), "a measured 4K channel is not given a badge the name never claimed")
     }
+
+    func testSingle4KObservationFlipsChannelToCertifiedImmediatelyAndSurvivesRelaunch() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("certified-\(UUID().uuidString)/m.json")
+        let firstDate = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        let store = LiveChannelMeasuredQualityStore(fileURL: url)
+
+        // Three off-peak 1080p observations keep the channel uncertified.
+        for _ in 0..<3 {
+            store.record(height: 1_080, sourceID: "s", channelID: "sn4k", at: firstDate)
+        }
+        XCTAssertFalse(store.isCertified4K(sourceID: "s", channelID: "sn4k"))
+        XCTAssertNil(IPTVChannelTag.guideBadge(in: [.k4], measured: store.label(sourceID: "s", channelID: "sn4k"), isCertified4K: false))
+
+        // One real 2160p observation immediately certifies the channel even though 1080p is still the mode.
+        store.record(height: 2_160, sourceID: "s", channelID: "sn4k", at: firstDate.addingTimeInterval(60))
+        XCTAssertTrue(store.isCertified4K(sourceID: "s", channelID: "sn4k"))
+        XCTAssertEqual(store.certified4KDate(sourceID: "s", channelID: "sn4k"), firstDate.addingTimeInterval(60))
+        XCTAssertEqual(
+            IPTVChannelTag.guideBadge(
+                in: [.k4],
+                measured: store.label(sourceID: "s", channelID: "sn4k"),
+                isCertified4K: store.isCertified4K(sourceID: "s", channelID: "sn4k")
+            ),
+            .k4
+        )
+
+        // Certification survives store relaunch.
+        let reloaded = LiveChannelMeasuredQualityStore(fileURL: url)
+        XCTAssertTrue(reloaded.isCertified4K(sourceID: "s", channelID: "sn4k"))
+        XCTAssertEqual(reloaded.certified4KDate(sourceID: "s", channelID: "sn4k"), firstDate.addingTimeInterval(60))
+    }
 }

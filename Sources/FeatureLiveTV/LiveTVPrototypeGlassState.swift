@@ -236,26 +236,44 @@ extension LiveTVPrototypeGlassPresentation {
     }
 }
 
-/// What Back does on the guide page, in the mockup's order: an open presentation closes first,
-/// then (playing) the picture goes full-screen, and only with nothing playing is Back the app's own
-/// (the rail, then Home). In the full-screen picture Back belongs to the player, which reopens the guide.
+/// What Back does on the guide page, in the mockup's order: an open search or presentation closes
+/// first, then (playing) the picture goes full-screen, and only with nothing playing is Back the
+/// app's own (the rail, then Home). In the full-screen picture Back belongs to the player, which
+/// reopens the guide.
 enum LiveTVPrototypeBackAction: Equatable {
+    case closeSearch
     case closePresentation
     case showVideoFullScreen
     case shell
     case player
 
     static func resolve(
-        presentation: LiveTVPrototypeGlassPresentation, isPlaying: Bool, isFullScreen: Bool
+        presentation: LiveTVPrototypeGlassPresentation, isPlaying: Bool, isFullScreen: Bool, isSearching: Bool = false
     ) -> LiveTVPrototypeBackAction {
         if isFullScreen { return .player }
+        if isSearching { return .closeSearch }
         if presentation.handlesBack { return .closePresentation }
         if presentation == .none, isPlaying { return .showVideoFullScreen }
         return .shell
     }
 
     /// Whether the guide page claims the press; otherwise it passes through to the shell or player.
-    var handledByGuide: Bool { self == .closePresentation || self == .showVideoFullScreen }
+    var handledByGuide: Bool { self == .closeSearch || self == .closePresentation || self == .showVideoFullScreen }
+}
+
+/// Where dismissing Live TV Search lands when the user presses Back without choosing a category.
+/// Opening Search from the Favourite Filter list returns to that list with focus on Search, rather
+/// than dropping back to the guide or expanding background playback.
+enum LiveTVSearchCloseDestination: Equatable {
+    case quickMenu(focusEntryID: String)
+    case guide
+
+    static func resolve(openedFromQuickMenu: Bool, canPresentQuickMenu: Bool) -> Self {
+        if openedFromQuickMenu, canPresentQuickMenu {
+            return .quickMenu(focusEntryID: LiveTVFilterListRow.search.entryID)
+        }
+        return .guide
+    }
 }
 
 /// Whether Watch from the guide still shows the guide: the player has been asked for (`isExpanded`) but this channel's

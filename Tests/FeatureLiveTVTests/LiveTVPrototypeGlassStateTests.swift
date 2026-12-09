@@ -281,7 +281,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
                     let action = BackAction.resolve(presentation: state, isPlaying: isPlaying, isFullScreen: isFullScreen)
                     XCTAssertEqual(action == .closePresentation, state.handlesBack && !isFullScreen,
                                    "\(state) \(isPlaying) \(isFullScreen)")
-                    XCTAssertEqual(action.handledByGuide, action == .closePresentation || action == .showVideoFullScreen)
+                    XCTAssertEqual(action.handledByGuide, action == .closeSearch || action == .closePresentation || action == .showVideoFullScreen)
                 }
             }
         }
@@ -377,14 +377,77 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertFalse(Presentation.none.trapsFocus)
     }
 
-    /// Back and Apply from Set Up My Channels, the tag picker and a deleted filter return to the list with focus on the row that
-    /// opened them; Search and a chosen filter leave the list for good.
+    /// Back and Apply from Set Up My Channels, the tag picker, Search and a deleted filter return to the list with focus on the row
+    /// that opened them.
     func testListReturnsFocusToTheRowThatOpenedAPage() {
         typealias List = LiveTVFilterList
         XCTAssertEqual(List.returnFocusID(afterOpening: .myChannels), "all")
         XCTAssertEqual(List.returnFocusID(afterOpening: .filter("f1")), "filter:f1")
         XCTAssertEqual(List.returnFocusID(afterOpening: .newFilter), "newFilter")
-        XCTAssertNil(List.returnFocusID(afterOpening: .search))
+        XCTAssertEqual(List.returnFocusID(afterOpening: .search), "search")
+    }
+
+    /// Regression: pressing Back/Escape while Search is open must close Search, never expand a background channel to fullscreen.
+    func testBackWhileSearchingClosesSearchInsteadOfShowingFullScreenVideo() {
+        for state in allStates {
+            for isPlaying in [true, false] {
+                let action = BackAction.resolve(
+                    presentation: state, isPlaying: isPlaying, isFullScreen: false, isSearching: true
+                )
+                XCTAssertEqual(action, .closeSearch, "\(state) playing=\(isPlaying)")
+                XCTAssertTrue(action.handledByGuide)
+            }
+            XCTAssertEqual(
+                BackAction.resolve(presentation: state, isPlaying: true, isFullScreen: true, isSearching: true),
+                .player
+            )
+        }
+    }
+
+    /// Regression: Favourite Filter (.quickMenu) -> Search -> Escape returns to Favourite Filter focused on Search,
+    /// and a second Escape closes Favourite Filter to the guide (never expanding background playback on the first press).
+    func testSearchOpenedFromFavouriteFilterReturnsToQuickMenuFocusedOnSearch() {
+        XCTAssertEqual(
+            LiveTVSearchCloseDestination.resolve(openedFromQuickMenu: true, canPresentQuickMenu: true),
+            .quickMenu(focusEntryID: LiveTVFilterListRow.search.entryID)
+        )
+        XCTAssertEqual(
+            LiveTVSearchCloseDestination.resolve(openedFromQuickMenu: false, canPresentQuickMenu: true),
+            .guide
+        )
+        XCTAssertEqual(
+            LiveTVSearchCloseDestination.resolve(openedFromQuickMenu: true, canPresentQuickMenu: false),
+            .guide
+        )
+
+        var state = Presentation.none
+        // Open Favourite Filter list
+        state = state.applying(.toggleQuickMenu, canPresent: true) ?? state
+        XCTAssertEqual(state, .quickMenu)
+        // Choose Search: list closes for inline Search
+        state = state.applying(.closeForSheet, canPresent: true) ?? state
+        XCTAssertEqual(state, .none)
+        // Press Back/Escape while Search is active over background playback: closes Search, not fullscreen video
+        XCTAssertEqual(
+            BackAction.resolve(presentation: state, isPlaying: true, isFullScreen: false, isSearching: true),
+            .closeSearch
+        )
+        // Closing Search reopens Favourite Filter focused on Search
+        guard case let .quickMenu(focusID) = LiveTVSearchCloseDestination.resolve(
+            openedFromQuickMenu: true, canPresentQuickMenu: true
+        ) else {
+            return XCTFail("Expected Search opened from Favourite Filter to return to quickMenu")
+        }
+        XCTAssertEqual(focusID, "search")
+        state = state.applying(.toggleQuickMenu, canPresent: true) ?? state
+        XCTAssertEqual(state, .quickMenu)
+        // A second Back/Escape closes Favourite Filter cleanly
+        XCTAssertEqual(
+            BackAction.resolve(presentation: state, isPlaying: true, isFullScreen: false, isSearching: false),
+            .closePresentation
+        )
+        state = state.applying(.back, canPresent: true) ?? state
+        XCTAssertEqual(state, .none)
     }
 
     // MARK: Filter list: options and move (L6, O1, O2, M1, M2)

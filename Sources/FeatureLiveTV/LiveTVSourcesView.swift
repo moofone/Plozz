@@ -468,9 +468,14 @@ private struct LiveTVSourcesContent: View {
                     .environment(\.liveTVChannelNamePreviewSamples, imports?.channelNamePreviewSamples ?? [])
             }
             if model.hasLoaded, !isAddingSource, !presentation.isProfileSection {
+                let hasScannableSource = !model.configuration.playlists.isEmpty
+                    || !(scanCoordinator?.sourceIDs.isEmpty ?? true)
+                    || model.configuration.servers.contains { server in
+                        serverProviderResolver?(server.accountID)?.provider.supportsLiveTVChannelScanning == true
+                    }
                 if browseSource != nil || (settingsPreferences == nil && createChannel != nil)
                     || (refresh != nil && !configuredSources.isEmpty)
-                    || (scanChannels != nil && !model.configuration.playlists.isEmpty)
+                    || (scanChannels != nil && hasScannableSource)
                     || (imports?.retainedProgramCount ?? 0) > 0
                 {
                     SettingsSectionGroup(settingsPreferences == nil ? nil : "Tools") {
@@ -496,7 +501,7 @@ private struct LiveTVSourcesContent: View {
                             .accessibilityHint("Manage your automatic lineup and optional custom channels.")
                             .accessibilityIdentifier("live-tv-manage-library-channels")
                         }
-                        if let scanChannels, !model.configuration.playlists.isEmpty {
+                        if let scanChannels, hasScannableSource {
                             Button(action: scanChannels) {
                                 SettingsRowLabel(
                                     icon: "checkmark.circle", title: "Check channel availability",

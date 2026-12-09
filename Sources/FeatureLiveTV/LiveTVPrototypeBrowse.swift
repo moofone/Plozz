@@ -260,6 +260,7 @@ struct PrototypeBrowser: View {
                         focusEarlierSlot: plateRequest != nil && !gatesFocus && !voiceOver ? focusEarlierSlot : nil,
                         didBrowseHorizontally: { browsesTimeline = true },
                         focusAdjacentCurrent: !browsesTimeline && !voiceOver && !gatesFocus ? focusCurrentRow : nil,
+                        focusAcceleratedRow: !voiceOver && !gatesFocus ? focusCurrentRow : nil,
                         hasProgrammePlane: { row in
                             !model.programs(for: row.channelID, from: guideStart, hours: guideHours).isEmpty
                         },
@@ -470,11 +471,12 @@ struct PrototypeBrowser: View {
             railActive = false
             focusRestored(request)
         }
-        .onChange(of: model.guideChannels) { _, rows in
+        .onChange(of: model.guideChannelsRevision) { _, _ in
+            let rows = model.guideChannels
             if rows.isEmpty, isRestoringFocus {
                 focusRestored(restoreFocusRequest)
             }
-            if !rows.contains(where: { $0.id == selectedRowID }) {
+            if selectedRowID.flatMap({ model.guideEntry(for: $0) }) == nil {
                 focusedProgram = nil
                 let replacement = selectedID.flatMap { model.guideRow(for: $0) } ?? rows.first?.id
                 selectedRowID = replacement
@@ -496,6 +498,19 @@ struct PrototypeBrowser: View {
         }
         .task(id: GuideWorkRequest(window: guideRequest, preparationRevision: preparationRevision)) {
             guard let guideRequest else { return }
+            let channelIDs = guideRequest.channels.map(\.id)
+            // Publish already-saved local guide rows immediately (0 ms, no network) so
+            // scrolling never shows "No guide information" while waiting on debounce,
+            // per-channel gap fills, or a background VOD catalogue refresh.
+            var preloadStart = guideRequest.from
+            while preloadStart < guideRequest.to, !Task.isCancelled {
+                let preloadEnd = min(guideRequest.to, preloadStart.addingTimeInterval(Self.guideStepSeconds))
+                await imports.preloadCachedServerGuides(
+                    channelIDs: channelIDs,
+                    from: preloadStart, to: preloadEnd, into: model
+                )
+                preloadStart = preloadEnd
+            }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             // Block by block, so extending the guide fetches only the new hours
@@ -505,7 +520,7 @@ struct PrototypeBrowser: View {
             while blockStart < guideRequest.to, !Task.isCancelled {
                 let blockEnd = min(guideRequest.to, blockStart.addingTimeInterval(Self.guideStepSeconds))
                 await imports.reloadServerGuides(
-                    channelIDs: guideRequest.channels.map(\.id),
+                    channelIDs: channelIDs,
                     from: blockStart, to: blockEnd, into: model, force: force
                 )
                 blockStart = blockEnd

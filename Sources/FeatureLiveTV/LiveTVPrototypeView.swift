@@ -106,6 +106,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #endif
     #if os(tvOS)
     @State private var searchScope: PrototypeSearchScope = .channels
+    @State private var searchOpenedFromQuickMenu = false
     #endif
     @State private var searchFocusRequest = 0
     @State private var searchOrigin: PrototypeSearchBookmark?
@@ -380,7 +381,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             coordinator: LiveTVChannelScanCoordinator(store: LiveTVChannelHealthStore(
                 namespace: profileID
             )),
-            authorization: sourceAuthority.authorization
+            authorization: sourceAuthority.authorization,
+            serverProviderResolver: currentResolver,
+            serverChannelReferences: { [weak imports] in imports?.serverChannelReferences ?? [:] }
         )
         _scanBinding = State(initialValue: scanBinding)
         #if os(tvOS)
@@ -482,7 +485,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
                 // Stable pane IDs retain renderers through single/multiple layouts and promotion.
                 ForEach(multiview.panes) { pane in
-                    if let prepared = pane.preparation.current {
+                    if let prepared = pane.preparation.current ?? pane.preparation.retainedForReplacement {
                         let slotFrame = usesMultiviewLayout
                             ? LiveTVMultiviewGeometry.frame(
                                 for: pane.id, panes: multiview.panes.map(\.id),
@@ -610,7 +613,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
                 #if os(tvOS)
                 .animation(playerTransition, value: multiview.panes.map(\.id))
-                .animation(playerTransition, value: multiview.panes.map { $0.preparation.current != nil })
+                .animation(playerTransition, value: multiview.panes.map { ($0.preparation.current ?? $0.preparation.retainedForReplacement) != nil })
                 #endif
 
                 #if os(tvOS)
@@ -637,6 +640,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 #endif
 
                 guideContent(layout, canvasWidth: geometry.size.width)
+                .environment(\.prototypeGuideAnimationsPaused, expanded || hidesGuideForPopup || !isActive)
                 #if os(tvOS)
                 .environment(\.prototypeGuideSheetPlan, guideSheetPlan(layout))
                 .focusSection()
@@ -754,9 +758,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             ))
             #endif
         }
-        #if os(tvOS)
-        .onPreferenceChange(LiveTVPreviewActivityKey.self) { previewActivity = $0 }
-        #endif
         .environment(\.themePalette, palette)
         .tint(palette.accent)
         .environment(\.colorScheme, palette.isLight ? .light : .dark)
@@ -1341,12 +1342,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .onChange(of: playback.acceptedWatchID) { _, _ in
             handleWatchAcceptance()
         }
-        .onChange(of: model.channels) { _, _ in
+        .onChange(of: model.channelsRevision) { _, _ in
             playback.validateAuthorization()
             multiview.validateAuthorization()
             updatePlaybackAvailability()
         }
-        .onChange(of: imports.serverChannelReferences) { _, _ in
+        .onChange(of: imports.serverChannelReferencesRevision) { _, _ in
             playback.validateAuthorization()
             multiview.validateAuthorization()
             updatePlaybackAvailability()
@@ -1759,9 +1760,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         } else {
                             LiveTVScanSourcesView(
                                 coordinator: scanBinding.coordinator,
-                                sourceNames: Dictionary(uniqueKeysWithValues: imports.configuration.playlists.map {
-                                    ($0.id, $0.name)
-                                })
+                                sourceNames: LiveTVScanSourcesView.sourceNames(for: imports.configuration),
+                                filterOptions: model.scanFilterOptions()
                             )
                         }
                     }
@@ -2784,8 +2784,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
     }
 
-    /// The shell asks before it treats Back as its own: with a panel open the press closes that panel (and only it).
+    /// The shell asks before it treats Back as its own: with search or a panel open the press closes it (and only it).
     private func performGlassPageBack() -> Bool {
+        if isSearching {
+            TVBackConsumption.closePanel("search") { closeSearch() }
+            return true
+        }
         // Back on the menu row goes down to the guide (R6), not out to the sidebar.
         if glassPresentation == .none, menuRowFocus != nil {
             performMenuRowBack()
@@ -3022,7 +3026,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         case .myChannels:
             glassTransition(.close)
             showCategory(nil, enteringGuide: false, leavesFocus: true)
-        case .search: afterGlassCloses { openSearch() }
+        case .search: afterGlassCloses { openSearch(fromQuickMenu: true) }
         }
     }
 
@@ -3351,7 +3355,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var guideBackAction: LiveTVPrototypeBackAction {
         .resolve(
             presentation: glassPresentation, isPlaying: isPlayingBehindGuide || holdsGuideForFirstFrame,
-            isFullScreen: presentsExpandedPlayer || multiview.isEnabled)
+            isFullScreen: presentsExpandedPlayer || multiview.isEnabled,
+            isSearching: isSearching)
     }
 
     /// Back on the guide: a presentation closes first, then the playing picture goes full-screen
@@ -3368,6 +3373,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         TVBackDiagnostics.notice("guide back entered action=\(String(describing: action)) presentation=\(String(describing: glassPresentation))")
         switch action {
+        case .closeSearch:
+            TVBackConsumption.closePanel("search") { closeSearch() }
         case .closePresentation:
             glassBack()
         case .showVideoFullScreen:
@@ -3521,12 +3528,17 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private func openSearch() {
+        openSearch(fromQuickMenu: false)
+    }
+
+    private func openSearch(fromQuickMenu: Bool) {
         playback.cancelWatch()
         guard !isSearching else {
             searchFocusRequest &+= 1
             return
         }
         #if os(tvOS)
+        searchOpenedFromQuickMenu = fromQuickMenu
         // Exclude both native and custom shell navigation before UIKit presents
         // its keyboard and claims focus.
         onExpandedChange(true)
@@ -3587,8 +3599,19 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         searchOrigin = nil
         isSearching = false
         #if os(tvOS)
-        sidebarLastFocusedControl = .search
-        revealCategories()
+        let destination = LiveTVSearchCloseDestination.resolve(
+            openedFromQuickMenu: searchOpenedFromQuickMenu,
+            canPresentQuickMenu: glassCanPresent && !glassQuickMenuEntries.isEmpty
+        )
+        searchOpenedFromQuickMenu = false
+        switch destination {
+        case let .quickMenu(focusEntryID):
+            quickMenuReturnFocusID = focusEntryID
+            glassTransition(.toggleQuickMenu)
+        case .guide:
+            sidebarLastFocusedControl = .search
+            revealCategories()
+        }
         #else
         enterGuide()
         #endif
@@ -3612,6 +3635,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         categoryDirectoryReturnID = category
         showsCategoryDirectory = false
         isSearching = false
+        #if os(tvOS)
+        searchOpenedFromQuickMenu = false
+        #endif
         searchOrigin = nil
         guideOffset = 0
         timelineOffset = 0
@@ -3664,6 +3690,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         model.query = ""
         model.category = nil
         isSearching = false
+        #if os(tvOS)
+        searchOpenedFromQuickMenu = false
+        #endif
         searchOrigin = nil
         showsCategoryDirectory = true
         searchFocusRequest = 0

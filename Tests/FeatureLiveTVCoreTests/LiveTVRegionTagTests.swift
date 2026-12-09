@@ -241,6 +241,69 @@ final class LiveTVRegionFilterTagTests: XCTestCase {
         XCTAssertEqual(LiveTVFilterTagCatalog.tag(id: "united-kingdom")?.section, .countryRegion)
     }
 
+    /// Every Canadian city represented in provider feeds generates its canonical region tag under Canada,
+    /// while feed directions (`East`, `West`, `Pacific`), national networks and US cities are excluded.
+    func testCanadianProviderCitiesGenerateAllExpectedRegionTags() {
+        let cityRows: [(name: String, group: String, expectedPlaces: [String])] = [
+            ("CA EN: CTV2 BARRIE HD", "CA| GENERAL EN", ["Barrie"]),
+            ("CA EN: CBC CALGARY HD", "CA| GENERAL EN", ["Calgary"]),
+            ("CA EN: CBC CHARLOTTETOWN (HD)", "CA| GENERAL EN", ["Charlottetown"]),
+            ("CA EN: CBC EDMONTON HD", "CA| KIDS EN", ["Edmonton"]),
+            ("CA EN: CBC FREDERICTON (HD)", "CA| GENERAL EN", ["Fredericton"]),
+            ("CA EN: CBC HALIFAX HD", "CA| GENERAL EN", ["Halifax"]),
+            ("CA: TVA HULL HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Hull"]),
+            ("CA EN: GLOBAL NEWS KINGSTON HD", "CA| NEWS EN", ["Kingston"]),
+            ("CA EN: CTV KITCHENER HD", "CA| GENERAL EN", ["Kitchener"]),
+            ("CA: CTV LETHBRIDGE", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Lethbridge"]),
+            ("CA EN: CTV2 LONDON HD(R)", "CA| GENERAL EN", ["London"]),
+            ("CA FR: ICI RADIO CANADA TELE MONCTON HD", "CA| DOCUMENTARY FR", ["Moncton"]),
+            ("CA EN: CBC MONTREALHD", "CA| GENERAL EN", ["Montréal"]),
+            ("CA FR: ICI TELE OTTAWA-GATINEAU HD", "CA| GENERAL FR", ["Ottawa", "Gatineau"]),
+            ("CA EN: GLOBAL NEWS PETERBOROUGH HD", "CA| NEWS EN", ["Peterborough"]),
+            ("CA FR: V QUEBEC CITY HD", "CA| GENERAL FR", ["Québec"]),
+            ("CA EN: CBC REGINA(HD)", "CA| GENERAL EN", ["Regina"]),
+            ("CA FR: ICI TELE SAGUENAY HD", "CA| GENERAL FR", ["Saguenay"]),
+            ("CA: CTV SASKATOON SASKATCHEWAN HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Saskatoon"]),
+            ("CA FR: V SHERBROOKE", "CA| GENERAL FR", ["Sherbrooke"]),
+            ("CA EN: CBC ST JOHN'S (HD)", "CA| GENERAL EN", ["St. John's"]),
+            ("CA: CTV Sudbury HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Sudbury"]),
+            ("CA: CTV Timmins HD", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", ["Timmins"]),
+            ("CA EN: CITY NEWS TORONTO ON HD", "CA| NEWS EN", ["Toronto"]),
+            ("CA EN: CBC VANCOUVER HD", "CA| GENERAL EN", ["Vancouver"]),
+            ("CA EN: CBC WINDSOR NEWS HD", "CA| NEWS EN", ["Windsor"]),
+            ("CA EN: CBC WINNIPEG HD", "CA| GENERAL EN", ["Winnipeg"]),
+            ("CA EN: CBC YELLOWKNIFE", "CA| GENERAL EN", ["Yellowknife"])
+        ]
+        let nonRegionRows: [(name: String, group: String)] = [
+            ("CA EN: CBC NEWS NETWORK HD", "CA| NEWS EN"),
+            ("CA EN: CTV NEWS CHANNEL HD", "CA| NEWS EN"),
+            ("CA FR: TELE QUEBEC", "CA| GENERAL FR"),
+            ("CA FR: TV 5 QUÉBEC HD", "CA| GENERAL FR"),
+            ("CA EN: YTV EAST HD", "CA| KIDS EN"),
+            ("CA EN: SPORTSNET PACIFIC HD", "CA| SPORTS EN"),
+            ("US: ABC (WSET) LYNCHBURG VA", "US| ABC")
+        ]
+        var channels: [LiveTVPrototypeChannel] = []
+        for (offset, entry) in cityRows.enumerated() {
+            let channel = row("city-\(offset)", entry.name, entry.group)
+            XCTAssertEqual(LiveTVChannelRegion.places(for: channel), entry.expectedPlaces, entry.name)
+            channels.append(channel)
+        }
+        for (offset, entry) in nonRegionRows.enumerated() {
+            channels.append(row("other-\(offset)", entry.name, entry.group))
+        }
+        let model = LiveTVPrototypeModel(channels: channels)
+        let offered = regionTitles(model, selected: ["canada"])
+        let expectedCities = Set(cityRows.flatMap(\.expectedPlaces))
+        XCTAssertEqual(Set(offered.keys), expectedCities)
+        for city in expectedCities {
+            XCTAssertEqual(offered[city], 1, city)
+        }
+        XCTAssertNil(offered["East"], "feed direction words are never region filter tags")
+        XCTAssertNil(offered["Pacific"])
+        XCTAssertNil(offered["Lynchburg"], "US cities never appear under Canada")
+    }
+
     /// Reported per country (the corpus' own country column): rows that carry a region tag and distinct place tags.
     func testReportsRegionTagCountsPerCountryOverTheCorpus() throws {
         var rows: [String: Int] = [:], places: [String: Set<String>] = [:], total: [String: Int] = [:]

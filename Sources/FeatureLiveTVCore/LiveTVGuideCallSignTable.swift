@@ -35,6 +35,15 @@ struct LiveTVGuideCallSignTable: Sendable {
     }
 
     private var stations: [String: [Station]] = [:]
+    /// Subchannel stations (`sign.full != sign.base`) grouped by `sign.base`, for dual-affiliate network disambiguation.
+    private var subchannelsByBase: [String: [Station]] = [:]
+    /// Local US affiliates keyed by `network|city` (unique stem only), for call-sign-less rows (`US: ABC 7 HD [BUFFALO]`).
+    private var localsByNetworkCity: [String: [String]] = [:]
+    /// Local US affiliates keyed by `network|city|state` (unique stem only), for rows with a state code (`US: FOX 21 HD [GREENVILLE SC]`).
+    private var localsByNetworkCityState: [String: [String]] = [:]
+    /// All states seen for each US city across the guide, so multi-state cities (`charleston`, `jackson`, `springfield`) are
+    /// never matched without an explicit state code.
+    private var statesByCity: [String: Set<String>] = [:]
     /// Call signs (without subchannel) of every station read, including the ones left out as ambiguous.
     private var knownBases: Set<String> = []
     private(set) var ambiguousStemCount = 0
@@ -43,10 +52,12 @@ struct LiveTVGuideCallSignTable: Sendable {
 
     init(guideChannels: [String: [String]]) {
         // One entry per id without its feed marker (`WTVD111.us`); its feeds are read in a fixed order.
-        var feeds: [String: (sign: LiveTVGuideStationIndex.CallSign, network: String?, words: Set<String>, idNamesSign: Bool, ids: [(rank: Int, id: String)])] = [:]
+        var feeds: [String: (sign: LiveTVGuideStationIndex.CallSign, network: String?, market: LiveTVCallSignData.LocalMarket?, words: Set<String>, idNamesSign: Bool, ids: [(rank: Int, id: String)])] = [:]
         var conflicted = Set<String>()
         for (id, names) in guideChannels {
             guard let parts = LiveTVCallSignData.idParts(of: id), parts.isUS else { continue }
+            let market = names.lazy.compactMap(LiveTVCallSignData.localMarket(inDisplayName:)).first
+            if let market { statesByCity[market.city, default: []].insert(market.state) }
             guard let rank = LiveTVCallSignData.feedRank[parts.feed ?? ""] else {
                 // Another schedule of the station (`@West`, `@Plus1`): never served, but the call sign is known, so a row it
                 // cannot serve is refused rather than given the base station by another rule.
@@ -72,18 +83,28 @@ struct LiveTVGuideCallSignTable: Sendable {
                 sign = name
             }
             knownBases.insert(sign.base)
-            // The network is read only from a name that carries the call sign: another name of the id (`WTVA.us` named `ABC GOOD
-            // MORNING AMERICA` by a lineup) says nothing about the station.
+            // The network is read from a name carrying the call sign, or (when the id itself names the call sign) from
+            // a display name naming the station's network (e.g. `WFDC HDTV Univision 14` so `.4` UniMás does not hit `.1`).
             let network = names.first(where: { LiveTVCallSignData.callSign(inDisplayName: $0) != nil })
                 .flatMap(LiveTVCallSignData.network(inDisplayName:))
-            var entry = feeds[parts.stem] ?? (sign, network, Set(names.flatMap(LiveTVGuideStationIndex.words(of:))), fromID?.base == sign.base && fromID?.full == sign.full, [])
+                ?? (fromID != nil ? names.compactMap(LiveTVCallSignData.network(inDisplayName:)).first : nil)
+            var entry = feeds[parts.stem] ?? (sign, network, market, Set(names.flatMap(LiveTVGuideStationIndex.words(of:))), fromID?.base == sign.base && fromID?.full == sign.full, [])
+            if entry.market == nil, let market { entry.market = market }
             entry.ids.append((rank, id))
             feeds[parts.stem] = entry
         }
+        var marketByCity: [String: [[String]]] = [:]
+        var marketByCityState: [String: [[String]]] = [:]
         for (stem, entry) in feeds where !conflicted.contains(stem) {
             let ordered = entry.ids.sorted { ($0.rank, $0.id) < ($1.rank, $1.id) }.map(\.id)
             stations[entry.sign.full, default: []].append(Station(ids: ordered, network: entry.network, nameWords: entry.words, idNamesSign: entry.idNamesSign))
+            if let market = entry.market {
+                marketByCity["\(market.network)|\(market.city)", default: []].append(ordered)
+                marketByCityState["\(market.network)|\(market.city)|\(market.state)", default: []].append(ordered)
+            }
         }
+        for (key, claimants) in marketByCity where claimants.count == 1 { localsByNetworkCity[key] = claimants[0] }
+        for (key, claimants) in marketByCityState where claimants.count == 1 { localsByNetworkCityState[key] = claimants[0] }
         for (key, claimants) in stations where claimants.count > 1 {
             // Two ids claim one call sign and subchannel. The one whose own id names it is the station (a guide that lists a
             // mislabelled id, `KHON.us` named `FOX (WTIC)`, beside `WTIC.us`); with none or several such, the table serves neither.
@@ -92,6 +113,11 @@ struct LiveTVGuideCallSignTable: Sendable {
                 ambiguousStemCount += claimants.count
                 stations[key] = nil
             }
+        }
+        for (key, list) in stations {
+            guard let station = list.first, let dt = key.range(of: "dt"), dt.lowerBound > key.startIndex else { continue }
+            let base = String(key[..<dt.lowerBound])
+            subchannelsByBase[base, default: []].append(station)
         }
     }
 
@@ -102,7 +128,7 @@ struct LiveTVGuideCallSignTable: Sendable {
         var candidate: (word: String, station: Station)?
         for word in words where word.utf8.count == 3 || word.utf8.count == 4 {
             guard let first = word.utf8.first, first == 0x6B || first == 0x77,
-                  let station = stations[word]?.first, !LiveTVGuideStationData.notCallSigns.contains(word.uppercased()) else { continue }
+                  let station = stations[word]?.first, !LiveTVGuideStationData.unbracketedNotCallSigns.contains(word.uppercased()) else { continue }
             if candidate != nil { return .unknown }
             candidate = (word, station)
         }
@@ -121,9 +147,45 @@ struct LiveTVGuideCallSignTable: Sendable {
     /// The station for a row's call sign and the networks it names (canonical words; empty when it names none).
     func answer(for sign: LiveTVGuideStationIndex.CallSign, rowNetworks: Set<String>) -> Answer {
         guard knownBases.contains(sign.base) else { return .unknown }
-        guard let station = stations[sign.full]?.first else { return .refused }
-        if !rowNetworks.isEmpty, let network = station.network, !rowNetworks.contains(network) { return .refused }
-        return .station(ids: station.ids)
+        if let station = stations[sign.full]?.first,
+           rowNetworks.isEmpty || station.network == nil || rowNetworks.contains(station.network!) {
+            return .station(ids: station.ids)
+        }
+        // Dual-affiliate stations (`NBC 12 (KBMT)` → `NBC (KBMT-DT2)`, `FOX (KRQE)` → `FOX (KRQE-DT2)`):
+        // when the row gave a bare call sign and named a network that the main service does not carry,
+        // take the unique subchannel of that call sign whose own network matches.
+        if sign.full == sign.base, !rowNetworks.isEmpty, let subs = subchannelsByBase[sign.base] {
+            let matching = subs.filter { $0.network.map(rowNetworks.contains) == true }
+            if matching.count == 1 { return .station(ids: matching[0].ids) }
+        }
+        return .refused
+    }
+
+    /// The local US affiliate for a call-sign-less row that names one network and a city (`US: ABC 7 HD [BUFFALO]`,
+    /// `US: NBC LOS ANGELES`, `US: FOX 21 HD [GREENVILLE SC]`). Refuses any city that appears in multiple states in the guide
+    /// unless the row names its state. Never strips `news` or `sports`, so `NBC BOSTON NEWS` and `FOX SPORTS DETROIT` do not match.
+    func localMarketAnswer(words: [String], rowNetworks: Set<String>) -> Answer {
+        guard rowNetworks.count == 1, let network = rowNetworks.first, !localsByNetworkCity.isEmpty else { return .unknown }
+        var placeWords: [String] = []
+        for word in words {
+            if LiveTVCallSignData.networks[word] == network { continue }
+            if word == "the" && network == "cw" { continue }
+            if word.first?.isNumber == true && word.allSatisfy(\.isNumber) { continue }
+            if LiveTVCallSignData.localMarketFillerWords.contains(word) { continue }
+            placeWords.append(word)
+        }
+        guard !placeWords.isEmpty else { return .unknown }
+        if placeWords.count >= 2, let last = placeWords.last, last.utf8.count == 2,
+           last.utf8.allSatisfy({ $0 >= 0x61 && $0 <= 0x7A }) {
+            let city = placeWords.dropLast().joined(separator: " ")
+            if let ids = localsByNetworkCityState["\(network)|\(city)|\(last)"] {
+                return .station(ids: ids)
+            }
+        }
+        let city = placeWords.joined(separator: " ")
+        if let states = statesByCity[city], states.count > 1 { return .refused }
+        if let ids = localsByNetworkCity["\(network)|\(city)"] { return .station(ids: ids) }
+        return .unknown
     }
 
     var stationCount: Int { stations.values.reduce(0) { $0 + $1.count } }
@@ -145,6 +207,41 @@ enum LiveTVCallSignData {
 
     /// Words a local's row carries besides its call sign, city and network.
     static let fillerWords: Set<String> = ["hd", "uhd", "fhd", "sd", "4k", "tv", "news", "my", "raw", "us"]
+    /// Quality/country words stripped when reading a call-sign-less local market row (`US: ABC 7 HD [BUFFALO]`).
+    /// Keeps `news`, `sports`, `tv`, etc. so `NBC BOSTON NEWS` or `FOX SPORTS DETROIT` never match a local affiliate.
+    static let localMarketFillerWords: Set<String> = ["hd", "uhd", "fhd", "sd", "4k", "8k", "raw", "us"]
+
+    struct LocalMarket: Sendable {
+        let network: String
+        let city: String
+        let state: String
+    }
+
+    /// Reads `<Network> (<CallSign>) <City>, <ST>…` from a US station's display name (`ABC (WKBW) Buffalo, NY HD`).
+    static func localMarket(inDisplayName name: String) -> LocalMarket? {
+        guard let open = name.firstIndex(of: "("),
+              let close = name[name.index(after: open)...].firstIndex(of: ")"),
+              callSign(ofToken: String(name[name.index(after: open)..<close]), bracketed: true) != nil else { return nil }
+        let label = name[..<open].trimmingCharacters(in: .whitespaces)
+        let labelWords = LiveTVGuideStationIndex.words(of: label)
+        let network: String?
+        if labelWords.count == 1 {
+            network = networks[labelWords[0]]
+        } else if labelWords == ["the", "cw"] {
+            network = "cw"
+        } else {
+            network = nil
+        }
+        guard let network else { return nil }
+        let afterClose = name[name.index(after: close)...]
+        guard let comma = afterClose.firstIndex(of: ",") else { return nil }
+        let cityWords = LiveTVGuideStationIndex.words(of: String(afterClose[..<comma]))
+        guard !cityWords.isEmpty else { return nil }
+        let afterComma = LiveTVGuideStationIndex.words(of: String(afterClose[afterClose.index(after: comma)...]))
+        guard let state = afterComma.first, state.utf8.count == 2,
+              state.utf8.allSatisfy({ $0 >= 0x61 && $0 <= 0x7A }) else { return nil }
+        return LocalMarket(network: network, city: cityWords.joined(separator: " "), state: state)
+    }
 
     /// Words of a row that name a network, canonical.
     static func networks(inWords words: [String]) -> Set<String> {
@@ -245,8 +342,9 @@ enum LiveTVCallSignData {
     static func callSign(ofToken token: String, bracketed: Bool) -> LiveTVGuideStationIndex.CallSign? {
         let upper = token.trimmingCharacters(in: .whitespaces).uppercased()
         let bytes = Array(upper.utf8)
+        let blocked = bracketed ? LiveTVGuideStationData.notCallSigns : LiveTVGuideStationData.unbracketedNotCallSigns
         guard bytes.count >= 3, bytes.count <= 12, bytes[0] == 0x4B || bytes[0] == 0x57,
-              !LiveTVGuideStationData.notCallSigns.contains(upper) else { return nil }
+              !blocked.contains(upper) else { return nil }
         // `K`/`W` and two or three letters, or a translator's `K44JPD`; the longer letter run is tried first (`WTVD`, then `WTV`+`D`).
         let lead = bytes.count > 3 && isDigit(bytes[1]) && isDigit(bytes[2]) ? 3 : 1
         for count in [3, 2] where lead + count <= bytes.count {

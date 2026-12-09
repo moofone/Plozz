@@ -77,7 +77,7 @@ final class ChannelLogoRegionLabelHostedTests: XCTestCase {
     func testBlockIsInkCentredInTheVisibleCellOnBothLayoutsAndThemes() throws {
         let cells: [(String, CGSize)] = [
             ("1080", CGSize(width: 252, height: 82)),
-            ("4k", CGSize(width: 252 * (74 * 0.75 / 82), height: 74 * 0.75))
+            ("4k", CGSize(width: 252 * (LiveTVGlassLayout.uhd4K.rowHeight / 82), height: LiveTVGlassLayout.uhd4K.rowHeight))
         ]
         var table = "| layout | theme | mark | label | top gap | bottom gap | block dy | logo dx | label dx | logo-label dx |\n|---|---|---|---|---|---|---|---|---|---|\n"
         var worst = 0.0

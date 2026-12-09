@@ -72,7 +72,8 @@ public struct LiveTVGuideMatcher: Sendable {
                 }
                 let language = channel.languages.first(where: { $0.count == 2 })?.uppercased()
                 func assign(_ found: LiveTVGuideStationIndex.Resolution) {
-                    result[found.id, default: []].append(channel)
+                    let ids = stations(for: found.id)
+                    for id in ids.isEmpty ? [found.id] : ids { result[id, default: []].append(channel) }
                     assignments[channel.id] = LiveTVGuideMatch(guideChannelID: found.id, method: found.method)
                 }
                 // A call sign the row names beats the provider's id unless the id is the same station.
@@ -118,6 +119,15 @@ public struct LiveTVGuideMatcher: Sendable {
                     for other in ids.dropFirst() { result[other, default: []].append(channel) }
                     continue
                 case .refused, .unknown: break
+                }
+                // A call-sign-less US local affiliate naming a single network and unambiguous city (`US: ABC 7 HD [BUFFALO]`).
+                switch names.localMarketAnswer(facts: facts, country: country()) {
+                case .station(let ids):
+                    assign(.init(id: ids[0], method: .displayName))
+                    for other in ids.dropFirst() { result[other, default: []].append(channel) }
+                    continue
+                case .refused: continue
+                case .unknown: break
                 }
                 if LiveTVGuideStationIndex.isLocalWithoutCallSign(facts) { continue }
                 if let found = names.resolution(facts: facts, country: country(), language: language) { assign(found) }

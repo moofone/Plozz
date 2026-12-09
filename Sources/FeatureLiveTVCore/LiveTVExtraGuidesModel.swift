@@ -3,7 +3,7 @@ import Foundation
 import Observation
 
 /// The extra XMLTV guides a user added to an IPTV account (Settings → Live TV → source → Extra Guides).
-/// They fill channels the provider's own guide has no listings for; they never replace it.
+/// They take priority over the provider's own guide (in order), which fills any remaining channels.
 /// The model owns the list rules; the app supplies how an account's list is read and saved.
 @MainActor
 @Observable

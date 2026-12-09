@@ -138,6 +138,15 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
     private(set) var pinnedWidth: CGFloat = 0
     private(set) var isRTL = false
 
+    /// Row index whose cell started an active vertical arrow hold. Keeping its layout attributes present
+    /// while the key is held prevents `UICollectionView` from detaching the press's originating cell
+    /// from the responder chain (which otherwise causes UIKit to cancel the held arrow press after ~10 rows).
+    var pinnedPressIndex: Int? {
+        didSet {
+            if oldValue != pinnedPressIndex { invalidateLayout() }
+        }
+    }
+
     var horizontal: PrototypeGuideHorizontalGeometry {
         let width = collectionView?.bounds.width ?? 0
         return PrototypeGuideHorizontalGeometry(
@@ -254,6 +263,10 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
             }
             index += 1
         }
+        if let pinned = pinnedPressIndex, (0..<rowCount).contains(pinned),
+           !result.contains(where: { $0.indexPath.item == pinned }) {
+            result.append(attributes(at: IndexPath(item: pinned, section: 0), frame: frame(at: pinned)))
+        }
         return result
     }
 
@@ -317,6 +330,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     var focusEarlierSlot: ((LiveTVGuideRowID, CGFloat, CGFloat) -> Bool)?
     var didBrowseHorizontally: () -> Void = {}
     var focusAdjacentCurrent: ((LiveTVGuideRowID) -> Void)?
+    var focusAcceleratedRow: ((LiveTVGuideRowID) -> Void)?
     var hasProgrammePlane: (LiveTVGuideRowID) -> Bool = { _ in true }
     var timelineWidth: CGFloat = 0
     var pinnedWidth: CGFloat = 0
@@ -413,6 +427,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     }
 
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.cancelVerticalHold()
         controller.collectionView.delegate = nil
         controller.collectionView.dataSource = nil
         if let scroll = controller.parentView?.scrollController, scroll.collection === controller.collectionView {
@@ -453,6 +468,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         /// The one cell hosting each row's content. A reload can dequeue a row into a different cell while the cell that hosted
         /// it waits, hidden, in the reuse pool; that cell must stop declaring the row's focus targets.
         private var rowHosts: [LiveTVGuideRowID: Cell] = [:]
+        private var verticalHoldRecognizer: GuideVerticalHoldRecognizer?
+        private var acceleratedHoldIndex: Int?
+        private var acceleratedHoldInLeadingColumn = false
+        private var acceleratedHoldMovingDown = true
+        private var acceleratedHoldStartedAt: TimeInterval = 0
+        private var acceleratedHoldTimer: Timer?
 
         init() {
             let layout = PrototypeGuideCollectionLayout()
@@ -476,6 +497,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             collectionView.dataSource = self
             collectionView.delegate = self
             positionedCollection.attached = { [weak self] in self?.attachScrollController() }
+            positionedCollection.detached = { [weak self] in self?.cancelVerticalHold() }
             // A report skipped while the list was unattached or not yet placed is made once it is placed.
             positionedCollection.placed = { [weak self] in self?.reportScroll() }
             positionedCollection.failedFocusMove = { [weak self] context in
@@ -531,6 +553,19 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                     return nil
                 }
             ))
+            let verticalHold = GuideVerticalHoldRecognizer(
+                shouldBeginTracking: { [weak self] movingDown in
+                    self?.prepareVerticalHold(movingDown: movingDown) ?? false
+                },
+                onHoldActivated: { [weak self] movingDown in
+                    self?.activateVerticalHold(movingDown: movingDown)
+                },
+                onHoldEnded: { [weak self] in
+                    self?.endVerticalHold()
+                }
+            )
+            collectionView.addGestureRecognizer(verticalHold)
+            verticalHoldRecognizer = verticalHold
             if let parentView, let swiftUIEnvironment { update(parentView, environment: swiftUIEnvironment) }
         }
 
@@ -614,9 +649,17 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         func update(_ parent: PrototypeNativeGuideList, environment: EnvironmentValues) {
             parentView = parent
             swiftUIEnvironment = environment
-            let rowsChanged = guideOpenTraced("list.rowsCompare", { rowIDs != parent.rows })
+            let rowsChanged = guideOpenTraced("list.rowsCompare") {
+                let sameBuffer = rowIDs.withUnsafeBufferPointer { lhs in
+                    parent.rows.withUnsafeBufferPointer { rhs in
+                        lhs.count == rhs.count && lhs.baseAddress == rhs.baseAddress
+                    }
+                }
+                return sameBuffer ? false : rowIDs != parent.rows
+            }
             let heldAnchor = rowsChanged && holdsAnchorOnReplacement ? currentViewport() : nil
             if rowsChanged {
+                cancelVerticalHold()
                 rowIDs = parent.rows
                 sectionStarts = guideOpenTraced("list.sectionStarts") {
                     rowIDs.indices.filter { $0 > 0 && rowIDs[$0].section != rowIDs[$0 - 1].section }
@@ -635,7 +678,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             if rowsChanged {
                 placeViewport(initial: parent.initialViewport, held: heldAnchor)
                 guideOpenTraced("list.reloadData") { collectionView.reloadData() }
-            } else {
+            } else if !environment.prototypeGuideAnimationsPaused {
                 for case let cell as Cell in collectionView.visibleCells {
                     guard let path = collectionView.indexPath(for: cell), rowIDs.indices.contains(path.item) else { continue }
                     configure(cell, row: rowIDs[path.item])
@@ -907,6 +950,10 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             let step = context.focusHeading == .down ? 1 : -1
             let adjacent = index + step
             guard rowIDs.indices.contains(adjacent) else { return false }
+            // When UIKit's native focus engine already targeted the adjacent row's current programme
+            // (or sole content cell on a no-programme row), let native focus move directly without
+            // vetoing and re-dispatching through SwiftUI `@FocusState`.
+            if landsOnNow(context.nextFocusedItem, row: adjacent) { return false }
             guard !hasPendingVerticalMove else { return true }
             hasPendingVerticalMove = true
             let row = rowIDs[adjacent]
@@ -1120,6 +1167,112 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: stop), animated: !reduceMotion)
         }
 
+        func cancelVerticalHold() {
+            acceleratedHoldTimer?.invalidate()
+            acceleratedHoldTimer = nil
+            acceleratedHoldIndex = nil
+            verticalHoldRecognizer?.cancelActiveHold()
+            if guideLayout.pinnedPressIndex != nil {
+                guideLayout.pinnedPressIndex = nil
+            }
+        }
+
+        private func prepareVerticalHold(movingDown: Bool) -> Bool {
+            guard !rowIDs.isEmpty, let item = focusedItem, let index = rowIndex(of: item) else { return false }
+            // Up at row 0 belongs to `topExit` (focus heading); Down at the last row has nowhere to go.
+            if !movingDown, index == 0 { return false }
+            if movingDown, index >= rowIDs.count - 1 { return false }
+            // Pin the originating cell in the layout while the arrow key is held so UICollectionView
+            // does not detach it from the responder chain and cancel the active UIPress.
+            guideLayout.pinnedPressIndex = index
+            acceleratedHoldMovingDown = movingDown
+            acceleratedHoldInLeadingColumn = isLeadingColumnFocused
+            return true
+        }
+
+        private func activateVerticalHold(movingDown: Bool) {
+            guard !rowIDs.isEmpty else { cancelVerticalHold(); return }
+            let current = rowIndex(of: focusedItem) ?? guideLayout.pinnedPressIndex ?? 0
+            if !movingDown, current == 0 { cancelVerticalHold(); return }
+            if movingDown, current >= rowIDs.count - 1 { cancelVerticalHold(); return }
+            acceleratedHoldMovingDown = movingDown
+            acceleratedHoldInLeadingColumn = isLeadingColumnFocused
+            acceleratedHoldIndex = current
+            acceleratedHoldStartedAt = ProcessInfo.processInfo.systemUptime - PrototypeGuideVerticalScrollAccelerator.holdDelay
+            stepVerticalHold()
+        }
+
+        private func stepVerticalHold() {
+            acceleratedHoldTimer?.invalidate()
+            acceleratedHoldTimer = nil
+            guard let current = acceleratedHoldIndex, !rowIDs.isEmpty else {
+                endVerticalHold()
+                return
+            }
+            let held = max(0, ProcessInfo.processInfo.systemUptime - acceleratedHoldStartedAt)
+            let step = PrototypeGuideVerticalScrollAccelerator.step(heldDuration: held, rowCount: rowIDs.count)
+            guard let targetIndex = PrototypeGuideVerticalScrollAccelerator.nextIndex(
+                from: current, rowCount: rowIDs.count, step: step.rows, movingDown: acceleratedHoldMovingDown
+            ) else {
+                endVerticalHold()
+                return
+            }
+            acceleratedHoldIndex = targetIndex
+            scrollAndFocusAcceleratedRow(at: targetIndex, movingDown: acceleratedHoldMovingDown)
+            acceleratedHoldTimer = Timer.scheduledTimer(withTimeInterval: step.interval, repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.stepVerticalHold() }
+            }
+        }
+
+        private func scrollAndFocusAcceleratedRow(at index: Int, movingDown: Bool) {
+            guard rowIDs.indices.contains(index),
+                  let rowFrame = guideLayout.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame else { return }
+            let height = collectionView.bounds.height
+            let currentY = collectionView.contentOffset.y
+            let maxY = max(0, collectionView.contentSize.height - height)
+            var targetY = currentY
+            if movingDown, rowFrame.maxY > currentY + height {
+                let desired = min(maxY, max(0, rowFrame.maxY - height))
+                targetY = guideLayout.verticalStop(for: desired, height: height, keeping: rowFrame) ?? desired
+            } else if !movingDown, rowFrame.minY < currentY {
+                let desired = min(maxY, max(0, rowFrame.minY - guideLayout.lead))
+                targetY = guideLayout.verticalStop(for: desired, height: height, keeping: rowFrame) ?? desired
+            }
+            if abs(targetY - currentY) > 0.5 {
+                rowEdgeSettle?.cancel()
+                settledY = targetY
+                collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: targetY), animated: false)
+                collectionView.layoutIfNeeded()
+            }
+            let row = rowIDs[index]
+            if acceleratedHoldInLeadingColumn {
+                parentView?.focusChannel?(row)
+            } else if let focusRow = parentView?.focusAdjacentCurrent ?? parentView?.focusAcceleratedRow {
+                focusRow(row)
+            } else {
+                parentView?.focusChannel?(row)
+            }
+        }
+
+        private func endVerticalHold() {
+            acceleratedHoldTimer?.invalidate()
+            acceleratedHoldTimer = nil
+            let finalIndex = acceleratedHoldIndex
+            acceleratedHoldIndex = nil
+            if guideLayout.pinnedPressIndex != nil {
+                guideLayout.pinnedPressIndex = nil
+            }
+            if let finalIndex, rowIDs.indices.contains(finalIndex) {
+                let row = rowIDs[finalIndex]
+                if acceleratedHoldInLeadingColumn {
+                    parentView?.focusChannel?(row)
+                } else if let focusRow = parentView?.focusAdjacentCurrent ?? parentView?.focusAcceleratedRow {
+                    focusRow(row)
+                }
+            }
+            scheduleRowEdgeSettle()
+        }
+
         private func reportScroll() {
             guard !scrollReportScheduled else { return }
             scrollReportScheduled = true
@@ -1230,6 +1383,7 @@ private final class GuideCollectionView: UICollectionView {
     var animatingTimelineX: CGFloat? { timelineAnimator == nil ? nil : timelineTarget }
     var pendingPlacement: (index: Int, relativeOffset: CGFloat)?
     var attached: (() -> Void)?
+    var detached: (() -> Void)?
     /// Called after layout installs a pending placement, so the placed position is reported even when the offset did not move.
     var placed: (() -> Void)?
     var failedFocusMove: ((UIFocusUpdateContext) -> Void)?
@@ -1242,7 +1396,7 @@ private final class GuideCollectionView: UICollectionView {
         let center = NotificationCenter.default
         let notification = UIFocusSystem.movementDidFailNotification
         center.removeObserver(self, name: notification, object: nil)
-        guard window != nil else { stopTimelineMove(at: .end); return }
+        guard window != nil else { stopTimelineMove(at: .end); detached?(); return }
         center.addObserver(self, selector: #selector(focusMovementFailed(_:)), name: notification, object: nil)
         attached?()
     }
@@ -1413,6 +1567,147 @@ private final class GuideHorizontalPressRecognizer: UIGestureRecognizer {
     override func reset() {
         consumedPress = nil
         releaseAction = nil
+        super.reset()
+    }
+}
+
+/// Pure acceleration schedule and row-index stepping for continuous Up/Down arrow holds
+/// in large Live TV guides.
+struct PrototypeGuideVerticalScrollAccelerator {
+    struct Step: Equatable {
+        let rows: Int
+        let interval: TimeInterval
+    }
+
+    static let holdDelay: TimeInterval = 0.35
+
+    static func step(heldDuration: TimeInterval, rowCount: Int) -> Step {
+        if heldDuration >= 4.0, rowCount > 1_500 {
+            return Step(rows: 40, interval: 0.050)
+        }
+        if heldDuration >= 2.8, rowCount > 400 {
+            return Step(rows: 15, interval: 0.050)
+        }
+        if heldDuration >= 1.8, rowCount > 120 {
+            return Step(rows: 5, interval: 0.055)
+        }
+        if heldDuration >= 1.0, rowCount > 40 {
+            return Step(rows: 2, interval: 0.065)
+        }
+        return Step(rows: 1, interval: 0.085)
+    }
+
+    static func nextIndex(from current: Int, rowCount: Int, step: Int, movingDown: Bool) -> Int? {
+        guard rowCount > 0, step > 0 else { return nil }
+        let clampedCurrent = min(rowCount - 1, max(0, current))
+        let target = movingDown
+            ? min(rowCount - 1, clampedCurrent + step)
+            : max(0, clampedCurrent - step)
+        return target == clampedCurrent ? nil : target
+    }
+}
+
+/// Keeps continuous Up/Down arrow holds alive past cell recycling and hands long holds to
+/// `PrototypeGuideVerticalScrollAccelerator`, while leaving short single taps 100% native.
+private final class GuideVerticalHoldRecognizer: UIGestureRecognizer {
+    private let shouldBeginTracking: (Bool) -> Bool
+    private let onHoldActivated: (Bool) -> Void
+    private let onHoldEnded: () -> Void
+    private var trackedPress: UIPress?
+    private var movingDown = true
+    private var armTimer: Timer?
+    private var isHoldActive = false
+
+    init(
+        shouldBeginTracking: @escaping (Bool) -> Bool,
+        onHoldActivated: @escaping (Bool) -> Void,
+        onHoldEnded: @escaping () -> Void
+    ) {
+        self.shouldBeginTracking = shouldBeginTracking
+        self.onHoldActivated = onHoldActivated
+        self.onHoldEnded = onHoldEnded
+        super.init(target: nil, action: nil)
+        allowedPressTypes = [
+            NSNumber(value: UIPress.PressType.upArrow.rawValue),
+            NSNumber(value: UIPress.PressType.downArrow.rawValue)
+        ]
+        allowedTouchTypes = []
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { isHoldActive }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    func cancelActiveHold() {
+        armTimer?.invalidate()
+        armTimer = nil
+        trackedPress = nil
+        let wasActive = isHoldActive
+        isHoldActive = false
+        if wasActive, state == .began || state == .changed {
+            state = .cancelled
+        }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+        guard trackedPress == nil,
+              let press = presses.first(where: { $0.type == .upArrow || $0.type == .downArrow }) else {
+            return
+        }
+        let down = press.type == .downArrow
+        guard shouldBeginTracking(down) else {
+            state = .failed
+            return
+        }
+        trackedPress = press
+        movingDown = down
+        armTimer?.invalidate()
+        armTimer = Timer.scheduledTimer(
+            withTimeInterval: PrototypeGuideVerticalScrollAccelerator.holdDelay, repeats: false
+        ) { [weak self] _ in
+            Task { @MainActor in self?.armTimerFired() }
+        }
+    }
+
+    private func armTimerFired() {
+        armTimer = nil
+        guard trackedPress != nil, !isHoldActive else { return }
+        isHoldActive = true
+        state = .began
+        onHoldActivated(movingDown)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+        guard let trackedPress, presses.contains(where: { $0 === trackedPress }) else { return }
+        finishHold(cancelled: false)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+        guard let trackedPress, presses.contains(where: { $0 === trackedPress }) else { return }
+        finishHold(cancelled: true)
+    }
+
+    private func finishHold(cancelled: Bool) {
+        armTimer?.invalidate()
+        armTimer = nil
+        trackedPress = nil
+        let wasActive = isHoldActive
+        isHoldActive = false
+        onHoldEnded()
+        if wasActive {
+            state = cancelled ? .cancelled : .ended
+        } else {
+            state = .failed
+        }
+    }
+
+    override func reset() {
+        armTimer?.invalidate()
+        armTimer = nil
+        trackedPress = nil
+        isHoldActive = false
         super.reset()
     }
 }

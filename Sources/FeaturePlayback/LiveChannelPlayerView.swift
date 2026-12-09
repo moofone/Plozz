@@ -1007,8 +1007,7 @@ public struct LiveChannelPlayerView: View {
             settings: displayTransitionSettings()
         )
         if let model {
-            displayTask = Task {
-                guard await displayTransition.preparePlayback(token) else { return }
+            let runSourceUpdate: @MainActor () -> Void = {
                 model.setDisplayMatchingAllowed(allowsDisplayMatching)
                 if sourceLoadNeeded {
                     sourceLoadNeeded = false
@@ -1023,6 +1022,14 @@ public struct LiveChannelPlayerView: View {
                         }
                         if !Task.isCancelled { updateDisplayTransition() }
                     }
+                }
+            }
+            if displayTransition.preparePlaybackImmediatelyIfUnveiled(token) {
+                runSourceUpdate()
+            } else {
+                displayTask = Task {
+                    guard await displayTransition.preparePlayback(token) else { return }
+                    runSourceUpdate()
                 }
             }
             return
@@ -1047,6 +1054,7 @@ public struct LiveChannelPlayerView: View {
             engine: engine, channelID: channelID, input: input,
             outputGroup: outputGroup, outputID: outputID ?? UUID(), isAudible: isAudible,
             allowsDisplayMatching: allowsDisplayMatching,
+            allowsFastJoin: !isMultiview,
             trackPreferences: trackPreferences,
             defaultVideoZoom: { displayTransitionSettings().videoZoom[.current] },
             bufferAdaptation: isMultiview ? nil : bufferAdaptation
@@ -1325,16 +1333,37 @@ public struct LiveChannelPlayerView: View {
 
     /// Samples the playing channel for Playback Info, as the VOD player does,
     /// only while it's showing: the sampler polls every second.
-    /// Samples the height of the video actually being decoded every 2 s while the picture is presented, and reports the height this
-    /// play held longest (the first 10 s and brief adaptive dips do not count) when the play ends. Playback only: no extra requests.
+    /// Samples the height of the video actually being decoded every 2 s while the picture is presented.
+    /// Immediately certifies 4K once two consecutive 4K (`>= 2000p`) samples are observed so a channel flips to Certified 4K
+    /// while watching (non-blocking, zero extra requests), and reports the steady-state height when the play ends.
     private func sampleDecodedResolution() async {
         guard let model, sourceMatchesCurrentModel, model.hasPresentedFrame else { return }
         var recorder = LiveChannelResolutionRecorder()
+        var consecutive4KSamples = 0
+        var certified4KReported = false
         while !Task.isCancelled {
-            if let height = model.engine.decodedVideoHeight { recorder.record(height: height, at: Date()) }
+            if let height = model.engine.decodedVideoHeight {
+                recorder.record(height: height, at: Date())
+                if !certified4KReported {
+                    if LiveChannelResolutionLabel(height: height).isUltraHD {
+                        consecutive4KSamples += 1
+                        if consecutive4KSamples >= 2 {
+                            certified4KReported = true
+                            onMeasuredResolution(height)
+                        }
+                    } else {
+                        consecutive4KSamples = 0
+                    }
+                }
+            }
             do { try await Task.sleep(for: .seconds(2)) } catch { break }
         }
-        if let height = recorder.steadyHeight(endingAt: Date()) { onMeasuredResolution(height) }
+        if let height = recorder.steadyHeight(endingAt: Date()) {
+            // Avoid double-recording the exact same 4K play if already certified live.
+            if !(certified4KReported && LiveChannelResolutionLabel(height: height).isUltraHD) {
+                onMeasuredResolution(height)
+            }
+        }
     }
 
     private func updateDiagnosticsSampling(_ enabled: Bool) {
@@ -2060,6 +2089,7 @@ final class LiveChannelPlayerModel {
         outputID: UUID = UUID(),
         isAudible: Bool = true,
         allowsDisplayMatching: Bool = true,
+        allowsFastJoin: Bool = true,
         trackPreferences: LiveChannelTrackPreferences? = nil,
         defaultVideoZoom: @escaping @MainActor () -> VideoZoomPreference = { .onDemandDefault },
         bufferAdaptation: LiveBufferAdaptationScope? = nil,
@@ -2074,7 +2104,8 @@ final class LiveChannelPlayerModel {
         self.outputGroup = outputGroup
         self.outputID = outputID
         outputPolicy = LiveChannelOutputPolicy(
-            isAudible: isAudible, suppressesDisplayMatching: !allowsDisplayMatching
+            isAudible: isAudible, suppressesDisplayMatching: !allowsDisplayMatching,
+            allowsFastJoin: allowsFastJoin
         )
         self.trackState = LiveChannelPlayerTrackState(preferences: trackPreferences ?? LiveChannelTrackPreferences())
         source = Source(
@@ -2085,7 +2116,8 @@ final class LiveChannelPlayerModel {
         startTiming = LiveStartTiming(selectedAt: uptime())
         if let outputGroup {
             outputGroup.register(
-                engine, id: outputID, audible: isAudible, allowsDisplayMatching: allowsDisplayMatching
+                engine, id: outputID, audible: isAudible,
+                allowsDisplayMatching: allowsDisplayMatching, allowsFastJoin: allowsFastJoin
             )
         } else {
             engine.configureLiveOutput(outputPolicy)
@@ -2102,13 +2134,14 @@ final class LiveChannelPlayerModel {
         outputID: UUID = UUID(),
         isAudible: Bool = true,
         allowsDisplayMatching: Bool = true,
+        allowsFastJoin: Bool = true,
         trackPreferences: LiveChannelTrackPreferences? = nil,
         bufferAdaptation: LiveBufferAdaptationScope? = nil
     ) {
         self.init(
             engine: engine, channelID: channelID, input: .stream(url: streamURL, httpHeaders: httpHeaders),
             uptime: uptime, outputGroup: outputGroup, outputID: outputID, isAudible: isAudible,
-            allowsDisplayMatching: allowsDisplayMatching,
+            allowsDisplayMatching: allowsDisplayMatching, allowsFastJoin: allowsFastJoin,
             trackPreferences: trackPreferences, bufferAdaptation: bufferAdaptation
         )
     }

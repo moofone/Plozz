@@ -215,7 +215,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         // [ruler top, row 0 top, pitch, plate x, plate width, row height, first cell x] from the mockup DOM.
         let expected: [(LiveTVGlassLayout, String, [CGFloat])] = [
             (.hd1080, "1080", [358, 424, 92, 144, 204, 82, 360]),
-            (.uhd4K, "4K", [322.5, 370.5, 63, 129.75, 157.5, 55.5, 294.75])]
+            (.uhd4K, "4K", [322.5, 370.5, 69, 129.75, 157.5, 61.5, 294.75])]
         for (glass, name, mockup) in expected {
             LiveTVGlassLayout.override = glass
             let layout = PrototypePreviewLayout(size: canvas, navigationInset: 64, hidesSidebar: true, glass: glass)

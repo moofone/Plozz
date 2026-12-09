@@ -354,4 +354,401 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
         let received = await delivery.requestCount
         XCTAssertEqual(received, 0)
     }
+
+    func testIPTVStreamResolutionParserDecodesH264HEVCMPEG2AndHLS() throws {
+        // H.264 1920x1080 (with 1088 -> 1080 crop) inside 188-byte MPEG-TS.
+        let h2641080 = Self.makeMPEGTS(nalUnits: [Self.makeH264SPS(width: 1920, height: 1080)], streamType: 0x1B)
+        XCTAssertEqual(
+            IPTVStreamResolutionParser.parseTransportStream(h2641080),
+            .init(width: 1920, height: 1080)
+        )
+
+        // H.264 3840x2160 (4K) inside 188-byte MPEG-TS.
+        let h2644K = Self.makeMPEGTS(nalUnits: [Self.makeH264SPS(width: 3840, height: 2160)], streamType: 0x1B)
+        XCTAssertEqual(
+            IPTVStreamResolutionParser.parseTransportStream(h2644K),
+            .init(width: 3840, height: 2160)
+        )
+
+        // HEVC 3840x2160 Main10 inside 188-byte MPEG-TS.
+        let hevc4K = Self.makeMPEGTS(nalUnits: [Self.makeHEVCSPS(width: 3840, height: 2160)], streamType: 0x24)
+        XCTAssertEqual(
+            IPTVStreamResolutionParser.parseTransportStream(hevc4K),
+            .init(width: 3840, height: 2160)
+        )
+
+        // MPEG-2 1280x720 sequence header inside 188-byte MPEG-TS.
+        let mpeg2720 = Self.makeMPEGTS(nalUnits: [Self.makeMPEG2SequenceHeader(width: 1280, height: 720)], streamType: 0x02)
+        XCTAssertEqual(
+            IPTVStreamResolutionParser.parseTransportStream(mpeg2720),
+            .init(width: 1280, height: 720)
+        )
+
+        // HLS master playlist picks highest RESOLUTION variant, BANDWIDTH kbps, and resolves target URL.
+        let baseURL = try XCTUnwrap(URL(string: "http://edge.example/live/master.m3u8"))
+        let master = try XCTUnwrap(IPTVStreamResolutionParser.parseHLSPlaylist("""
+        #EXTM3U
+        #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720
+        720p/index.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160
+        4k/index.m3u8
+        """, baseURL: baseURL))
+        XCTAssertTrue(master.isMaster)
+        XCTAssertFalse(master.hasEndList)
+        XCTAssertEqual(master.declaredResolution, .init(width: 3840, height: 2160))
+        XCTAssertEqual(master.declaredBitrateKbps, 12_000)
+        XCTAssertEqual(master.targetURL?.absoluteString, "http://edge.example/live/4k/index.m3u8")
+
+        // MPEG-TS PCR bitrate calculation (~8.0 Mbps over 0.5 s = 500_000 bytes -> ~2660 packets).
+        let pcrTS = Self.makePCRTransportStream(packetCount: 2660, durationSeconds: 0.5)
+        let measuredKbps = try XCTUnwrap(IPTVStreamResolutionParser.parseTransportStreamBitrateKbps(pcrTS))
+        XCTAssertEqual(measuredKbps, 8_000, accuracy: 80)
+
+        // Ended HLS media playlist flags hasEndList.
+        let ended = try XCTUnwrap(IPTVStreamResolutionParser.parseHLSPlaylist("""
+        #EXTM3U
+        #EXT-X-TARGETDURATION:4
+        #EXTINF:4,
+        offline.ts
+        #EXT-X-ENDLIST
+        """, baseURL: baseURL))
+        XCTAssertFalse(ended.isMaster)
+        XCTAssertTrue(ended.hasEndList)
+    }
+
+    func testIPTVProviderProbeLiveChannelRecordsScanRedirectResolutionAndRejectsOfflineSlates() async throws {
+        let ts4K = Self.makeMPEGTS(nalUnits: [Self.makeH264SPS(width: 3840, height: 2160)], streamType: 0x1B)
+        let ts1080 = Self.makeMPEGTS(nalUnits: [Self.makeH264SPS(width: 1920, height: 1080)], streamType: 0x1B)
+
+        let edge = try IPTVTestHTTPServer { request in
+            if request.contains("/live-4k.ts") {
+                return .init(
+                    data: ts4K,
+                    headers: ["Content-Type": "video/mp2t"],
+                    omitContentLength: true,
+                    holdOpenAfterBody: .seconds(5)
+                )
+            }
+            if request.contains("/offline-slate.ts") {
+                return .init(
+                    data: ts1080,
+                    headers: ["Content-Type": "video/mp2t"],
+                    omitContentLength: false
+                )
+            }
+            return .init(status: 404)
+        }
+        let edgeURL = try await edge.start()
+        addTeardownBlock { await edge.stop() }
+
+        let playlistBody = OSAllocatedUnfairLock(initialState: "")
+        let origin = try IPTVTestHTTPServer { request in
+            if request.contains("/channels.m3u") {
+                return .init(data: Data(playlistBody.withLock { $0 }.utf8), headers: ["Content-Type": "audio/x-mpegurl"])
+            }
+            if request.contains("/ch-live.ts") {
+                return .init(status: 302, headers: ["Location": edgeURL.appendingPathComponent("live-4k.ts").absoluteString])
+            }
+            if request.contains("/ch-offline.ts") {
+                return .init(status: 302, headers: ["Location": edgeURL.appendingPathComponent("offline-slate.ts").absoluteString])
+            }
+            if request.contains("/ch-dead.ts") {
+                return .init(status: 404)
+            }
+            return .init(status: 404)
+        }
+        let originURL = try await origin.start()
+        addTeardownBlock { await origin.stop() }
+
+        playlistBody.withLock {
+            $0 = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="live1" group-title="Canada",CA: Sports SD
+            \(originURL.appendingPathComponent("ch-live.ts").absoluteString)
+            #EXTINF:-1 tvg-id="off1" group-title="Canada",CA: BBC Canada
+            \(originURL.appendingPathComponent("ch-offline.ts").absoluteString)
+            #EXTINF:-1 tvg-id="dead1" group-title="Canada",CA: Dead Channel
+            \(originURL.appendingPathComponent("ch-dead.ts").absoluteString)
+            """
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iptv-probe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let credential = try IPTVCredential(mode: .playlist, address: originURL.appendingPathComponent("channels.m3u"))
+        let session = try await IPTVProvider.signIn(
+            credential: credential, name: "Probe Fixture", deviceID: "fixture", cacheDirectory: dir
+        )
+        let context = ProviderResolutionContext(
+            session: try JSONDecoder().decode(UserSession.self, from: JSONEncoder().encode(session)),
+            accountID: "probe-account", credentialRevision: .init(),
+            localMediaContext: .init(accountID: "probe-account", profileID: "fixture", profileNamespace: nil)
+        )
+        let provider = try IPTVProvider(context: context, cacheDirectory: dir)
+        addTeardownBlock { await provider.teardown() }
+
+        XCTAssertTrue(provider.supportsLiveTVChannelScanning)
+        XCTAssertEqual(provider.maxConcurrentLiveTVChannelProbes, 1)
+
+        let channels = try await provider.liveTVChannels()
+        let liveID = try XCTUnwrap(channels.first(where: { $0.name.contains("Sports") })?.id)
+        let offlineID = try XCTUnwrap(channels.first(where: { $0.name.contains("BBC Canada") })?.id)
+        let deadID = try XCTUnwrap(channels.first(where: { $0.name.contains("Dead Channel") })?.id)
+
+        // 1. Live channel titled "SD" actually streaming 4K measures 3840x2160 from bitstream (not title).
+        let liveResult = try await provider.probeLiveTVChannel(id: liveID)
+        XCTAssertEqual(liveResult.status, .reachable)
+        XCTAssertEqual(liveResult.reason, .mediaObserved)
+        XCTAssertEqual(liveResult.measuredWidth, 3840)
+        XCTAssertEqual(liveResult.measuredHeight, 2160)
+
+        // 2. Offline placeholder slate (finite Content-Length 1080p clip) is marked unavailable/.offlinePlaceholder
+        //    and does NOT report placeholder resolution.
+        let offlineResult = try await provider.probeLiveTVChannel(id: offlineID)
+        XCTAssertEqual(offlineResult.status, .unavailable)
+        XCTAssertEqual(offlineResult.reason, .offlinePlaceholder)
+        XCTAssertNil(offlineResult.measuredHeight)
+
+        // 3. Repeated 404 is marked unavailable/.repeatedlyMissing.
+        let deadResult = try await provider.probeLiveTVChannel(id: deadID)
+        XCTAssertEqual(deadResult.status, .unavailable)
+        XCTAssertEqual(deadResult.reason, .repeatedlyMissing)
+        XCTAssertNil(deadResult.measuredHeight)
+    }
+
+    func testRedirectedEdge407RetriesOriginOnceWithoutRetryingDirectOrigin407() async throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        // Edge returns 407 on the first 302 target, then 200 on the retry target.
+        let badEdge = try IPTVTestHTTPServer { _ in .init(status: 407) }
+        let badEdgeURL = try await badEdge.start()
+        addTeardownBlock { await badEdge.stop() }
+        let goodEdge = try IPTVTestHTTPServer { _ in
+            .init(data: Data([0x47, 0x40, 0x00, 0x10]), headers: ["Content-Type": "video/mp2t"])
+        }
+        let goodEdgeURL = try await goodEdge.start()
+        addTeardownBlock { await goodEdge.stop() }
+        let sourceOpens = OSAllocatedUnfairLock(initialState: 0)
+        let source = try IPTVTestHTTPServer { _ in
+            let count = sourceOpens.withLock { $0 += 1; return $0 }
+            let target = count == 1 ? badEdgeURL : goodEdgeURL
+            return .init(status: 302, headers: ["Location": target.appendingPathComponent("live.ts").absoluteString])
+        }
+        let origin = try await source.start().appendingPathComponent("live.ts")
+        addTeardownBlock { await source.stop() }
+        let proxy = try IPTVPlaybackProxy(origin: origin, headers: [:], content: .live)
+        addTeardownBlock { await proxy.stop() }
+        let url = try await proxy.start()
+        let (data, response) = try await session.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(data, Data([0x47, 0x40, 0x00, 0x10]))
+        XCTAssertEqual(sourceOpens.withLock { $0 }, 2)
+        await proxy.stop()
+
+        // A 407 from the origin itself (no redirect) must not retry.
+        let directOpens = OSAllocatedUnfairLock(initialState: 0)
+        let direct407 = try IPTVTestHTTPServer { _ in
+            directOpens.withLock { $0 += 1 }
+            return .init(status: 407)
+        }
+        let directOrigin = try await direct407.start().appendingPathComponent("live.ts")
+        addTeardownBlock { await direct407.stop() }
+        let directProxy = try IPTVPlaybackProxy(origin: directOrigin, headers: [:], content: .live)
+        addTeardownBlock { await directProxy.stop() }
+        let directURL = try await directProxy.start()
+        let (_, directResponse) = try await session.data(from: directURL)
+        XCTAssertEqual((directResponse as? HTTPURLResponse)?.statusCode, 407)
+        XCTAssertEqual(directOpens.withLock { $0 }, 1)
+        await directProxy.stop()
+    }
+
+    // MARK: - Bitstream fixture builders (PAT + PMT + PES + SPS)
+
+    private struct BitWriter {
+        var bytes: [UInt8] = []
+        private var current: UInt8 = 0
+        private var bitCount = 0
+
+        mutating func writeBits(_ value: UInt32, count: Int) {
+            for shift in stride(from: count - 1, through: 0, by: -1) {
+                let bit = UInt8((value >> shift) & 1)
+                current = (current << 1) | bit
+                bitCount += 1
+                if bitCount == 8 {
+                    bytes.append(current)
+                    current = 0
+                    bitCount = 0
+                }
+            }
+        }
+
+        mutating func writeUE(_ value: UInt32) {
+            let codeNum = value + 1
+            let bits = 32 - codeNum.leadingZeroBitCount
+            for _ in 0..<(bits - 1) { writeBits(0, count: 1) }
+            writeBits(codeNum, count: bits)
+        }
+
+        mutating func finish() -> [UInt8] {
+            if bitCount > 0 {
+                bytes.append(current << (8 - bitCount))
+                current = 0
+                bitCount = 0
+            }
+            return bytes
+        }
+    }
+
+    private static func makeH264SPS(width: Int, height: Int) -> [UInt8] {
+        let mbWidth = (width + 15) / 16
+        let mbHeight = (height + 15) / 16
+        let cropBottom = (mbHeight * 16 - height) / 2
+        let cropRight = (mbWidth * 16 - width) / 2
+        var w = BitWriter()
+        w.writeBits(100, count: 8) // profile_idc = High
+        w.writeBits(0, count: 8)   // constraint flags
+        w.writeBits(41, count: 8)  // level_idc = 4.1
+        w.writeUE(0)               // seq_parameter_set_id
+        w.writeUE(1)               // chroma_format_idc = 4:2:0
+        w.writeUE(0)               // bit_depth_luma_minus8
+        w.writeUE(0)               // bit_depth_chroma_minus8
+        w.writeBits(0, count: 1)   // qpprime_y_zero_transform_bypass_flag
+        w.writeBits(0, count: 1)   // seq_scaling_matrix_present_flag
+        w.writeUE(0)               // log2_max_frame_num_minus4
+        w.writeUE(0)               // pic_order_cnt_type
+        w.writeUE(0)               // log2_max_pic_order_cnt_lsb_minus4
+        w.writeUE(2)               // max_num_ref_frames
+        w.writeBits(0, count: 1)   // gaps_in_frame_num_value_allowed_flag
+        w.writeUE(UInt32(mbWidth - 1))
+        w.writeUE(UInt32(mbHeight - 1))
+        w.writeBits(1, count: 1)   // frame_mbs_only_flag = 1
+        w.writeBits(1, count: 1)   // direct_8x8_inference_flag
+        if cropRight > 0 || cropBottom > 0 {
+            w.writeBits(1, count: 1) // frame_cropping_flag
+            w.writeUE(0)
+            w.writeUE(UInt32(cropRight))
+            w.writeUE(0)
+            w.writeUE(UInt32(cropBottom))
+        } else {
+            w.writeBits(0, count: 1)
+        }
+        w.writeBits(0, count: 1) // vui_parameters_present_flag
+        return [0x00, 0x00, 0x00, 0x01, 0x67] + w.finish()
+    }
+
+    private static func makeHEVCSPS(width: Int, height: Int) -> [UInt8] {
+        var w = BitWriter()
+        w.writeBits(0, count: 4) // sps_video_parameter_set_id
+        w.writeBits(0, count: 3) // sps_max_sub_layers_minus1 = 0
+        w.writeBits(1, count: 1) // sps_temporal_id_nesting_flag
+        // profile_tier_level (1 + 2 + 1 + 4 + 4 + 1 = 13 bytes = 104 bits? No: 1 + 4 + 6 + 1 = 12 bytes = 96 bits)
+        // general_profile_space(2) + tier(1) + profile_idc(5) = 8 bits
+        w.writeBits(2, count: 8) // Main10
+        w.writeBits(0, count: 32) // general_profile_compatibility_flag
+        w.writeBits(0, count: 32) // constraint_indicator_flags high 32
+        w.writeBits(0, count: 16) // constraint_indicator_flags low 16
+        w.writeBits(153, count: 8) // general_level_idc
+        w.writeUE(0) // sps_seq_parameter_set_id
+        w.writeUE(1) // chroma_format_idc = 4:2:0
+        w.writeUE(UInt32(width))
+        w.writeUE(UInt32(height))
+        w.writeBits(0, count: 1) // conformance_window_flag = 0
+        return [0x00, 0x00, 0x00, 0x01, 0x42, 0x01] + w.finish()
+    }
+
+    private static func makeMPEG2SequenceHeader(width: Int, height: Int) -> [UInt8] {
+        let w = UInt16(width) & 0x0FFF
+        let h = UInt16(height) & 0x0FFF
+        return [
+            0x00, 0x00, 0x01, 0xB3,
+            UInt8(w >> 4),
+            UInt8(((w & 0x0F) << 4) | ((h >> 8) & 0x0F)),
+            UInt8(h & 0xFF),
+            0x23
+        ]
+    }
+
+    private static func makeMPEGTS(nalUnits: [[UInt8]], streamType: UInt8) -> Data {
+        func packet(pid: UInt16, pusi: Bool, cc: UInt8, payload: [UInt8]) -> [UInt8] {
+            var p = [UInt8](repeating: 0xFF, count: 188)
+            p[0] = 0x47
+            p[1] = (pusi ? 0x40 : 0x00) | UInt8((pid >> 8) & 0x1F)
+            p[2] = UInt8(pid & 0xFF)
+            p[3] = 0x10 | (cc & 0x0F)
+            for (i, byte) in payload.prefix(184).enumerated() {
+                p[4 + i] = byte
+            }
+            return p
+        }
+        // PAT (PID 0x0000) -> program 1 -> PMT PID 0x0100
+        let patPayload: [UInt8] = [
+            0x00, // pointer field
+            0x00, // table_id PAT
+            0xB0, 0x0D, // section_length = 13
+            0x00, 0x01, // transport_stream_id
+            0xC1, 0x00, 0x00, // version/section/last
+            0x00, 0x01, // program_number = 1
+            0xE1, 0x00, // PMT PID = 0x0100
+            0x00, 0x00, 0x00, 0x00 // CRC placeholder
+        ]
+        // PMT (PID 0x0100) -> video ES PID 0x0101 with streamType
+        let pmtPayload: [UInt8] = [
+            0x00, // pointer field
+            0x02, // table_id PMT
+            0xB0, 0x12, // section_length = 18
+            0x00, 0x01, // program_number
+            0xC1, 0x00, 0x00,
+            0xE1, 0x01, // PCR PID
+            0xF0, 0x00, // program_info_length = 0
+            streamType,
+            0xE1, 0x01, // elementary_PID = 0x0101
+            0xF0, 0x00, // ES_info_length = 0
+            0x00, 0x00, 0x00, 0x00
+        ]
+        var pes: [UInt8] = [0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x00, 0x00]
+        for nal in nalUnits { pes.append(contentsOf: nal) }
+
+        var output = Data()
+        output.append(contentsOf: packet(pid: 0x0000, pusi: true, cc: 0, payload: patPayload))
+        output.append(contentsOf: packet(pid: 0x0100, pusi: true, cc: 0, payload: pmtPayload))
+        output.append(contentsOf: packet(pid: 0x0101, pusi: true, cc: 0, payload: pes))
+        // Add one more TS packet so hasTransportStreamSync (>= 3 sync bytes at stride 188) succeeds.
+        output.append(contentsOf: packet(pid: 0x0101, pusi: false, cc: 1, payload: [0x00]))
+        return output
+    }
+
+    private static func makePCRTransportStream(packetCount: Int, durationSeconds: Double) -> Data {
+        func pcrPacket(pcr90k: UInt64, cc: UInt8) -> [UInt8] {
+            var p = [UInt8](repeating: 0xFF, count: 188)
+            p[0] = 0x47
+            p[1] = 0x01
+            p[2] = 0x01
+            p[3] = 0x20 | (cc & 0x0F) // adaptation field only
+            p[4] = 183                // adaptation_field_length
+            p[5] = 0x10               // PCR_flag
+            p[6] = UInt8((pcr90k >> 25) & 0xFF)
+            p[7] = UInt8((pcr90k >> 17) & 0xFF)
+            p[8] = UInt8((pcr90k >> 9) & 0xFF)
+            p[9] = UInt8((pcr90k >> 1) & 0xFF)
+            p[10] = UInt8(((pcr90k & 0x01) << 7) | 0x7E)
+            p[11] = 0x00
+            return p
+        }
+        let startPCR: UInt64 = 90_000
+        let endPCR = startPCR + UInt64((durationSeconds * 90_000.0).rounded())
+        var data = Data(capacity: packetCount * 188)
+        data.append(contentsOf: pcrPacket(pcr90k: startPCR, cc: 0))
+        var filler = [UInt8](repeating: 0xFF, count: 188)
+        filler[0] = 0x47
+        filler[1] = 0x1F
+        filler[2] = 0xFF
+        filler[3] = 0x10
+        for _ in 1..<(packetCount - 1) {
+            data.append(contentsOf: filler)
+        }
+        data.append(contentsOf: pcrPacket(pcr90k: endPCR, cc: 1))
+        return data
+    }
 }
