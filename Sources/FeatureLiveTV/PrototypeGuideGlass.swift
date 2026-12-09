@@ -148,6 +148,31 @@ enum PrototypeGuideReminderMark: Equatable {
     }
 }
 
+/// While the guide moves its own focus card for Up/Down, the focused cell keeps its resting look underneath, so only one
+/// thing on screen looks focused. The guide opens the gate once the card has arrived and the presses have paused.
+@MainActor
+@Observable
+final class PrototypeGuideFocusGate: Equatable {
+    var isDeferred = false
+
+    nonisolated static func == (lhs: PrototypeGuideFocusGate, rhs: PrototypeGuideFocusGate) -> Bool { lhs === rhs }
+}
+
+extension EnvironmentValues {
+    /// The guide list's focus gate, for the cells it hosts.
+    @Entry var prototypeGuideFocusGate: PrototypeGuideFocusGate?
+    /// Whether a guide cell's content draws its focused look: the button's focus unless the gate defers it. nil outside
+    /// guide cells, where content follows `isFocused`.
+    @Entry var prototypeGuideFocusLit: Bool?
+}
+
+extension EnvironmentValues {
+    /// Pauses continuous guide animations (like playing-row EQ bars) while the guide
+    /// is covered by fullscreen playback or inactive so SwiftUI doesn't burn 60fps
+    /// `ViewGraphDisplayLink` cycles on hidden views.
+    @Entry var prototypeGuideAnimationsPaused = false
+}
+
 #if os(tvOS)
 /// Programme cell, drawn as Plozz's player chrome draws over video (mockup `.screen.pz`): a flat white fill (11%, finished or empty 6%) at
 /// rest; focus is a solid white card with black ink and a black 10% played track, switched on instantly (no lift, no glow, no scale).
@@ -176,8 +201,11 @@ private struct PrototypeGuideCellBody: View {
     let clipsLeading: Bool
     let focusChanged: ((Bool) -> Void)?
     @Environment(\.isFocused) private var focused
+    @Environment(\.prototypeGuideFocusGate) private var gate
 
     var body: some View {
+        // Only the focused cell reads the gate, so closing it re-renders that one cell.
+        let lit = focused && gate?.isDeferred != true
         let shape = UnevenRoundedRectangle(
             cornerRadii: PrototypeGuideCellMetrics.cornerRadii(
                 radius: PrototypeLayout.programRadius, clipsLeading: clipsLeading),
@@ -185,8 +213,8 @@ private struct PrototypeGuideCellBody: View {
         configuration.label
             .background {
                 ZStack {
-                    shape.fill(focused ? Color.white : Color.white.opacity(tone.fillOpacity))
-                    if focused, tone == .onNow {
+                    shape.fill(lit ? Color.white : Color.white.opacity(tone.fillOpacity))
+                    if lit, tone == .onNow {
                         Rectangle()
                             .fill(.black.opacity(PrototypePlayingGlass.focusedTrackOpacity))
                             .frame(width: PrototypeGuideCellMetrics.elapsedFillWidth(elapsed: elapsedWidth, cellWidth: cellWidth))
@@ -195,6 +223,7 @@ private struct PrototypeGuideCellBody: View {
                     }
                 }
             }
+            .environment(\.prototypeGuideFocusLit, lit)
             .zIndex(focused ? 1 : 0)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .transaction { $0.animation = nil }
@@ -215,13 +244,16 @@ private struct PrototypeGuidePlateBody: View {
     let configuration: ButtonStyle.Configuration
     let focusChanged: ((Bool) -> Void)?
     @Environment(\.isFocused) private var focused
+    @Environment(\.prototypeGuideFocusGate) private var gate
 
     var body: some View {
+        let lit = focused && gate?.isDeferred != true
         let shape = RoundedRectangle(cornerRadius: PrototypeLayout.rowRadius, style: .continuous)
         configuration.label
             .background {
-                if focused { shape.fill(.white.opacity(PrototypePlayingGlass.focusedPlateFillOpacity)) }
+                if lit { shape.fill(.white.opacity(PrototypePlayingGlass.focusedPlateFillOpacity)) }
             }
+            .environment(\.prototypeGuideFocusLit, lit)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .transaction { $0.animation = nil }
             .onChange(of: focused, initial: true) { _, value in focusChanged?(value) }
@@ -237,7 +269,9 @@ struct PrototypeGuideCellTitle: View {
     var channelIsPlaying = false
     /// Whether the cell offers a reminder (the glass guide wires Select on a later programme to one), and whether it has one.
     var reminder: Reminder?
-    @Environment(\.isFocused) private var focused
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.prototypeGuideFocusLit) private var focusLit
+    private var focused: Bool { focusLit ?? isFocused }
     @ScaledMetric(relativeTo: .subheadline) private var fontSize = PrototypeLayout.guideFontSize
 
     struct Reminder: Equatable {
@@ -366,13 +400,14 @@ struct PrototypeGuideReminderCapsule: View {
 struct PrototypeGuideEqBars: View {
     let fontSize: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.prototypeGuideAnimationsPaused) private var animationsPaused
 
     var body: some View {
         Group {
             if reduceMotion {
                 bars { PrototypeGuideEqMetrics.restingScales[$0] }
             } else {
-                TimelineView(.animation) { context in
+                TimelineView(.animation(paused: animationsPaused)) { context in
                     bars { PrototypeGuideEqMetrics.scale(bar: $0, at: context.date.timeIntervalSinceReferenceDate) }
                 }
             }
@@ -417,7 +452,9 @@ struct PrototypeNameWithBadge: Layout {
 struct PrototypeGuidePlateContent: View {
     let channel: LiveTVPrototypeChannel
     let size: CGSize
-    @Environment(\.isFocused) private var focused
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.prototypeGuideFocusLit) private var focusLit
+    private var focused: Bool { focusLit ?? isFocused }
     /// The model the logo is read from, so the plate redraws when a match or a measured guide icon arrives.
     @Environment(LiveTVPrototypeModel.self) private var logoModel: LiveTVPrototypeModel?
     @Environment(\.liveTVGuideStationMarks) private var stationMarks
@@ -471,7 +508,10 @@ struct PrototypeGuidePlateContent: View {
         .contentShape(Rectangle())
     }
 
-    /// The channel's name as the mark, per the mockup's `.lfb`: 19 pt semibold, 1.14 line height, centred, two lines,
+    /// The name mark's size: the mockup's 19 pt, set a little larger so a missing logo still reads at a distance.
+    static let nameFontSize: CGFloat = 21
+
+    /// The channel's name as the mark, per the mockup's `.lfb`: `nameFontSize` semibold, 1.14 line height, centred, two lines,
     /// 88% white. The text gives up the 4K word's room (2.5 badge font sizes); the word hangs at its top-right corner.
     /// A long word shrinks (down to 70%) rather than breaking mid-word; "/" offers a break point.
     private func nameMark(width: CGFloat) -> some View {
@@ -480,7 +520,7 @@ struct PrototypeGuidePlateContent: View {
         return PrototypeNameWithBadge(maxWidth: Self.nameMaxWidth(zoneWidth: width, hasBadge: badge != nil, badgeRoom: (badgeFont * 2.5).rounded()),
                                       badgeRise: badgeFont * 1.34 * 0.22) {
             Text(Self.breakableName(channel.name))
-                .font(.system(size: 19 * scale, weight: .semibold))
+                .font(.system(size: Self.nameFontSize * scale, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
                 .multilineTextAlignment(.center)
                 .lineSpacing(-1 * scale)

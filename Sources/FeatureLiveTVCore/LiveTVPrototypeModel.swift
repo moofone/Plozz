@@ -340,8 +340,8 @@ private final class LiveTVPrototypeLogoState {
 }
 
 private struct LiveTVCatalogIndex<Entry: Identifiable> {
-    let entries: [Entry]
-    let ordinals: [Entry.ID: Int]
+    var entries: [Entry]
+    var ordinals: [Entry.ID: Int]
 
     init(_ entries: [Entry] = []) {
         self.entries = entries
@@ -352,6 +352,18 @@ private struct LiveTVCatalogIndex<Entry: Identifiable> {
         guard let ordinal = ordinals[id] else { return nil }
         return entries[ordinal - 1]
     }
+
+    mutating func replacePrefix(_ replacement: [Entry]) -> Bool {
+        guard replacement.count <= entries.count else { return false }
+        for index in replacement.indices {
+            ordinals.removeValue(forKey: entries[index].id)
+        }
+        for index in replacement.indices {
+            entries[index] = replacement[index]
+            ordinals[replacement[index].id] = index + 1
+        }
+        return true
+    }
 }
 
 extension LiveTVCatalogIndex: Sendable where Entry: Sendable, Entry.ID: Sendable {}
@@ -360,6 +372,14 @@ public struct LiveTVBrowseCategory: Identifiable, Equatable, Sendable {
     public let name: String
     public let channelCount: Int
     public var id: String { name }
+}
+
+@MainActor
+@Observable
+private final class LiveTVLineupRevisionState {
+    var channelsRevision = 0
+    var guideChannelsRevision = 0
+    var includesLibraryChannels = false
 }
 
 @MainActor
@@ -547,7 +567,14 @@ public final class LiveTVPrototypeModel {
         let summary = provisionalBrowse ?? browseSummary
         return category.map { summary.categoryCounts[$0, default: 0] } ?? summary.totalCount
     }
-    public private(set) var guideChannels: [LiveTVGuideChannel] = []
+    @ObservationIgnored private let lineupRevisions = LiveTVLineupRevisionState()
+
+    public private(set) var guideChannels: [LiveTVGuideChannel] = [] {
+        didSet { lineupRevisions.guideChannelsRevision &+= 1 }
+    }
+    /// Monotonic token incremented whenever `guideChannels` is replaced so SwiftUI observers can
+    /// react without deep-diffing tens of thousands of guide rows on every body pass.
+    public var guideChannelsRevision: Int { lineupRevisions.guideChannelsRevision }
     @ObservationIgnored private var orderedGuideRowIDs: [LiveTVGuideRowID] = []
     @ObservationIgnored private var guideEntries = LiveTVCatalogIndex<LiveTVGuideChannel>()
     public var guideRowIDs: [LiveTVGuideRowID] {
@@ -577,7 +604,17 @@ public final class LiveTVPrototypeModel {
         get { preferences.recentChannelIDs }
         set { preferences.recentChannelIDs = newValue }
     }
-    public private(set) var channels: [LiveTVPrototypeChannel] = []
+    public private(set) var channels: [LiveTVPrototypeChannel] = [] {
+        didSet {
+            lineupRevisions.channelsRevision &+= 1
+            lineupRevisions.includesLibraryChannels = channels.contains { $0.source == .plozz }
+        }
+    }
+    /// Monotonic token incremented whenever `channels` is replaced so SwiftUI observers can
+    /// react without deep-diffing tens of thousands of channel structs on every body pass.
+    public var channelsRevision: Int { lineupRevisions.channelsRevision }
+    /// Precomputed flag so sidebar views never scan tens of thousands of channels on every redraw.
+    public var includesLibraryChannels: Bool { lineupRevisions.includesLibraryChannels }
     public private(set) var catalogRevision = 0 {
         didSet { scheduleFilterCountPrewarm() }
     }
@@ -633,11 +670,13 @@ public final class LiveTVPrototypeModel {
         let hidden = effectiveHiddenChannelIDs
         let explicit = favoriteOrder.filter { !hidden.contains($0) }
         let limit = HomeLiveTVSnapshot.maximumCandidateCount
+        if explicit.count >= limit { return Array(explicit.prefix(limit)) }
         let categoryFavoriteIDs = categoryFavoriteIDs
+        if categoryFavoriteIDs.isEmpty { return explicit }
         let explicitFavoriteIDs = preferences.favoriteIDs
-        return Array((explicit.prefix(limit) + channels.lazy
+        return Array((explicit + channels.lazy
             .filter { categoryFavoriteIDs.contains($0.id) && !hidden.contains($0.id) && !explicitFavoriteIDs.contains($0.id) }
-            .prefix(max(0, limit - explicit.count)).map(\.id)).prefix(limit))
+            .prefix(limit - explicit.count).map(\.id)).prefix(limit))
     }
     public private(set) var channelOverrides: [String: LiveTVChannelMetadataOverride] {
         get { preferences.channelOverrides }
@@ -757,6 +796,15 @@ public final class LiveTVPrototypeModel {
         let widestDigits: Int
     }
     @ObservationIgnored private var preparedLineup: PreparedLineup?
+    /// The last lineup adopted: as supplied, the numbers it was adopted with, and its IDs. A republish of the same channels (a
+    /// guide window that brought only listings) then costs two identity checks instead of numbering and comparing every channel.
+    private struct LastAdoption {
+        let source: [LiveTVPrototypeChannel]
+        let numbers: LiveTVStableChannelNumbers?
+        let numbered: [LiveTVPrototypeChannel]?
+        let ids: Set<String>
+    }
+    @ObservationIgnored private var lastAdoption: LastAdoption?
     /// The digit count of the widest channel number in the lineup, so the guide can size its number column once for every row.
     @ObservationIgnored public private(set) var widestChannelNumberDigits = 0
 
@@ -1439,7 +1487,7 @@ public final class LiveTVPrototypeModel {
             channelOverrides: channelOverrides, browse: browsePreferences, favoriteMultiviews: favoriteMultiviews,
             organization: organization
         )) else { return false }
-        if favoriteFilters.selectionUsesRecents() { refreshVisibleChannels() } else { refreshGuideChannels() }
+        if favoriteFilters.selectionUsesRecents() { refreshVisibleChannels() } else { refreshRecentGuideRows() }
         return true
     }
 
@@ -1978,16 +2026,34 @@ public final class LiveTVPrototypeModel {
     ) {
         let prepared = preparedLineup
         preparedLineup = nil
+        let numbers = preferencesStore == nil ? nil : stableChannelNumbers
+        if let last = lastAdoption, let supplied = suppliedChannels, last.numbered == supplied,
+           last.numbers == numbers, last.source == channels {
+            // Unchanged lineup: both comparisons are storage identity checks when nothing was replaced.
+            return (supplied, last.ids, false, nil)
+        }
         if let prepared, prepared.source == channels, prepared.baseline == suppliedChannels,
-           prepared.numbersBefore == (preferencesStore == nil ? nil : stableChannelNumbers) {
+           prepared.numbersBefore == numbers {
             guard prepared.ids.count == channels.count else { throw LiveTVPrototypeDataError.duplicateChannelID }
             if let after = prepared.numbersAfter { adoptNumbers(after) }
+            rememberAdoption(of: channels, numbered: prepared.numbered, changed: prepared.changed, ids: prepared.ids)
             return (prepared.numbered, prepared.ids, prepared.changed, (prepared.placeholders, prepared.widestDigits))
         }
         let ids = Set(channels.map(\.id))
         guard ids.count == channels.count else { throw LiveTVPrototypeDataError.duplicateChannelID }
         let numbered = adoptStableNumbers(channels)
-        return (numbered, ids, suppliedChannels != numbered, nil)
+        let changed = suppliedChannels != numbered
+        rememberAdoption(of: channels, numbered: numbered, changed: changed, ids: ids)
+        return (numbered, ids, changed, nil)
+    }
+
+    /// Records an adoption. An unchanged lineup keeps the published storage, so the next check is by identity.
+    private func rememberAdoption(
+        of channels: [LiveTVPrototypeChannel], numbered: [LiveTVPrototypeChannel], changed: Bool, ids: Set<String>
+    ) {
+        lastAdoption = LastAdoption(
+            source: channels, numbers: preferencesStore == nil ? nil : stableChannelNumbers,
+            numbered: changed ? numbered : suppliedChannels, ids: ids)
     }
 
     // MARK: Background catalogue build
@@ -2693,6 +2759,45 @@ public final class LiveTVPrototypeModel {
             visible: visibleChannels, recentIDs: showsRecentChannels ? recentChannelIDs : [],
             favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs
         ))
+    }
+
+    /// Updates only the `.recent` prefix rows in O(recents) when `recordWatched` changes recent
+    /// ordering without altering visible channels or favorites, avoiding rebuilding a 14k-row index.
+    private func refreshRecentGuideRows() {
+        guard showsRecentChannels else { return }
+        let newRecentChannels = recentChannelIDs.compactMap {
+            guideEntries[LiveTVGuideRowID(channelID: $0, section: .channels)]?.channel
+        }
+        var oldRecentCount = 0
+        while oldRecentCount < guideChannels.count, guideChannels[oldRecentCount].section == .recent {
+            oldRecentCount += 1
+        }
+        guard oldRecentCount == newRecentChannels.count else {
+            refreshGuideChannels()
+            return
+        }
+        guard oldRecentCount > 0 else { return }
+        var unchanged = true
+        for index in 0..<oldRecentCount where guideChannels[index].channel.id != newRecentChannels[index].id {
+            unchanged = false
+            break
+        }
+        guard !unchanged else { return }
+        let replacement = newRecentChannels.enumerated().map { index, channel in
+            LiveTVGuideChannel(channel: channel, section: .recent, startsSection: index == 0)
+        }
+        var updatedIndex = guideEntries
+        guard updatedIndex.replacePrefix(replacement) else {
+            refreshGuideChannels()
+            return
+        }
+        var updatedIDs = orderedGuideRowIDs
+        for index in replacement.indices {
+            updatedIDs[index] = replacement[index].id
+        }
+        orderedGuideRowIDs = updatedIDs
+        guideEntries = updatedIndex
+        guideChannels = updatedIndex.entries
     }
 
     private func install(_ result: GuideRows) {

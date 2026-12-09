@@ -83,7 +83,7 @@ public struct LiveTVSportsBroadcaster: Equatable, Sendable {
         (["FIFA+"], "FIFA+"),
         (["STAN"], "Stan"),
         (["ROGERS"], "Sportsnet"), // "ROGERS SUPER SPORTS PACK n": Rogers' Sportsnet-branded pack
-        (["MAX"], "Max"),
+        (["MAX"], "HBO Max"),
         (["BALLY"], "Bally Sports")
     ]
 

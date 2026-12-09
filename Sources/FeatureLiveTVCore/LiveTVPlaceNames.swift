@@ -10,9 +10,11 @@ enum LiveTVPlaceNames {
     /// The canonical places that can tag a channel (states, provinces, metropolitan areas and cities, not the feed words), sorted.
     static let tagPlaces: [String] = {
         var places = Set<String>()
-        for line in table.split(separator: "\n") {
-            let parts = line.split(separator: "|")
-            if parts.count == 3, parts[2] != "f" { places.insert(String(parts[1])) }
+        for source in [table] + countryTables.values {
+            for line in source.split(separator: "\n") {
+                let parts = line.split(separator: "|")
+                if parts.count == 3, parts[2] != "f" { places.insert(String(parts[1])) }
+            }
         }
         // Two spellings of one place ("Tri State", "Tri-State") are one tag; the first in sorted order is its title.
         var seen = Set<String>()
@@ -1055,5 +1057,537 @@ Incline|Incline|p
 Greenwood-Greenville|Greenwood-Greenville|p
 Marietta|Marietta|p
 Trinidad|Trinidad|p
+"""
+
+    /// French broadcast regions, local news markets, and Outre-Mer territories (France 3 regional editions, BFM local stations,
+    /// La 1ère overseas services). Scoped strictly to French (`FR`) channels so names like "Nice", "Paris", or "Centre" never
+    /// collide with North American or UK channels.
+    static let frenchTable = """
+Paris|Paris Île-de-France|p
+Paris IDF|Paris Île-de-France|p
+Paris Ile-de-France|Paris Île-de-France|p
+Ile-de-France|Paris Île-de-France|s
+Alpes|Alpes|s
+Alpes du Sud|Alpes du Sud|s
+DICI Alpes du Sud|Alpes du Sud|s
+Alsace|Alsace|s
+Aquitaine|Aquitaine|s
+Nouvelle Aquitaine|Nouvelle-Aquitaine|s
+Nouvelle-Aquitaine|Nouvelle-Aquitaine|s
+Auvergne|Auvergne|s
+Auvergne Rhone Alpes|Auvergne-Rhône-Alpes|s
+Basse Normandie|Basse-Normandie|s
+Basse-Normandie|Basse-Normandie|s
+BNormandie|Basse-Normandie|s
+Haute Normandie|Haute-Normandie|s
+Haute-Normandie|Haute-Normandie|s
+HNormandie|Haute-Normandie|s
+Normandie|Normandie|s
+Normandie Caen|Normandie|s
+Normandie Rouen|Normandie|s
+Bourgogne|Bourgogne|s
+Bretagne|Bretagne|s
+Centre|Centre-Val de Loire|s
+Centre Val de Loire|Centre-Val de Loire|s
+Centre-Val de Loire|Centre-Val de Loire|s
+Champagne Ardenne|Champagne-Ardenne|s
+Champagne-Ardenne|Champagne-Ardenne|s
+Champ Ardenne|Champagne-Ardenne|s
+Corse|Corse|s
+Corse ViaStella|Corse|s
+CorseViaStella|Corse|s
+Cote d Azur|Côte d'Azur|s
+Cote d-Azur|Côte d'Azur|s
+Cote dAzur|Côte d'Azur|s
+Nice Cote d Azur|Côte d'Azur|s
+Nice Cote dAzur|Côte d'Azur|s
+Franche Comte|Franche-Comté|s
+Franche-Comte|Franche-Comté|s
+Haute Provence|Haute-Provence|s
+Haute-Provence|Haute-Provence|s
+DICI Haute-Provence|Haute-Provence|s
+DICI Haute Provence|Haute-Provence|s
+Languedoc Roussillon|Languedoc-Roussillon|s
+Languedoc-Roussillon|Languedoc-Roussillon|s
+LanguedocRou|Languedoc-Roussillon|s
+Limousin|Limousin|s
+Lorraine|Lorraine|s
+Midi Pyrenees|Midi-Pyrénées|s
+Midi-Pyrenees|Midi-Pyrénées|s
+Nord Pas de Calais|Nord-Pas-de-Calais|s
+Nord-Pas-de-Calais|Nord-Pas-de-Calais|s
+Nord PDC|Nord-Pas-de-Calais|s
+Pays de la Loire|Pays de la Loire|s
+Picardie|Picardie|s
+Poitou Charentes|Poitou-Charentes|s
+Poitou-Charentes|Poitou-Charentes|s
+PoitouChar|Poitou-Charentes|s
+Provence Alpes|Provence-Alpes|s
+Provence-Alpes|Provence-Alpes|s
+Prov Alpes|Provence-Alpes|s
+Rhone Alpes|Rhône-Alpes|s
+Rhone-Alpes|Rhône-Alpes|s
+Lyon|Lyon|p
+Marseille|Marseille|p
+Marseille Provence|Marseille|p
+Lille|Lille|p
+Grand Lille|Lille|p
+Grand Littoral|Littoral|p
+Littoral|Littoral|p
+Nice|Nice|p
+Toulon|Var|p
+Toulon Var|Var|p
+Var|Var|p
+Bordeaux|Bordeaux|p
+Toulouse|Toulouse|p
+Nantes|Nantes|p
+Strasbourg|Strasbourg|p
+Rennes|Rennes|p
+Montpellier|Montpellier|p
+Grenoble|Grenoble|p
+Occitanie|Occitanie|s
+Guadeloupe|Guadeloupe|s
+Guadloupe|Guadeloupe|s
+Martinique|Martinique|s
+Guyane|Guyane|s
+Reunion|La Réunion|s
+La Reunion|La Réunion|s
+Mayotte|Mayotte|s
+Polynesie|Polynésie|s
+Tahiti|Polynésie|s
+Nouvelle Caledonie|Nouvelle-Calédonie|s
+Nouvelle-Caledonie|Nouvelle-Calédonie|s
+Kourou|Guyane|p
+"""
+
+    /// Country-scoped broadcast region tables keyed by ISO 3166 alpha-2 code (excluding US/CA, which use `table` above).
+    /// Each table is checked ONLY for channels of that country so names never collide across countries.
+    static let countryTables: [String: String] = [
+        "FR": frenchTable,
+        "GB": ukTable,
+        "DE": germanyTable,
+        "AT": austriaTable,
+        "ES": spainTable,
+        "NL": netherlandsTable,
+        "MX": mexicoTable,
+        "BR": brazilTable,
+        "AU": australiaTable,
+        "PL": polandTable
+    ]
+
+    static let ukTable = """
+London|London|p
+Scotland|Scotland|s
+Scot|Scotland|s
+STV North|Scotland|s
+Wales|Wales|s
+Northern Ireland|Northern Ireland|s
+NI|Northern Ireland|s
+England|England|s
+Channel Islands|Channel Islands|s
+Channel Island|Channel Islands|s
+East Midlands|East Midlands|s
+West Midlands|West Midlands|s
+Midlands|Midlands|s
+North East & Cumbria|North East & Cumbria|s
+North East & Cam|North East & Cumbria|s
+North East& Cam|North East & Cumbria|s
+North West|North West|s
+South East|South East|s
+South West|South West|s
+South & East|South & East|s
+East Yorkshire & Lincolnshire|East Yorkshire & Lincolnshire|s
+YK LI|East Yorkshire & Lincolnshire|s
+Yorkshire|Yorkshire|s
+Yorks|Yorkshire|s
+Cambridge|Cambridge|p
+Oxford|Oxford|p
+East|East of England|s
+East W|East of England|s
+West|West of England|s
+South|South of England|s
+North|Northern England|s
+Anglia|Anglia|s
+Anglia East|Anglia|s
+Anglia West|Anglia|s
+Anglia TV West|Anglia|s
+Border|Border|s
+Border Scotland|Border|s
+Central|Midlands|s
+Central East|East Midlands|s
+Central West|West Midlands|s
+Granada|Granada|s
+Meridian|Meridian|s
+Tyne Tees|Tyne Tees|s
+West Country|West Country|s
+Westcountry|West Country|s
+Westcountry South West|West Country|s
+Westcountry West|West Country|s
+"""
+
+    static let germanyTable = """
+Baden-Wurttemberg|Baden-Württemberg|s
+Baden Wurttemberg|Baden-Württemberg|s
+BW|Baden-Württemberg|s
+Bayern|Bayern|s
+BR Fernsehen Nord|Bayern|s
+BR Fernsehen Sud|Bayern|s
+BR Fernsehen HD Nord|Bayern|s
+BR Fernsehen HD Sud|Bayern|s
+BR Nord|Bayern|s
+BR Sud|Bayern|s
+Berlin|Berlin|s
+Brandenburg|Brandenburg|s
+Bremen|Bremen|s
+Hamburg|Hamburg|s
+HH|Hamburg|s
+Hessen|Hessen|s
+Hessischer Rundfunk|Hessen|s
+HR|Hessen|s
+Mecklenburg-Vorpommern|Mecklenburg-Vorpommern|s
+Mecklenburg Vorpommern|Mecklenburg-Vorpommern|s
+Mecklenburg V|Mecklenburg-Vorpommern|s
+MV|Mecklenburg-Vorpommern|s
+Niedersachsen|Niedersachsen|s
+NDS|Niedersachsen|s
+Nordrhein-Westfalen|Nordrhein-Westfalen|s
+NRW|Nordrhein-Westfalen|s
+Rheinland-Pfalz|Rheinland-Pfalz|s
+Rheinland Pfalz|Rheinland-Pfalz|s
+RP|Rheinland-Pfalz|s
+Saarland|Saarland|s
+SR|Saarland|s
+Sachsen|Sachsen|s
+Sachsen-Anhalt|Sachsen-Anhalt|s
+Sachsen Anhalt|Sachsen-Anhalt|s
+S-Anhalt|Sachsen-Anhalt|s
+Schleswig-Holstein|Schleswig-Holstein|s
+Schleswig Holstein|Schleswig-Holstein|s
+SH|Schleswig-Holstein|s
+Thuringen|Thüringen|s
+Aachen|Aachen|p
+Bielefeld|Bielefeld|p
+Bonn|Bonn|p
+Dortmund|Dortmund|p
+Duisburg|Duisburg|p
+Dusseldorf|Düsseldorf|p
+Essen|Essen|p
+Koln|Köln|p
+Koeln|Köln|p
+Munster|Münster|p
+Siegen|Siegen|p
+Wuppertal|Wuppertal|p
+Munchen|München|p
+Augsburg|Augsburg|p
+Augsburgtv|Augsburg|p
+Allgau|Allgäu|p
+Allgautv|Allgäu|p
+Ingolstadt|Ingolstadt|p
+TVIngolstadt|Ingolstadt|p
+Franken|Franken|s
+Mainfranken|Mainfranken|s
+Oberfranken|Oberfranken|s
+Oberbayern|Oberbayern|s
+Ostbayern|Ostbayern|s
+Oberpfalz|Oberpfalz|s
+Schwaben|Schwaben|s
+Niederbayern|Niederbayern|s
+Deggendorf|Deggendorf|p
+Straubing|Straubing|p
+Landshut|Landshut|p
+Passau|Passau|p
+"""
+
+    static let austriaTable = """
+Burgenland|Burgenland|s
+ORF2B|Burgenland|s
+Karnten|Kärnten|s
+ORF2K|Kärnten|s
+Niederosterreich|Niederösterreich|s
+NO|Niederösterreich|s
+ORF2N|Niederösterreich|s
+Oberosterreich|Oberösterreich|s
+OO|Oberösterreich|s
+ORF2O|Oberösterreich|s
+Salzburg|Salzburg|s
+ORF2S|Salzburg|s
+Steiermark|Steiermark|s
+ORF2St|Steiermark|s
+Tirol|Tirol|s
+Tiroler Heimat|Tirol|s
+ORF2T|Tirol|s
+Vorarlberg|Vorarlberg|s
+Landle|Vorarlberg|s
+ORF2V|Vorarlberg|s
+Wien|Wien|s
+ORF2W|Wien|s
+"""
+
+    static let spainTable = """
+Andalucia|Andalucía|s
+AndaluciaTV|Andalucía|s
+Canal Sur|Andalucía|s
+CanalSur|Andalucía|s
+CanalSur2|Andalucía|s
+Canal Sur A|Andalucía|s
+Aragon|Aragón|s
+AragonTV|Aragón|s
+Asturias|Asturias|s
+TPA|Asturias|s
+Islas Baleares|Islas Baleares|s
+Baleares|Islas Baleares|s
+IB3|Islas Baleares|s
+IB 3|Islas Baleares|s
+Canarias|Canarias|s
+Canaria|Canarias|s
+TVCanaria|Canarias|s
+Cantabria|Cantabria|s
+Castilla-La Mancha|Castilla-La Mancha|s
+Castilla La Mancha|Castilla-La Mancha|s
+CMM|Castilla-La Mancha|s
+CMMTV|Castilla-La Mancha|s
+Castilla y Leon|Castilla y León|s
+CyL7|Castilla y León|s
+CyL8|Castilla y León|s
+Cataluna|Cataluña|s
+Catalunya|Cataluña|s
+TV3|Cataluña|s
+TV3 Cat|Cataluña|s
+TV3 Cast|Cataluña|s
+TeveCat|Cataluña|s
+Extremadura|Extremadura|s
+CanalExtremadura|Extremadura|s
+Galicia|Galicia|s
+TVG|Galicia|s
+TVGA2|Galicia|s
+Madrid|Madrid|s
+TeleMadrid|Madrid|s
+Tele Madrid|Madrid|s
+La Otra|Madrid|s
+LaOtra|Madrid|s
+Murcia|Murcia|s
+Region Murcia|Murcia|s
+Region de Murcia|Murcia|s
+7RM|Murcia|s
+TVMurciana|Murcia|s
+Navarra|Navarra|s
+Pais Vasco|País Vasco|s
+Euskadi|País Vasco|s
+Basque|País Vasco|s
+ETB|País Vasco|s
+ETB1|País Vasco|s
+ETB2|País Vasco|s
+ETB3|País Vasco|s
+ETB4|País Vasco|s
+La Rioja|La Rioja|s
+Comunidad Valenciana|Comunidad Valenciana|s
+Valencia|Comunidad Valenciana|s
+A Punt|Comunidad Valenciana|s
+APunt|Comunidad Valenciana|s
+Melilla|Melilla|p
+Ceuta|Ceuta|p
+Cordoba|Córdoba|p
+Granada|Granada|p
+Malaga|Málaga|p
+Sevilla|Sevilla|p
+Barcelona|Barcelona|p
+Beteve|Barcelona|p
+Huelva|Huelva|p
+HuelvaTV|Huelva|p
+Algeciras|Algeciras|p
+Estepona|Estepona|p
+Lebrija|Lebrija|p
+LebrijaTV|Lebrija|p
+"""
+
+    static let netherlandsTable = """
+Drenthe|Drenthe|s
+Flevoland|Flevoland|s
+Friesland|Friesland|s
+Fryslan|Friesland|s
+Gelderland|Gelderland|s
+Groningen|Groningen|s
+Noord|Groningen|s
+Limburg|Limburg|s
+L1|Limburg|s
+Noord-Brabant|Noord-Brabant|s
+Noord Brabant|Noord-Brabant|s
+Brabant|Noord-Brabant|s
+Noord-Holland|Noord-Holland|s
+Noord Holland|Noord-Holland|s
+NH|Noord-Holland|s
+Overijssel|Overijssel|s
+Oost|Overijssel|s
+Utrecht|Utrecht|s
+UStad|Utrecht|p
+Zeeland|Zeeland|s
+Zuid-Holland|Zuid-Holland|s
+Zuid Holland|Zuid-Holland|s
+West|Zuid-Holland|s
+Rijnmond|Rijnmond|p
+Amsterdam|Amsterdam|p
+AT5|Amsterdam|p
+Den Haag|Den Haag|p
+Den Haag Totaal|Den Haag|p
+Haaglanden|Den Haag|p
+Eindhoven|Eindhoven|p
+Studio040|Eindhoven|p
+"""
+
+    static let mexicoTable = """
+Acapulco|Acapulco|p
+Aguascalientes|Aguascalientes|p
+Altamira|Altamira|p
+Camargo|Camargo|p
+Campeche|Campeche|p
+Cancun|Cancún|p
+Celaya|Celaya|p
+Chetumal|Chetumal|p
+Chihuahua|Chihuahua|p
+Chilpancingo|Chilpancingo|p
+Chimalhuacan|Chimalhuacán|p
+Ciudad Juarez|Ciudad Juárez|p
+Juarez|Ciudad Juárez|p
+Ciudad de Mexico|Ciudad de México|p
+CDMX|Ciudad de México|p
+Metro|Ciudad de México|m
+Ciudad Victoria|Ciudad Victoria|p
+Victoria|Ciudad Victoria|p
+Coatzacoalcos|Coatzacoalcos|p
+Cordoba|Córdoba|p
+Cuernavaca|Cuernavaca|p
+Delicias|Delicias|p
+Ecatepec|Ecatepec|p
+Ensenada|Ensenada|p
+Guadalajara|Guadalajara|p
+GDL|Guadalajara|p
+Irapuato|Irapuato|p
+Ixtapaluca|Ixtapaluca|p
+Manzanillo|Manzanillo|p
+Matamoros|Matamoros|p
+Melchor Ocampo|Melchor Ocampo|p
+Merida|Mérida|p
+Mexicali|Mexicali|p
+Monterrey|Monterrey|p
+MTY|Monterrey|p
+Nogales|Nogales|p
+Nuevo Laredo|Nuevo Laredo|p
+Oaxaca|Oaxaca|p
+Orizaba|Orizaba|p
+Pachuca|Pachuca|p
+Parral|Parral|p
+Piedras Negras|Piedras Negras|p
+Poza Rica|Poza Rica|p
+Puerto Vallarta|Puerto Vallarta|p
+Queretaro|Querétaro|p
+Reynosa|Reynosa|p
+Saltillo|Saltillo|p
+San Juan del Rio|San Juan del Río|p
+San Luis Potosi|San Luis Potosí|p
+Tampico|Tampico|p
+Tehuacan|Tehuacán|p
+Tijuana|Tijuana|p
+Tlaxcala|Tlaxcala|p
+Tulancingo|Tulancingo|p
+Villahermosa|Villahermosa|p
+Zacatecas|Zacatecas|p
+Zapopan|Zapopan|p
+"""
+
+    static let brazilTable = """
+Amazonas|Amazonas|s
+AM|Amazonas|s
+Bahia|Bahia|s
+BA|Bahia|s
+Goias|Goiás|s
+GO|Goiás|s
+Maranhao|Maranhão|s
+MA|Maranhão|s
+Minas Gerais|Minas Gerais|s
+Minas|Minas Gerais|s
+MG|Minas Gerais|s
+Para|Pará|s
+PA|Pará|s
+Parana|Paraná|s
+PR|Paraná|s
+Piaui|Piauí|s
+PI|Piauí|s
+Rio de Janeiro|Rio de Janeiro|s
+RJ|Rio de Janeiro|s
+Rio Grande do Sul|Rio Grande do Sul|s
+RS|Rio Grande do Sul|s
+Sao Paulo|São Paulo|s
+SP|São Paulo|s
+Brasilia|Brasília|p
+DF|Brasília|p
+Goiania|Goiânia|p
+Belo Horizonte|Belo Horizonte|p
+Belem|Belém|p
+Porto Alegre|Porto Alegre|p
+Porto Algre|Porto Alegre|p
+Campinas|Campinas|p
+Bauru|Bauru|p
+Sorocaba|Sorocaba|p
+Sao Jose do Rio Preto|São José do Rio Preto|p
+Santos|Santos|p
+Sao Jose dos Campos|São José dos Campos|p
+SJ dos Campos|São José dos Campos|p
+Cuiaba|Cuiabá|p
+Fortaleza|Fortaleza|p
+Manaus|Manaus|p
+Natal|Natal|p
+Vitoria|Vitória|p
+Nordeste|Nordeste|s
+"""
+
+    static let australiaTable = """
+New South Wales|New South Wales|s
+NSW|New South Wales|s
+Queensland|Queensland|s
+QLD|Queensland|s
+South Australia|South Australia|s
+SA|South Australia|s
+Victoria|Victoria|s
+VIC|Victoria|s
+Western Australia|Western Australia|s
+WA|Western Australia|s
+Tasmania|Tasmania|s
+TAS|Tasmania|s
+Northern Territory|Northern Territory|s
+NT|Northern Territory|s
+Australian Capital Territory|Australian Capital Territory|s
+ACT|Australian Capital Territory|s
+Sydney|Sydney|p
+Melbourne|Melbourne|p
+Brisbane|Brisbane|p
+Perth|Perth|p
+Adelaide|Adelaide|p
+Canberra|Canberra|p
+Hobart|Hobart|p
+Darwin|Darwin|p
+Gold Coast|Gold Coast|p
+Gold-Coast|Gold Coast|p
+Newcastle|Newcastle|p
+Lismore|Lismore|p
+"""
+
+    static let polandTable = """
+Bialystok|Białystok|p
+Bydgoszcz|Bydgoszcz|p
+Gdansk|Gdańsk|p
+Gorzow Wielkopolski|Gorzów Wielkopolski|p
+Gorzow|Gorzów Wielkopolski|p
+Katowice|Katowice|p
+Kielce|Kielce|p
+Krakow|Kraków|p
+Lodz|Łódź|p
+Lublin|Lublin|p
+Olsztyn|Olsztyn|p
+Opole|Opole|p
+Poznan|Poznań|p
+Rzeszow|Rzeszów|p
+Szczecin|Szczecin|p
+Warszawa|Warszawa|p
+Wroclaw|Wrocław|p
 """
 }

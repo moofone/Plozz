@@ -1928,8 +1928,8 @@ private struct LiveGuideLayoutFixture: View {
             } else {
                 PrototypeBrowser(
                     model: model, imports: imports,
-                    selectedID: .constant(nil), selectedRowID: .constant(nil),
-                    railActive: .constant(false), focusedProgram: .constant(nil), hasFocus: .constant(false),
+                    selection: LiveTVGuideHeroSelection(),
+                    railActive: .constant(false), hasFocus: .constant(false),
                     topRequest: 0, nowRequest: 0, guideOffset: .constant(0), timeAnchor: .constant(Date()),
                     timelineOffset: .constant(0), restoreFocusRequest: 0, isPresented: true,
                     isRestoringFocus: false, restoresPlaybackFocus: false, watchOrigin: nil,

@@ -31,15 +31,25 @@ public actor WikidataLogoDirectory {
     public static let refreshInterval: TimeInterval = 30 * 24 * 60 * 60
     public static let requestSpacing: TimeInterval = 5
     public static let retryDelay: TimeInterval = 60
-    static let version = 2
+    static let version = 3
     static let maximumResponseBytes = 16 * 1_024 * 1_024
     static let endpoint = "https://query.wikidata.org/sparql"
 
-    /// Wikidata items for the countries channels are matched in. A channel in any other country is not matched.
-    public static let countryItems: [String: String] = ["CA": "Q16", "US": "Q30"]
-    /// Instance-of values that count as a TV channel, network, station or broadcaster. Canada's query also takes their subclasses
-    /// (`P279*`); the same query for the United States timed out on the public endpoint (HTTP 504, measured 2026-11-16).
-    static let channelTypes = ["Q2001305", "Q141683", "Q1616075", "Q15265344", "Q1254874"]
+    /// Wikidata items for the countries channels are matched in.
+    public static let countryItems: [String: String] = [
+        "CA": "Q16", "US": "Q30", "GB": "Q145", "FR": "Q142", "DE": "Q183", "AT": "Q40", "ES": "Q29",
+        "IT": "Q38", "NL": "Q55", "MX": "Q96", "BR": "Q155", "PL": "Q36", "AU": "Q408", "BE": "Q31",
+        "CH": "Q39", "SE": "Q34", "NO": "Q20", "DK": "Q35", "FI": "Q33", "PT": "Q45", "TR": "Q43",
+        "IE": "Q27", "NZ": "Q664", "IN": "Q668", "GR": "Q41", "CZ": "Q213", "AL": "Q222", "UA": "Q212"
+    ]
+    /// Instance-of values that count as a TV channel, network, station, broadcaster, or specialty/cable/subscription/regional TV class.
+    /// Every country uses direct `wdt:P31` over these classes so queries stay fast (<20s) without public-endpoint 502/504 timeouts
+    /// or pulling in unrelated FM/AM radio stations.
+    static let channelTypes = [
+        "Q2001305", "Q141683", "Q1616075", "Q15265344", "Q1254874",
+        "Q561068", "Q5009242", "Q92483361", "Q7309239", "Q5001853",
+        "Q1787375", "Q2961812", "Q2961813"
+    ]
     /// Width Commons renders a logo at: the largest logo drawn (the 351 pt channel panel at 4K, 702 px) rounded up, below Commons' 1,024 px cap.
     public static let renditionWidth = 704
 
@@ -60,6 +70,10 @@ public actor WikidataLogoDirectory {
         var licences: [String: String] = [:]
         /// Commons artist credit (plain text) by file name, for the files whose licence asks for one.
         var artists: [String: String]? = [:]
+        /// Per-QID item cache (populated by `items(_:)` so different chunks never re-query the same curated QIDs).
+        var itemsCache: [String: WikidataLogoEntry]? = [:]
+        /// QIDs queried via `items(_:)` that returned no P154 logo, keyed by last-checked date.
+        var missingItems: [String: Date]? = [:]
     }
 
     private let fileURL: URL
@@ -101,11 +115,66 @@ public actor WikidataLogoDirectory {
         return await entries(group: "country:\(item)", query: Self.channelQuery(countryItem: item))
     }
 
-    /// Logos for the given Wikidata items (the league badges), stored and refreshed like a country list.
+    /// Logos for the given Wikidata items (curated brands & league badges), cached per-QID across all stored groups
+    /// so overlapping chunks only query genuinely missing QIDs once per 30 days.
     public func items(_ qids: [String]) async -> [WikidataLogoEntry] {
-        let sorted = Array(Set(qids)).sorted()
-        guard !sorted.isEmpty else { return [] }
-        return await entries(group: "items:\(sorted.joined(separator: ","))", query: Self.itemQuery(qids: sorted))
+        let unique = Array(Set(qids)).sorted()
+        guard !unique.isEmpty else { return [] }
+        loadIfNeeded()
+        let current = now()
+        var cached: [String: WikidataLogoEntry] = [:]
+        // 1. Reuse fresh entries already present in any country/items/teams group or in itemsCache.
+        for group in document.groups.values where current.timeIntervalSince(group.refreshedAt) < Self.refreshInterval {
+            for entry in group.entries where cached[entry.qid] == nil { cached[entry.qid] = entry }
+        }
+        for (qid, entry) in document.itemsCache ?? [:] where cached[qid] == nil { cached[qid] = entry }
+        let missingDates = document.missingItems ?? [:]
+        let toFetch = unique.filter { qid in
+            if cached[qid] != nil { return false }
+            if let checked = missingDates[qid], current.timeIntervalSince(checked) < Self.refreshInterval { return false }
+            return true
+        }
+        if !toFetch.isEmpty {
+            let chunkSize = 80
+            var idx = 0
+            while idx < toFetch.count, !Task.isCancelled {
+                let batch = Array(toFetch[idx..<min(idx + chunkSize, toFetch.count)])
+                idx += chunkSize
+                let batchKey = "items:\(batch.joined(separator: ","))"
+                if let running = refreshes[batchKey] {
+                    await running.value
+                } else {
+                    let task = Task { await self.refreshItems(qids: batch) }
+                    refreshes[batchKey] = task
+                    await task.value
+                    refreshes[batchKey] = nil
+                }
+            }
+            for (qid, entry) in document.itemsCache ?? [:] { cached[qid] = entry }
+        }
+        return unique.compactMap { cached[$0] }
+    }
+
+    private func refreshItems(qids: [String]) async {
+        guard var components = URLComponents(string: Self.endpoint) else { return }
+        components.queryItems = [URLQueryItem(name: "query", value: Self.itemQuery(qids: qids)), URLQueryItem(name: "format", value: "json")]
+        guard let url = components.url,
+              let data = await request(URLRequest(url: url), accept: "application/sparql-results+json"),
+              let entries = Self.parseEntries(data) else { return }
+        var cache = document.itemsCache ?? [:]
+        var missing = document.missingItems ?? [:]
+        let returned = Set(entries.map(\.qid))
+        let stamp = now()
+        for entry in entries {
+            cache[entry.qid] = entry
+            missing[entry.qid] = nil
+        }
+        for qid in qids where !returned.contains(qid) {
+            missing[qid] = stamp
+        }
+        document.itemsCache = cache
+        document.missingItems = missing
+        _ = write()
     }
 
     /// Instance-of values that count as a sports team or club (searched with their subclasses).
@@ -133,6 +202,33 @@ public actor WikidataLogoDirectory {
         if let artist = Self.parseArtist(data) { document.artists = (document.artists ?? [:]).merging([file: artist]) { _, new in new } }
         _ = write()
         return text.isEmpty ? nil : text
+    }
+
+    /// Fetches and stores Commons licences for many files in batches (up to 40 files per MediaWiki API request),
+    /// skipping files that are already cached.
+    public func prefetchLicences(forFiles files: [String]) async {
+        loadIfNeeded()
+        let missing = Array(Set(files)).sorted().filter { document.licences[$0] == nil }
+        guard !missing.isEmpty else { return }
+        let chunkSize = 40
+        var changed = false
+        var start = 0
+        while start < missing.count, !Task.isCancelled {
+            let chunk = Array(missing[start..<min(start + chunkSize, missing.count)])
+            start += chunkSize
+            guard let url = Self.licenceBatchURL(files: chunk),
+                  let data = await request(URLRequest(url: url), accept: "application/json") else { continue }
+            let parsed = Self.parseLicenceBatch(data, requested: chunk)
+            for file in chunk {
+                guard let info = parsed[file] else { continue }
+                document.licences[file] = info.licence ?? ""
+                if let artist = info.artist, !artist.isEmpty {
+                    document.artists = (document.artists ?? [:]).merging([file: artist]) { _, new in new }
+                }
+                changed = true
+            }
+        }
+        if changed { _ = write() }
     }
 
     /// The credit line for a CC BY or CC BY-SA file: `Logo: <file> by <artist>, <licence>, <file page>`; `nil` when the licence asks for no credit
@@ -240,7 +336,7 @@ public actor WikidataLogoDirectory {
             }
             lastRequest = now()
             guard let (data, status) = try? await fetch(request) else { return nil }
-            if status == 429 || status == 503 {
+            if status == 429 || status == 502 || status == 503 {
                 if attempt == 0 { await sleep(Self.retryDelay); continue }
                 return nil
             }
@@ -254,12 +350,15 @@ public actor WikidataLogoDirectory {
 
     static func channelQuery(countryItem: String) -> String {
         let types = channelTypes.map { "wd:\($0)" }.joined(separator: " ")
+        let isNorthAmerica = countryItem == "Q16" || countryItem == "Q30"
+        let altLangs = isNorthAmerica ? "\"fr\", \"en\", \"mul\"" : "\"en\", \"fr\", \"mul\", \"de\", \"es\", \"it\", \"nl\", \"pt\", \"pl\", \"sv\", \"tr\""
+        let labelLangs = isNorthAmerica ? "en,fr,mul" : "en,fr,mul,de,es,it,nl,pt,pl,sv,tr"
         return """
         SELECT ?item ?itemLabel (SAMPLE(?logo) AS ?logoFile) (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts) WHERE {
           VALUES ?type { \(types) }
-          ?item \(countryItem == "Q16" ? "wdt:P31/wdt:P279*" : "wdt:P31") ?type ; wdt:P17 wd:\(countryItem) ; wdt:P154 ?logo .
-          OPTIONAL { ?item rdfs:label|skos:altLabel ?alt . FILTER(LANG(?alt) IN ("fr", "en")) }
-          SERVICE wikibase:label { bd:serviceParam wikibase:language "en,fr". }
+          ?item wdt:P31 ?type ; wdt:P17 wd:\(countryItem) ; wdt:P154 ?logo .
+          OPTIONAL { ?item rdfs:label|skos:altLabel ?alt . FILTER(LANG(?alt) IN (\(altLangs))) }
+          SERVICE wikibase:label { bd:serviceParam wikibase:language "\(labelLangs)". }
         } GROUP BY ?item ?itemLabel
         """
     }
@@ -283,8 +382,8 @@ public actor WikidataLogoDirectory {
         SELECT ?item ?itemLabel (SAMPLE(?logo) AS ?logoFile) (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts) WHERE {
           VALUES ?item { \(values) }
           ?item wdt:P154 ?logo .
-          OPTIONAL { ?item skos:altLabel ?alt . FILTER(LANG(?alt) = "en") }
-          SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+          OPTIONAL { ?item skos:altLabel ?alt . FILTER(LANG(?alt) IN ("en", "fr", "mul")) }
+          SERVICE wikibase:label { bd:serviceParam wikibase:language "en,fr,mul". }
         } GROUP BY ?item ?itemLabel
         """
     }
@@ -334,7 +433,69 @@ public actor WikidataLogoDirectory {
             URLQueryItem(name: "prop", value: "imageinfo"), URLQueryItem(name: "iiprop", value: "extmetadata"),
             URLQueryItem(name: "format", value: "json")
         ]
+        // URLQueryItem leaves `+` unencoded in query strings, which MediaWiki decodes as space (breaking `Canal+`, `Disney+`, `MGM+`, etc.).
+        if let encoded = components.percentEncodedQuery {
+            components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+        }
         return components.url
+    }
+
+    static func licenceBatchURL(files: [String]) -> URL? {
+        guard !files.isEmpty, var components = URLComponents(string: "https://commons.wikimedia.org/w/api.php") else { return nil }
+        let titles = files.map { "File:\($0)" }.joined(separator: "|")
+        components.queryItems = [
+            URLQueryItem(name: "action", value: "query"), URLQueryItem(name: "titles", value: titles),
+            URLQueryItem(name: "prop", value: "imageinfo"), URLQueryItem(name: "iiprop", value: "extmetadata"),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        if let encoded = components.percentEncodedQuery {
+            components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return components.url
+    }
+
+    static func parseLicenceBatch(_ data: Data, requested: [String]) -> [String: (licence: String?, artist: String?)] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let query = root["query"] as? [String: Any],
+              let pages = query["pages"] as? [String: Any] else { return [:] }
+        var normalizedToRequested: [String: [String]] = [:]
+        for file in requested {
+            let title = "File:\(file)"
+            normalizedToRequested[title, default: []].append(file)
+            normalizedToRequested[title.replacingOccurrences(of: "_", with: " "), default: []].append(file)
+        }
+        if let normalized = query["normalized"] as? [[String: Any]] {
+            for item in normalized {
+                guard let from = item["from"] as? String, let to = item["to"] as? String,
+                      let files = normalizedToRequested[from] else { continue }
+                normalizedToRequested[to, default: []].append(contentsOf: files)
+            }
+        }
+        var results: [String: (licence: String?, artist: String?)] = [:]
+        for case let page as [String: Any] in pages.values {
+            guard let title = page["title"] as? String else { continue }
+            let info = (page["imageinfo"] as? [[String: Any]])?.first
+            let metadata = info?["extmetadata"] as? [String: Any]
+            var licence: String?
+            for name in ["LicenseShortName", "UsageTerms"] {
+                if let text = (metadata?[name] as? [String: Any])?["value"] as? String, !text.isEmpty {
+                    licence = text
+                    break
+                }
+            }
+            var artist: String?
+            if let html = (metadata?["Artist"] as? [String: Any])?["value"] as? String {
+                let plain = html.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !plain.isEmpty { artist = plain }
+            }
+            let targets = normalizedToRequested[title] ?? {
+                let stripped = title.hasPrefix("File:") ? String(title.dropFirst("File:".count)) : title
+                return requested.filter { $0 == stripped || $0.replacingOccurrences(of: "_", with: " ") == stripped }
+            }()
+            for file in targets { results[file] = (licence, artist) }
+        }
+        return results
     }
 
     /// The short licence name from Commons' `extmetadata`, such as "Public domain".
@@ -357,9 +518,17 @@ public actor WikidataLogoDirectory {
         guard !loaded else { return }
         loaded = true
         guard let data = try? Data(contentsOf: fileURL),
-              let stored = try? JSONDecoder().decode(Document.self, from: data),
-              stored.version == Self.version else { return }
-        document = stored
+              let stored = try? JSONDecoder().decode(Document.self, from: data) else { return }
+        if stored.version == Self.version {
+            document = stored
+        } else if stored.version == 2 {
+            // Preserve cached Commons licences & artist credits across directory schema upgrades while refreshing country groups.
+            document = Document(version: Self.version, groups: [:], licences: stored.licences, artists: stored.artists)
+        }
+        // Drop previously cached empty licences for `+`-containing filenames (caused by unencoded `+` in MediaWiki `titles=`).
+        for (file, licence) in document.licences where licence.isEmpty && file.contains("+") {
+            document.licences[file] = nil
+        }
     }
 
     private func write() -> Bool {

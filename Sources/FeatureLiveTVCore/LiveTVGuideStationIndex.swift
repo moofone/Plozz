@@ -51,29 +51,93 @@ public struct LiveTVGuideStationIndex: Sendable {
         for (id, names) in guideChannels {
             let stem = Self.stem(of: id)
             let feed = Self.feedWord(of: id)
-            // `CBS.us@West` is the CBS Pacific schedule: its key is `cbswest`, and the bare `cbs` is the base feed's alone.
-            let shiftedFeed = feed.map(LiveTVGuideStationData.shiftedFeedWords.contains) == true
+            // `CBS.us@West` is the CBS Pacific schedule (`cbswest`); `E4.uk@Plus1` / `Channel4.uk@UKPlus1` are `+1` schedules
+            // (`e4plus1`, `channel4plus1`). Bare `cbs`/`e4` remain the base feed's alone.
+            let shiftedSuffix = Self.shiftedFeedSuffix(of: feed)
+            let shiftedFeed = shiftedSuffix != nil
             let baseKey = Self.key(of: stem.name) ?? ""
-            let stemKey = shiftedFeed && !baseKey.isEmpty ? baseKey + (feed ?? "") : baseKey
+            let stemKey = shiftedFeed && !baseKey.isEmpty ? baseKey + (shiftedSuffix ?? "") : baseKey
             let station = Station(id: id, country: stem.country, stemKey: stemKey)
             var keys = Set<String>()
             var looseKeys = Set<String>()
             if shiftedFeed, !stemKey.isEmpty {
                 keys.insert(stemKey)
+                if let shiftedSuffix, shiftedSuffix == "plus1" || shiftedSuffix == "plus2" {
+                    let digit = String(shiftedSuffix.suffix(1))
+                    if let key = Self.looseKey(words: Self.camelWords(stem.name) + ["plus", digit]) { looseKeys.insert(key) }
+                }
             } else if !stemKey.isEmpty {
                 keys.insert(stemKey)
                 if let key = Self.looseKey(words: Self.camelWords(stem.name)) { looseKeys.insert(key) }
-                // An all-lower-case id cannot be split into words (`reelzchannel`): a trailing `channel` is dropped from its key.
-                if stemKey.count > LiveTVGuideStationData.trailingGenericWord.count + 3, stemKey.hasSuffix(LiveTVGuideStationData.trailingGenericWord),
-                   let key = Self.looseKey(words: [String(stemKey.dropLast(LiveTVGuideStationData.trailingGenericWord.count))]) {
-                    looseKeys.insert(key)
+                // All-lower-case ids cannot be split into words (`reelzchannel`, `100nltv`, `novelastv`): drop trailing `channel`/`tv`.
+                for suffix in LiveTVGuideStationData.trailingGenericWords where stemKey.count > suffix.count + 3 && stemKey.hasSuffix(suffix) {
+                    if let key = Self.looseKey(words: [String(stemKey.dropLast(suffix.count))]) { looseKeys.insert(key) }
+                }
+                // Short broadcaster stems (`HRFernsehen.de` -> `hr`, `SRFernsehen.de` -> `sr`, `CMMTelevision.es` -> `cmm`, `GEOTelevision.de` -> `geo`).
+                for suffix in LiveTVGuideStationData.shortBroadcasterStemSuffixes where stemKey.hasSuffix(suffix) {
+                    let short = String(stemKey.dropLast(suffix.count))
+                    if (2...5).contains(short.count) { qualifiedTable[short, default: []].append(station) }
+                }
+                // Trailing quality tag on an xmltv stem (`skydocumentarieshd.de`, `skyshowcasehd.de`).
+                for q in LiveTVGuideStationData.trailingStemQualitySuffixes where stemKey.count >= q.count + 4 && stemKey.hasSuffix(q) {
+                    qualifiedTable[String(stemKey.dropLast(q.count)), default: []].append(station)
+                }
+                // Trailing own-country word on an xmltv stem (`ProSiebenAustria.at` -> `prosieben`, `CBSSportsNetworkUSA.us` -> `cbssportsnetwork`).
+                if let cc = stem.country, let wordsForCC = LiveTVGuideStationData.trailingCountryWords[cc] {
+                    for cw in wordsForCC where stemKey.count >= cw.count + 3 && stemKey.hasSuffix(cw) {
+                        qualifiedTable[String(stemKey.dropLast(cw.count)), default: []].append(station)
+                    }
+                }
+                if let regionFeed = Self.regionalFeedSuffix(of: feed) {
+                    qualifiedTable[baseKey + regionFeed, default: []].append(station)
+                    if let looseStem = Self.looseKey(words: Self.camelWords(stem.name)), looseStem != baseKey {
+                        qualifiedTable[looseStem + regionFeed, default: []].append(station)
+                    }
+                    // Number-word stem (`BBCOne` -> `bbc1<region>`).
+                    let camel = Self.camelWords(stem.name)
+                    if camel.count >= 2 {
+                        let numbered = camel.map { LiveTVGuideStationData.numberWords[$0] ?? $0 }.joined()
+                        if numbered != baseKey { qualifiedTable[numbered + regionFeed, default: []].append(station) }
+                    }
+                    if baseKey.count >= 4, baseKey.hasSuffix("1") {
+                        qualifiedTable[String(baseKey.dropLast()) + regionFeed, default: []].append(station)
+                    }
                 }
             }
-            for name in names {
-                if let key = Self.key(of: name) { keys.insert(key) }
-                if let key = Self.looseKey(words: Self.words(of: name)) { looseKeys.insert(key) }
+            for rawName in names {
+                let name: String
+                if stem.country == "FR", rawName.uppercased().hasPrefix("F3 ") {
+                    name = "France 3 " + rawName.dropFirst(3)
+                } else {
+                    name = rawName
+                }
+                let readable = name.utf8.contains(0x2B) ? Self.plusRead(name) : name
+                if let key = Self.key(of: readable) { keys.insert(key) }
+                if let key = Self.looseKey(words: Self.words(of: readable)) { looseKeys.insert(key) }
+                if name.utf8.contains(0x2B) {
+                    let brandPlus = Self.brandPlusRead(name)
+                    if brandPlus != readable {
+                        if let key = Self.key(of: brandPlus) { keys.insert(key) }
+                        if let key = Self.looseKey(words: Self.words(of: brandPlus)) { looseKeys.insert(key) }
+                    }
+                }
+                if readable.hasPrefix("U&") || readable.hasPrefix("u&"),
+                   let bareKey = Self.key(of: String(readable.dropFirst(2))), bareKey.count >= 3 {
+                    qualifiedTable[bareKey, default: []].append(station)
+                }
                 if !shiftedFeed {
                     for key in Self.qualifiedKeys(of: name, stemKey: stemKey) { qualifiedTable[key, default: []].append(station) }
+                    let stripped = Self.strippingDisplayFeedSuffix(name)
+                    if stripped != name, let key = Self.key(of: stripped), key.count >= 3 {
+                        qualifiedTable[key, default: []].append(station)
+                    }
+                    if let cc = stem.country, let wordsForCC = LiveTVGuideStationData.trailingCountryWords[cc] {
+                        let dWords = Self.words(of: stripped)
+                        if dWords.count > 1, let last = dWords.last, wordsForCC.contains(last) {
+                            let bare = dWords.dropLast().joined()
+                            if bare.count >= 3 { qualifiedTable[bare, default: []].append(station) }
+                        }
+                    }
                     // A provider's own guide names its stations like its rows (`CA EN: CBC HALIFAX HD`): the name is also read the
                     // way a row is, so a row without the provider's id still finds a station whose id is only a call sign (`CBHT.ca`).
                     // Only a station with that one name: the provider lists every row it pointed at an id, so an id with several
@@ -104,7 +168,12 @@ public struct LiveTVGuideStationIndex: Sendable {
             for key in keys { exactTable[key, default: []].append(station) }
             for key in looseKeys { looseTable[key, default: []].append(station) }
         }
-        func order(_ stations: [Station]) -> [Station] { stations.sorted { ($0.id.count, $0.id) < ($1.id.count, $1.id) } }
+        func order(_ stations: [Station]) -> [Station] {
+            stations.sorted {
+                (Self.feedPriority(of: $0.id, country: $0.country), $0.id.count, $0.id)
+                    < (Self.feedPriority(of: $1.id, country: $1.country), $1.id.count, $1.id)
+            }
+        }
         exact = exactTable.mapValues(order)
         loose = looseTable.mapValues(order)
         qualified = qualifiedTable.mapValues(order)
@@ -126,11 +195,11 @@ public struct LiveTVGuideStationIndex: Sendable {
 
     func resolution(facts: RowFacts, country: String?, language: String? = nil, exactOnly: Bool = false) -> Resolution? {
         guard !exact.isEmpty else { return nil }
-        let row = Self.rowNames(facts)
+        let row = Self.rowNames(facts, country: country)
         let rowLanguage = row.language ?? language
         for text in row.texts {
             if exactOnly {
-                guard let country, case .station(let station) = Self.pick(exact[text.exact] ?? [], country: country) else { continue }
+                guard let country, case .station(let station) = Self.pick(exact[text.exact] ?? [], country: country, key: text.exact) else { continue }
                 return Resolution(id: station.id, method: .displayName)
             }
             if let found = lookup(text, country: country, language: rowLanguage) { return found }
@@ -162,6 +231,14 @@ public struct LiveTVGuideStationIndex: Sendable {
         return answer
     }
 
+    /// The local US affiliate for a call-sign-less row naming a single network and city (`US: ABC 7 HD [BUFFALO]`).
+    func localMarketAnswer(facts: RowFacts, country: @autoclosure () -> String?) -> LiveTVGuideCallSignTable.Answer {
+        guard facts.callSign == nil, !facts.shifted, !stationSigns.isEmpty else { return .unknown }
+        let answer = stationSigns.localMarketAnswer(words: facts.words, rowNetworks: LiveTVCallSignData.networks(inWords: facts.words))
+        guard answer != .unknown, let country = country(), LiveTVGuideStationData.callSignCountries.contains(country) else { return .unknown }
+        return answer
+    }
+
     /// The stations a row may read, for deciding which of a guide's stations to retain: the one its name resolves to and every feed
     /// of the one its call sign names.
     func retainedStationIDs(name: String, country: String?, groups: [String] = []) -> [String] {
@@ -170,6 +247,7 @@ public struct LiveTVGuideStationIndex: Sendable {
         if let found = resolution(facts: facts, country: country)?.id { ids.append(found) }
         if !facts.shifted, case .station(let signed) = callSignAnswer(facts: facts, country: country) { ids += signed }
         else if case .station(let signed) = freeCallSignAnswer(facts: facts, country: country) { ids += signed }
+        else if case .station(let signed) = localMarketAnswer(facts: facts, country: country) { ids += signed }
         return ids
     }
 
@@ -184,7 +262,8 @@ public struct LiveTVGuideStationIndex: Sendable {
 
     private func lookup(_ text: RowText, country: String?, language: String?) -> Resolution? {
         let named = exact[text.exact] ?? []
-        let aliased = Self.aliasedKey(text.exact).flatMap { exact[$0] } ?? []
+        let aliasKey = Self.aliasedKey(text.exact)
+        let aliased = aliasKey.flatMap { exact[$0] } ?? []
         let direct = named.isEmpty ? aliased : named
         guard let country else {
             guard !direct.isEmpty, Set(direct.map(\.country)).count == 1 else { return nil }
@@ -192,21 +271,26 @@ public struct LiveTVGuideStationIndex: Sendable {
         }
         let near = text.loose.flatMap { loose[$0] } ?? []
         let bracketed = qualified[text.exact] ?? []
+        let qualifiedLoose = text.loose.flatMap { qualified[$0] } ?? []
         // A country's own stations decide first; two of them claiming the name is an ambiguity, not a reason to look abroad.
-        // The name as written first, then its alias (`NATIONAL GEOGRAPHIC` names stations of other countries but `NatGeo.us` is the US one).
-        for candidates in [named, aliased, near, bracketed] {
-            switch Self.pick(candidates, country: country) {
+        // When a row explicitly names a default/capital region (`BBC ONE LONDON`), check `qualified` before `loose` so
+        // `BBCOne.uk@London` wins before `looseKey` strips `london`.
+        let tiers: [([Station], String?)] = text.hasExplicitDefaultRegion
+            ? [(named, text.exact), (aliased, aliasKey), (bracketed, text.exact), (near, text.loose), (qualifiedLoose, text.loose)]
+            : [(named, text.exact), (aliased, aliasKey), (near, text.loose), (bracketed, text.exact), (qualifiedLoose, text.loose)]
+        for (candidates, key) in tiers {
+            switch Self.pick(candidates, country: country, key: key) {
             case .station(let station): return Resolution(id: station.id, method: .displayName)
             case .ambiguous: return nil
             case .none: continue
             }
         }
-        guard let sharing = LiveTVGuideStationData.sharedFeedCountries[country] else { return nil }
+        guard text.allowSharedFeed, let sharing = LiveTVGuideStationData.sharedFeedCountries[country] else { return nil }
         let wanted = language ?? LiveTVGuideStationData.countryLanguages[country]?.first
         for other in sharing {
             guard let wanted, LiveTVGuideStationData.countryLanguages[other]?.contains(wanted) == true else { continue }
-            for candidates in [named, aliased, near] {
-                if case .station(let station) = Self.pick(candidates, country: other) {
+            for (candidates, key) in [(named, text.exact), (aliased, aliasKey), (near, text.loose), (bracketed, text.exact)] as [([Station], String?)] {
+                if case .station(let station) = Self.pick(candidates, country: other, key: key) {
                     return Resolution(id: station.id, method: .foreignFeed)
                 }
             }
@@ -218,15 +302,58 @@ public struct LiveTVGuideStationIndex: Sendable {
         case station(Station), ambiguous, none
     }
 
-    /// The station of `country` (or one with no region) among `stations`; ambiguous when two different stations claim the key.
-    private static func pick(_ stations: [Station], country: String) -> Pick {
+    /// The station of `country` (or one with no region) among `stations`; ambiguous when two different stations claim the key,
+    /// unless a single claimant's own id stem (`stemKey`) literally equals `key` (`TCM.us@East` beats `TCMLatinAmerica.us@South`,
+    /// `ScrippsNews.us@SD` beats `Newsy.us@SD`, `ESPN2.us@SD` beats `ESPN2LatinAmerica.us@Chile`), or one is domestic and the others
+    /// are regional export stems (`*LatinAmerica`, `*Europe`, `*English`).
+    private static func pick(_ stations: [Station], country: String, key: String? = nil) -> Pick {
         for region in [country, nil] as [String?] {
-            guard let first = stations.first(where: { $0.country == region }) else { continue }
-            // Stations are ordered by id length; a second stem in the region makes the key ambiguous.
-            if stations.contains(where: { $0.country == region && $0.stemKey != first.stemKey }) { return .ambiguous }
+            let matching = stations.filter { $0.country == region }
+            guard let first = matching.first else { continue }
+            // Stations are ordered by feed priority then id length; a second stem in the region makes the key ambiguous unless resolved.
+            if matching.contains(where: { $0.stemKey != first.stemKey }) {
+                if let key {
+                    let exactStem = matching.filter { $0.stemKey == key }
+                    if let winner = exactStem.first, exactStem.allSatisfy({ $0.stemKey == winner.stemKey }) {
+                        return .station(winner)
+                    }
+                }
+                let domestic = matching.filter { !isExportStem($0.stemKey) }
+                if let winner = domestic.first, domestic.allSatisfy({ $0.stemKey == winner.stemKey }) {
+                    return .station(winner)
+                }
+                return .ambiguous
+            }
             return .station(first)
         }
         return .none
+    }
+
+    private static func isExportStem(_ stemKey: String) -> Bool {
+        LiveTVGuideStationData.exportStemSuffixes.contains { stemKey.hasSuffix($0) && stemKey.count > $0.count + 2 }
+    }
+
+    /// Prefers national/unflagged/capital feeds over shorter regional feeds (e.g. `@London` over `@East`/`@Wales` in GB,
+    /// `@Sydney` over `@Perth` in AU, `@East` over `@West` in US).
+    private static func feedPriority(of id: String, country: String?) -> Int {
+        guard let feed = feedWord(of: id) else { return 0 }
+        let base: String = (feed.count > 4 && (feed.hasSuffix("hd") || feed.hasSuffix("sd"))) ? String(feed.dropLast(2)) : feed
+        if LiveTVGuideStationData.defaultPriorityFeeds.contains(feed) || LiveTVGuideStationData.defaultPriorityFeeds.contains(base) { return 0 }
+        switch country {
+        case "GB":
+            if base == "london" || feed == "londonplus1" || feed == "ukplus1" || feed == "plus1" { return 0 }
+            if base == "england" { return 1 }
+            return 2
+        case "AU":
+            if base == "sydney" { return 0 }
+            return 2
+        case "US":
+            if base == "east" { return 0 }
+            return 1
+        default:
+            if let cc = country?.lowercased(), base == cc { return 0 }
+            return 1
+        }
     }
 
     private static func aliasedKey(_ key: String) -> String? { LiveTVGuideStationData.aliases[key] }
@@ -238,21 +365,71 @@ public struct LiveTVGuideStationIndex: Sendable {
         return feed.isEmpty ? nil : feed
     }
 
+    /// Shifted schedule suffix for `@West`, `@Pacific`, `@Plus1`, `@UKPlus1`, `@AngliaPlus1`, etc.; nil for base feeds.
+    private static func shiftedFeedSuffix(of feed: String?) -> String? {
+        guard let feed else { return nil }
+        if LiveTVGuideStationData.shiftedFeedWords.contains(feed) { return feed }
+        if feed == "plus1" || feed == "ukplus1" || feed == "sdplus1" || feed == "hdplus1" || feed.hasPrefix("plus1") { return "plus1" }
+        if feed == "plus2" || feed == "ukplus2" || feed == "sdplus2" || feed == "hdplus2" || feed.hasPrefix("plus2") { return "plus2" }
+        if feed.hasSuffix("plus1") || feed.hasSuffix("plus2") { return feed }
+        return nil
+    }
+
+    /// Regional feed qualifier from `@SouthWestHD` → `southwest`, `@TyneTees` → `tynetees`; nil for generic quality/country feeds.
+    private static func regionalFeedSuffix(of feed: String?) -> String? {
+        guard var text = feed, !text.isEmpty else { return nil }
+        if text.count > 4, text.hasSuffix("hd") || text.hasSuffix("sd") {
+            text.removeLast(2)
+        }
+        guard text.count >= 3, !LiveTVGuideStationData.genericFeedWords.contains(text) else { return nil }
+        return text
+    }
+
     /// The keys of a display name that ends in a bracketed qualifier: the name without it (`TVO (TV Ontario)` is `tvo`) and with it
     /// unbracketed (`CFCM TVA (Quebec)` is `tva quebec`), a leading word the station's own id starts with (its call sign `CFCM`) left
     /// out of the second. Empty when the name has no trailing qualifier or a key would be the id's bare call sign.
     static func qualifiedKeys(of name: String, stemKey: String) -> [String] {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasSuffix(")"), let open = trimmed.lastIndex(of: "("), open > trimmed.startIndex else { return [] }
-        let head = words(of: String(trimmed[..<open]))
-        let tail = words(of: String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]))
-        guard !head.isEmpty, !tail.isEmpty else { return [] }
-        var unbracketed = head + tail
-        if head.count > 1, let first = head.first, first.count >= 3, stemKey.hasPrefix(first) { unbracketed.removeFirst() }
-        let leadingSign = head.count == 1 && head[0].count >= 3 && stemKey.hasPrefix(head[0]) && stemKey != head[0]
-        // `HBO (Pacific)` without its qualifier would read as the base feed.
-        let namesAFeed = tail.contains(where: LiveTVGuideStationData.shiftedFeedWords.contains)
-        return [leadingSign || namesAFeed ? nil : head.joined(), unbracketed.joined()].compactMap { $0 }.filter { $0.count >= 3 }
+        var results: [String] = []
+        if trimmed.hasSuffix(")"), let open = trimmed.lastIndex(of: "("), open > trimmed.startIndex {
+            let head = words(of: String(trimmed[..<open]))
+            let tail = words(of: String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]))
+            if !head.isEmpty, !tail.isEmpty {
+                var unbracketed = head + tail
+                if head.count > 1, let first = head.first, first.count >= 3, stemKey.hasPrefix(first) { unbracketed.removeFirst() }
+                let leadingSign = head.count == 1 && head[0].count >= 3 && stemKey.hasPrefix(head[0])
+                    && stemKey != head[0] && stemKey != (head + tail).joined()
+                // `HBO (Pacific)` without its qualifier would read as the base feed.
+                let namesAFeed = tail.contains(where: LiveTVGuideStationData.shiftedFeedWords.contains)
+                if !(leadingSign || namesAFeed), head.joined().count >= 3 { results.append(head.joined()) }
+                if unbracketed.joined().count >= 3 { results.append(unbracketed.joined()) }
+            }
+        } else if let open = trimmed.firstIndex(of: "("), let close = trimmed[open...].firstIndex(of: ")"),
+                  open > trimmed.startIndex, trimmed.index(after: close) < trimmed.endIndex {
+            // Mid-name call-sign display name (`CBC (CBMT) Montreal, QC` -> `cbcmontreal`) when bracketed call sign matches stemKey.
+            let networkPart = words(of: String(trimmed[..<open]))
+            let inner = words(of: String(trimmed[trimmed.index(after: open)..<close]))
+            let restRaw = String(trimmed[trimmed.index(after: close)...])
+            let cityRaw = restRaw.split(separator: ",", maxSplits: 1).first.map(String.init) ?? restRaw
+            let cityPart = words(of: cityRaw)
+            if !networkPart.isEmpty, inner.count == 1, inner[0].count >= 4, stemKey.hasPrefix(inner[0]), !cityPart.isEmpty {
+                let combined = (networkPart + cityPart).joined()
+                if combined.count >= 4 { results.append(combined) }
+            }
+        }
+        return results
+    }
+
+    /// Strips trailing feed/quality markers (`HD`, `HDTV`, `SD`, `FHD`, `UHD`, `4K`, `8K`, `DV`) from an XMLTV `<display-name>`
+    /// so `"Citytv Edmonton HDTV"` and `"Flavour Network DV"` resolve in `qualified` without colliding with `exact` keys.
+    static func strippingDisplayFeedSuffix(_ name: String) -> String {
+        var parts = name.split(whereSeparator: \.isWhitespace)
+        let originalCount = parts.count
+        while parts.count > 1, let last = parts.last,
+              LiveTVGuideStationData.displayFeedSuffixes.contains(last.uppercased()) {
+            parts.removeLast()
+        }
+        return parts.count == originalCount ? name : parts.joined(separator: " ")
     }
 
     // MARK: Names
@@ -260,23 +437,58 @@ public struct LiveTVGuideStationIndex: Sendable {
     struct RowText {
         let exact: String
         let loose: String?
+        var hasExplicitDefaultRegion: Bool = false
+        var allowSharedFeed: Bool = true
     }
 
-    /// The texts to try for a row, whole name first; `NOW: ALIBI` has a provider package label before the colon.
-    private static func rowNames(_ facts: RowFacts) -> (texts: [RowText], language: String?) {
+    /// The texts to try for a row, whole name first; `NOW: ALIBI` has a provider package label before the colon, and
+    /// `US: NBC BRAVO (EAST)` in `US| NBC` repeats its group's own brand word before the channel name.
+    private static func rowNames(_ facts: RowFacts, country: String? = nil) -> (texts: [RowText], language: String?) {
         let cleaned = facts.cleaned
-        var sources: [([String])] = [facts.words]
+        var sources: [([String])] = []
+        // Brand `+` (`CANAL+`, `TV3+`, `GOLF+`, `M+`): try `plus` first so `TV3+` hits `tv3plus.dk` before `tv3.dk`,
+        // falling back to bare `facts.words` so `PLANETE+ AVENTURE` still matches `planeteadventureexperience.fr`.
+        if cleaned.utf8.contains(0x2B) {
+            let expanded = words(of: brandPlusRead(cleaned))
+            if expanded != facts.words { sources.append(expanded) }
+        }
+        sources.append(facts.words)
         if let separator = cleaned.firstIndex(where: { $0 == ":" || $0 == "|" }) {
             sources.append(words(of: String(cleaned[cleaned.index(after: separator)...])))
         }
+        if facts.repeatsGroupWord, facts.words.count > 1 {
+            let rest = Array(facts.words.dropFirst())
+            if rest.count > 1 || !LiveTVGuideStationData.genericCategoryWords.contains(rest[0]) {
+                sources.append(rest)
+            }
+        }
+        // Australia: map state code (`NSW`, `VIC`, `QLD`, `SA`, `WA`, `TAS`) to state capital (`Sydney`, `Melbourne`, ...) for regional feeds.
+        if country == "AU" {
+            for parts in sources {
+                if parts.count >= 2, let last = parts.last, let capital = LiveTVGuideStationData.australianStateCapitals[last] {
+                    sources.append(Array(parts.dropLast()) + [capital])
+                }
+            }
+        }
+        let ownCountryWords = country.flatMap { LiveTVGuideStationData.trailingCountryWords[$0] }
+        let ownCountryCode = country?.lowercased()
         var texts: [RowText] = []
         for parts in sources {
             guard !parts.isEmpty else { continue }
-            texts.append(RowText(exact: parts.joined(), loose: looseKey(words: parts)))
+            let hasDefReg = parts.count > 1 && parts.contains { LiveTVGuideStationData.defaultRegionWords.contains($0) }
+            texts.append(RowText(exact: parts.joined(), loose: looseKey(words: parts), hasExplicitDefaultRegion: hasDefReg))
             // `HBO EAST` is the base feed. (`WEST`, `PACIFIC` and `+N` are other schedules: only a station of their own serves them.)
-            if parts.count > 1, parts.last.map(LiveTVGuideStationData.baseFeedWords.contains) == true {
-                let base = Array(parts.dropLast())
-                texts.append(RowText(exact: base.joined(), loose: looseKey(words: base)))
+            // `AMC CANADA` in CA, `MTV NL` in NL, `TV3 DK` in DK strip the trailing own-country word/code.
+            if parts.count > 1, let last = parts.last {
+                let isBaseFeed = LiveTVGuideStationData.baseFeedWords.contains(last)
+                let isOwnCountry = last == ownCountryCode || ownCountryWords?.contains(last) == true
+                if isBaseFeed || isOwnCountry {
+                    let base = Array(parts.dropLast())
+                    // Stripping own-country word (`AT: SKY SPORT AUSTRIA` -> `SKY SPORT`) must not spill into sharedFeedCountries
+                    // except for Canada (`AMC CANADA` -> `AMC.us`).
+                    let allowShared = isBaseFeed || country == "CA"
+                    texts.append(RowText(exact: base.joined(), loose: looseKey(words: base), allowSharedFeed: allowShared))
+                }
             }
         }
         return (texts, facts.language)
@@ -302,6 +514,8 @@ public struct LiveTVGuideStationIndex: Sendable {
         let words: [String]
         let shifted: Bool
         let callSign: CallSign?
+        /// True when the row's first word repeats the leading label word of one of its groups (`US: NBC BRAVO` in `US| NBC …`).
+        let repeatsGroupWord: Bool
 
         /// `groups`: the row's own group labels. A package prefix they corroborate (`PRIME:` in `CA| PRIME`, `IPTVChannelName.packagePrefix`)
         /// is not part of the station's name, so the facts read the name without it.
@@ -312,16 +526,36 @@ public struct LiveTVGuideStationIndex: Sendable {
             // `+1` is the word `plus 1`, the way a guide spells its time-shifted ids (`E4plus1`).
             var text = split.name.utf8.contains(0x2B) ? LiveTVGuideStationIndex.plusRead(split.name) : split.name
             var language: String?
+            var tagCountry: String?
             for tag in split.tags {
                 if case let .language(code) = tag { language = code }
-                // `UK: UK ALIBI` repeats its country.
-                if case let .country(code) = tag, text.count > 3, text.uppercased().hasPrefix(code + " ") { text = String(text.dropFirst(3)) }
+                // `UK: UK ALIBI` repeats its country; guard against `DK: DK 4` (digit) and `UK: GB NEWS` / `RU: RU TV` / `BG: BG MUSIC`.
+                if case let .country(code) = tag {
+                    tagCountry = code
+                    if text.count > 3, text.uppercased().hasPrefix(code + " "),
+                       text[text.index(text.startIndex, offsetBy: 3)].isLetter {
+                        let rest = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                        let restWords = LiveTVGuideStationIndex.words(of: rest)
+                        if restWords.count > 1 || (restWords.count == 1 && !LiveTVGuideStationData.genericCategoryWords.contains(restWords[0])) {
+                            text = rest
+                        }
+                    }
+                }
             }
             self.language = language
             cleaned = text
-            words = LiveTVGuideStationIndex.words(of: text)
+            let parsedWords = LiveTVGuideStationIndex.words(of: text)
+            words = parsedWords
             callSign = LiveTVGuideStationIndex.callSign(in: name)
-            shifted = LiveTVGuideStationIndex.endsWithFeedMarker(words) || LiveTVGuideStationIndex.hasPlusShift(name)
+            shifted = LiveTVGuideStationIndex.endsWithFeedMarker(parsedWords, country: tagCountry) || LiveTVGuideStationIndex.hasPlusShift(name)
+            if parsedWords.count > 1, let firstWord = parsedWords.first, !groups.isEmpty {
+                repeatsGroupWord = groups.contains { group in
+                    let label = group.split(separator: "|", maxSplits: 1).last.map(String.init) ?? group
+                    return LiveTVGuideStationIndex.words(of: label).first == firstWord
+                }
+            } else {
+                repeatsGroupWord = false
+            }
         }
     }
 
@@ -329,25 +563,48 @@ public struct LiveTVGuideStationIndex: Sendable {
     static func isTimeShifted(_ name: String) -> Bool { RowFacts(name: name).shifted }
 
     static func hasPlusShift(_ name: String) -> Bool {
-        guard name.utf8.contains(0x2B) else { return false }
+        let hasPlus = name.utf8.contains(0x2B)
+        let hasMinus = name.utf8.contains(0x2D)
+        guard hasPlus || hasMinus else { return false }
         let bytes = Array(name.utf8)
         var index = 0
         while index + 1 < bytes.count {
-            if bytes[index] == 0x2B, bytes[index + 1] >= 0x30, bytes[index + 1] <= 0x39 {
+            let b = bytes[index]
+            if b == 0x2B, bytes[index + 1] >= 0x30, bytes[index + 1] <= 0x39 {
                 var end = index + 1
                 while end < bytes.count, bytes[end] >= 0x30, bytes[end] <= 0x39 { end += 1 }
                 if end < bytes.count, bytes[end] == 0x48 || bytes[end] == 0x68 { end += 1 }
                 if end == bytes.count || !(bytes[end] >= 0x41 && bytes[end] <= 0x5A || bytes[end] >= 0x61 && bytes[end] <= 0x7A) { return true }
+            } else if b == 0x2D, bytes[index + 1] >= 0x30, bytes[index + 1] <= 0x39 {
+                // Negative time-shifts (`-1HR`, `-2HRS`, `-1 HORA`, `(-1HR)`, `DELAY -2 HR`).
+                var end = index + 1
+                while end < bytes.count, bytes[end] >= 0x30, bytes[end] <= 0x39 { end += 1 }
+                while end < bytes.count, bytes[end] == 0x20 { end += 1 }
+                if end < bytes.count, bytes[end] == 0x48 || bytes[end] == 0x68 {
+                    let rem = String(decoding: bytes[end..<min(bytes.count, end + 6)], as: UTF8.self).lowercased()
+                    for unit in ["horas", "hora", "hrs", "hr", "h"] where rem.hasPrefix(unit) {
+                        let after = end + unit.count
+                        if after == bytes.count || !(bytes[after] >= 0x41 && bytes[after] <= 0x5A || bytes[after] >= 0x61 && bytes[after] <= 0x7A) {
+                            return true
+                        }
+                    }
+                }
             }
             index += 1
         }
         return false
     }
 
-    /// Whether the name's last word marks another coast's feed (`HBO WEST`, `ESPN PACIFIC`); `WEST PALM BEACH` is a place.
-    fileprivate static func endsWithFeedMarker(_ parts: [String]) -> Bool {
-        guard parts.count > 1, let last = parts.last else { return false }
-        return LiveTVGuideStationData.shiftedFeedWords.contains(last)
+    /// Whether the name's last word marks another North American coast's feed (`HBO WEST`, `ESPN PACIFIC`).
+    /// Geographic/directional regions (`NORTH WEST`, `SOUTH WEST`, `MID WEST`, `TV WEST`, UK/NL feeds) are NOT time-shifted.
+    fileprivate static func endsWithFeedMarker(_ parts: [String], country: String? = nil) -> Bool {
+        guard parts.count > 1, let last = parts.last, LiveTVGuideStationData.shiftedFeedWords.contains(last) else { return false }
+        if last == "west" {
+            if let country, country != "US", country != "CA" { return false }
+            let prev = parts[parts.count - 2]
+            if LiveTVGuideStationData.nonShiftWestPredecessors.contains(prev) { return false }
+        }
+        return true
     }
 
     /// `+1` and `+6H` read as `plus 1`, `plus 6H`.
@@ -360,6 +617,27 @@ public struct LiveTVGuideStationIndex: Sendable {
         return result
     }
 
+    /// Expands brand-trailing `+` (`CANAL+`, `TV3+`, `GOLF+`, `M+`) and `+N` to `plus`.
+    static func brandPlusRead(_ text: String) -> String {
+        var result = ""
+        let characters = Array(text)
+        for (offset, character) in characters.enumerated() {
+            if character == "+" {
+                let nextIsDigit = offset + 1 < characters.count && characters[offset + 1].isNumber
+                let prevIsAlnum = offset > 0 && (characters[offset - 1].isLetter || characters[offset - 1].isNumber)
+                let nextIsLetter = offset + 1 < characters.count && characters[offset + 1].isLetter
+                if nextIsDigit || (prevIsAlnum && !nextIsLetter) {
+                    result += " plus "
+                } else {
+                    result.append(character)
+                }
+            } else {
+                result.append(character)
+            }
+        }
+        return result
+    }
+
     /// Whether a station id is itself a time-shifted one (`E4plus1.uk`, `ITV2+1`, `HBOWest.us`).
     static func isTimeShiftedStation(_ id: String) -> Bool {
         let lower = id.lowercased()
@@ -367,7 +645,8 @@ public struct LiveTVGuideStationIndex: Sendable {
         if LiveTVGuideStationData.shiftedFeedWords.contains(where: { lower.contains("." ) ? stem(of: id).name.lowercased().hasSuffix($0) : lower.hasSuffix($0) }) { return true }
         var search = lower[...]
         while let range = search.range(of: "plus") {
-            if let next = search[range.upperBound...].first, next.isNumber { return true }
+            let before = lower[..<range.lowerBound]
+            if let next = search[range.upperBound...].first, next.isNumber, !before.hasSuffix("canal") { return true }
             search = search[range.upperBound...]
         }
         return lower.contains("+1") || lower.contains("+2")
@@ -388,7 +667,11 @@ public struct LiveTVGuideStationIndex: Sendable {
         // an unrelated call sign (`CTV2 LONDON` / `CFPL`) is the station's own name for the region.
         if idRegions.isEmpty, !nameRegions.isEmpty, let brand = nameWords.first, idWords.joined().hasPrefix(brand) { return true }
         let nameNumbers = numbers(in: nameWords), idNumbers = numbers(in: idWords)
-        return !facts.shifted && !nameNumbers.isEmpty && !idNumbers.isEmpty && Set(nameNumbers) != Set(idNumbers)
+        if !facts.shifted && !nameNumbers.isEmpty && !idNumbers.isEmpty {
+            if Set(nameNumbers) == Set(idNumbers) || nameNumbers.joined() == idNumbers.joined() { return false }
+            return true
+        }
+        return false
     }
 
     private static func regions(in words: [String]) -> Set<String> {
@@ -431,7 +714,7 @@ public struct LiveTVGuideStationIndex: Sendable {
 
     /// Names the rules that decide which stations of a guide a lineup retains (this index and `LiveTVGuideCallSignTable`). Change it
     /// with any change to them: a saved guide indexed under another value is read again once.
-    static let rulesFingerprint = "stations-r3-callsign-v1"
+    static let rulesFingerprint = "stations-r4-global-v2"
 
     struct CallSign: Equatable {
         /// Lower-case with the subchannel (`wztvdt2`), and without it (`wztv`).
@@ -445,7 +728,13 @@ public struct LiveTVGuideStationIndex: Sendable {
         var tokens: [(text: String, bracketed: Bool, beforeComma: Bool)] = []
         var current = ""
         var depth = 0
-        func flush() { if !current.isEmpty { tokens.append((current.uppercased(), depth > 0, false)); current = "" } }
+        func flush() {
+            if !current.isEmpty {
+                let folded = current.folding(options: [.diacriticInsensitive], locale: nil).uppercased()
+                tokens.append((folded, depth > 0, false))
+                current = ""
+            }
+        }
         for character in name {
             switch character {
             case "(", "[": flush(); depth += 1
@@ -459,7 +748,8 @@ public struct LiveTVGuideStationIndex: Sendable {
         flush()
         let hasNetwork = tokens.contains { LiveTVGuideStationData.networkWords.contains($0.text) }
         for token in tokens where token.bracketed || (hasNetwork && !token.beforeComma) {
-            guard !LiveTVGuideStationData.notCallSigns.contains(token.text), let sign = callSign(ofToken: token.text, bracketed: token.bracketed) else { continue }
+            let blocked = token.bracketed ? LiveTVGuideStationData.notCallSigns : LiveTVGuideStationData.unbracketedNotCallSigns
+            guard !blocked.contains(token.text), let sign = callSign(ofToken: token.text, bracketed: token.bracketed) else { continue }
             return sign
         }
         return nil
@@ -539,8 +829,13 @@ public struct LiveTVGuideStationIndex: Sendable {
     /// `News12Connecticut` and `GLOBAL CALAGRY` / `GlobalCalgary` are one station each. A call-sign id (`abc11wtvd`) is the market's
     /// own name and never a sibling.
     static func idIsSiblingOfName(id: String, facts: RowFacts) -> Bool {
-        guard let first = facts.words.first, var idKey = key(of: stem(of: id).name) else { return false }
-        if callSign(ofStem: idKey) != nil { return false }
+        let rawStem = stem(of: id).name
+        guard let first = facts.words.first, let rawIDKey = key(of: rawStem) else { return false }
+        if callSign(ofStem: rawIDKey) != nil { return false }
+        var idWords = camelWords(rawStem).filter { $0 != "and" && !LiveTVGuideStationData.genericWords.contains($0) }
+        if idWords.count > 1 { idWords = idWords.map { LiveTVGuideStationData.numberWords[$0] ?? $0 } }
+        var idKey = idWords.joined()
+        if idKey.isEmpty { idKey = rawIDKey }
         var stripped = true
         while stripped {
             stripped = false
@@ -549,12 +844,14 @@ public struct LiveTVGuideStationIndex: Sendable {
                 stripped = true
             }
         }
-        let nameKey = facts.words.filter { $0 != "and" && !LiveTVGuideStationData.genericWords.contains($0) }.joined()
+        var nameWords = facts.words.filter { $0 != "and" && !LiveTVGuideStationData.genericWords.contains($0) }
+        if nameWords.count > 1 { nameWords = nameWords.map { LiveTVGuideStationData.numberWords[$0] ?? $0 } }
+        let nameKey = nameWords.joined()
         guard nameKey != idKey, !nameKey.isEmpty else { return false }
-        // `HBO 2` is not `HBO`: a number above one that the id does not carry (`HBO 1` is the base channel).
+        // `HBO 2` is not `HBO`: a number above one that the id does not carry (`HBO 1` is base; `24` is a 24-hour news feed like `RAI NEWS 24` / `RaiNews.it`).
         if nameKey.hasPrefix(idKey), idKey.last?.isNumber == false {
             let number = nameKey.dropFirst(idKey.count)
-            if !number.isEmpty, number.allSatisfy(\.isNumber), number != "1" { return true }
+            if !number.isEmpty, number.allSatisfy(\.isNumber), number != "1", number != "24" { return true }
         }
         guard !nameKey.contains(idKey), !idKey.contains(nameKey) else { return false }
         let name = Array(nameKey), other = Array(idKey)
@@ -633,7 +930,8 @@ public struct LiveTVGuideStationIndex: Sendable {
                 if byte == 0x28 || byte == 0x5B, let close = bytes[(index + 1)...].firstIndex(where: { $0 == 0x29 || $0 == 0x5D }) {
                     let inner = String(decoding: bytes[(index + 1)..<close], as: UTF8.self)
                         .trimmingCharacters(in: .whitespaces).uppercased()
-                    if LiveTVGuideStationData.bracketTags.contains(inner) {
+                    let isSingleLetterTag = inner.utf8.count == 1 && (0x41...0x5A).contains(inner.utf8.first!)
+                    if isSingleLetterTag || LiveTVGuideStationData.bracketTags.contains(inner) {
                         index = close + 1
                         continue
                     }
@@ -665,13 +963,30 @@ public struct LiveTVGuideStationIndex: Sendable {
             return result
         }
         if let ascii { return ascii }
-        return name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        return foldNonDecomposingLatin(name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil))
             .replacingOccurrences(of: "&", with: " and ")
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             .map(String.init)
     }
 
-    /// The words of a camel-case id: `CTVDrama` is `ctv drama`, `TheWeatherNetwork` is `the weather network`.
+    /// Maps non-decomposing Latin letters (`ı`, `ø`, `æ`, `ł`, `đ`) to ASCII on the non-ASCII slow path.
+    private static func foldNonDecomposingLatin(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.utf8.count)
+        for ch in text {
+            switch ch {
+            case "ı": out.append("i")
+            case "ø": out.append("o")
+            case "æ": out.append("ae")
+            case "ł": out.append("l")
+            case "đ": out.append("d")
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+
+    /// The words of a camel-case id: `CTVDrama` is `ctv drama`, `TheWeatherNetwork` is `the weather network`, `tv4sportlive2` is `tv4 sportlive2`.
     static func camelWords(_ text: String) -> [String] {
         var parts: [String] = []
         var current = ""
@@ -683,9 +998,10 @@ public struct LiveTVGuideStationIndex: Sendable {
             }
             if let previous = current.last {
                 let lowerToUpper = previous.isLowercase && character.isUppercase
+                let digitToLetter = previous.isNumber && character.isLetter
                 let acronymEnd = previous.isUppercase && character.isUppercase
                     && offset + 1 < characters.count && characters[offset + 1].isLowercase
-                if lowerToUpper || acronymEnd { parts.append(current); current = "" }
+                if lowerToUpper || digitToLetter || acronymEnd { parts.append(current); current = "" }
             }
             current.append(character)
         }
@@ -697,7 +1013,14 @@ public struct LiveTVGuideStationIndex: Sendable {
     /// nil when nothing is left.
     static func looseKey(words: [String]) -> String? {
         let rewritten = rewrite(words)
-        var kept = rewritten.filter { !LiveTVGuideStationData.genericWords.contains($0) }
+        var kept: [String] = []
+        kept.reserveCapacity(rewritten.count)
+        for (idx, word) in rewritten.enumerated() {
+            if LiveTVGuideStationData.genericWords.contains(word) { continue }
+            // Drop interior-only quality tokens (`WDR HD KÖLN` -> `WDR KÖLN`), never leading (`HDNet`) or trailing (`WGN9 HD`).
+            if idx > 0, idx < rewritten.count - 1, LiveTVGuideStationData.interiorQualityWords.contains(word) { continue }
+            kept.append(word)
+        }
         if kept.count > 1 {
             // `BBC ONE` is `bbc1`; a lone `ONE` stays a word. Region words nobody says are dropped (`BBC ONE LONDON` is the national feed).
             kept = kept.map { LiveTVGuideStationData.numberWords[$0] ?? $0 }
@@ -708,15 +1031,46 @@ public struct LiveTVGuideStationIndex: Sendable {
         return key.count < LiveTVGuideStationData.minimumLooseKeyLength ? nil : key
     }
 
-    /// The name without a trailing `.xx`, `.xx2` region suffix or `@SD` feed marker, and that region.
+    /// The name without a trailing `.xx`, `.xx2` region suffix or `@SD` feed marker, and that region —
+    /// routing explicit `@<Country>` / supranational export feeds to their target market rather than the HQ TLD.
     private static func stem(of id: String) -> (name: String, country: String?) {
         var text = Substring(id.trimmingCharacters(in: .whitespacesAndNewlines))
-        if let at = text.firstIndex(of: "@") { text = text[..<at] }
+        var feed: String?
+        if let at = text.firstIndex(of: "@") {
+            let f = text[text.index(after: at)...].lowercased()
+            if !f.isEmpty { feed = f }
+            text = text[..<at]
+        }
         guard let dot = text.lastIndex(of: "."), text.distance(from: dot, to: text.endIndex) >= 3 else { return (String(text), nil) }
         let suffix = text[text.index(after: dot)...]
         let letters = suffix.prefix { $0.isLetter }
         guard letters.count == 2, suffix.dropFirst(2).allSatisfy(\.isNumber) else { return (String(text), nil) }
-        return (String(text[..<dot]), String(letters).uppercased() == "UK" ? "GB" : String(letters).uppercased())
+        let name = String(text[..<dot])
+        let hqCountry = String(letters).uppercased() == "UK" ? "GB" : String(letters).uppercased()
+        let country = effectiveCountry(stemName: name, hqCountry: hqCountry, feed: feed)
+        return (name, country)
+    }
+
+    private static func effectiveCountry(stemName: String, hqCountry: String, feed: String?) -> String {
+        let lowerStem = stemName.lowercased()
+        if let feed {
+            var token = feed
+            if token.count > 4, token.hasSuffix("hd") || token.hasSuffix("sd") { token.removeLast(2) }
+            for shift in ["plus1", "plus2", "plus"] where token.count >= shift.count + 2 && token.hasSuffix(shift) {
+                token.removeLast(shift.count)
+                break
+            }
+            if !(token == "georgia" && hqCountry == "US"), let mapped = LiveTVGuideStationData.feedCountryByToken[token] { return mapped }
+            if LiveTVGuideStationData.latamFeedWords.contains(token)
+                || (lowerStem.contains("latinamerica") && LiveTVGuideStationData.latamRegionFeedWords.contains(token)) {
+                return "_LATAM"
+            }
+            if LiveTVGuideStationData.supranationalFeedWords.contains(token) { return "_INTL" }
+            if token == "english", !["US", "GB", "CA", "AU", "NZ", "IE"].contains(hqCountry) { return "_INTL" }
+            if token == "espanol", !["ES", "MX", "AR", "CO", "CL", "PE", "VE", "US"].contains(hqCountry) { return "_INTL" }
+        }
+        if lowerStem.contains("latinamerica") { return "_LATAM" }
+        return hqCountry
     }
 
     /// Lower-case letters and digits of a name, diacritics and `&` folded; nil when nothing is left.
@@ -738,7 +1092,7 @@ public struct LiveTVGuideStationIndex: Sendable {
         }
         if let quick { return quick }
         var folded = String.UnicodeScalarView()
-        for scalar in name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        for scalar in foldNonDecomposingLatin(name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil))
             .replacingOccurrences(of: "&", with: "and").unicodeScalars
         where CharacterSet.alphanumerics.contains(scalar) {
             folded.append(scalar)
@@ -752,15 +1106,68 @@ public struct LiveTVGuideStationIndex: Sendable {
 enum LiveTVGuideStationData {
     /// Bracketed text that is a tag, not part of a name (upper case).
     static let bracketTags: Set<String> = [
-        "R", "D", "HD", "FHD", "UHD", "SD", "4K", "8K", "HDR", "RAW", "BK", "VIP", "ALT", "BACKUP", "HEVC",
-        "EN", "FR", "ES", "DE", "IT", "PT", "NL", "AR", "CA", "US", "UK", "GB", "AU", "NZ", "IE"
+        "R", "D", "HD", "FHD", "UHD", "SD", "4K", "8K", "HDR", "RAW", "BK", "VIP", "ALT", "BACKUP", "HEVC", "LQ",
+        "EN", "FR", "ES", "DE", "IT", "PT", "NL", "AR", "CA", "US", "UK", "GB", "AU", "NZ", "IE", "MX", "DK", "DA", "SE", "AL", "TR",
+        "PRIME", "SAT", "KABEL", "CABLE", "MOBILE", "MOBIL", "LOW BIT", "LOWBIT", "WEB 1080", "WEB 720P",
+        "OVERLAY-SUB", "DVB-SUB", "MULTI-AUDIO", "MULTI-SUB", "NOT 24/7", "GEO-BLOCKED", "OFFLINE", "NA"
     ]
 
     /// Words that name a kind of thing or a place rather than the station (a loose key drops them).
-    static let genericWords: Set<String> = ["the", "channel", "network", "tv", "television", "canal", "ici", "canada", "canadian"]
+    static let genericWords: Set<String> = [
+        "the", "channel", "channels", "network", "tv", "television", "fernsehen", "canal", "ici", "canada", "canadian",
+        "rtv", "omroep", "omrop", "and", "und"
+    ]
 
-    /// A word an all-lower-case guide id may end with (`reelzchannel`); the loose key of that id leaves it out.
-    static let trailingGenericWord = "channel"
+    static let interiorQualityWords: Set<String> = ["hd", "sd", "fhd", "uhd", "4k"]
+    static let shortBroadcasterStemSuffixes: [String] = ["fernsehen", "television", "channel", "tv"]
+    static let exportStemSuffixes: [String] = ["latinamerica", "europe", "english", "international", "asia", "panregional"]
+    static let defaultPriorityFeeds: Set<String> = ["hd", "sd", "fhd", "uhd", "national", "uk", "us", "ca", "fr", "de", "at", "es", "nl", "pl", "au", "br", "mx"]
+    static let nonShiftWestPredecessors: Set<String> = ["north", "south", "mid", "central", "anglia", "westcountry", "tv"]
+    static let australianStateCapitals: [String: String] = [
+        "nsw": "sydney", "vic": "melbourne", "qld": "brisbane", "sa": "adelaide", "wa": "perth", "tas": "hobart"
+    ]
+
+    /// Explicit `@<Country>` XMLTV feed qualifiers routed to the target country.
+    static let feedCountryByToken: [String: String] = {
+        var table: [String: String] = [
+            "uk": "GB", "usa": "US", "us": "US", "au": "AU", "de": "DE", "fr": "FR", "es": "ES", "nl": "NL",
+            "pl": "PL", "at": "AT", "br": "BR", "mx": "MX", "ca": "CA", "it": "IT", "pt": "PT", "tr": "TR",
+            "ru": "RU", "cl": "CL", "ar": "AR", "co": "CO", "pe": "PE", "se": "SE", "no": "NO", "dk": "DK",
+            "fi": "FI", "be": "BE", "ch": "CH", "ie": "IE", "nz": "NZ", "gr": "GR", "cz": "CZ", "ro": "RO",
+            "hu": "HU", "bg": "BG", "hr": "HR", "rs": "RS", "ua": "UA", "in": "IN", "jp": "JP", "kr": "KR",
+            "spain": "ES", "brazil": "BR", "mexico": "MX", "france": "FR", "germany": "DE", "austria": "AT",
+            "poland": "PL", "netherlands": "NL", "australia": "AU", "canada": "CA", "italy": "IT", "russia": "RU",
+            "chile": "CL", "argentina": "AR", "colombia": "CO", "peru": "PE", "portugal": "PT", "turkey": "TR",
+            "sweden": "SE", "norway": "NO", "denmark": "DK", "finland": "FI", "belgium": "BE", "switzerland": "CH",
+            "ireland": "IE", "greece": "GR", "romania": "RO", "hungary": "HU", "india": "IN", "unitedkingdom": "GB",
+            "unitedstates": "US", "newzealand": "NZ"
+        ]
+        let en = Locale(identifier: "en_US")
+        for region in Locale.Region.isoRegions {
+            let code = region.identifier.uppercased()
+            guard code.count == 2, code.allSatisfy(\.isLetter),
+                  let name = en.localizedString(forRegionCode: code) else { continue }
+            let key = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                .filter { $0.isLetter }
+            if key.count >= 4, table[key] == nil { table[key] = code }
+        }
+        return table
+    }()
+
+    static let latamFeedWords: Set<String> = ["panregional", "latam", "latinamerica"]
+    static let latamRegionFeedWords: Set<String> = ["south", "north", "central", "sd", "hd"]
+    static let supranationalFeedWords: Set<String> = [
+        "emea", "europe", "nordic", "africa", "asia", "asiapacific", "southasia", "middleeast", "international", "global"
+    ]
+
+    /// Generic single-word categories that must not be used alone after stripping a repeated group word (`TABII SPORT` → `sport`).
+    static let genericCategoryWords: Set<String> = ["sport", "sports", "news", "movies", "cinema", "kids", "music", "tv", "live"]
+
+    /// Suffixes an all-lower-case guide id may end with (`reelzchannel`, `100nltv`, `novelastv`); the loose key leaves them out.
+    static let trailingGenericWords: [String] = ["channel", "tv"]
+
+    /// Quality suffixes glued onto XMLTV stems (`skydocumentarieshd.de`, `skyshowcasehd.de`).
+    static let trailingStemQualitySuffixes: [String] = ["fhd", "uhd", "hd", "sd"]
 
     /// Symbols a provider draws in place of a letter.
     static let symbolLetters: [Unicode.Scalar: Unicode.Scalar] = ["\u{26BD}": "O"]
@@ -774,7 +1181,17 @@ enum LiveTVGuideStationData {
     /// Word runs read as another run before the generic words are dropped (`ICI RADIO-CANADA TELE X` is `ICI TELE X`).
     static let phraseRewrites: [(phrase: [String], replacement: [String])] = [
         (["radio", "canada"], []), (["radio", "tele"], ["tele"]),
-        (["ni"], ["northern", "ireland"]), (["midlands"], ["midland"])
+        (["national", "geographic"], ["nat", "geo"]),
+        (["ni"], ["northern", "ireland"]), (["midlands"], ["midland"]),
+        (["f3"], ["france", "3"]), (["movistar"], ["m", "plus"]),
+        (["s", "anhalt"], ["sachsen", "anhalt"]), (["mecklenburg", "v"], ["mecklenburg", "vorpommern"]),
+        (["orf", "2", "niederosterreich"], ["orf", "2", "no"]),
+        (["bnormandie"], ["basse", "normandie"]), (["hnormandie"], ["haute", "normandie"]),
+        (["champ", "ardenne"], ["champagne", "ardenne"]), (["languedocrou"], ["languedoc", "roussillon"]),
+        (["nord", "pdc"], ["nord", "pas", "de", "calais"]), (["paris", "idf"], ["paris", "ile", "de", "france"]),
+        (["poitouchar"], ["poitou", "charentes"]), (["prov", "alpes"], ["provence", "alpes"]),
+        (["france", "3", "centre"], ["france", "3", "centre", "val", "de", "loire"]),
+        (["channel", "island"], ["channel", "television"]), (["yk", "li"], ["east", "yorkshire", "lincolnshire"])
     ]
 
     /// Provider package labels that are also ISO country codes (`TV: ESPN`), so never a foreign-country prefix.
@@ -783,8 +1200,11 @@ enum LiveTVGuideStationData {
     /// Ids a provider writes where it has none.
     static let placeholderIDs: Set<String> = ["tbd", "n/a", "none", "null", "unknown", "undefined", "empty", "default"]
 
-    /// Number words read as digits in a name of more than one word (`BBC ONE` is `BBC1`).
-    static let numberWords: [String: String] = ["one": "1", "two": "2", "three": "3", "four": "4", "five": "5"]
+    /// Number words read as digits in a name of more than one word (`BBC ONE` is `BBC1`, `KABEL EINS` is `KABEL 1`).
+    static let numberWords: [String: String] = [
+        "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+        "eins": "1", "zwei": "2", "drei": "3"
+    ]
 
     /// Region words nobody says for the national feed; a loose key drops them.
     static let defaultRegionWords: Set<String> = ["london", "england"]
@@ -793,38 +1213,81 @@ enum LiveTVGuideStationData {
     static let regionWords: [String] = [
         "scotland", "wales", "northernireland", "northwest", "northeast", "southeast", "southwest", "london", "oxford", "yorkshire",
         "eastmidland", "westmidland", "midland", "channelislands", "westcountry", "meridian", "anglia", "granada", "tynetees",
-        "utv"
+        "utv",
+        "alsace", "aquitaine", "auvergne", "bassenormandie", "bnormandie", "bourgogne", "bretagne", "centrevaldeloire",
+        "champagneardenne", "corseviastella", "cotedazur", "franchecomte", "hautenormandie", "hnormandie", "languedocroussillon",
+        "limousin", "lorraine", "midipyrenees", "nordpasdecalais", "nouvelleaquitaine", "parisiledefrance", "paysdelaloire",
+        "picardie", "poitoucharentes", "provencealpes", "rhonealpes"
     ]
 
     /// A row key that reads as another station key: abbreviations the guide's own ids use (`GlobalBC` for Global Vancouver). Never a
     /// 24-hour news channel onto its parent station (`Global News Toronto` is not `Global Toronto`): their schedules differ most of the day.
     static let aliases: [String: String] = [
-        "skysportspl": "skysportspremiereleague", "nationalgeo": "natgeo", "nationalgeographic": "natgeo", "dmax": "discoverydmax",
+        "skysportspl": "skysportspremierleague", "skysportsmainevents": "skysportsmainevent", "skycinemapremier": "skycinemapremiere",
+        "skysportsnewshq": "skysportsnews", "skycinemascifi": "skycinemascifihorror", "skyscfihor": "skycinemascifihorror",
+        "skyarts1": "skyarts", "skynewslive": "skynews",
+        "nickjunior": "nickjr", "nickjr": "nickjunior", "nickelodeonjunior": "nickjr", "nickjuniorplus1": "nickjrplus1", "nickjuniortoo": "nickjrtoo",
+        "crimeinvestigationplus1": "crimeplusinvestigationplus1", "channel4london": "channel4", "history2": "skyhistory2",
+        "id": "investigationdiscovery", "lequipe": "lequipe21", "lequipe21": "lequipe", "bfm": "bfmtv",
+        "nationalgeo": "natgeo", "nationalgeographic": "natgeo", "natgeo": "nationalgeographic", "dmax": "discoverydmax",
         "globalvancouver": "globalbc", "espnews": "espnnews", "e": "eentertainment", "ifc": "independentfilmchannel",
-        "btn": "bigtennetwork", "lmn": "lifetimemovienetwork", "ctvnewschannel": "ctvnc", "ctvnewsnetwork": "ctvnc", "ctvottawa": "ctvoh", "rds1": "rds", "icirdi": "rdinews"
+        "btn": "bigtennetwork", "lmn": "lifetimemovienetwork", "ctvnewschannel": "ctvnc", "ctvnewsnetwork": "ctvnc", "ctvottawa": "ctvoh", "rds1": "rds", "icirdi": "rdinews",
+        "orf3": "orfiii", "kabel1": "kabeleins", "pro7": "prosieben", "tvp3gorzow": "tvp3gorzowwielkopolski",
+        "golplay": "gol", "cmm": "castillalamanchamedia", "tvg": "televisiondegalicia", "tve24h": "24h", "24htve": "24h",
+        "azteca1": "aztecauno", "canaldelasestrellas": "lasestrellas", "canalonce": "oncetv", "nu9ve": "canal9"
     ]
 
     /// Network names that mark a local affiliate; a free `K…`/`W…` token counts as a call sign only beside one.
-    static let networkWords: Set<String> = ["ABC", "NBC", "CBS", "FOX", "CW", "PBS", "TELEMUNDO", "UNIVISION", "ION", "MYNETWORK", "MNT"]
+    static let networkWords: Set<String> = ["ABC", "NBC", "CBS", "FOX", "CW", "PBS", "TELEMUNDO", "UNIVISION", "UNIMAS", "ION", "MYNETWORK", "MNT"]
 
-    /// `K`/`W` words that are not call signs.
-    static let notCallSigns: Set<String> = ["WEST", "KIDS", "KIDZ", "WILD", "WINE", "WORK", "WEEK", "KINO", "WWE", "KTV", "WTV"]
+    /// `K`/`W` words that are never call signs, even inside brackets (`HBO (WEST)`).
+    static let notCallSigns: Set<String> = ["WEST", "KIDS", "KIDZ", "WILD", "WINE", "WORK", "KINO", "WWE", "KTV", "WTV"]
+    /// Words additionally rejected when unbracketed (`WEEK` is a real FCC call sign `WEEK-TV` in Peoria, IL when bracketed).
+    static let unbracketedNotCallSigns: Set<String> = notCallSigns.union(["WEEK"])
 
     /// Countries whose names carry US call signs.
     static let callSignCountries: Set<String> = ["US"]
 
+    /// Trailing feed/quality markers on XMLTV `<display-name>` values (`Citytv Edmonton HDTV`, `Flavour Network DV`, `CTV LIFE SD`).
+    static let displayFeedSuffixes: Set<String> = ["HD", "HDTV", "SD", "FHD", "UHD", "4K", "8K", "DV"]
+
     /// A last word that names the base feed: stripped for matching.
     static let baseFeedWords: Set<String> = ["east"]
+
+    /// A trailing word that repeats the row's own country (`AMC CANADA` in CA, `MTV UK` in GB, `MTV FRANCE` in FR):
+    /// stripped for exact matching against that country's stations. (The 2-letter ISO code itself is also stripped automatically.)
+    static let trailingCountryWords: [String: Set<String>] = [
+        "CA": ["canada"], "US": ["usa"], "GB": ["uk"],
+        "ES": ["spain", "espana"], "FR": ["france"], "DE": ["germany", "deutsch", "deutschland"],
+        "AT": ["austria", "osterreich"], "CH": ["switzerland", "schweiz", "suisse"],
+        "PL": ["poland", "polska"], "AU": ["australia", "national"], "BR": ["brazil", "brasil"],
+        "SE": ["sweden", "sverige"], "NL": ["netherlands", "nederland"], "MX": ["mexico"],
+        "IT": ["italy", "italia", "ita"], "TR": ["turkey", "turkiye"], "AL": ["albania"], "DK": ["denmark", "danmark"]
+    ]
 
     /// A last word that names another coast's schedule: never the base station's, only a station of its own.
     static let shiftedFeedWords: Set<String> = ["west", "pacific"]
 
+    /// Non-regional `@feed` qualifiers (quality/country/language) that do not name a sub-region.
+    static let genericFeedWords: Set<String> = [
+        "sd", "hd", "fhd", "uhd", "4k", "8k", "uk", "ukhd", "us", "ca", "fr", "france", "french", "national",
+        "east", "ultrahdr", "england", "english"
+    ]
+
     /// Countries whose rows may use another country's feed of the same station when it has none of its own, in order.
-    static let sharedFeedCountries: [String: [String]] = ["CA": ["US"]]
+    static let sharedFeedCountries: [String: [String]] = [
+        "CA": ["US"],
+        "FR": ["GP", "MQ", "GF", "RE", "YT", "PF", "NC"],
+        "AT": ["DE"],
+        "DE": ["AT"],
+        "MX": ["_LATAM"]
+    ]
 
     /// ISO 639-1 languages by ISO 3166 country, the country's first language first; for the countries above.
     static let countryLanguages: [String: [String]] = [
-        "CA": ["EN", "FR"], "US": ["EN", "ES"], "GB": ["EN"], "IE": ["EN", "GA"], "AU": ["EN"], "NZ": ["EN"]
+        "CA": ["EN", "FR"], "US": ["EN", "ES"], "GB": ["EN"], "IE": ["EN", "GA"], "AU": ["EN"], "NZ": ["EN"],
+        "FR": ["FR"], "GP": ["FR"], "MQ": ["FR"], "GF": ["FR"], "RE": ["FR"], "YT": ["FR"], "PF": ["FR"], "NC": ["FR"],
+        "DE": ["DE"], "AT": ["DE"], "CH": ["DE", "FR", "IT"], "MX": ["ES"], "_LATAM": ["ES"]
     ]
 }
 

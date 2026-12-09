@@ -16,6 +16,12 @@ public protocol LiveTVIndexedSourceLoading: LiveTVSourceLoading {
     ) async throws -> LiveTVGuideImport
 }
 
+@MainActor
+@Observable
+private final class LiveTVServerReferenceRevisionState {
+    var revision = 0
+}
+
 public enum LiveTVImportPhase: Equatable, Sendable {
     case idle, loading, loaded, failed
 }
@@ -86,9 +92,23 @@ public struct LiveTVRestoredGuideViewport: Equatable, Sendable {
 @MainActor
 @Observable
 public final class LiveTVPrototypeImportModel {
+    /// Whether the guide list is moving; listings that arrive meanwhile publish once it stops.
+    @ObservationIgnored public let guideMotion = LiveTVGuideMotionGate()
     public private(set) var configuration: LiveTVSourcesConfiguration
     public private(set) var playlistSources: [LiveTVPlaylistSourceStatus]
-    public internal(set) var serverSources: [LiveTVServerSourceStatus] = []
+    public internal(set) var serverSources: [LiveTVServerSourceStatus] = [] {
+        didSet {
+            var summaries: [String: LiveTVServerSourceSummary] = [:]
+            for status in serverSources where summaries[status.id] == nil {
+                summaries[status.id] = LiveTVServerSourceSummary(status)
+            }
+            if serverSourceSummaries != summaries { serverSourceSummaries = summaries }
+        }
+    }
+    /// Each server source's state as the guide and the catalog phase read it, by source ID. They read this rather than
+    /// `serverSources`, which changes with every guide window (counts, refresh times, guide phase), so the guide, its hero
+    /// and the screens that show the catalog phase don't re-render each time listings arrive.
+    public private(set) var serverSourceSummaries: [String: LiveTVServerSourceSummary] = [:]
     public internal(set) var serverGuideWindows: [LiveTVServerGuideWindowStatus] = []
     public var playlistURL: URL? { configuration.playlists.first?.playlistURL }
     public private(set) var guideSources: [LiveTVGuideSourceStatus]
@@ -96,7 +116,14 @@ public final class LiveTVPrototypeImportModel {
     public private(set) var selectedSourceByChannel: [String: String] = [:]
     public private(set) var playlistSourceIDByChannel: [String: String] = [:]
     public private(set) var configuredSourceIDByChannel: [String: String] = [:]
-    public private(set) var serverChannelReferences: [String: LiveTVServerChannelReference] = [:]
+    @ObservationIgnored private let serverReferenceRevisionState = LiveTVServerReferenceRevisionState()
+
+    public private(set) var serverChannelReferences: [String: LiveTVServerChannelReference] = [:] {
+        didSet { serverReferenceRevisionState.revision &+= 1 }
+    }
+    /// Monotonic token incremented whenever `serverChannelReferences` is replaced so SwiftUI
+    /// observers avoid O(N) dictionary equality diffs on every body pass.
+    public var serverChannelReferencesRevision: Int { serverReferenceRevisionState.revision }
     public private(set) var playlistPhase: LiveTVImportPhase = .idle
     public private(set) var guidePhase: LiveTVImportPhase = .idle
     public private(set) var playlistFailure: LiveTVSourceImportError?
@@ -271,7 +298,7 @@ public final class LiveTVPrototypeImportModel {
     }
     public var catalogPhase: LiveTVImportPhase {
         let phases = playlistSources.filter(\.source.isEnabled).map(\.phase)
-            + serverSources.filter(\.source.isEnabled).map(\.phase)
+            + serverSourceSummaries.values.filter(\.isEnabled).map(\.phase)
         if phases.contains(.loading) { return .loading }
         if phases.contains(.loaded) { return .loaded }
         if phases.contains(.failed) { return .failed }
@@ -483,9 +510,9 @@ public final class LiveTVPrototypeImportModel {
 
     public func gapState(for channel: LiveTVPrototypeChannel) -> LiveTVGuideGapState {
         if let reference = serverChannelReferences[channel.id],
-           let status = serverSources.first(where: { $0.id == reference.sourceID }) {
+           let status = serverSourceSummaries[reference.sourceID] {
             if status.phase == .loading { return .loading }
-            if status.failure != nil || status.guideFailure == .permissionDenied { return .failed }
+            if status.hasFailure || status.guideFailure == .permissionDenied { return .failed }
             if status.availability?.supportsGuide == false { return .disabled }
             guard let window = serverGuideWindows.last(where: {
                 $0.sourceID == reference.sourceID && $0.channelIDs.contains(channel.id)
@@ -1162,7 +1189,7 @@ public final class LiveTVPrototypeImportModel {
         beforeCatalogPublication?(configuration, sourceChannels)
         guard ensureCatalogAuthorization(into: model) else { throw CancellationError() }
         openTrace("publish.validated")
-        let publishedChannels = LiveTVGuideMatcher.channels(sourceChannels) { channel in
+        let publishedChannels = chosen.isEmpty ? sourceChannels : LiveTVGuideMatcher.channels(sourceChannels) { channel in
             chosen[channel.id].flatMap { cachedGuides[$0.sourceID] }
         }
         // Rows restored from last session stand in for a server's lineup until it is read; only a lineup read from the
@@ -1745,4 +1772,114 @@ private struct PublishedChannelInput: Equatable, Sendable {
     let sourceID: String
     let authorizationID: String?
     let channels: [LiveTVPrototypeChannel]
+}
+
+/// Holds work that re-renders the page (listings publishing) while the guide moves, so a move never drops a frame for
+/// it. Work waits for a pause (`quietDelay` without a move), not just the end of one move: someone stepping through the
+/// guide pauses between presses, and work landing in that gap delays the next press.
+@MainActor
+public final class LiveTVGuideMotionGate {
+    /// How long the guide must stay still before held work runs.
+    nonisolated static let quietDelay: Duration = .milliseconds(900)
+    /// The longest a wait holds work back: a guide moving continuously still gets its listings.
+    public nonisolated static let longestWait: Duration = .seconds(8)
+    /// The longest `waitUntilStopped` holds work back, should a glide never report its end.
+    public nonisolated static let longestStop: Duration = .seconds(1)
+    private let longestWait: Duration
+    private let longestStop: Duration
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    private var deadline: Task<Void, Never>?
+    private var stopDeadline: Task<Void, Never>?
+    private var quiet: Task<Void, Never>?
+    private var isQuiet = true
+    /// `longestWait` passed while the guide was mid-glide: the held work runs as that glide stops, not on its frames.
+    private var releasesAtStop = false
+
+    public init(longestWait: Duration = LiveTVGuideMotionGate.longestWait,
+                longestStop: Duration = LiveTVGuideMotionGate.longestStop) {
+        self.longestWait = longestWait
+        self.longestStop = longestStop
+    }
+
+    public var isMoving = false {
+        didSet {
+            guard oldValue != isMoving else { return }
+            quiet?.cancel()
+            quiet = nil
+            if isMoving {
+                isQuiet = false
+                return
+            }
+            resumeStopWaiters()
+            if releasesAtStop {
+                resume()
+            }
+            quiet = Task { [weak self] in
+                try? await Task.sleep(for: Self.quietDelay)
+                guard !Task.isCancelled, let self, !self.isMoving else { return }
+                self.isQuiet = true
+                self.resume()
+            }
+        }
+    }
+
+    /// Returns at once while the guide is quiet, else once it pauses, or once `longestWait` has passed and no glide is
+    /// on screen.
+    public func waitUntilStill() async {
+        guard !isQuiet else { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+            armDeadline()
+        }
+    }
+
+    /// Returns at once unless the guide is mid-glide, else as soon as that glide stops (or after `longestStop`): for cheap
+    /// work that must not land on a moving frame but shouldn't wait out the whole quiet period either.
+    public func waitUntilStopped() async {
+        guard isMoving else { return }
+        await withCheckedContinuation { continuation in
+            stopWaiters.append(continuation)
+            armStopDeadline()
+        }
+    }
+
+    private func resumeStopWaiters() {
+        stopDeadline?.cancel()
+        stopDeadline = nil
+        let resumed = stopWaiters
+        stopWaiters.removeAll()
+        for waiter in resumed { waiter.resume() }
+    }
+
+    private func resume() {
+        releasesAtStop = false
+        deadline?.cancel()
+        deadline = nil
+        let resumed = waiters
+        waiters.removeAll()
+        for waiter in resumed { waiter.resume() }
+    }
+
+    private func armDeadline() {
+        guard deadline == nil else { return }
+        deadline = Task { [weak self, longestWait] in
+            try? await Task.sleep(for: longestWait)
+            guard !Task.isCancelled, let self else { return }
+            if self.isMoving {
+                self.releasesAtStop = true
+            } else {
+                self.resume()
+            }
+        }
+    }
+
+    private func armStopDeadline() {
+        guard stopDeadline == nil else { return }
+        stopDeadline = Task { [weak self, longestStop] in
+            try? await Task.sleep(for: longestStop)
+            guard !Task.isCancelled else { return }
+            self?.resumeStopWaiters()
+        }
+    }
 }

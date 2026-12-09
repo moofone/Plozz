@@ -61,8 +61,8 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
     }
 
     /// `stationsWithListings` limits a match to stations that have programmes; nil counts every station.
-    /// `extraStations` are the stations of user-added guides: they are read only for rows the provider's guide has no
-    /// listings for, by the same name-and-country resolver as the provider's guide, and those rows count under `extra`.
+    /// `extraStations` are the stations of user-added guides: they take priority over the provider's guide, matched by the same
+    /// name-and-country resolver, and those rows count under `extra`. The provider's guide fills any remaining rows.
     static func measure(
         channels: [LiveTVPrototypeChannel], stations: [String: [String]], stationsWithListings: Set<String>? = nil,
         extraStations: [String: [String]]? = nil, extraStationsWithListings: Set<String>? = nil
@@ -104,19 +104,17 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
         }
         result.linear = linear.count
         result.linearRows = linear
-        let assignments = LiveTVGuideMatcher().matching(channels: linear, guideChannels: readable, trustsGuideIDs: true).assignments
         var fromExtra = Set<String>()
         if let extraStations {
             let extraReadable = extraStationsWithListings.map { listed in extraStations.filter { listed.contains($0.key) } }
                 ?? extraStations
-            let gaps = linear.filter { channel in
-                !(assignments[channel.id].map { stationsWithListings?.contains($0.guideChannelID) ?? true } ?? false)
-            }
             let extraAssignments = LiveTVGuideMatcher()
-                .matching(channels: gaps, guideChannels: extraReadable, trustsGuideIDs: true).assignments
-            fromExtra = Set(gaps.map(\.id).filter { extraAssignments[$0] != nil })
+                .matching(channels: linear, guideChannels: extraReadable, trustsGuideIDs: true).assignments
+            fromExtra = Set(linear.map(\.id).filter { extraAssignments[$0] != nil })
             result.extraGuideRows = fromExtra.count
         }
+        let providerCandidates = fromExtra.isEmpty ? linear : linear.filter { !fromExtra.contains($0.id) }
+        let assignments = LiveTVGuideMatcher().matching(channels: providerCandidates, guideChannels: readable, trustsGuideIDs: true).assignments
         var classifier = LiveTVLineupClassifier()
         var channelCovered: [String: Bool] = [:]
         var channelCountry: [String: String?] = [:]

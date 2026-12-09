@@ -140,18 +140,20 @@ final class PrototypeGuideEdgeFadeTests: XCTestCase {
                        PrototypeGuideEdgeFade.layout(width: 1_000, height: 100, pinnedWidth: 200, isRTL: false, trailingInset: 0))
     }
 
-    func testAFocusedCellIsExemptFromAShownRampOnly() {
+    func testAFocusedCellIsExemptFromTheShownLeadingRampOnly() {
         let layout = PrototypeGuideEdgeFade.layout(width: 1_000, height: 400, pinnedWidth: 200, isRTL: false, trailingInset: 12)
         let both = PrototypeGuideEdgeFade(before: true, after: true)
-        // Under the trailing ramp (940...988): kept solid up to where the timeline is drawn, at the cell's own height.
+        // Under the trailing ramp (940...988) a focused cell fades like the other rows: its end never stands out.
         let tail = CGRect(x: 700, y: 100, width: 400, height: 80)
-        XCTAssertEqual(both.exemption(for: tail, in: layout), CGRect(x: 700, y: 100, width: 288, height: 80))
-        // Spanning both ramps: clamped to the drawn timeline on both sides.
+        XCTAssertNil(both.exemption(for: tail, in: layout))
+        // Spanning both ramps: only its start, under the leading ramp (200...248), stays solid.
         let wide = CGRect(x: -500, y: 0, width: 3_000, height: 80)
-        XCTAssertEqual(both.exemption(for: wide, in: layout), CGRect(x: 200, y: 0, width: 788, height: 80))
-        // A cell clear of the ramps, a hidden ramp, no focus, and the channel column need no exemption.
+        XCTAssertEqual(both.exemption(for: wide, in: layout), CGRect(x: 200, y: 0, width: 48, height: 80))
+        XCTAssertEqual(both.exemption(for: CGRect(x: 220, y: 10, width: 300, height: 80), in: layout),
+                       CGRect(x: 220, y: 10, width: 28, height: 80))
+        // A cell clear of the ramps, a hidden leading ramp, no focus, and the channel column need no exemption.
         XCTAssertNil(both.exemption(for: CGRect(x: 400, y: 0, width: 200, height: 80), in: layout))
-        XCTAssertNil(PrototypeGuideEdgeFade(before: true, after: false).exemption(for: tail, in: layout))
+        XCTAssertNil(PrototypeGuideEdgeFade(before: false, after: true).exemption(for: wide, in: layout))
         XCTAssertNil(both.exemption(for: nil, in: layout))
         XCTAssertNil(both.exemption(for: CGRect(x: 0, y: 0, width: 190, height: 80), in: layout))
     }

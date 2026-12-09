@@ -571,10 +571,20 @@ final class LiveTVGuideFocusTests: XCTestCase {
 private final class GuideFocusProbe {
     let model: LiveTVPrototypeModel
     let origin: LiveTVGuideRowID
-    var selectedID: String? = "24"
-    var selectedRow: LiveTVGuideRowID?
+    let selection: LiveTVGuideHeroSelection
+    var selectedID: String? {
+        get { selection.channelID }
+        set { selection.setChannel(newValue) }
+    }
+    var selectedRow: LiveTVGuideRowID? {
+        get { selection.rowID }
+        set { selection.setRow(newValue) }
+    }
+    var focusedProgram: LiveTVPrototypeProgram? {
+        get { selection.program }
+        set { selection.setProgram(newValue) }
+    }
     var railActive = true
-    var focusedProgram: LiveTVPrototypeProgram?
     var hasFocus = false
     var offset: TimeInterval = 0
     var timelineOffset: CGFloat = 0
@@ -596,8 +606,7 @@ private final class GuideFocusProbe {
     init(section: LiveTVGuideSection, channelCount: Int = 30, target: Int = 24) throws {
         let targetID = String(target)
         origin = LiveTVGuideRowID(channelID: targetID, section: section)
-        selectedID = targetID
-        selectedRow = origin
+        selection = LiveTVGuideHeroSelection(channelID: targetID, rowID: origin)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         model = LiveTVPrototypeModel(now: now, scenario: .noGuide, channels: (0..<channelCount).map {
             LiveTVPrototypeChannel(
@@ -626,8 +635,8 @@ private struct GuideFocusHarness: View {
     var body: some View {
         PrototypeBrowser(
             model: probe.model, imports: imports,
-            selectedID: $probe.selectedID, selectedRowID: $probe.selectedRow,
-            railActive: $probe.railActive, focusedProgram: $probe.focusedProgram,
+            selection: probe.selection,
+            railActive: $probe.railActive,
             hasFocus: $probe.hasFocus, topRequest: 0, nowRequest: 0,
             guideOffset: $probe.offset, timeAnchor: $probe.anchor, timelineOffset: $probe.timelineOffset,
             restoreFocusRequest: probe.request, isPresented: true,

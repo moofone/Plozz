@@ -371,9 +371,9 @@ private struct PlozziOSLiveTVSourcesContent: View {
             LiveTVSourcesScanView(runtime: runtime) {
                 LiveTVScanSourcesView(
                     coordinator: runtime.scanBinding.coordinator,
-                    sourceNames: Dictionary(uniqueKeysWithValues: runtime.catalog.imports.configuration.playlists.map {
-                        ($0.id, $0.name)
-                    })
+                    sourceNames: LiveTVScanSourcesView.sourceNames(for: runtime.catalog.imports.configuration),
+                    filterOptions: runtime.catalog.catalog.scanFilterOptions(),
+                    isLoadingCatalog: runtime.catalog.isLoading
                 )
             }
         }

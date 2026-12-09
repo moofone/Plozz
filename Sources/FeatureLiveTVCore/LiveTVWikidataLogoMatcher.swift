@@ -8,16 +8,18 @@ import MetadataKit
 struct LiveTVWikidataLogoMatcher: Sendable {
     private let entries: [WikidataLogoEntry]
     private let names: LiveTVTMDbLogoMatcher
-    /// Pseudo network ID (a name's index) to the entry it came from.
-    private let owners: [Int: Int]
+    /// Pseudo network ID (a name's index) to the entry it came from and whether that name was its primary label.
+    private let owners: [Int: (entryIndex: Int, isPrimaryLabel: Bool)]
 
     init(entries: [WikidataLogoEntry]) {
         self.entries = entries
         var pseudo: [TMDbNetworkEntry] = []
-        var owners: [Int: Int] = [:]
+        var owners: [Int: (entryIndex: Int, isPrimaryLabel: Bool)] = [:]
         for (index, entry) in entries.enumerated() {
-            for name in [entry.label] + entry.altLabels {
-                owners[pseudo.count] = index
+            owners[pseudo.count] = (index, true)
+            pseudo.append(TMDbNetworkEntry(id: pseudo.count, name: entry.label))
+            for name in entry.altLabels {
+                owners[pseudo.count] = (index, false)
                 pseudo.append(TMDbNetworkEntry(id: pseudo.count, name: name))
             }
         }
@@ -26,22 +28,43 @@ struct LiveTVWikidataLogoMatcher: Sendable {
     }
 
     func match(_ query: LiveTVTMDbChannelQuery, country: String) -> WikidataLogoEntry? {
-        var best: [Int: LiveTVTMDbCandidate] = [:]
+        var best: [Int: (candidate: LiveTVTMDbCandidate, matchedName: String, isPrimary: Bool)] = [:]
         for candidate in names.candidates(for: query) {
             guard let owner = owners[candidate.networkID] else { continue }
-            if let existing = best[owner], existing.confidence >= candidate.confidence { continue }
-            best[owner] = LiveTVTMDbCandidate(
-                networkID: owner, networkName: candidate.networkName,
-                confidence: candidate.confidence, rule: candidate.rule
+            if let existing = best[owner.entryIndex] {
+                if existing.candidate.confidence > candidate.confidence { continue }
+                if existing.candidate.confidence == candidate.confidence, existing.isPrimary || !owner.isPrimaryLabel { continue }
+            }
+            // Use the entry's own primary `label` as `networkName` so two different items sharing an alias (`WHUT-TV`
+            // with altLabel "PBS" vs `PBS`) never collapse into one brand bucket inside `select()`.
+            let entryLabel = entries[owner.entryIndex].label
+            best[owner.entryIndex] = (
+                LiveTVTMDbCandidate(
+                    networkID: owner.entryIndex, networkName: entryLabel,
+                    confidence: candidate.confidence, rule: candidate.rule
+                ),
+                candidate.networkName,
+                owner.isPrimaryLabel
             )
         }
+        let allCandidates = best.values.map(\.candidate)
         let countries = Dictionary(uniqueKeysWithValues: best.keys.map { ($0, Optional(country)) })
-        guard let selected = LiveTVTMDbLogoMatcher.select(
-            from: Array(best.values), originCountries: countries, channelCountry: country
-        ) else { return nil }
+        var selected = LiveTVTMDbLogoMatcher.select(
+            from: allCandidates, originCountries: countries, channelCountry: country
+        )
+        // Break ties cleanly when exactly one tied entry matched via its primary Wikidata label (e.g., PBS vs WHUT-TV, FOX vs Star Channel).
+        if selected == nil {
+            let primaryOnly = best.values.filter(\.isPrimary).map(\.candidate)
+            if !primaryOnly.isEmpty, primaryOnly.count < allCandidates.count {
+                selected = LiveTVTMDbLogoMatcher.select(
+                    from: primaryOnly, originCountries: countries, channelCountry: country
+                )
+            }
+        }
+        guard let selected, let matched = best[selected.networkID] else { return nil }
         let entry = entries[selected.networkID]
         // A match through an alias whose logo file names the item's own, different brand is another channel's logo.
-        return Self.fileNamesAnotherBrand(file: entry.file, label: entry.label, matchedName: selected.networkName) ? nil : entry
+        return Self.fileNamesAnotherBrand(file: entry.file, label: entry.label, matchedName: matched.matchedName) ? nil : entry
     }
 
     /// True when the item was matched through a name other than its label (a former name or alias: "Animal Planet" on the item

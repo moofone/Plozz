@@ -91,6 +91,47 @@ final class LiveTVGuideCallSignTests: XCTestCase {
         XCTAssertNil(reads("US: LOCALISH (WTVD-DT2)", in: onlyMain), "A subchannel row never takes the main station")
     }
 
+    func testDualAffiliateBareCallSignMatchesUniqueNetworkSubchannel() {
+        let dual = [
+            "KBMT121.us@HD": ["ABC (KBMT) Beaumont, TX HD"],
+            "KBMT122.us@HD": ["NBC (KBMT-DT2) Beaumont, TX HD"],
+            "KRQE131.us@HD": ["CBS (KRQE) Albuquerque, NM HD"],
+            "KRQE132.us@HD": ["FOX (KRQE-DT2) Albuquerque, NM"]
+        ]
+        XCTAssertEqual(reads("US: NBC 12 (KBMT) BEAUMONT (D) ᴿᴬᵂ", in: dual), ["KBMT122.us@HD"])
+        XCTAssertEqual(reads("US: ABC 12 (KBMT) BEAUMONT HD", in: dual), ["KBMT121.us@HD"])
+        XCTAssertEqual(reads("US: FOX (KRQE) ALBUQUERQUE HD", in: dual), ["KRQE132.us@HD"])
+        XCTAssertNil(reads("US: CBS 12 (KBMT) BEAUMONT HD", in: dual), "Neither main nor subchannel is CBS")
+    }
+
+    func testBracketedWEEKCallSignMatchesPeoriaNBCWhileUnbracketedWEEKDoesNot() {
+        let guide = [
+            "WEEKTV251.us@HD": ["NBC (WEEK) Bloomington, IL HD"],
+            "WEEKTV252.us@HD": ["ABC (WEEK-DT2) Peoria, IL HD"]
+        ]
+        XCTAssertEqual(reads("US: NBC 25 (WEEK) PEORIA (D) ᴿᴬᵂ", in: guide), ["WEEKTV251.us@HD"])
+        XCTAssertNil(reads("US: THIS WEEK IN SPORTS", in: guide))
+    }
+
+    func testCallSignLessLocalMarketMatchesUnambiguousCityAndRefusesMultiStateCityWithoutState() {
+        let guide = [
+            "WKBWTV71.us@HD": ["ABC (WKBW) Buffalo, NY HD"],
+            "KNBC41.us@HD": ["NBC (KNBC) Los Angeles, CA HD"],
+            "WBTSCD151.us@HD": ["NBC (WBTS) Boston, MA HD"],
+            "WJBK21.us@HD": ["FOX (WJBK) Detroit, MI HD"],
+            "WHNS211.us@HD": ["FOX (WHNS) Greenville, SC HD"],
+            "WCHSTV81.us@HD": ["ABC (WCHS) Charleston, WV HD"],
+            "WCSCTV51.us@HD": ["CBS (WCSC) Charleston, SC HD"]
+        ]
+        XCTAssertEqual(reads("US: ABC 7 HD [BUFFALO]", in: guide), ["WKBWTV71.us@HD"])
+        XCTAssertEqual(reads("US: NBC LOS ANGELES", in: guide), ["KNBC41.us@HD"])
+        XCTAssertEqual(reads("US: FOX 21 HD [GREENVILLE SC]", in: guide), ["WHNS211.us@HD"])
+        XCTAssertNil(reads("US: ABC 4 HD [CHARLESTON]", in: guide), "Charleston spans SC and WV in the guide")
+        XCTAssertEqual(reads("US: ABC 8 HD [CHARLESTON WV]", in: guide), ["WCHSTV81.us@HD"])
+        XCTAssertNil(reads("US: NBC BOSTON NEWS", in: guide), "24/7 news stream is not the local NBC affiliate")
+        XCTAssertNil(reads("US: FOX SPORTS DETROIT HD", in: guide), "RSN is not the local FOX affiliate")
+    }
+
     func testNetworkTheRowNamesMustBeTheStationsOwn() {
         let guide = ["WWSI621.us@HD": ["Telemundo (WWSI) Philadelphia, PA HD"], "WTXF291.us@HD": ["FOX (WTXF) Philadelphia, PA HD"]]
         XCTAssertEqual(reads("US: NBC 10 (WWSI) TELEMUNDO", in: guide), ["WWSI621.us@HD"],
@@ -300,10 +341,11 @@ final class LiveTVGuideCallSignTests: XCTestCase {
                 extraStations: extra, extraStationsWithListings: extraWith)
         }
         let merged = measure()
-        // The provider's own guide is read first and alone: an extra guide never moves one of its matches (item a in the report).
+        // Extra guides take priority over the provider's own guide, which fills any remaining uncovered rows.
         let alone = LiveTVGuideCoverage.measure(channels: kept, stations: provider, stationsWithListings: providerWith)
-        XCTAssertEqual(alone.sources, merged.sources.filter { $0.key != "extra" })
-        XCTAssertEqual(alone.sources["id"], merged.sources["id"])
+        XCTAssertGreaterThanOrEqual(merged.matched, alone.matched)
+        XCTAssertGreaterThan(merged.extraGuideRows ?? 0, 0)
+        XCTAssertEqual(merged.sources.values.reduce(0, +) + (merged.extraGuideRows ?? 0), merged.matched)
         var times: [Double] = []
         for _ in 0..<5 {
             let start = Date()

@@ -27,8 +27,8 @@ final class LiveTVPrototypeGlassLayoutTests: XCTestCase {
             let layout = PrototypePreviewLayout(
                 size: CGSize(width: 1_920 - insets.leading - insets.trailing, height: 1_080 - insets.top - insets.bottom),
                 safeAreaInsets: insets, navigationInset: 64, hidesSidebar: true)
-            XCTAssertEqual(layout.contentFrame.minX - layout.bounds.minX, 144, accuracy: 0.01)
-            XCTAssertEqual(layout.contentFrame.width, 1_696, accuracy: 0.01)
+            XCTAssertEqual(layout.contentFrame.minX - layout.bounds.minX, 92, accuracy: 0.01)
+            XCTAssertEqual(layout.contentFrame.width, 1_748, accuracy: 0.01)
             XCTAssertEqual(layout.bounds.maxX - layout.contentFrame.maxX, 80, accuracy: 0.01)
             XCTAssertEqual(layout.guideTrailingExtension, 0)
         }

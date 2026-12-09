@@ -76,14 +76,20 @@ public enum LiveTVFilterTagCatalog {
         (.channels, ["Favourite Channels", "Recently Watched", "Live Events", "4K", "24/7", "Radio", "Pay-per-view"]),
         (.countryRegion, ["United Kingdom", "Ireland", "United States", "Canada", "Australia", "New Zealand", "France", "Germany", "Spain",
                           "Italy", "Portugal", "Netherlands", "Belgium", "Switzerland", "Austria", "Sweden", "Norway", "Denmark",
-                          "Finland", "Poland", "Turkey", "Greece", "India", "Pakistan", "Brazil", "Mexico", "Argentina", "Philippines",
-                          "Israel", "Saudi Arabia", "Africa", "Arabic", "Latin America", "Balkans"]),
+                          "Finland", "Poland", "Czech Republic", "Hungary", "Romania", "Bulgaria", "Croatia", "Serbia", "Montenegro",
+                          "Albania", "Ukraine", "Russia", "Malta", "Turkey", "Greece", "Iran", "India", "Pakistan", "Malaysia",
+                          "Vietnam", "China", "Taiwan", "Brazil", "Mexico", "Argentina", "Philippines",
+                          "Israel", "Saudi Arabia", "Africa", "Arabic", "Asia", "Latin America", "Caribbean", "Balkans", "Kurdistan"]),
         (.region, LiveTVPlaceNames.tagPlaces),
         (.language, ["English", "Arabic", "Spanish", "German", "Turkish", "French", "Dutch", "Italian", "Portuguese", "Polish", "Greek",
-                     "Russian", "Persian", "Hindi", "Urdu", "Punjabi", "Tamil", "Swedish"]),
-        (.network, ["Sky", "BBC", "ITV", "Channel 4", "Now TV", "TNT Sports", "Eurosport", "DAZN", "ESPN", "beIN Sports", "Canal+",
-                    "SuperSport", "Paramount+", "Discovery", "National Geographic", "Comedy Central", "CNN", "Fox", "NBC", "DStv",
-                    "CBC", "CTV", "TSN", "Sportsnet"])
+                     "Russian", "Persian", "Hindi", "Urdu", "Punjabi", "Tamil", "Swedish", "Danish", "Norwegian", "Finnish", "Hebrew",
+                     "Albanian", "Czech", "Serbian", "Croatian", "Bulgarian", "Romanian", "Hungarian", "Kurdish", "Filipino", "Ukrainian"]),
+        (.network, ["Sky", "BBC", "ITV", "Channel 4", "Now TV", "TNT Sports", "Premier Sports", "Eurosport", "DAZN", "ESPN", "beIN Sports",
+                    "Canal+", "TF1", "France TV", "M6", "Arte", "RMC Sport", "BFM", "OCS", "CNews", "Ligue1+", "L'Équipe",
+                    "SuperSport", "Paramount+", "Discovery", "National Geographic", "Comedy Central", "HBO", "Disney",
+                    "CNN", "Fox", "NBC", "CBS", "ABC", "DStv",
+                    "CBC", "CTV", "Global", "TSN", "Sportsnet", "RDS",
+                    "Movistar+", "Viaplay", "RTL", "ARD", "ZDF", "ORF", "RAI", "NPO", "Polsat", "TVN", "TVP", "Globo"])
     ]
     private typealias Tag = LiveTVFilterTag
 
@@ -111,6 +117,9 @@ public enum LiveTVFilterTagCatalog {
         for tag in all where result[tag.id] == nil { result[tag.id] = tag.section }
         return result
     }()
+
+    /// The section a tag belongs to when combining filter sections (tags in the same section widen; different sections narrow).
+    public static func section(forMatching tagID: String) -> LiveTVFilterTag.Section? { matchingSection[tagID] }
 
     /// The picked tags by section, each section's in the order picked, the sections in the order first picked (the mockup's
     /// `tagGroups`). Tags in one group widen (any of them), groups narrow (every group). A tag outside the catalog is a group of its own.

@@ -98,14 +98,28 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var sheet: PrototypeSheet?
     @State private var isPortraitCanvas = false
     @State private var needsPreviewChoice = false
-    @State private var selectedChannelID: String?
-    @State private var selectedRowID: LiveTVGuideRowID?
+    /// The guide's selection (channel, row, focused programme). Only the hero reads it in a body (`LiveTVGuideHeroSlot`): every
+    /// Up/Down lands a new selection, and when the screen's own body read it each one re-rendered the whole screen and dropped a frame.
+    @State private var heroSelection = LiveTVGuideHeroSelection()
+    private var selectedChannelID: String? {
+        get { heroSelection.channelID }
+        nonmutating set { heroSelection.setChannel(newValue) }
+    }
+    private var selectedRowID: LiveTVGuideRowID? {
+        get { heroSelection.rowID }
+        nonmutating set { heroSelection.setRow(newValue) }
+    }
+    private var focusedProgram: LiveTVPrototypeProgram? {
+        get { heroSelection.program }
+        nonmutating set { heroSelection.setProgram(newValue) }
+    }
     @State private var isSearching = false
     #if os(iOS)
     @State private var searchRetainsToolbar = false
     #endif
     #if os(tvOS)
     @State private var searchScope: PrototypeSearchScope = .channels
+    @State private var searchOpenedFromQuickMenu = false
     #endif
     @State private var searchFocusRequest = 0
     @State private var searchOrigin: PrototypeSearchBookmark?
@@ -133,7 +147,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var heroAcceptsFocus = false
     #endif
     @State private var toolbarFocusRequest = 0
-    @State private var focusedProgram: LiveTVPrototypeProgram?
     @State private var loadedRequest: Int?
     @State private var guideOffset: TimeInterval = 0
     @State private var timelineOffset: CGFloat = 0
@@ -217,8 +230,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @Environment(\.liveTVGlassLayout) private var glassLayout
     #if os(tvOS)
     /// The guide row's height at the current text size, the same metric the row list scales its rows by.
-    @ScaledMetric(relativeTo: .subheadline) private var nativeRowHeight = PrototypeLayout.rowHeight
-    @Environment(\.displayScale) private var displayScale
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -380,7 +391,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             coordinator: LiveTVChannelScanCoordinator(store: LiveTVChannelHealthStore(
                 namespace: profileID
             )),
-            authorization: sourceAuthority.authorization
+            authorization: sourceAuthority.authorization,
+            serverProviderResolver: currentResolver,
+            serverChannelReferences: { [weak imports] in imports?.serverChannelReferences ?? [:] }
         )
         _scanBinding = State(initialValue: scanBinding)
         #if os(tvOS)
@@ -431,8 +444,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             isAuthorized: authorizes,
             isGuideOnly: { channelID in
                 guard let reference = imports.serverChannelReferences[channelID] else { return false }
-                return imports.serverSources.first(where: { $0.id == reference.sourceID })?
-                    .availability?.status == .unsupportedPlaybackMode
+                return imports.serverSourceSummaries[reference.sourceID]?.availability?.status == .unsupportedPlaybackMode
             }
         ))
         _multiview = State(initialValue: LiveTVMultiviewCoordinator(
@@ -482,7 +494,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
                 // Stable pane IDs retain renderers through single/multiple layouts and promotion.
                 ForEach(multiview.panes) { pane in
-                    if let prepared = pane.preparation.current {
+                    if let prepared = pane.preparation.current ?? pane.preparation.retainedForReplacement {
                         let slotFrame = usesMultiviewLayout
                             ? LiveTVMultiviewGeometry.frame(
                                 for: pane.id, panes: multiview.panes.map(\.id),
@@ -610,7 +622,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
                 #if os(tvOS)
                 .animation(playerTransition, value: multiview.panes.map(\.id))
-                .animation(playerTransition, value: multiview.panes.map { $0.preparation.current != nil })
+                .animation(playerTransition, value: multiview.panes.map { ($0.preparation.current ?? $0.preparation.retainedForReplacement) != nil })
                 #endif
 
                 #if os(tvOS)
@@ -637,8 +649,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 #endif
 
                 guideContent(layout, canvasWidth: geometry.size.width)
+                .environment(\.prototypeGuideAnimationsPaused, expanded || hidesGuideForPopup || !isActive)
                 #if os(tvOS)
-                .environment(\.prototypeGuideSheetPlan, guideSheetPlan(layout))
                 .focusSection()
                 .focusScope(glassFocusScope)
                 .disabled(glassPresentation.trapsFocus)
@@ -648,8 +660,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 #endif
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 #if os(tvOS)
+                // Over a playing picture the times and rows sit on glass, placed from the same layout as without one.
                 .background(alignment: .topLeading) {
-                    if let plan = guideSheetPlan(layout) { PrototypeGuideSheet(plan: plan, origin: layout.bounds.origin) }
+                    if usesGuideSheet, !model.guideRowIDs.isEmpty, !isSearching {
+                        PrototypeGuideBacking(glass: glassLayout, canvas: layout.bounds.size, origin: layout.bounds.origin)
+                            .opacity(expanded || hidesGuideForPopup ? 0 : 1)
+                            .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
+                    }
                 }
                 #endif
                 #if os(iOS)
@@ -754,9 +771,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             ))
             #endif
         }
-        #if os(tvOS)
-        .onPreferenceChange(LiveTVPreviewActivityKey.self) { previewActivity = $0 }
-        #endif
         .environment(\.themePalette, palette)
         .tint(palette.accent)
         .environment(\.colorScheme, palette.isLight ? .light : .dark)
@@ -1269,12 +1283,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var homeObservedContent: some View {
         loadingContent
-        .onChange(of: model.catalogRevision) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.recentChannelIDs) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.favoriteOrder) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.hiddenChannels) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.preferencesIssue) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.logoRevision) { _, _ in publishHomeSnapshot() }
+        // In a view of its own: read here, every listings publish (catalogRevision) re-rendered the whole screen.
+        .background { LiveTVHomeSnapshotObserver(model: model, publish: publishHomeSnapshot) }
         .onChange(of: homeModel?.pendingRequest, initial: true) { _, _ in
             updatePreviewAvailability()
             handleHomeSelection()
@@ -1341,12 +1351,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .onChange(of: playback.acceptedWatchID) { _, _ in
             handleWatchAcceptance()
         }
-        .onChange(of: model.channels) { _, _ in
+        .onChange(of: model.channelsRevision) { _, _ in
             playback.validateAuthorization()
             multiview.validateAuthorization()
             updatePlaybackAvailability()
         }
-        .onChange(of: imports.serverChannelReferences) { _, _ in
+        .onChange(of: imports.serverChannelReferencesRevision) { _, _ in
             playback.validateAuthorization()
             multiview.validateAuthorization()
             updatePlaybackAvailability()
@@ -1396,7 +1406,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var browsingObservedContent: some View {
         playbackObservedContent
-        .onChange(of: selectedChannelID) { _, id in playback.focus(id) }
+        .onAppear {
+            let playback = playback
+            heroSelection.channelChanged = { playback.focus($0) }
+        }
         .onChange(of: model.sort) { _, _ in persistViewFilters() }
         .onChange(of: model.favoritesOnly) { _, _ in persistViewFilters() }
         .onChange(of: model.guideOnly) { _, _ in persistViewFilters() }
@@ -1759,9 +1772,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         } else {
                             LiveTVScanSourcesView(
                                 coordinator: scanBinding.coordinator,
-                                sourceNames: Dictionary(uniqueKeysWithValues: imports.configuration.playlists.map {
-                                    ($0.id, $0.name)
-                                })
+                                sourceNames: LiveTVScanSourcesView.sourceNames(for: imports.configuration),
+                                filterOptions: model.scanFilterOptions()
                             )
                         }
                     }
@@ -2096,14 +2108,17 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         #else
         ZStack(alignment: .bottomLeading) {
-            PrototypePreviewHero(
-                channel: heroChannel, program: heroProgram, layout: layout,
-                watch: { if let id = heroChannel?.id { tune(id) } },
-                watchTitle: multiviewSelection?.title,
-                isLoading: isInitialCatalogLoading,
-                activityLabel: previewActivity?.channelID == heroChannel?.id ? previewActivity?.label : nil,
-                glass: glassHeroInputs
-            )
+            LiveTVGuideHeroSlot(selection: heroSelection) {
+                let channel = heroChannel, program = heroProgram
+                return PrototypePreviewHero(
+                    channel: channel, program: program, layout: layout,
+                    watch: { if let id = heroChannel?.id { tune(id) } },
+                    watchTitle: multiviewSelection?.title,
+                    isLoading: isInitialCatalogLoading,
+                    activityLabel: previewActivity?.channelID == channel?.id ? previewActivity?.label : nil,
+                    glass: glassHeroInputs(channel: channel, program: program)
+                )
+            }
             .opacity(isSearching ? 0 : 1)
             .allowsHitTesting(!isSearching)
             .accessibilityHidden(isSearching)
@@ -2116,10 +2131,16 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             LiveTVMultiviewGuideSelectionHeader(
                 selection: multiviewSelection, cancel: finishMultiviewSelection)
         }
-        if heroIsGuideOnly && !isSearching {
-            Text("Guide only · This server's Live TV playback mode isn't supported yet.")
-                .font(.caption)
-                .foregroundStyle(palette.secondaryText)
+        if !isSearching {
+            LiveTVGuideHeroSlot(selection: heroSelection) {
+                Group {
+                    if heroIsGuideOnly {
+                        Text("Guide only · This server's Live TV playback mode isn't supported yet.")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                }
+            }
         }
         if blockedPlaylistCount > 0 && !isSearching {
             Text("Some IPTV sources need parental approval in Sources.")
@@ -2151,8 +2172,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         PrototypeBrowser(
             model: model, imports: imports,
             lineupNotice: model.favoriteFilters.selectedFilter.flatMap { lineup.missingCountryNotice(forTagIDs: $0.tagIDs) },
-            selectedID: $selectedChannelID, selectedRowID: $selectedRowID,
-            railActive: $controlsActive, focusedProgram: $focusedProgram, hasFocus: $guideHasFocus,
+            selection: heroSelection,
+            railActive: $controlsActive, hasFocus: $guideHasFocus,
             topRequest: topRequest, topRequestMovesFocus: topRequestMovesFocus, nowRequest: nowRequest, guideOffset: $guideOffset,
             timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
             restoreFocusRequest: preview.focusRestoreRequest,
@@ -2208,8 +2229,16 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             previewChannel: previewChannelSelection,
             onChannelSelect: glassChannelSelect,
             onProgramHold: glassProgramHold,
-            onProgramRemind: glassProgramRemind
+            onProgramRemind: guideProgramRemind
         )
+    }
+
+    private var guideProgramRemind: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram) -> Void)? {
+        #if os(tvOS)
+        glassProgramRemind
+        #else
+        nil
+        #endif
     }
 
     #if os(tvOS)
@@ -2536,14 +2565,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             || multiview.panes.contains { $0.preparation.current != nil }
     }
 
-    /// The layout the guide is placed with: lower, with a shorter ruler, while it sits on the glass sheet.
-    private var guideGlassLayout: LiveTVGlassLayout {
-        #if os(tvOS)
-        usesGuideSheet ? glassLayout.withGuideSheet() : glassLayout
-        #else
-        glassLayout
-        #endif
-    }
+    /// The layout the guide is placed with. The same with or without a picture playing: the guide has no sheet to sit on, so
+    /// starting playback must not move, resize or re-row it.
+    private var guideGlassLayout: LiveTVGlassLayout { glassLayout }
 
     #if os(tvOS)
     /// A picture plays under the guide and the system glass can carry it: the times and rows sit on one glass sheet and the dark edge
@@ -2556,16 +2580,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             increasedContrast: colorContrast == .increased, sdkHasLiquidGlass: sdkHasLiquidGlass)
     }
 
-    /// The sheet's geometry while the guide is on it (nil when there are no rows to hold, or no sheet).
-    private func guideSheetPlan(_ layout: PrototypePreviewLayout) -> PrototypeGuideSheetPlan? {
-        guard usesGuideSheet, !model.guideRowIDs.isEmpty, !isSearching else { return nil }
-        // The rows are drawn at the scaled height (larger text), so the sheet is sized by that same pitch, not the unscaled one.
-        return PrototypeGuideSheetPlan(
-            glass: glassLayout, canvas: layout.bounds.size, rowCount: model.guideRowIDs.count,
-            rowHeight: PrototypeLayout.rowHeight(for: layout.bounds.size.width, scaledHeight: nativeRowHeight),
-            displayScale: displayScale)
-    }
-
     private func requestPlateFromMenuRow(_ request: PrototypeGuidePlateRequest) {
         guard isActive, isGuidePresented, sheet == nil, !preview.isRestoringGuideFocus,
               guidePlateRequest != nil, pinnedSidebarInteraction?.railIsExpanded != true else { return }
@@ -2575,8 +2589,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         horizontalPlateRequest = request
     }
 
-    private var glassHeroInputs: PrototypeGlassHeroInputs {
-        let channelID = heroChannel?.id
+    private func glassHeroInputs(
+        channel: LiveTVPrototypeChannel?, program heroProgram: LiveTVPrototypeProgram?
+    ) -> PrototypeGlassHeroInputs {
+        let channelID = channel?.id
         return PrototypeGlassHeroInputs(
             headingTitle: glassHeadingTitle,
             headingCount: LiveTVMenuRowHeading.count(model.visibleChannels.count),
@@ -2784,8 +2800,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
     }
 
-    /// The shell asks before it treats Back as its own: with a panel open the press closes that panel (and only it).
+    /// The shell asks before it treats Back as its own: with search or a panel open the press closes it (and only it).
     private func performGlassPageBack() -> Bool {
+        if isSearching {
+            TVBackConsumption.closePanel("search") { closeSearch() }
+            return true
+        }
         // Back on the menu row goes down to the guide (R6), not out to the sidebar.
         if glassPresentation == .none, menuRowFocus != nil {
             performMenuRowBack()
@@ -3022,7 +3042,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         case .myChannels:
             glassTransition(.close)
             showCategory(nil, enteringGuide: false, leavesFocus: true)
-        case .search: afterGlassCloses { openSearch() }
+        case .search: afterGlassCloses { openSearch(fromQuickMenu: true) }
         }
     }
 
@@ -3226,8 +3246,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         guard let channel = heroChannel, let reference = imports.serverChannelReferences[channel.id] else {
             return false
         }
-        return imports.serverSources.first(where: { $0.id == reference.sourceID })?
-            .availability?.status == .unsupportedPlaybackMode
+        return imports.serverSourceSummaries[reference.sourceID]?.availability?.status == .unsupportedPlaybackMode
     }
 
     private func updatePreviewAvailability() {
@@ -3351,7 +3370,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var guideBackAction: LiveTVPrototypeBackAction {
         .resolve(
             presentation: glassPresentation, isPlaying: isPlayingBehindGuide || holdsGuideForFirstFrame,
-            isFullScreen: presentsExpandedPlayer || multiview.isEnabled)
+            isFullScreen: presentsExpandedPlayer || multiview.isEnabled,
+            isSearching: isSearching)
     }
 
     /// Back on the guide: a presentation closes first, then the playing picture goes full-screen
@@ -3368,6 +3388,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         TVBackDiagnostics.notice("guide back entered action=\(String(describing: action)) presentation=\(String(describing: glassPresentation))")
         switch action {
+        case .closeSearch:
+            TVBackConsumption.closePanel("search") { closeSearch() }
         case .closePresentation:
             glassBack()
         case .showVideoFullScreen:
@@ -3521,12 +3543,17 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private func openSearch() {
+        openSearch(fromQuickMenu: false)
+    }
+
+    private func openSearch(fromQuickMenu: Bool) {
         playback.cancelWatch()
         guard !isSearching else {
             searchFocusRequest &+= 1
             return
         }
         #if os(tvOS)
+        searchOpenedFromQuickMenu = fromQuickMenu
         // Exclude both native and custom shell navigation before UIKit presents
         // its keyboard and claims focus.
         onExpandedChange(true)
@@ -3587,8 +3614,19 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         searchOrigin = nil
         isSearching = false
         #if os(tvOS)
-        sidebarLastFocusedControl = .search
-        revealCategories()
+        let destination = LiveTVSearchCloseDestination.resolve(
+            openedFromQuickMenu: searchOpenedFromQuickMenu,
+            canPresentQuickMenu: glassCanPresent && !glassQuickMenuEntries.isEmpty
+        )
+        searchOpenedFromQuickMenu = false
+        switch destination {
+        case let .quickMenu(focusEntryID):
+            quickMenuReturnFocusID = focusEntryID
+            glassTransition(.toggleQuickMenu)
+        case .guide:
+            sidebarLastFocusedControl = .search
+            revealCategories()
+        }
         #else
         enterGuide()
         #endif
@@ -3612,6 +3650,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         categoryDirectoryReturnID = category
         showsCategoryDirectory = false
         isSearching = false
+        #if os(tvOS)
+        searchOpenedFromQuickMenu = false
+        #endif
         searchOrigin = nil
         guideOffset = 0
         timelineOffset = 0
@@ -3664,6 +3705,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         model.query = ""
         model.category = nil
         isSearching = false
+        #if os(tvOS)
+        searchOpenedFromQuickMenu = false
+        #endif
         searchOrigin = nil
         showsCategoryDirectory = true
         searchFocusRequest = 0
@@ -3934,3 +3978,21 @@ private struct LiveTVRailExpansionObserver: ViewModifier {
 
 /// Quick-menu entry ids of the saved favourite filters are this prefix and the filter's id.
 private let glassFilterEntryPrefix = "filter:"
+
+/// Republishes the Home screen's Live TV snapshot when the catalogue it shows changes. Its own body reads the model, so
+/// listings arriving (each one a new `catalogRevision`) re-run only this, not the screen.
+private struct LiveTVHomeSnapshotObserver: View {
+    let model: LiveTVPrototypeModel
+    let publish: () -> Void
+
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: model.catalogRevision) { _, _ in publish() }
+            .onChange(of: model.recentChannelIDs) { _, _ in publish() }
+            .onChange(of: model.favoriteOrder) { _, _ in publish() }
+            .onChange(of: model.hiddenChannels) { _, _ in publish() }
+            .onChange(of: model.preferencesIssue) { _, _ in publish() }
+            .onChange(of: model.logoRevision) { _, _ in publish() }
+    }
+}

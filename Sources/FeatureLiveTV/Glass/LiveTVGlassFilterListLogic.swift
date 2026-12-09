@@ -84,12 +84,10 @@ enum LiveTVFilterList {
         return LiveTVFilterListRow.filter(remaining[min(index, remaining.count - 1)]).entryID
     }
 
-    /// Where focus lands in the list when it reopens after a page the row opened closes: the row that opened it. Search and the
-    /// applied filters leave the list for good, so nothing returns to them.
+    /// Where focus lands in the list when it reopens after a page or inline search the row opened closes: the row that opened it.
     static func returnFocusID(afterOpening row: LiveTVFilterListRow) -> String? {
         switch row {
-        case .myChannels, .filter, .newFilter: row.entryID
-        case .search: nil
+        case .myChannels, .filter, .newFilter, .search: row.entryID
         }
     }
 }
