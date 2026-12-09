@@ -29,12 +29,13 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         var panelX, panelWidth: CGFloat
     }
 
-    /// From the mockup's DOM: `.ahead`, `.atitle`, the first `.abtn.pill`, `.lg.panel`.
+    /// From the mockup's DOM: `.ahead`, `.atitle`, the first `.abtn.pill`, `.lg.panel`. The heading follows the guide's equal side
+    /// margins (the rail is hidden on Live TV), not the mockup's rail-side 144.
     private static let mockup1080 = Mockup(
-        headingLeft: 130 + 22, titleLeft: 1160, titleCenterY: 101.31 + 57.19 / 2,
+        headingLeft: 78 + 22, titleLeft: 1160, titleCenterY: 101.31 + 57.19 / 2,
         watchX: 1160, watchY: 270, watchHeight: 60, panelX: 1280, panelWidth: 600)
     private static let mockup4K = Mockup(
-        headingLeft: 116.25 + 19.5, titleLeft: 1236, titleCenterY: 93.61 + 51.14 / 2,
+        headingLeft: 66 + 19.5, titleLeft: 1236, titleCenterY: 93.61 + 51.14 / 2,
         watchX: 1236, watchY: 243, watchHeight: 54, panelX: 1320, panelWidth: 570)
 
     // MARK: Fixtures
@@ -161,7 +162,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         row("\(name) hero text left", mockup: mockup.titleLeft, app: title.minX)
         let titleLine = try XCTUnwrap(pixels.ink(in: CGRect(x: 960, y: 0, width: 960, height: watch.minY - 4), above: 200))
         _ = titleLine
-        let heading = try XCTUnwrap(pixels.ink(in: CGRect(x: 100, y: 200, width: 400, height: 140)), "heading")
+        let heading = try XCTUnwrap(pixels.ink(in: CGRect(x: 40, y: 200, width: 460, height: 140)), "heading")
         row("\(name) heading name left", mockup: mockup.headingLeft, app: heading.minX)
         // Owner's call over the mockup's lower pill: the heading sits on Watch's line, centred with it.
         row("\(name) heading centre y (Watch's)", mockup: watch.midY, app: heading.midY)
@@ -214,8 +215,8 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     func testGuideGeometryMatchesTheMockupAtBothSizes() {
         // [ruler top, row 0 top, pitch, plate x, plate width, row height, first cell x] from the mockup DOM.
         let expected: [(LiveTVGlassLayout, String, [CGFloat])] = [
-            (.hd1080, "1080", [358, 424, 92, 144, 204, 82, 360]),
-            (.uhd4K, "4K", [322.5, 370.5, 69, 129.75, 157.5, 61.5, 294.75])]
+            (.hd1080, "1080", [358, 424, 92, 92, 204, 82, 308]),
+            (.uhd4K, "4K", [322.5, 370.5, 69, 79.5, 157.5, 61.5, 244.5])]
         for (glass, name, mockup) in expected {
             LiveTVGlassLayout.override = glass
             let layout = PrototypePreviewLayout(size: canvas, navigationInset: 64, hidesSidebar: true, glass: glass)

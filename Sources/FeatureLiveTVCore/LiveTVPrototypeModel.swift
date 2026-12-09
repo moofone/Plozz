@@ -796,6 +796,15 @@ public final class LiveTVPrototypeModel {
         let widestDigits: Int
     }
     @ObservationIgnored private var preparedLineup: PreparedLineup?
+    /// The last lineup adopted: as supplied, the numbers it was adopted with, and its IDs. A republish of the same channels (a
+    /// guide window that brought only listings) then costs two identity checks instead of numbering and comparing every channel.
+    private struct LastAdoption {
+        let source: [LiveTVPrototypeChannel]
+        let numbers: LiveTVStableChannelNumbers?
+        let numbered: [LiveTVPrototypeChannel]?
+        let ids: Set<String>
+    }
+    @ObservationIgnored private var lastAdoption: LastAdoption?
     /// The digit count of the widest channel number in the lineup, so the guide can size its number column once for every row.
     @ObservationIgnored public private(set) var widestChannelNumberDigits = 0
 
@@ -2017,16 +2026,34 @@ public final class LiveTVPrototypeModel {
     ) {
         let prepared = preparedLineup
         preparedLineup = nil
+        let numbers = preferencesStore == nil ? nil : stableChannelNumbers
+        if let last = lastAdoption, let supplied = suppliedChannels, last.numbered == supplied,
+           last.numbers == numbers, last.source == channels {
+            // Unchanged lineup: both comparisons are storage identity checks when nothing was replaced.
+            return (supplied, last.ids, false, nil)
+        }
         if let prepared, prepared.source == channels, prepared.baseline == suppliedChannels,
-           prepared.numbersBefore == (preferencesStore == nil ? nil : stableChannelNumbers) {
+           prepared.numbersBefore == numbers {
             guard prepared.ids.count == channels.count else { throw LiveTVPrototypeDataError.duplicateChannelID }
             if let after = prepared.numbersAfter { adoptNumbers(after) }
+            rememberAdoption(of: channels, numbered: prepared.numbered, changed: prepared.changed, ids: prepared.ids)
             return (prepared.numbered, prepared.ids, prepared.changed, (prepared.placeholders, prepared.widestDigits))
         }
         let ids = Set(channels.map(\.id))
         guard ids.count == channels.count else { throw LiveTVPrototypeDataError.duplicateChannelID }
         let numbered = adoptStableNumbers(channels)
-        return (numbered, ids, suppliedChannels != numbered, nil)
+        let changed = suppliedChannels != numbered
+        rememberAdoption(of: channels, numbered: numbered, changed: changed, ids: ids)
+        return (numbered, ids, changed, nil)
+    }
+
+    /// Records an adoption. An unchanged lineup keeps the published storage, so the next check is by identity.
+    private func rememberAdoption(
+        of channels: [LiveTVPrototypeChannel], numbered: [LiveTVPrototypeChannel], changed: Bool, ids: Set<String>
+    ) {
+        lastAdoption = LastAdoption(
+            source: channels, numbers: preferencesStore == nil ? nil : stableChannelNumbers,
+            numbered: changed ? numbered : suppliedChannels, ids: ids)
     }
 
     // MARK: Background catalogue build

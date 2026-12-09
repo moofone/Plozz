@@ -1033,10 +1033,8 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
 
     private struct MixedGuidePage: View {
         let model: MixedGuideModel
-        @State private var selectedID: String?
-        @State private var selectedRowID: LiveTVGuideRowID?
+        @State private var selection = LiveTVGuideHeroSelection()
         @State private var railActive = false
-        @State private var focusedProgram: LiveTVPrototypeProgram?
         @State private var hasFocus = false
         @State private var guideOffset: TimeInterval = 0
         @State private var timelineOffset: CGFloat = 0
@@ -1051,8 +1049,8 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
                 Color.red
             } guide: {
                 PrototypeBrowser(
-                    model: model.guide, imports: model.imports, selectedID: $selectedID,
-                    selectedRowID: $selectedRowID, railActive: $railActive, focusedProgram: $focusedProgram,
+                    model: model.guide, imports: model.imports, selection: selection,
+                    railActive: $railActive,
                     hasFocus: $hasFocus, topRequest: 0, nowRequest: 0, guideOffset: $guideOffset,
                     timeAnchor: .constant(model.guide.now), timelineOffset: $timelineOffset,
                     restoreFocusRequest: 0, isPresented: true, isRestoringFocus: false,

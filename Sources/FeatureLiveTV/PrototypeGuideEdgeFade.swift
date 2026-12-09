@@ -83,16 +83,14 @@ struct PrototypeGuideEdgeFade: Equatable {
             trailingInset: inset)
     }
 
-    /// The part of a focused cell that must stay fully drawn: the focused cell is never faded. `focused` is the cell's
-    /// frame in the container's coordinates; the result is its span clamped to what the timeline draws, at the cell's own
-    /// height (other rows still fade), or nil when no shown ramp touches it.
+    /// The part of a focused cell that must stay fully drawn: its start, where its title is, is never faded. `focused` is
+    /// the cell's frame in the container's coordinates; the result is its span under the shown leading ramp, at the cell's
+    /// own height (other rows still fade), or nil when that ramp is hidden or clear of it. The trailing ramp fades a focused
+    /// cell like every other row, so a long programme's white end softens where the rows do instead of standing out.
     func exemption(for focused: CGRect?, in layout: Layout) -> CGRect? {
-        guard let focused, !focused.isEmpty else { return nil }
-        let shown = [(layout.leading, before), (layout.trailing, after)].filter { $0.1 }.map(\.0.frame)
-        guard shown.contains(where: { $0.minX < focused.maxX && focused.minX < $0.maxX }) else { return nil }
-        let lowest = min(layout.leading.frame.minX, layout.trailing.frame.minX)
-        let highest = max(layout.leading.frame.maxX, layout.trailing.frame.maxX)
-        let minX = max(focused.minX, lowest), maxX = min(focused.maxX, highest)
+        guard before, let focused, !focused.isEmpty else { return nil }
+        let ramp = layout.leading.frame
+        let minX = max(focused.minX, ramp.minX), maxX = min(focused.maxX, ramp.maxX)
         guard maxX > minX else { return nil }
         return CGRect(x: minX, y: focused.minY, width: maxX - minX, height: focused.height)
     }

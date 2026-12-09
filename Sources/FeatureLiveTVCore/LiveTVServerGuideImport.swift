@@ -200,6 +200,8 @@ extension LiveTVPrototypeImportModel {
                             partialFailure = failure
                         }
                         openTrace("guide.providerReadDone")
+                        // Publishing re-renders the page; hold it while the guide is moving so it never costs a frame.
+                        await guideMotion.waitUntilStill()
                         try Task.checkCancellation()
                         guard activeServerGuideRequests.contains(window.id) else { return .cancelled }
                         guard acceptServerResult(
@@ -223,12 +225,19 @@ extension LiveTVPrototypeImportModel {
                         }
                         catalog.pendingGuideChannelIDs.subtract(replaced)
                         cachedServerCatalogs[source.id] = catalog
-                        do {
-                            try validateCacheBudget()
-                            try publishPlaylists(into: model)
-                        } catch {
-                            cachedServerCatalogs[source.id] = previous
-                            throw LiveTVServerImportError.invalidGuide
+                        // Republishing rebuilds the whole catalog (and every view reading it), so
+                        // skip it when this window brought nothing new: say, a channel without
+                        // listings, or the lookback refetched for each preview. Coverage state
+                        // is published separately through `serverGuideWindows`.
+                        if previous?.programs != catalog.programs
+                            || previous?.pendingGuideChannelIDs != catalog.pendingGuideChannelIDs {
+                            do {
+                                try validateCacheBudget()
+                                try publishPlaylists(into: model)
+                            } catch {
+                                cachedServerCatalogs[source.id] = previous
+                                throw LiveTVServerImportError.invalidGuide
+                            }
                         }
                         openTrace("guide.published")
                         if let partialFailure {
@@ -248,6 +257,9 @@ extension LiveTVPrototypeImportModel {
                             return .cancelled
                         }
                         if isCancellation(error) {
+                            // A move that changes the request cancels this fetch; clearing its loading state
+                            // re-renders the rows, so that waits for the guide to pause too.
+                            await guideMotion.waitUntilStill()
                             finishServerGuideWindow(window.id, phase: .idle)
                             return .cancelled
                         }

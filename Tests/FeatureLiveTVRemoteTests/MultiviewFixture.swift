@@ -315,10 +315,8 @@ private struct MultiviewGuideFixture: View {
     let selectedIDs: Set<String>
     let cancel: () -> Void
     let select: (LiveTVPrototypeChannel) -> Void
-    @State private var selectedID: String?
-    @State private var rowID: LiveTVGuideRowID?
+    @State private var guideSelection = LiveTVGuideHeroSelection()
     @State private var controlsActive = false
-    @State private var focusedProgram: LiveTVPrototypeProgram?
     @State private var guideHasFocus = false
     @State private var guideOffset: TimeInterval = 0
     @State private var timeAnchor = Date()
@@ -329,8 +327,7 @@ private struct MultiviewGuideFixture: View {
         VStack(spacing: 24) {
             LiveTVMultiviewGuideSelectionHeader(selection: selection, cancel: cancel)
             PrototypeBrowser(
-                model: model, imports: imports, selectedID: $selectedID, selectedRowID: $rowID,
-                railActive: $controlsActive, focusedProgram: $focusedProgram, hasFocus: $guideHasFocus,
+                model: model, imports: imports, selection: guideSelection, railActive: $controlsActive, hasFocus: $guideHasFocus,
                 topRequest: 0, nowRequest: 0, guideOffset: $guideOffset,
                 timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
                 restoreFocusRequest: 1, isPresented: true, isRestoringFocus: restoresFocus,

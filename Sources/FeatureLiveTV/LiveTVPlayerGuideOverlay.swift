@@ -20,10 +20,8 @@ struct LiveTVPlayerGuideOverlay: View {
     let embedding: LiveChannelGuideEmbedding
     let tune: (String) -> Void
 
-    @State private var selectedID: String?
-    @State private var rowID: LiveTVGuideRowID?
+    @State private var selection = LiveTVGuideHeroSelection()
     @State private var railActive = false
-    @State private var focusedProgram: LiveTVPrototypeProgram?
     @State private var hasFocus = false
     @State private var guideOffset: TimeInterval = 0
     @State private var timeAnchor = LiveTVGuideClock.windowStart(for: Date())
@@ -53,8 +51,8 @@ struct LiveTVPlayerGuideOverlay: View {
     var body: some View {
         PrototypeBrowser(
             model: model, imports: imports,
-            selectedID: $selectedID, selectedRowID: $rowID,
-            railActive: $railActive, focusedProgram: $focusedProgram, hasFocus: $hasFocus,
+            selection: selection,
+            railActive: $railActive, hasFocus: $hasFocus,
             topRequest: 0, nowRequest: 0, guideOffset: $guideOffset,
             timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
             restoreFocusRequest: 1, isPresented: true, isRestoringFocus: restoring,
@@ -73,8 +71,8 @@ struct LiveTVPlayerGuideOverlay: View {
         .environment(\.themePalette, nativeGlass ? .dark : palette)
         #endif
         .onAppear {
-            rowID = model.guideRow(for: playingChannelID)
-            selectedID = playingChannelID
+            selection.setRow(model.guideRow(for: playingChannelID))
+            selection.setChannel(playingChannelID)
         }
         .accessibilityIdentifier("live-channel-guide-overlay")
     }

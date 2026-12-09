@@ -215,7 +215,7 @@ final class GlassPanelLogicTests: XCTestCase {
         let left = LiveTVGlassContextMenuGeometry.origin(
             forCellFrame: CGRect(x: 0, y: 100, width: 300, height: 82), canvas: canvas, entryCount: 4
         )
-        XCTAssertEqual(left.x, 144)
+        XCTAssertEqual(left.x, 92)
         let right = LiveTVGlassContextMenuGeometry.origin(
             forCellFrame: CGRect(x: 1700, y: 100, width: 300, height: 82), canvas: canvas, entryCount: 4
         )

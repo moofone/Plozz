@@ -24,9 +24,9 @@ struct GuideNavigationFixture: View {
     @Environment(\.plozzPinnedSidebarInteraction) private var sidebar
     @State private var model: LiveTVPrototypeModel
     @State private var imports = LiveTVPrototypeImportModel()
-    @State private var selectedID: String?
-    @State private var selectedRow: LiveTVGuideRowID?
-    @State private var focusedProgram: LiveTVPrototypeProgram?
+    @State private var selection: LiveTVGuideHeroSelection
+    private var selectedID: String? { selection.channelID }
+    private var focusedProgram: LiveTVPrototypeProgram? { selection.program }
     @State private var hasFocus = false
     @State private var railActive = false
     @State private var restoring = true
@@ -47,8 +47,7 @@ struct GuideNavigationFixture: View {
                              benchmarksPagingDuration: benchmarksPagingDuration)
         let initialID = showsUpToNow ? "global-edmonton" : "channel-0"
         _model = State(initialValue: model)
-        _selectedID = State(initialValue: initialID)
-        _selectedRow = State(initialValue: .init(channelID: initialID))
+        _selection = State(initialValue: LiveTVGuideHeroSelection(channelID: initialID, rowID: .init(channelID: initialID)))
         _timeAnchor = State(initialValue: showsUpToNow ? Self.newsStart : Self.now)
     }
 
@@ -101,8 +100,7 @@ struct GuideNavigationFixture: View {
             .focusSection()
             PrototypeBrowser(
                 model: model, imports: imports,
-                selectedID: $selectedID, selectedRowID: $selectedRow,
-                railActive: $railActive, focusedProgram: $focusedProgram, hasFocus: $hasFocus,
+                selection: selection, railActive: $railActive, hasFocus: $hasFocus,
                 topRequest: 0, nowRequest: nowRequest,
                 guideOffset: $guideOffset, timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
                 restoreFocusRequest: 1, isPresented: true, isRestoringFocus: restoring,

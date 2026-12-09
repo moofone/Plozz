@@ -378,8 +378,8 @@ struct LiveTVGlassContextEntry: Identifiable, Equatable {
 }
 
 enum LiveTVGlassContextMenuGeometry {
-    /// Left edge never goes under the rail column; right edge keeps the screen margin.
-    static let minX: CGFloat = 144
+    /// Left edge keeps the guide's leading screen margin (the rail is hidden on Live TV); right edge keeps the screen margin.
+    static let minX: CGFloat = LiveTVGlassLayout.hd1080.leadingInset
     static let rightMargin: CGFloat = 80
     static let bottomMargin: CGFloat = 24
     static let anchorGap: CGFloat = 14

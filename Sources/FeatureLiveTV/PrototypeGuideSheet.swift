@@ -140,23 +140,6 @@ struct PrototypePanelGlass<S: InsettableShape>: View {
     }
 }
 
-/// The sheet behind the guide: a screen-sized layer that places the one glass shape.
-struct PrototypeGuideSheet: View {
-    let plan: PrototypeGuideSheetPlan
-    /// The origin of the screen's coordinates in this layer's (the layout's `bounds.origin`).
-    let origin: CGPoint
-    @Environment(\.layoutDirection) private var layoutDirection
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: plan.cornerRadius, style: .continuous)
-        PrototypePanelGlass(shape: shape)
-            .frame(width: plan.frame.width, height: plan.frame.height)
-            .position(
-                x: layoutDirection == .rightToLeft ? plan.canvasWidth - (origin.x + plan.frame.midX) : origin.x + plan.frame.midX,
-                y: origin.y + plan.frame.midY)
-    }
-}
-
 /// The fixed scrim over a playing picture (see `PrototypePlayingGlass.scrimTopHeight`).
 struct PrototypePlayingScrim: View {
     var body: some View {

@@ -92,9 +92,23 @@ public struct LiveTVRestoredGuideViewport: Equatable, Sendable {
 @MainActor
 @Observable
 public final class LiveTVPrototypeImportModel {
+    /// Whether the guide list is moving; listings that arrive meanwhile publish once it stops.
+    @ObservationIgnored public let guideMotion = LiveTVGuideMotionGate()
     public private(set) var configuration: LiveTVSourcesConfiguration
     public private(set) var playlistSources: [LiveTVPlaylistSourceStatus]
-    public internal(set) var serverSources: [LiveTVServerSourceStatus] = []
+    public internal(set) var serverSources: [LiveTVServerSourceStatus] = [] {
+        didSet {
+            var summaries: [String: LiveTVServerSourceSummary] = [:]
+            for status in serverSources where summaries[status.id] == nil {
+                summaries[status.id] = LiveTVServerSourceSummary(status)
+            }
+            if serverSourceSummaries != summaries { serverSourceSummaries = summaries }
+        }
+    }
+    /// Each server source's state as the guide and the catalog phase read it, by source ID. They read this rather than
+    /// `serverSources`, which changes with every guide window (counts, refresh times, guide phase), so the guide, its hero
+    /// and the screens that show the catalog phase don't re-render each time listings arrive.
+    public private(set) var serverSourceSummaries: [String: LiveTVServerSourceSummary] = [:]
     public internal(set) var serverGuideWindows: [LiveTVServerGuideWindowStatus] = []
     public var playlistURL: URL? { configuration.playlists.first?.playlistURL }
     public private(set) var guideSources: [LiveTVGuideSourceStatus]
@@ -284,7 +298,7 @@ public final class LiveTVPrototypeImportModel {
     }
     public var catalogPhase: LiveTVImportPhase {
         let phases = playlistSources.filter(\.source.isEnabled).map(\.phase)
-            + serverSources.filter(\.source.isEnabled).map(\.phase)
+            + serverSourceSummaries.values.filter(\.isEnabled).map(\.phase)
         if phases.contains(.loading) { return .loading }
         if phases.contains(.loaded) { return .loaded }
         if phases.contains(.failed) { return .failed }
@@ -496,9 +510,9 @@ public final class LiveTVPrototypeImportModel {
 
     public func gapState(for channel: LiveTVPrototypeChannel) -> LiveTVGuideGapState {
         if let reference = serverChannelReferences[channel.id],
-           let status = serverSources.first(where: { $0.id == reference.sourceID }) {
+           let status = serverSourceSummaries[reference.sourceID] {
             if status.phase == .loading { return .loading }
-            if status.failure != nil || status.guideFailure == .permissionDenied { return .failed }
+            if status.hasFailure || status.guideFailure == .permissionDenied { return .failed }
             if status.availability?.supportsGuide == false { return .disabled }
             guard let window = serverGuideWindows.last(where: {
                 $0.sourceID == reference.sourceID && $0.channelIDs.contains(channel.id)
@@ -1175,7 +1189,7 @@ public final class LiveTVPrototypeImportModel {
         beforeCatalogPublication?(configuration, sourceChannels)
         guard ensureCatalogAuthorization(into: model) else { throw CancellationError() }
         openTrace("publish.validated")
-        let publishedChannels = LiveTVGuideMatcher.channels(sourceChannels) { channel in
+        let publishedChannels = chosen.isEmpty ? sourceChannels : LiveTVGuideMatcher.channels(sourceChannels) { channel in
             chosen[channel.id].flatMap { cachedGuides[$0.sourceID] }
         }
         // Rows restored from last session stand in for a server's lineup until it is read; only a lineup read from the
@@ -1758,4 +1772,65 @@ private struct PublishedChannelInput: Equatable, Sendable {
     let sourceID: String
     let authorizationID: String?
     let channels: [LiveTVPrototypeChannel]
+}
+
+/// Holds work that re-renders the page (listings publishing) while the guide moves, so a move never drops a frame for
+/// it. Work waits for a pause (`quietDelay` without a move), not just the end of one move: someone stepping through the
+/// guide pauses between presses, and work landing in that gap delays the next press.
+@MainActor
+public final class LiveTVGuideMotionGate {
+    /// How long the guide must stay still before held work runs.
+    nonisolated static let quietDelay: Duration = .milliseconds(900)
+    /// The longest a wait holds work back: a guide moving continuously still gets its listings.
+    nonisolated static let longestWait: Duration = .seconds(8)
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var deadline: Task<Void, Never>?
+    private var quiet: Task<Void, Never>?
+    private var isQuiet = true
+
+    public init() {}
+
+    public var isMoving = false {
+        didSet {
+            guard oldValue != isMoving else { return }
+            quiet?.cancel()
+            quiet = nil
+            if isMoving {
+                isQuiet = false
+                return
+            }
+            quiet = Task { [weak self] in
+                try? await Task.sleep(for: Self.quietDelay)
+                guard !Task.isCancelled, let self, !self.isMoving else { return }
+                self.isQuiet = true
+                self.resume()
+            }
+        }
+    }
+
+    /// Returns at once while the guide is quiet, else once it pauses (or after `longestWait`).
+    public func waitUntilStill() async {
+        guard !isQuiet else { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+            armDeadline()
+        }
+    }
+
+    private func resume() {
+        deadline?.cancel()
+        deadline = nil
+        let resumed = waiters
+        waiters.removeAll()
+        for waiter in resumed { waiter.resume() }
+    }
+
+    private func armDeadline() {
+        guard deadline == nil else { return }
+        deadline = Task { [weak self] in
+            try? await Task.sleep(for: Self.longestWait)
+            guard !Task.isCancelled else { return }
+            self?.resume()
+        }
+    }
 }

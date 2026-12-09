@@ -30,11 +30,11 @@ final class LiveTVGlassLayoutTests: XCTestCase {
 
     func testScreenFrameHeroPanelAndTrayTokensAreTheMockupValuesTimesThreeQuarters() {
         let l = LiveTVGlassLayout.uhd4K
-        XCTAssertEqual(l.leadingInset, z(144) * u, accuracy: 0.001, "LX")
+        XCTAssertEqual(l.leadingInset, (96 + 10) * u, accuracy: 0.001, "LX: PX + cg, both sides alike")
         XCTAssertEqual(l.trailingInset, 96 * u, accuracy: 0.001, "PX")
         XCTAssertEqual(l.heroBlockBottom, z(330) * u, accuracy: 0.001, "hb")
         XCTAssertEqual(l.guideTop, (z(330) + z(28)) * u, accuracy: 0.001, "gy")
-        XCTAssertEqual(l.headingLeadingX, (z(144) + 8 - z(22)) * u, accuracy: 0.001, "heading")
+        XCTAssertEqual(l.headingLeadingX, (96 + 10 + 8 - z(22)) * u, accuracy: 0.001, "heading")
         XCTAssertEqual(l.panelWidth, 760 * u, accuracy: 0.001)
         XCTAssertEqual(l.panelMargin, 40 * u, accuracy: 0.001)
         XCTAssertEqual(l.uiScale, 1.2 * u, accuracy: 0.0001)
@@ -43,7 +43,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         XCTAssertEqual(l.ui(52), z(52) * u, accuracy: 0.5, "hero title")
         let hd = LiveTVGlassLayout.hd1080
         XCTAssertEqual([hd.leadingInset, hd.trailingInset, hd.guideTop, hd.headingLeadingX, hd.panelWidth, hd.panelMargin, hd.uiScale],
-                       [144, 80, 358, 130, 600, 40, 1])
+                       [92, 80, 358, 78, 600, 40, 1])
     }
 
     func testChooserPicksUHDFromThe3840By2160Mode() {

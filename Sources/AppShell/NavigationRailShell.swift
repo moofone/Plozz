@@ -215,7 +215,7 @@ private struct NavigationRailShellContent<Content: View>: View {
                         profile: profile,
                         entries: entries,
                         destinations: destinations,
-                        selection: $selection,
+                        selection: selection,
                         isExpandedOutward: $railExpanded,
                         onOpenProfileSwitcher: {
                             isStartupEntry = false
@@ -505,6 +505,9 @@ struct NavigationRailPresentation: Equatable {
     let isOpening: Bool
 
     var usesPageButton: Bool { destination == .search }
+    /// Live TV's guide uses the whole screen: the collapsed rail is not drawn there, and Left from the page's leading edge (the
+    /// guide's channel filter) opens it expanded, as Search's does.
+    var hidesCollapsedRail: Bool { usesPageButton || destination == .liveTV }
     var showsPageButton: Bool { !chromeHidden && usesPageButton }
     // Only Search needs to reveal a previously invisible menu for entry.
     // A pinned rail expands when a row actually receives focus, not merely
@@ -521,7 +524,7 @@ struct NavigationRailPresentation: Equatable {
     }
     // UIKit cannot move focus into a fully transparent view. Reveal the rail
     // before its focus-request observer adopts the selected destination.
-    var isRailVisible: Bool { !chromeHidden && (!usesPageButton || isExpanded || isOpening) }
+    var isRailVisible: Bool { !chromeHidden && (!hidesCollapsedRail || isExpanded || isOpening) }
     var isRailEnabled: Bool { isRailVisible }
     var contentInset: CGFloat {
         // Live TV also suppresses navigation while handing focus to its guide.

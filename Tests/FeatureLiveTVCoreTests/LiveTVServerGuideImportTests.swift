@@ -1,5 +1,6 @@
 import CoreModels
 import Foundation
+import Observation
 import XCTest
 @testable import FeatureLiveTVCore
 
@@ -30,6 +31,37 @@ final class LiveTVServerGuideImportTests: XCTestCase {
         XCTAssertEqual(Set(calls.last?.channelIDs ?? []), ["channel-12", "channel-13"])
         await imports.reloadServers(into: model, forceRefresh: false)
         XCTAssertEqual(model.guideRowIDs.map(\.channelID), [populated], "Ordinary catalog reload must preserve confirmed empty results.")
+    }
+
+    func testUnchangedListingsDoNotRepublishTheCatalogOrItsPhase() async throws {
+        let provider = WindowGuideProvider(channels: channels, programs: [program("news")])
+        let (imports, model) = makeImport(provider)
+        await imports.reload(into: model)
+        let id = try globalID("one", in: imports)
+        let end = now.addingTimeInterval(21_600)
+        await imports.reloadServerGuides(channelIDs: [id], from: now, to: end, into: model)
+        XCTAssertEqual(model.currentProgram(for: id)?.title, "news")
+        XCTAssertEqual(imports.catalogPhase, .loaded)
+        let revision = imports.catalogRevision
+        let modelRevision = model.catalogRevision
+        var phaseInvalidated = false
+        withObservationTracking { _ = imports.catalogPhase } onChange: { phaseInvalidated = true }
+
+        // The same listings again: coverage is refreshed, the catalog is not rebuilt.
+        await imports.reloadServerGuides(channelIDs: [id], from: now, to: end, into: model, force: true)
+        let calls = await provider.guideCalls
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertNotNil(imports.serverSources[0].lastGuideRefresh)
+        XCTAssertEqual(imports.catalogRevision, revision)
+        XCTAssertEqual(model.catalogRevision, modelRevision)
+        XCTAssertFalse(phaseInvalidated, "Guide windows must not invalidate views reading the catalog phase")
+        XCTAssertNotEqual(imports.serverGuideState(channelID: id, from: now, to: end), .loading)
+
+        // New listings still publish.
+        await provider.replacePrograms([program("weather")])
+        await imports.reloadServerGuides(channelIDs: [id], from: now, to: end, into: model, force: true)
+        XCTAssertEqual(model.currentProgram(for: id)?.title, "weather")
+        XCTAssertNotEqual(imports.catalogRevision, revision)
     }
 
     func testExplicitSourceRefreshMakesPreviouslyBrowsedUnsampledWindowsDue() async throws {

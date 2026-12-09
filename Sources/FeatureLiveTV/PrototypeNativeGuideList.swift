@@ -11,6 +11,11 @@ final class PrototypeGuideScrollController {
     fileprivate var indices: [LiveTVGuideRowID: Int] = [:]
     fileprivate var jump: ((CGFloat, Bool) -> Void)?
     var firstVisibleRow: (() -> LiveTVGuideRowID?)?
+    fileprivate var focusRequest: ((LiveTVGuideFocusTarget) -> Void)?
+
+    /// Moves UIKit focus to `target` in the glass rows, scrolling its row into view first. A target that isn't drawn yet
+    /// is retried when its row or programme appears.
+    func focus(_ target: LiveTVGuideFocusTarget) { focusRequest?(target) }
     /// Programmatic scroll requests made through this controller; opening or restoring a position must make none.
     private(set) var scrollCommandCount = 0
     /// The same count across every list, for a caller that cannot reach this list's controller.
@@ -147,6 +152,14 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
         }
     }
 
+    /// The focused row's index while a held Up/Down glides the list past it: its cell stays, so tvOS doesn't move
+    /// focus row by row to keep it on screen. Focus lands on the held row once the list stops.
+    var pinnedFocusIndex: Int? {
+        didSet {
+            if oldValue != pinnedFocusIndex { invalidateLayout() }
+        }
+    }
+
     var horizontal: PrototypeGuideHorizontalGeometry {
         let width = collectionView?.bounds.width ?? 0
         return PrototypeGuideHorizontalGeometry(
@@ -206,8 +219,7 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
         let lead = self.lead
         let maxY = max(0, collectionViewContentSize.height - height)
         guard rowCount > 0, height > 0, y.isFinite else { return nil }
-        let probe = CGRect(x: 0, y: min(max(0, y), maxY) + lead, width: 1, height: 1)
-        guard let index = layoutAttributesForElements(in: probe)?.first?.indexPath.item else { return nil }
+        guard let index = rowIndex(atY: min(max(0, y), maxY) + lead) else { return nil }
         let lower = min(maxY, max(0, frame(at: index).minY - lead))
         let upper = index + 1 < rowCount ? min(maxY, frame(at: index + 1).minY - lead) : maxY
         return [lower, upper].sorted { abs($0 - y) < abs($1 - y) }
@@ -223,8 +235,7 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
         let maxY = max(0, collectionViewContentSize.height - height)
         guard rowCount > 0, height > 0, y.isFinite else { return nil }
         let clamped = min(max(0, y), maxY)
-        let probe = CGRect(x: 0, y: clamped + lead, width: 1, height: 1)
-        guard let index = layoutAttributesForElements(in: probe)?.first?.indexPath.item else { return nil }
+        guard let index = rowIndex(atY: clamped + lead) else { return nil }
         let lower = min(maxY, max(0, frame(at: index).minY - lead))
         let upper = index + 1 < rowCount ? min(maxY, frame(at: index + 1).minY - lead) : maxY
         if abs(lower - clamped) <= 0.5 { return lower }
@@ -239,13 +250,45 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
         return lead + rows * pitch - gap
     }
 
+    /// The row at `y`: the first whose frame (with the gap under it) reaches past `y`. Geometry alone, so neither the
+    /// buffer rows nor the pinned rows that `layoutAttributesForElements` adds are counted.
+    func rowIndex(atY y: CGFloat) -> Int? {
+        guard rowCount > 0, y.isFinite else { return nil }
+        var lower = 0
+        var upper = rowCount
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if frame(at: middle).maxY <= y { lower = middle + 1 } else { upper = middle }
+        }
+        guard lower < rowCount, frame(at: lower).minY < y + 1 else { return nil }
+        return lower
+    }
+
     override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
         guard indexPath.section == 0, (0..<rowCount).contains(indexPath.item) else { return nil }
         return attributes(at: indexPath, frame: frame(at: indexPath.item))
     }
 
-    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
-        guard rowCount > 0, !rect.isEmpty else { return [] }
+    /// Rows kept built beyond each edge of the viewport. A press that turns the guide around then finds the row it
+    /// reveals ready, instead of building it while focus moves.
+    static let bufferRows: CGFloat = 1
+
+    /// While set (only for the length of a focus search), answers only for the viewport and its buffer rows. An Up
+    /// press's search reaches to the top of the screen, far above the list, and UIKit built every row under it in the
+    /// frame focus moved, then discarded them; a press only ever moves to the adjacent row, which the buffer keeps built.
+    var answersOnlyViewport = false
+    /// Whether a query was cut short while `answersOnlyViewport` was set.
+    var cutQuery = false
+
+    override func layoutAttributesForElements(in requested: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        guard rowCount > 0, !requested.isEmpty else { return [] }
+        var rect = requested.insetBy(dx: 0, dy: -rowHeight * Self.bufferRows)
+        if answersOnlyViewport, let bounds = collectionView?.bounds, !bounds.isEmpty {
+            let built = bounds.insetBy(dx: 0, dy: -rowHeight * Self.bufferRows)
+            let minY = max(rect.minY, built.minY), maxY = min(rect.maxY, built.maxY)
+            if minY > rect.minY || maxY < rect.maxY { cutQuery = true }
+            rect = CGRect(x: rect.minX, y: minY, width: rect.width, height: max(0, maxY - minY))
+        }
         var lower = 0
         var upper = rowCount
         while lower < upper {
@@ -263,8 +306,8 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
             }
             index += 1
         }
-        if let pinned = pinnedPressIndex, (0..<rowCount).contains(pinned),
-           !result.contains(where: { $0.indexPath.item == pinned }) {
+        for pinned in [pinnedPressIndex, pinnedFocusIndex].compactMap({ $0 })
+        where (0..<rowCount).contains(pinned) && !result.contains(where: { $0.indexPath.item == pinned }) {
             result.append(attributes(at: IndexPath(item: pinned, section: 0), frame: frame(at: pinned)))
         }
         return result
@@ -325,9 +368,11 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     /// Where `focusNow` lands on the timeline (now, leading-relative), when native focus may make that move itself:
     /// nil when `focusNow` has more to do than focus the programme on now.
     var nowTimelineX: (() -> CGFloat?)?
-    var isAtNowBoundary: ((LiveTVGuideRowID, CGFloat) -> Bool)?
+    /// Both take the control UIKit focus is on (nil: ask the screen): a Left/Right move reports to the screen only once the
+    /// guide is still, so the screen's own record can be a press behind.
+    var isAtNowBoundary: ((LiveTVGuideRowID, CGFloat, LiveTVGuideFocusTarget?) -> Bool)?
     var focusChannel: ((LiveTVGuideRowID) -> Void)?
-    var focusEarlierSlot: ((LiveTVGuideRowID, CGFloat, CGFloat) -> Bool)?
+    var focusEarlierSlot: ((LiveTVGuideRowID, CGFloat, CGFloat, LiveTVGuideFocusTarget?) -> Bool)?
     var didBrowseHorizontally: () -> Void = {}
     var focusAdjacentCurrent: ((LiveTVGuideRowID) -> Void)?
     var focusAcceleratedRow: ((LiveTVGuideRowID) -> Void)?
@@ -342,6 +387,18 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     /// The offset the guide's own scrolling reached, and whether it got there by the ~100 ms shift animation (so the
     /// ruler can follow it on the same curve instead of jumping to the destination).
     var timelineDidScroll: (CGFloat, Bool) -> Void = { _, _ in }
+    /// The tvOS glass rows in UIKit (`PrototypeGuideGlassRow`). With it set, rows are drawn by it and not by the hosted
+    /// SwiftUI content below, so a row entering the list during Up/Down costs no SwiftUI layout.
+    var glassRow: ((LiveTVGuideRowID) -> PrototypeGuideGlassRowInput?)?
+    /// Everything `glassRow` reads besides observable model data. While it's unchanged a row's input is reused until
+    /// the observable data it read changes, so a SwiftUI update of the page doesn't rebuild every visible row.
+    var glassInputs: AnyHashable?
+    /// Focus reached (true) or left (false) a glass row control. During Up/Down it is reported once the move ends.
+    var glassFocusChanged: (LiveTVGuideFocusTarget, Bool) -> Void = { _, _ in }
+    /// Asks SwiftUI to move focus into the list from elsewhere on the page.
+    var requestListFocus: () -> Void = {}
+    /// True when an Up/Down move starts, false once the guide has been still for `PrototypeGuideMotion.settleDelay`.
+    var motionChanged: (Bool) -> Void = { _ in }
     @ViewBuilder let stationaryContent: (LiveTVGuideRowID) -> Stationary
     @ViewBuilder let scrollingContent: (LiveTVGuideRowID) -> Scrolling
 
@@ -357,8 +414,10 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         let calendar: Calendar
         let timeZone: TimeZone
         let isEnabled: Bool
+        let focusGate: PrototypeGuideFocusGate?
 
-        init(_ environment: EnvironmentValues) {
+        init(_ environment: EnvironmentValues, focusGate: PrototypeGuideFocusGate? = nil) {
+            self.focusGate = focusGate
             palette = environment.themePalette
             reduceTransparency = environment.plozzReduceTransparency
             cardFocusStyle = environment.plozzCardFocusStyle
@@ -411,6 +470,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 .environment(\.calendar, state.environment.calendar)
                 .environment(\.timeZone, state.environment.timeZone)
                 .environment(\.isEnabled, state.environment.isEnabled)
+                .environment(\.prototypeGuideFocusGate, state.environment.focusGate)
         }
     }
 
@@ -428,12 +488,14 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
 
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
         controller.cancelVerticalHold()
+        controller.endMotionReport()
         controller.collectionView.delegate = nil
         controller.collectionView.dataSource = nil
         if let scroll = controller.parentView?.scrollController, scroll.collection === controller.collectionView {
             scroll.collection = nil
             scroll.jump = nil
             scroll.firstVisibleRow = nil
+            scroll.focusRequest = nil
         }
         controller.parentView = nil
         controller.swiftUIEnvironment = nil
@@ -443,7 +505,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         }
     }
 
-    final class Controller: UICollectionViewController, HorizontalNavigationInputOwning {
+    final class Controller: UICollectionViewController, HorizontalNavigationInputOwning, PrototypeGuideGlassRowDelegate {
         var parentView: PrototypeNativeGuideList?
         var swiftUIEnvironment: EnvironmentValues?
         // The category handoff completes on release, after the rail's passive edge check.
@@ -475,6 +537,31 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         private var acceleratedHoldStartedAt: TimeInterval = 0
         private var acceleratedHoldTimer: Timer?
 
+        // MARK: Up/Down motion state
+        /// Closed while the focus card moves, so the focused cell draws its resting look under it.
+        let focusGate = PrototypeGuideFocusGate()
+        /// Glides the list for Up/Down; tvOS's own focus scrolling is redirected to it.
+        private let scroller = PrototypeGuideVerticalScroller()
+        private let focusCard = PrototypeGuideFocusCard()
+        private var cardLink: CADisplayLink?
+        /// The card's rectangle in viewport coordinates (the list's bounds origin removed), so scrolling never moves it.
+        private var cardRect: CGRect?
+        private var cardVelocity: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        private var cardTime: CFTimeInterval = 0
+        private weak var cardTarget: AnyObject?
+        /// A held button is repeating: the card fades out and no row lights until the list settles.
+        private var cardIsHeld = false
+        /// When the gate opened: the card stays a few frames longer, until the cell has drawn its focused look.
+        private var cardLitAt: CFTimeInterval?
+        private var lastVerticalPress: CFTimeInterval = 0
+        /// Up/Down is being tapped quickly: the cell's text waits for a longer pause, so it doesn't blink between taps.
+        private var tapsAreQuick = false
+        /// The row a released hold lands on once the list stops.
+        private var pendingHeldRow: Int?
+        #if DEBUG
+        private let pacingProbe = GuideFramePacingProbe()
+        #endif
+
         init() {
             let layout = PrototypeGuideCollectionLayout()
             guideLayout = layout
@@ -501,7 +588,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             // A report skipped while the list was unattached or not yet placed is made once it is placed.
             positionedCollection.placed = { [weak self] in self?.reportScroll() }
             positionedCollection.failedFocusMove = { [weak self] context in
-                guard let self else { return }
+                guard let self, !holdOwnsVerticalFocus(context) else { return }
                 if !redirectVerticalFocus(in: context) { _ = redirectHorizontalFocus(in: context) }
             }
             #if DEBUG
@@ -518,6 +605,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             collectionView.remembersLastFocusedIndexPath = false
             collectionView.contentInsetAdjustmentBehavior = .never
             collectionView.register(Cell.self, forCellWithReuseIdentifier: "guide-row")
+            scroller.scrollView = collectionView
+            focusCard.isHidden = true
+            collectionView.addSubview(focusCard)
             collectionView.addGestureRecognizer(GuideHorizontalPressRecognizer(
                 actionForPress: { [weak self] type in
                     guard let self else { return nil }
@@ -557,6 +647,8 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 shouldBeginTracking: { [weak self] movingDown in
                     self?.prepareVerticalHold(movingDown: movingDown) ?? false
                 },
+                takesPresses: { [weak self] in self?.takesVerticalPresses ?? false },
+                takePress: { [weak self] movingDown in self?.moveVertically(down: movingDown) ?? false },
                 onHoldActivated: { [weak self] movingDown in
                     self?.activateVerticalHold(movingDown: movingDown)
                 },
@@ -576,6 +668,14 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             _ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>
         ) {
             guard !scrollView.isTracking, positionedCollection.pendingPlacement == nil else { return }
+            if ownsVerticalMotion {
+                // Up/Down: the list glides itself (see `glideToReveal`); UIKit's scroll would fight it.
+                targetContentOffset.pointee = scrollView.contentOffset
+                if acceleratedHoldIndex == nil, pendingHeldRow == nil, let index = rowIndex(of: focusedItem) {
+                    glideToReveal(row: index)
+                }
+                return
+            }
             let target = targetContentOffset.pointee.y
             guard abs(target - scrollView.contentOffset.y) > 0.5 else { return }
             let stop = NativeFocusRegion.frame(of: focusedItem, in: scrollView).flatMap {
@@ -669,6 +769,8 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 }
             }
             attachScrollController()
+            // Glass rows ink their own text where the card passes, so the card sits under them.
+            focusCard.layer.zPosition = usesGlassRows ? -1 : 1_000
             guideLayout.update(
                 rowCount: rowIDs.count, rowHeight: parent.rowHeight,
                 sectionHeight: parent.sectionHeight, sectionStarts: sectionStarts,
@@ -678,7 +780,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             if rowsChanged {
                 placeViewport(initial: parent.initialViewport, held: heldAnchor)
                 guideOpenTraced("list.reloadData") { collectionView.reloadData() }
-            } else if !environment.prototypeGuideAnimationsPaused {
+            } else if usesGlassRows, parent.glassInputs != nil, parent.glassInputs == glassCacheKey {
+                // Unchanged inputs: rows update from the observable data they read (`glassRowChanged`).
+            } else if !environment.prototypeGuideAnimationsPaused || usesGlassRows {
                 for case let cell as Cell in collectionView.visibleCells {
                     guard let path = collectionView.indexPath(for: cell), rowIDs.indices.contains(path.item) else { continue }
                     configure(cell, row: rowIDs[path.item])
@@ -723,6 +827,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             scroll.indices = indices
             scroll.jump = { [weak self] offset, animated in self?.jump(to: offset, animated: animated) }
             scroll.firstVisibleRow = { [weak self] in self?.currentViewport()?.row }
+            scroll.focusRequest = { [weak self] in self?.requestFocus($0) }
             reportScroll()
         }
 
@@ -731,7 +836,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             guard collectionView.window != nil, !collectionView.isHidden,
                   let observer = swiftUIEnvironment?.liveTVGuideViewportObserver else { return }
             let cells = collectionView.visibleCells.compactMap { cell -> LiveTVGuideViewportObserver.HostedCell? in
-                guard let id = (cell as? Cell)?.stationaryState?.id else { return nil }
+                guard let id = (cell as? Cell)?.hostedRowID else { return nil }
                 return .init(channelID: id.channelID, cell: cell)
             }
             observer.didLayout(collectionView, rowIDs.count, cells)
@@ -750,10 +855,10 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             guard !rowIDs.isEmpty else { return nil }
             // Rows sit below a lead-in (the first at `guideLead`), and a list resting on a row edge starts that far above
             // the row, inside the gap under the row before it: that row is off screen, so probe past the lead-in.
-            let probe = CGRect(x: 0, y: max(0, offset) + guideLayout.lead, width: 1, height: 1)
-            guard let first = guideLayout.layoutAttributesForElements(in: probe)?.first,
-                  rowIDs.indices.contains(first.indexPath.item) else { return nil }
-            return .init(row: rowIDs[first.indexPath.item], relativeOffset: offset - first.frame.minY)
+            guard let index = guideLayout.rowIndex(atY: max(0, offset) + guideLayout.lead),
+                  rowIDs.indices.contains(index),
+                  let first = guideLayout.layoutAttributesForItem(at: IndexPath(item: index, section: 0)) else { return nil }
+            return .init(row: rowIDs[index], relativeOffset: offset - first.frame.minY)
         }
 
         /// Resolve the anchor against this projection, but install its geometry in the native layout pass.
@@ -786,6 +891,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             _ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath
         ) {
             guard let cell = cell as? Cell else { return }
+            if let pending = pendingFocus, rowIDs.indices.contains(indexPath.item), rowIDs[indexPath.item] == pending.rowID {
+                schedulePendingFocusRetry()
+            }
             for host in cell.hosts where host.parent == nil {
                 addChild(host)
                 host.didMove(toParent: self)
@@ -805,6 +913,8 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         /// The focused programme's frame in the collection's content coordinates (nil for the channel column and
         /// anything outside the guide): the one cell that must never sit under a soft edge.
         private var focusedContentFrame: CGRect?
+        /// The card's rect at the last edge-fade update, while it moves.
+        private var lastExemptCard: CGRect?
 
         private func refreshFocusedFrame() {
             focusedContentFrame = isLeadingColumnFocused ? nil : NativeFocusRegion.frame(of: focusedItem, in: collectionView)
@@ -812,6 +922,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
+            if pendingFocus != nil { schedulePendingFocusRetry() }
             reconcileHorizontalGeometry()
             refreshFocusedFrame()
             updateEdgeFade()
@@ -824,7 +935,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             // The focused cell's frame in content coordinates is fixed while it stays focused, so each scroll callback only
             // shifts it by the offset (no lookup); `refreshFocusedFrame` re-measures it when focus or layout changes.
             let offset = collectionView.contentOffset
-            let focused = focusedContentFrame?.offsetBy(dx: -offset.x, dy: -offset.y)
+            // While the card carries the focused look between rows, it is what must stay solid: where it is and where it
+            // was a frame ago, so the mask never trails the card by the frame's step.
+            let card = cardRect.flatMap { focusCard.isHidden || focusCard.isPlate ? nil : $0 }
+            let focused = card.map { card in lastExemptCard.map { $0.union(card) } ?? card }
+                ?? focusedContentFrame?.offsetBy(dx: -offset.x, dy: -offset.y)
+            lastExemptCard = card
             let fade = PrototypeGuideEdgeFade(
                 logicalOffset: geometry.logical(collectionView.contentOffset.x), maximumOffset: geometry.maximumOffset)
             edgeFadeContainer.apply(fade, pinnedWidth: geometry.pinnedWidth,
@@ -882,10 +998,23 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             (collectionView as? GuideCollectionView)?.moveTimeline(toX: target, animated: moves)
         }
 
+        override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            // A touch pan takes over from a glide.
+            let pan = scrollView.panGestureRecognizer.state
+            if pan == .began || pan == .changed {
+                scroller.stop()
+                endFocusCard()
+            }
+        }
+
         override func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            #if DEBUG
+            pacingProbe.noteMotion()
+            #endif
+            placeFocusCard()
             updateEdgeFade(animated: true)
             reportScroll()
-            if scrollView.contentOffset.y != settledY { scheduleRowEdgeSettle() }
+            if !scroller.isGliding, scrollView.contentOffset.y != settledY { scheduleRowEdgeSettle() }
             guard !ignoreHorizontalReports, pendingJump == nil, !horizontalReportScheduled,
                   guideLayout.horizontal.logical(scrollView.contentOffset.x) != lastOffset else { return }
             horizontalReportScheduled = true
@@ -992,7 +1121,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             }
             let geometry = guideLayout.horizontal
             let offset = geometry.logical(collectionView.contentOffset.x)
-            let atNow = !plate && !forward && parentView?.isAtNowBoundary?(rowIDs[index], offset) == true
+            let atNow = !plate && !forward && parentView?.isAtNowBoundary?(rowIDs[index], offset, glassFocused) == true
             if plate {
                 guard forward ? parentView?.focusNow != nil : parentView?.leadingExit != nil else { return false }
             } else {
@@ -1018,11 +1147,11 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                     guard parentView?.focusEarlierSlot != nil else { return }
                     let geometry = guideLayout.horizontal
                     let offset = geometry.logical(collectionView.contentOffset.x)
-                    if parentView?.isAtNowBoundary?(row, offset) == true {
+                    if parentView?.isAtNowBoundary?(row, offset, glassFocused) == true {
                         parentView?.focusChannel?(row)
                         return
                     }
-                    if parentView?.focusEarlierSlot?(row, offset, geometry.viewport) == true { return }
+                    if parentView?.focusEarlierSlot?(row, offset, geometry.viewport, glassFocused) == true { return }
                     // The previous cell may be clipped. Pan first, without spending
                     // this press on an exit from the guide.
                     if offset > 1 {
@@ -1036,8 +1165,16 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         }
 
         override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+            if holdOwnsVerticalFocus(context) { return false }
             if redirectVerticalFocus(in: context) || redirectHorizontalFocus(in: context) { return false }
             return super.shouldUpdateFocus(in: context)
+        }
+
+        /// A held Up/Down moves the list itself and lands focus once it stops: the focus engine's own repeats (and
+        /// their failure notifications) must not walk focus row by row, or out of the list, meanwhile.
+        private func holdOwnsVerticalFocus(_ context: UIFocusUpdateContext) -> Bool {
+            (acceleratedHoldIndex != nil || pendingHeldRow != nil)
+                && (context.focusHeading == .up || context.focusHeading == .down)
         }
 
         private func requestLeadingExit() {
@@ -1048,6 +1185,22 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             super.didUpdateFocus(in: context, with: coordinator)
             refreshFocusedFrame()
             updateEdgeFade()
+            #if DEBUG
+            pacingProbe.noteMotion()
+            #endif
+            if cardRect != nil {
+                let horizontal = context.focusHeading == .left || context.focusHeading == .right
+                if horizontal || NativeFocusRegion.frame(of: context.nextFocusedItem, in: collectionView) == nil {
+                    endFocusCard()
+                } else if let next = context.nextFocusedItem {
+                    cardTarget = next
+                    focusCard.style(isPlate: isInLeadingColumn(next))
+                    // A hold moves the list itself; focus catches up once it stops.
+                    if acceleratedHoldIndex == nil, pendingHeldRow == nil, let index = rowIndex(of: next) {
+                        glideToReveal(row: index)
+                    }
+                }
+            }
             let entersNow = nativeNowEntry != nil && nativeNowEntry === context.nextFocusedItem
             nativeNowEntry = nil
             // Like `focusNow`'s move: the timeline stays, and the guide is not being browsed.
@@ -1066,13 +1219,38 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                                            leavingViewportSizedItem: leavingViewportSizedItem)
             if abs(target - offset) > 1 { moveTimeline(to: target, animated: true) }
             parentView?.didBrowseHorizontally()
+            noteHorizontalMove()
         }
 
         private func configure(_ cell: Cell, row: LiveTVGuideRowID) {
             guard let parentView, let swiftUIEnvironment else { return }
+            if let make = parentView.glassRow {
+                claim(row, for: cell)
+                cell.owner = self
+                let glass = cell.installGlass()
+                glass.delegate = self
+                glass.isLive = true
+                cell.glassRowID = row
+                guard let input = trackedGlassInput(row, make) else { return }
+                #if DEBUG
+                let appears = glass.model?.row != input.model.row
+                let observer = swiftUIEnvironment.liveTVGuideOpenObserver
+                glass.programmeAppeared = observer.map { observer in { observer.programmeAppeared($0) } }
+                #endif
+                glass.apply(input.model, actions: input.actions)
+                #if DEBUG
+                if appears, let observer {
+                    let channel = input.model.channel
+                    observer.plateAppeared(channel, swiftUIEnvironment.liveTVGuideStationMarks.read(channel))
+                }
+                #endif
+                cell.scrollingClip.isHidden = input.model.programs.isEmpty
+                cell.setNeedsLayout()
+                return
+            }
             claim(row, for: cell)
             let revision = parentView.revision(row)
-            let environment = RowEnvironment(swiftUIEnvironment)
+            let environment = RowEnvironment(swiftUIEnvironment, focusGate: focusGate)
             if cell.stationaryState?.id != row || cell.revision != revision {
                 cell.revision = revision
                 cell.stationaryHost = bind(cell.stationaryHost, to: &cell.stationaryState, in: cell.contentView,
@@ -1099,13 +1277,15 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         /// Makes `cell` the row's only host: another cell still hosting the row (from before a reload or a scroll) is released
         /// now, before anything can ask for focus on the row.
         private func claim(_ row: LiveTVGuideRowID, for cell: Cell) {
-            if let previous = cell.stationaryState?.id, previous != row, rowHosts[previous] === cell {
+            if let previous = cell.hostedRowID, previous != row, rowHosts[previous] === cell {
                 rowHosts[previous] = nil
             }
-            if let other = rowHosts[row], other !== cell, other.stationaryState?.id == row {
+            if let other = rowHosts[row], other !== cell, other.hostedRowID == row {
                 #if DEBUG
                 releasedHostCount += 1
                 #endif
+                other.glass?.isLive = false
+                other.glassRowID = nil
                 other.stationaryState?.isLive = false
                 other.scrollingState?.isLive = false
                 // Rebind if this cell is given the row again.
@@ -1158,13 +1338,463 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             let y = collectionView.contentOffset.y
             settledY = y
             guard collectionView.window != nil, positionedCollection.pendingPlacement == nil,
-                  !collectionView.isTracking, !collectionView.isDecelerating,
+                  !collectionView.isTracking, !collectionView.isDecelerating, !scroller.isGliding,
                   let focus = NativeFocusRegion.frame(of: focusedItem, in: collectionView),
                   let stop = guideLayout.verticalStop(for: y, height: collectionView.bounds.height, keeping: focus),
                   abs(stop - y) > 0.5 else { return }
             settledY = stop
             let reduceMotion = swiftUIEnvironment?.accessibilityReduceMotion == true || UIAccessibility.isReduceMotionEnabled
             collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: stop), animated: !reduceMotion)
+        }
+
+        // MARK: Glass rows
+
+        private var usesGlassRows: Bool { parentView?.glassRow != nil }
+        private var scrollReportDeferred = false
+        private var settledWork: DispatchWorkItem?
+        private var reportsMotion = false
+
+        func endMotionReport() {
+            cancelSettled()
+            guard reportsMotion else { return }
+            reportsMotion = false
+            parentView?.motionChanged(false)
+        }
+
+        /// A Left/Right move: held page-wide work (listings publishing) waits for the guide's quiet period after it,
+        /// as after Up/Down, so it never lands between quick presses. Its focus still reports at once.
+        private func noteHorizontalMove() {
+            guard !reportsMotion else { return }
+            parentView?.motionChanged(true)
+            parentView?.motionChanged(false)
+        }
+
+        /// Reporting focus or the scrolled row re-renders the page (hero, sidebar, listings). A move reports only once
+        /// the guide has been still for `PrototypeGuideMotion.settleDelay`, so quick presses never pay for it mid-burst.
+        private func cancelSettled() {
+            settledWork?.cancel()
+            settledWork = nil
+        }
+
+        private func scheduleSettled() {
+            cancelSettled()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                settledWork = nil
+                // The card's end schedules again; a glide or a press without the card is waited out here.
+                guard cardRect == nil else { return }
+                guard !scroller.isGliding, verticalHoldRecognizer?.isTrackingPress != true else {
+                    scheduleSettled()
+                    return
+                }
+                if usesGlassRows { deliverGlassFocus() }
+                if scrollReportDeferred { reportScroll() }
+                if reportsMotion {
+                    reportsMotion = false
+                    parentView?.motionChanged(false)
+                }
+            }
+            settledWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + PrototypeGuideMotion.settleDelay, execute: work)
+        }
+        private var glassCache: [LiveTVGuideRowID: PrototypeGuideGlassRowInput] = [:]
+        private var glassCacheKey: AnyHashable?
+        /// The glass control UIKit focus is on now, and the one last reported to SwiftUI.
+        private var glassFocused: LiveTVGuideFocusTarget?
+        private var glassDelivered: LiveTVGuideFocusTarget?
+        private var glassLossScheduled = false
+        /// A requested focus (restoration, Now, a row move) waiting for its control to be drawn.
+        private var pendingFocus: LiveTVGuideFocusTarget?
+        private var pendingRetryScheduled = false
+        /// Where a programmatic focus update should land. An update only takes effect when requested from an environment
+        /// that holds focus, so it goes through this controller, which then prefers the target. From elsewhere on the page,
+        /// SwiftUI brings focus into the list first and the list steers it to the target.
+        private var redirectTarget: LiveTVGuideFocusTarget?
+        private weak var redirectView: UIView?
+        private var staleGlassRows: Set<LiveTVGuideRowID> = []
+        private var glassRefreshScheduled = false
+
+        var glassRowDefersFocusLook: Bool { focusGate.isDeferred }
+
+        func glassRow(_ row: PrototypeGuideGlassRow, focusChanged target: LiveTVGuideFocusTarget, isFocused: Bool) {
+            var requested = false
+            if isFocused {
+                glassFocused = target
+                requested = pendingFocus == target
+                if let redirect = redirectTarget, redirect != target, pendingFocus == redirect {
+                    // Focus came in from elsewhere and missed: steer it once more.
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, pendingFocus == redirect else { return }
+                        requestFocus(redirect)
+                    }
+                } else if redirectTarget == nil, pendingFocus != nil, !requested {
+                    // The viewer moved on: an older request no longer applies.
+                    pendingFocus = nil
+                }
+                redirectTarget = nil
+                if requested { pendingFocus = nil }
+            } else if glassFocused == target {
+                glassFocused = nil
+            }
+            // Up/Down reports once the move ends (`endFocusCard`): re-rendering the screen mid-glide drops frames.
+            guard cardRect == nil || requested else { return }
+            if requested, cardRect != nil || scroller.isGliding {
+                // A hold landing (or a jump) while the guide still moves: report once it is still.
+                scheduleSettled()
+                return
+            }
+            if !requested, isFocused, glassDelivered != nil {
+                // A Left/Right move inside the guide: reported once the guide is still, as Up/Down is. The report re-renders
+                // the browser and the hero, which cost a frame on every press when it came at once.
+                scheduleSettled()
+                return
+            }
+            if requested { cancelSettled() }
+            else if settledWork != nil { return }
+            if glassFocused != nil {
+                deliverGlassFocus()
+            } else if !glassLossScheduled {
+                // Losing focus is reported after the focus update, so a move to another control is one change.
+                glassLossScheduled = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    glassLossScheduled = false
+                    if cardRect == nil { deliverGlassFocus() }
+                }
+            }
+        }
+
+        private func deliverGlassFocus() {
+            guard let parentView, glassFocused != glassDelivered else { return }
+            // Reporting re-renders the page: never while the guide moves. `endFocusCard` schedules the report.
+            if cardRect != nil || scroller.isGliding {
+                scheduleSettled()
+                return
+            }
+            let previous = glassDelivered
+            glassDelivered = glassFocused
+            if let glassFocused {
+                parentView.glassFocusChanged(glassFocused, true)
+            } else if let previous {
+                parentView.glassFocusChanged(previous, false)
+            }
+        }
+
+        private func setFocusDeferred(_ deferred: Bool) {
+            guard focusGate.isDeferred != deferred else { return }
+            focusGate.isDeferred = deferred
+            // Concrete class casts: a cast to the protocol is a conformance lookup, which took ~3 ms on a press.
+            switch focusedItem {
+            case let cell as PrototypeGuideGlassCell: cell.refreshFocusLook()
+            case let plate as PrototypeGuideGlassPlate: plate.refreshFocusLook()
+            default: break
+            }
+        }
+
+        /// The glass row's model, read under observation: when data it read changes (listings, logos, reminders), the row
+        /// is rebuilt once, without waiting for a SwiftUI update of the guide.
+        private func trackedGlassInput(
+            _ row: LiveTVGuideRowID, _ make: (LiveTVGuideRowID) -> PrototypeGuideGlassRowInput?
+        ) -> PrototypeGuideGlassRowInput? {
+            let key = parentView?.glassInputs
+            if key == nil || key != glassCacheKey {
+                glassCache.removeAll(keepingCapacity: true)
+                glassCacheKey = key
+            }
+            if key != nil, let cached = glassCache[row] { return cached }
+            let input = withObservationTracking { make(row) } onChange: { [weak self] in
+                // Called as the data is about to change; rebuild once it has.
+                DispatchQueue.main.async { self?.glassRowChanged(row) }
+            }
+            if key != nil, let input {
+                if glassCache.count >= 256 {
+                    let visible = Set(collectionView.visibleCells.compactMap { ($0 as? Cell)?.glassRowID })
+                    glassCache = glassCache.filter { visible.contains($0.key) }
+                }
+                glassCache[row] = input
+            }
+            return input
+        }
+
+        private func glassRowChanged(_ row: LiveTVGuideRowID) {
+            glassCache[row] = nil
+            staleGlassRows.insert(row)
+            guard !glassRefreshScheduled else { return }
+            glassRefreshScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                glassRefreshScheduled = false
+                let rows = staleGlassRows
+                staleGlassRows.removeAll()
+                for case let cell as Cell in collectionView.visibleCells {
+                    guard let id = cell.glassRowID, rows.contains(id) else { continue }
+                    configure(cell, row: id)
+                }
+            }
+        }
+
+        /// Draws the card's ink on the glass rows it covers (nothing for the plate's card, which is a quiet fill).
+        private func inkGlassRows() {
+            guard usesGlassRows else { return }
+            let offset = collectionView.contentOffset
+            let rect = cardRect.flatMap { focusCard.isHidden || focusCard.isPlate ? nil : $0.offsetBy(dx: offset.x, dy: offset.y) }
+            let alpha = focusCard.alpha
+            for case let cell as Cell in collectionView.visibleCells {
+                guard let glass = cell.glass else { continue }
+                let covered = rect.map { cell.frame.intersects($0) } ?? false
+                if covered || glass.hasInk { glass.applyInk(card: covered ? rect : nil, in: collectionView, alpha: alpha) }
+            }
+        }
+
+        func requestFocus(_ target: LiveTVGuideFocusTarget) {
+            requestFocus(target, scrolls: true)
+        }
+
+        private func requestFocus(_ target: LiveTVGuideFocusTarget, scrolls: Bool) {
+            guard usesGlassRows, let index = indices[target.rowID] else { return }
+            pendingFocus = target
+            let path = IndexPath(item: index, section: 0)
+            if scrolls, collectionView.cellForItem(at: path) == nil {
+                collectionView.layoutIfNeeded()
+                if collectionView.cellForItem(at: path) == nil {
+                    parentView?.scrollController.scrollTo(target.rowID, anchor: .center)
+                    collectionView.layoutIfNeeded()
+                }
+            }
+            guard let cell = collectionView.cellForItem(at: path) as? Cell, cell.glassRowID == target.rowID,
+                  let view = cell.glass?.focusView(for: target) else { return }
+            view.superview?.layoutIfNeeded()
+            moveFocus(to: view, target: target)
+            if glassFocused == target {
+                // Already there, so no focus change reports it: confirm it now.
+                pendingFocus = nil
+                redirectTarget = nil
+                deliverGlassFocus()
+            }
+        }
+
+        private func schedulePendingFocusRetry() {
+            guard !pendingRetryScheduled else { return }
+            pendingRetryScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                pendingRetryScheduled = false
+                if let pendingFocus { requestFocus(pendingFocus, scrolls: false) }
+            }
+        }
+
+        private func moveFocus(to view: UIView, target: LiveTVGuideFocusTarget) {
+            guard let system = UIFocusSystem.focusSystem(for: collectionView) else { return }
+            redirectTarget = target
+            redirectView = view
+            defer { redirectView = nil }
+            if (system.focusedItem as? UIView)?.isDescendant(of: collectionView) == true {
+                system.requestFocusUpdate(to: self)
+                system.updateFocusIfNeeded()
+            } else {
+                parentView?.requestListFocus()
+            }
+            if system.focusedItem === view { redirectTarget = nil }
+        }
+
+        fileprivate func preferredView(in cell: Cell? = nil) -> UIView? {
+            let view = redirectView ?? redirectTarget.flatMap { target in
+                indices[target.rowID].flatMap { index in
+                    (collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? Cell)?.glass?.focusView(for: target)
+                }
+            }
+            guard let view else { return nil }
+            if let cell, !view.isDescendant(of: cell) { return nil }
+            return view
+        }
+
+        override var preferredFocusEnvironments: [any UIFocusEnvironment] {
+            if let view = preferredView() { return [view] }
+            return super.preferredFocusEnvironments
+        }
+
+        override func indexPathForPreferredFocusedView(in collectionView: UICollectionView) -> IndexPath? {
+            guard let row = redirectTarget?.rowID, let index = indices[row] else { return nil }
+            return IndexPath(item: index, section: 0)
+        }
+
+        // MARK: Up/Down motion
+
+        /// Whether Up/Down moves glide with the focus card (not under Reduce Motion or VoiceOver, where tvOS's own
+        /// focus scrolling and the cells' own focus look stay as they are).
+        private var glides: Bool {
+            swiftUIEnvironment?.accessibilityReduceMotion != true && !UIAccessibility.isReduceMotionEnabled
+                && !UIAccessibility.isVoiceOverRunning
+        }
+
+        /// An Up/Down move is under way: the list glides itself, and tvOS's focus scrolling is redirected.
+        private var ownsVerticalMotion: Bool { cardRect != nil }
+
+        /// Where the list rests for focus on row `index`: where it is (or is gliding to) while the row has
+        /// `PrototypeGuideMotion.edgeRows` whole rows beyond it, otherwise the nearest row edge that shows them.
+        private func revealOffset(row index: Int) -> CGFloat? {
+            let height = collectionView.bounds.height
+            guard rowIDs.indices.contains(index), height > 0 else { return nil }
+            let margin = PrototypeGuideMotion.edgeRows
+            let last = rowIDs.count - 1
+            let path = { (item: Int) in IndexPath(item: min(last, max(0, item)), section: 0) }
+            guard let above = guideLayout.layoutAttributesForItem(at: path(index - margin))?.frame,
+                  let below = guideLayout.layoutAttributesForItem(at: path(index + margin))?.frame else { return nil }
+            var y = scroller.isGliding ? scroller.destination : collectionView.contentOffset.y
+            // A row's frame ends with the gap under it.
+            let bottom = below.maxY - PrototypeLayout.rowGap - height
+            if y < bottom - 0.5 { y = guideLayout.verticalStop(for: bottom, height: height, movingDown: true) ?? bottom }
+            let top = above.minY - guideLayout.lead
+            if y > top + 0.5 { y = guideLayout.verticalStop(for: top, height: height, movingDown: false) ?? top }
+            let maxY = max(0, guideLayout.collectionViewContentSize.height - height)
+            return min(maxY, max(0, y))
+        }
+
+        private func glideToReveal(row index: Int) {
+            guard let y = revealOffset(row: index) else { return }
+            guard scroller.isGliding || abs(collectionView.contentOffset.y - y) >= 0.5 else { return }
+            rowEdgeSettle?.cancel()
+            settledY = y
+            scroller.glide(to: y)
+        }
+
+        /// The focused look the card stands in for, in the list's content coordinates: a programme is clipped to the
+        /// visible timeline, as its cell is.
+        private func cardFrame(for item: (any UIFocusItem)?) -> CGRect? {
+            guard let frame = NativeFocusRegion.frame(of: item, in: collectionView) else { return nil }
+            guard timelineRange(of: item) != nil else { return frame }
+            let geometry = guideLayout.horizontal
+            let bounds = collectionView.bounds
+            let lower = geometry.isRTL ? bounds.minX : bounds.minX + geometry.pinnedWidth
+            let upper = geometry.isRTL ? bounds.maxX - geometry.pinnedWidth : bounds.maxX
+            let minX = max(frame.minX, lower), maxX = min(frame.maxX, upper)
+            return maxX > minX ? CGRect(x: minX, y: frame.minY, width: maxX - minX, height: frame.height) : frame
+        }
+
+        /// An Up/Down press: the card takes over the focused look from `item` and follows focus to the next row.
+        private func beginFocusCard(from item: any UIFocusItem) {
+            cancelSettled()
+            if !reportsMotion {
+                reportsMotion = true
+                parentView?.motionChanged(true)
+            }
+            cardLitAt = nil
+            if cardRect == nil {
+                guard let frame = cardFrame(for: item) else { return }
+                let offset = collectionView.contentOffset
+                cardRect = frame.offsetBy(dx: -offset.x, dy: -offset.y)
+                cardVelocity = (0, 0, 0, 0)
+                cardTime = CACurrentMediaTime()
+                cardTarget = item
+                cardIsHeld = false
+                focusCard.style(isPlate: isInLeadingColumn(item))
+                focusCard.alpha = 1
+                // Shown before it is placed: the ink and the edge fade's exemption skip a hidden card, which left the
+                // press's first frame a blank white card.
+                focusCard.isHidden = false
+                placeFocusCard()
+                positionedCollection.locksVerticalOffset = true
+            }
+            setFocusDeferred(true)
+            if cardLink == nil {
+                let link = CADisplayLink(target: self, selector: #selector(focusCardStep(_:)))
+                link.add(to: .main, forMode: .common)
+                cardLink = link
+            }
+        }
+
+        /// The card moves only here, once a frame, toward where the focused control comes to rest on screen.
+        @objc private func focusCardStep(_ link: CADisplayLink) {
+            guard let shown = cardRect else { return endFocusCard() }
+            #if DEBUG
+            pacingProbe.noteMotion()
+            #endif
+            let now = CACurrentMediaTime()
+            if let row = pendingHeldRow, !scroller.isGliding {
+                // A released hold lands focus once the list has stopped, so the row is there to take it.
+                pendingHeldRow = nil
+                lastVerticalPress = now
+                if rowIDs.indices.contains(row) { focusHeldRow(rowIDs[row]) }
+                guideLayout.pinnedFocusIndex = nil
+            }
+            let offset = collectionView.contentOffset
+            let destination = scroller.isGliding ? scroller.destination : offset.y
+            let target = cardTarget as? any UIFocusItem
+            let resting = cardFrame(for: target)?.offsetBy(dx: -offset.x, dy: -destination) ?? shown
+            let time = link.targetTimestamp
+            let dt = CGFloat(min(max(0, time - cardTime), 0.05))
+            cardTime = time
+            var v = cardVelocity
+            let x = PrototypeGuideMotion.springStep(shown.minX, resting.minX, &v.0, dt)
+            let y = PrototypeGuideMotion.springStep(shown.minY, resting.minY, &v.1, dt)
+            let w = PrototypeGuideMotion.springStep(shown.width, resting.width, &v.2, dt)
+            let h = PrototypeGuideMotion.springStep(shown.height, resting.height, &v.3, dt)
+            let arrived = abs(x - resting.minX) < 0.5 && abs(y - resting.minY) < 0.5
+                && abs(w - resting.width) < 0.5 && abs(h - resting.height) < 0.5
+                && max(abs(v.0), abs(v.1), abs(v.2), abs(v.3)) < 20
+            cardVelocity = arrived ? (0, 0, 0, 0) : v
+            cardRect = arrived ? resting : CGRect(x: x, y: y, width: w, height: h)
+            // A held button shows no focus: the card fades out until the list settles.
+            let alpha: CGFloat = cardIsHeld ? 0 : 1
+            if focusCard.alpha != alpha {
+                let next = focusCard.alpha + (alpha - focusCard.alpha) * (1 - exp(-45 * dt))
+                focusCard.alpha = abs(next - alpha) < 0.02 ? alpha : next
+            }
+            placeFocusCard()
+            if let lit = cardLitAt {
+                // The gate is open: the cell draws its focused look within a frame or two, then the card goes.
+                if now - lit >= PrototypeGuideMotion.cardHandoff { endFocusCard() }
+                return
+            }
+            let pause = cardIsHeld ? PrototypeGuideMotion.heldLightUpPause
+                : tapsAreQuick ? PrototypeGuideMotion.quickTapLightUpPause : PrototypeGuideMotion.lightUpPause
+            if arrived, !scroller.isGliding, pendingHeldRow == nil, acceleratedHoldIndex == nil,
+               verticalHoldRecognizer?.isTrackingPress != true, target != nil, focusedItem === target,
+               now - lastVerticalPress >= pause {
+                setFocusDeferred(false)
+                cardLitAt = now
+            }
+        }
+
+        private func focusHeldRow(_ row: LiveTVGuideRowID) {
+            if acceleratedHoldInLeadingColumn {
+                parentView?.focusChannel?(row)
+            } else if let focusRow = parentView?.focusAdjacentCurrent ?? parentView?.focusAcceleratedRow {
+                focusRow(row)
+            } else {
+                parentView?.focusChannel?(row)
+            }
+        }
+
+        /// Keeps the card at its place on screen as the list scrolls beneath it.
+        private func placeFocusCard() {
+            guard let rect = cardRect else { return }
+            let offset = collectionView.contentOffset
+            focusCard.place(rect.offsetBy(dx: offset.x, dy: offset.y))
+            inkGlassRows()
+            updateEdgeFade()
+        }
+
+        /// The move is over or went elsewhere: the focused control draws its own look again.
+        private func endFocusCard() {
+            cardLink?.invalidate()
+            cardLink = nil
+            pendingHeldRow = nil
+            cardLitAt = nil
+            cardIsHeld = false
+            cardTarget = nil
+            if guideLayout.pinnedFocusIndex != nil { guideLayout.pinnedFocusIndex = nil }
+            positionedCollection.locksVerticalOffset = false
+            if cardRect != nil {
+                cardRect = nil
+                focusCard.isHidden = true
+                focusCard.alpha = 1
+            }
+            setFocusDeferred(false)
+            inkGlassRows()
+            refreshFocusedFrame()
+            updateEdgeFade()
+            if usesGlassRows || scrollReportDeferred || reportsMotion { scheduleSettled() }
         }
 
         func cancelVerticalHold() {
@@ -1177,6 +1807,30 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             }
         }
 
+        /// Whether Up/Down presses may be taken from the focus engine now (`moveVertically`). The window's own
+        /// focus movement waits on the press recognizer only then.
+        var takesVerticalPresses: Bool {
+            guard usesGlassRows, glides, let item = focusedItem, rowIndex(of: item) != nil else { return false }
+            return isInLeadingColumn(item) || parentView?.focusAdjacentCurrent != nil
+        }
+
+        /// Up/Down on a guide row, taken from the focus engine: focus lands on the adjacent row's control at once,
+        /// the channel plate from a plate and otherwise the programme airing now (straight Up/Down's entry). tvOS's
+        /// directional search snapshots every focus region under its search area, deep into each row, on every press,
+        /// and the guide then redirected most of its landings to the airing programme anyway. Returns false to leave
+        /// the press to tvOS: at either end, while the timeline is browsed, or with the row not built.
+        func moveVertically(down: Bool) -> Bool {
+            guard takesVerticalPresses, let item = focusedItem, let index = rowIndex(of: item) else { return false }
+            let next = index + (down ? 1 : -1)
+            guard rowIDs.indices.contains(next),
+                  let cell = collectionView.cellForItem(at: IndexPath(item: next, section: 0)) as? Cell,
+                  cell.glassRowID == rowIDs[next], let glass = cell.glass,
+                  let target = isInLeadingColumn(item) ? glass.plateTarget : glass.entryTarget,
+                  let view = glass.focusView(for: target), view.canBecomeFocused else { return false }
+            moveFocus(to: view, target: target)
+            return UIFocusSystem.focusSystem(for: collectionView)?.focusedItem === view
+        }
+
         private func prepareVerticalHold(movingDown: Bool) -> Bool {
             guard !rowIDs.isEmpty, let item = focusedItem, let index = rowIndex(of: item) else { return false }
             // Up at row 0 belongs to `topExit` (focus heading); Down at the last row has nowhere to go.
@@ -1187,6 +1841,11 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             guideLayout.pinnedPressIndex = index
             acceleratedHoldMovingDown = movingDown
             acceleratedHoldInLeadingColumn = isLeadingColumnFocused
+            let now = CACurrentMediaTime()
+            tapsAreQuick = cardRect != nil && now - lastVerticalPress < PrototypeGuideMotion.quickTapGap
+            lastVerticalPress = now
+            pendingHeldRow = nil
+            if glides { beginFocusCard(from: item) }
             return true
         }
 
@@ -1199,6 +1858,10 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             acceleratedHoldInLeadingColumn = isLeadingColumnFocused
             acceleratedHoldIndex = current
             acceleratedHoldStartedAt = ProcessInfo.processInfo.systemUptime - PrototypeGuideVerticalScrollAccelerator.holdDelay
+            if cardRect != nil {
+                cardIsHeld = true
+                guideLayout.pinnedFocusIndex = current
+            }
             stepVerticalHold()
         }
 
@@ -1218,10 +1881,19 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 return
             }
             acceleratedHoldIndex = targetIndex
-            scrollAndFocusAcceleratedRow(at: targetIndex, movingDown: acceleratedHoldMovingDown)
-            acceleratedHoldTimer = Timer.scheduledTimer(withTimeInterval: step.interval, repeats: false) { [weak self] _ in
+            lastVerticalPress = CACurrentMediaTime()
+            if cardRect != nil {
+                // The list glides toward the held row; focus follows once the list stops (see `focusCardStep`).
+                glideToReveal(row: targetIndex)
+            } else {
+                scrollAndFocusAcceleratedRow(at: targetIndex, movingDown: acceleratedHoldMovingDown)
+            }
+            // Common modes: a default-mode timer stops while the list reports scrolling, which froze a hold mid-way.
+            let timer = Timer(timeInterval: step.interval, repeats: false) { [weak self] _ in
                 Task { @MainActor in self?.stepVerticalHold() }
             }
+            RunLoop.main.add(timer, forMode: .common)
+            acceleratedHoldTimer = timer
         }
 
         private func scrollAndFocusAcceleratedRow(at index: Int, movingDown: Bool) {
@@ -1262,7 +1934,10 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             if guideLayout.pinnedPressIndex != nil {
                 guideLayout.pinnedPressIndex = nil
             }
-            if let finalIndex, rowIDs.indices.contains(finalIndex) {
+            if let finalIndex, rowIDs.indices.contains(finalIndex), cardRect != nil {
+                lastVerticalPress = CACurrentMediaTime()
+                pendingHeldRow = finalIndex
+            } else if let finalIndex, rowIDs.indices.contains(finalIndex) {
                 let row = rowIDs[finalIndex]
                 if acceleratedHoldInLeadingColumn {
                     parentView?.focusChannel?(row)
@@ -1279,6 +1954,13 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.scrollReportScheduled = false
+                if self.cardRect != nil || self.scroller.isGliding {
+                    // Mid-move: reporting re-renders the page and re-pages listings around the new row. Report where the
+                    // move ends instead (`endFocusCard`).
+                    self.scrollReportDeferred = true
+                    return
+                }
+                self.scrollReportDeferred = false
                 guard let parentView = self.parentView,
                       parentView.scrollController.collection === self.collectionView, self.collectionView.window != nil,
                       self.positionedCollection.pendingPlacement == nil else { return }
@@ -1299,6 +1981,26 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
     }
 
     final class Cell: UICollectionViewCell {
+        /// The UIKit glass row, when the list draws its rows with it (`glassRow`).
+        private(set) var glass: PrototypeGuideGlassRow?
+        var glassRowID: LiveTVGuideRowID?
+        weak var owner: Controller?
+        var hostedRowID: LiveTVGuideRowID? { glassRowID ?? stationaryState?.id }
+
+        func installGlass() -> PrototypeGuideGlassRow {
+            if let glass { return glass }
+            let row = PrototypeGuideGlassRow()
+            contentView.insertSubview(row.stationary, belowSubview: scrollingClip)
+            scrollingClip.addSubview(row.programmes)
+            glass = row
+            return row
+        }
+
+        override var preferredFocusEnvironments: [any UIFocusEnvironment] {
+            if let view = owner?.preferredView(in: self) { return [view] }
+            return super.preferredFocusEnvironments
+        }
+
         var stationaryHost: UIHostingController<HostedRow<Stationary>>?
         var scrollingHost: UIHostingController<HostedRow<Scrolling>>?
         var stationaryState: RowState<Stationary>?
@@ -1335,6 +2037,17 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             scrollingClip.frame = CGRect(x: clip.minX, y: 0, width: clip.width, height: height)
             // Equal shifts of frame and bounds keep the programme host fixed in content coordinates.
             scrollingClip.bounds.origin.x = clip.minX
+            if let glass {
+                let stationary = CGRect(x: x, y: 0, width: geometry.width, height: height)
+                let programmes = CGRect(x: geometry.isRTL ? 0 : geometry.pinnedWidth, y: 0,
+                                        width: geometry.contentWidth - geometry.pinnedWidth, height: height)
+                let resized = glass.stationary.bounds.size != stationary.size || glass.programmes.bounds.size != programmes.size
+                glass.stationary.frame = stationary
+                glass.programmes.frame = programmes
+                if resized { glass.layoutPlanes() }
+                glass.setOffset(geometry.logical(x))
+                return
+            }
             scrollingHost?.view.frame = CGRect(x: geometry.isRTL ? 0 : geometry.pinnedWidth, y: 0,
                 width: geometry.contentWidth - geometry.pinnedWidth, height: height)
             // Render both planes in this pass, so a row's station and programmes appear in the same frame. Only when
@@ -1375,6 +2088,39 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
 /// Native focus is free to move and vertically reveal its selection, but the
 /// guide, not UIKit's full-card reveal heuristic, chooses horizontal targets.
 private final class GuideCollectionView: UICollectionView {
+    /// The focus engine's search: see `PrototypeGuideCollectionLayout.answersOnlyViewport`.
+    override func focusItems(in rect: CGRect) -> [any UIFocusItem] {
+        guard let layout = collectionViewLayout as? PrototypeGuideCollectionLayout else { return super.focusItems(in: rect) }
+        layout.answersOnlyViewport = true
+        layout.cutQuery = false
+        let items = super.focusItems(in: rect)
+        layout.answersOnlyViewport = false
+        // UIKit keeps the attributes it validated for the searched rect; let the next layout pass ask again for the
+        // rows the search was not given, so a glide into them builds them.
+        if layout.cutQuery { layout.invalidateLayout() }
+        return items
+    }
+
+    /// While the guide glides itself for Up/Down, only its own writes (and a touch drag) move the list vertically:
+    /// tvOS's focus scrolling would otherwise pull it toward the focused row and fight the glide.
+    var locksVerticalOffset = false
+    private var ownedVerticalWrites = 0
+
+    func owningVerticalOffset(_ body: () -> Void) {
+        ownedVerticalWrites += 1
+        defer { ownedVerticalWrites -= 1 }
+        body()
+    }
+
+    private func admitted(_ offset: CGPoint) -> CGPoint {
+        guard locksVerticalOffset, ownedVerticalWrites == 0, !isTracking else { return offset }
+        let current = super.contentOffset.y
+        // Let UIKit pull an offset back inside shrunken content.
+        let maximum = max(0, contentSize.height - bounds.height)
+        guard current >= 0, current <= maximum else { return offset }
+        return CGPoint(x: offset.x, y: current)
+    }
+
     /// The owner's visible-motion target for a timeline shift (about 100 ms).
     static let timelineDuration: TimeInterval = 0.1
     private var timelineAnimator: UIViewPropertyAnimator?
@@ -1452,13 +2198,13 @@ private final class GuideCollectionView: UICollectionView {
         get { super.contentOffset }
         set {
             let current = super.contentOffset
-            let proposed = CGPoint(x: isMovingTimeline ? newValue.x : current.x, y: newValue.y)
+            let proposed = admitted(CGPoint(x: isMovingTimeline ? newValue.x : current.x, y: newValue.y))
             if proposed != current { super.contentOffset = proposed }
         }
     }
 
     override func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
-        let proposed = CGPoint(x: isMovingTimeline ? contentOffset.x : super.contentOffset.x, y: contentOffset.y)
+        let proposed = admitted(CGPoint(x: isMovingTimeline ? contentOffset.x : super.contentOffset.x, y: contentOffset.y))
         if proposed != super.contentOffset { super.setContentOffset(proposed, animated: animated) }
     }
 
@@ -1611,6 +2357,10 @@ struct PrototypeGuideVerticalScrollAccelerator {
 /// `PrototypeGuideVerticalScrollAccelerator`, while leaving short single taps 100% native.
 private final class GuideVerticalHoldRecognizer: UIGestureRecognizer {
     private let shouldBeginTracking: (Bool) -> Bool
+    private let takesPresses: () -> Bool
+    private let takePress: (Bool) -> Bool
+    /// The press moved focus itself (`takePress`): the focus engine never sees it.
+    private var tookPress = false
     private let onHoldActivated: (Bool) -> Void
     private let onHoldEnded: () -> Void
     private var trackedPress: UIPress?
@@ -1620,10 +2370,14 @@ private final class GuideVerticalHoldRecognizer: UIGestureRecognizer {
 
     init(
         shouldBeginTracking: @escaping (Bool) -> Bool,
+        takesPresses: @escaping () -> Bool,
+        takePress: @escaping (Bool) -> Bool,
         onHoldActivated: @escaping (Bool) -> Void,
         onHoldEnded: @escaping () -> Void
     ) {
         self.shouldBeginTracking = shouldBeginTracking
+        self.takesPresses = takesPresses
+        self.takePress = takePress
         self.onHoldActivated = onHoldActivated
         self.onHoldEnded = onHoldEnded
         super.init(target: nil, action: nil)
@@ -1637,15 +2391,29 @@ private final class GuideVerticalHoldRecognizer: UIGestureRecognizer {
         delaysTouchesEnded = false
     }
 
-    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { isHoldActive }
+    /// Up or Down is down, held or not yet released.
+    var isTrackingPress: Bool { trackedPress != nil }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { isHoldActive || tookPress }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func shouldBeRequiredToFail(by otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // The window's focus movement waits for this recognizer's decision, but only while presses may be taken: a
+        // press left to tvOS is failed at once in `pressesBegan`, and otherwise nothing waits.
+        guard takesPresses(), let view, let ancestor = otherGestureRecognizer.view,
+              view !== ancestor, view.isDescendant(of: ancestor) else { return false }
+        return otherGestureRecognizer.allowedPressTypes.contains {
+            $0.intValue == UIPress.PressType.upArrow.rawValue || $0.intValue == UIPress.PressType.downArrow.rawValue
+        }
+    }
 
     func cancelActiveHold() {
         armTimer?.invalidate()
         armTimer = nil
         trackedPress = nil
-        let wasActive = isHoldActive
+        let wasActive = isHoldActive || tookPress
         isHoldActive = false
+        tookPress = false
         if wasActive, state == .began || state == .changed {
             state = .cancelled
         }
@@ -1657,25 +2425,36 @@ private final class GuideVerticalHoldRecognizer: UIGestureRecognizer {
             return
         }
         let down = press.type == .downArrow
+        let mayTake = takesPresses()
         guard shouldBeginTracking(down) else {
             state = .failed
+            return
+        }
+        if takePress(down) {
+            tookPress = true
+            state = .began
+        } else if mayTake {
+            // The window's focus movement is waiting on this recognizer: fail now so tvOS moves focus at once.
+            state = .failed
+            onHoldEnded()
             return
         }
         trackedPress = press
         movingDown = down
         armTimer?.invalidate()
-        armTimer = Timer.scheduledTimer(
-            withTimeInterval: PrototypeGuideVerticalScrollAccelerator.holdDelay, repeats: false
-        ) { [weak self] _ in
+        // Common modes, so a hold that starts while the list glides still arms on time.
+        let timer = Timer(timeInterval: PrototypeGuideVerticalScrollAccelerator.holdDelay, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.armTimerFired() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        armTimer = timer
     }
 
     private func armTimerFired() {
         armTimer = nil
         guard trackedPress != nil, !isHoldActive else { return }
         isHoldActive = true
-        state = .began
+        state = tookPress ? .changed : .began
         onHoldActivated(movingDown)
     }
 
@@ -1693,8 +2472,9 @@ private final class GuideVerticalHoldRecognizer: UIGestureRecognizer {
         armTimer?.invalidate()
         armTimer = nil
         trackedPress = nil
-        let wasActive = isHoldActive
+        let wasActive = isHoldActive || tookPress
         isHoldActive = false
+        tookPress = false
         onHoldEnded()
         if wasActive {
             state = cancelled ? .cancelled : .ended
@@ -1708,7 +2488,154 @@ private final class GuideVerticalHoldRecognizer: UIGestureRecognizer {
         armTimer = nil
         trackedPress = nil
         isHoldActive = false
+        tookPress = false
         super.reset()
+    }
+}
+/// Timing and the spring for the guide's own Up/Down motion.
+enum PrototypeGuideMotion {
+    /// Whole rows kept in view beyond the focused one as Up/Down nears an edge.
+    static let edgeRows = 1
+    /// How long the guide must be still before a move is reported to the page (`scheduleSettled`).
+    static let settleDelay: CFTimeInterval = 0.2
+    /// How long taps must pause, with the card arrived and the list still, before the focused cell draws its own look
+    /// (its text) again. The solid card covers the cell while it switches, so nothing flashes; the pause only keeps
+    /// the text from blinking between quick taps.
+    static let lightUpPause: CFTimeInterval = 0.25
+    /// The pause while taps come quickly (less than `quickTapGap` apart): longer than the gap between them.
+    static let quickTapLightUpPause: CFTimeInterval = 0.5
+    static let quickTapGap: CFTimeInterval = 0.7
+    /// The same once a held button is let go: the list is already settling.
+    static let heldLightUpPause: CFTimeInterval = 0.15
+    /// How long the card stays once the cell's own focused look is switched back on, so nothing blinks in between.
+    static let cardHandoff: CFTimeInterval = 0.05
+    /// The card's spring: settles a row step in about 0.16 s.
+    static let cardFrequency: CGFloat = 2 * .pi / 0.16
+
+    /// Advances a critically damped spring toward `target` by `dt` (exact solution, so a late frame lands where an
+    /// on-time one would have).
+    static func springStep(_ position: CGFloat, _ target: CGFloat, _ velocity: inout CGFloat, _ dt: CGFloat) -> CGFloat {
+        let omega = cardFrequency
+        let offset = position - target
+        let decay = exp(-omega * dt)
+        let slope = velocity + omega * offset
+        velocity = (velocity - omega * slope * dt) * decay
+        return target + (offset + slope * dt) * decay
+    }
+}
+
+/// Glides the guide to a vertical offset on a critically damped spring.
+///
+/// The spring is pulled by a goal that walks to the destination at a steady rate, timed by how quickly the presses
+/// come. Repeated presses then move the list at an even speed, instead of a surge and a slowdown for every row.
+@MainActor
+final class PrototypeGuideVerticalScroller: NSObject {
+    weak var scrollView: UIScrollView?
+    private var link: CADisplayLink?
+    /// Where the glide comes to rest.
+    private(set) var destination: CGFloat = 0
+    /// Where the spring pulls now, on its way to `destination`.
+    private var goal: CGFloat = 0
+    private var goalSpeed: CGFloat = 0
+    private var lastGlide: CFTimeInterval = 0
+    /// The unrounded position: the scroll view keeps whole pixels, which would otherwise stall the spring short of its
+    /// target.
+    private var position: CGFloat = 0
+    private var velocity: CGFloat = 0
+    private var time: CFTimeInterval = 0
+    private let stiffness: CGFloat = 2 * .pi / 0.18
+
+    var isGliding: Bool { link != nil }
+
+    /// How long the goal takes to reach a new destination: the time since the previous move while presses keep coming,
+    /// otherwise a short default.
+    static func goalDuration(sincePreviousMove interval: TimeInterval?) -> TimeInterval {
+        guard let interval, interval < 0.3 else { return 0.12 }
+        return min(max(interval, 0.05), 0.2)
+    }
+
+    func glide(to y: CGFloat, now: CFTimeInterval = CACurrentMediaTime()) {
+        // Several callers settle the same move; only a new destination is a new move.
+        if link != nil, y == destination { return }
+        let duration = Self.goalDuration(sincePreviousMove: link == nil ? nil : now - lastGlide)
+        lastGlide = now
+        if link == nil {
+            velocity = 0
+            position = scrollView?.contentOffset.y ?? y
+            goal = position
+            time = now
+            let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+        destination = y
+        goalSpeed = abs(destination - goal) / CGFloat(duration)
+    }
+
+    func stop() {
+        guard let link else { return }
+        link.invalidate()
+        self.link = nil
+        velocity = 0
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        guard let scrollView else { return stop() }
+        // Position the frame for when it reaches the screen.
+        let now = link.targetTimestamp
+        let dt = CGFloat(min(max(0, now - time), 1.0 / 20))
+        time = now
+        let remaining = destination - goal
+        let walk = goalSpeed * dt
+        goal = abs(remaining) <= walk ? destination : goal + (remaining < 0 ? -walk : walk)
+        let omega = stiffness
+        if abs(scrollView.contentOffset.y - position) > 1 { position = scrollView.contentOffset.y }
+        let delta = position - goal
+        let decay = exp(-omega * dt)
+        let nextDelta = (delta + (velocity + omega * delta) * dt) * decay
+        velocity = (velocity - omega * (velocity + omega * delta) * dt) * decay
+        let done = goal == destination && abs(nextDelta) < 0.25 && abs(velocity) < 10
+        position = done ? goal : goal + nextDelta
+        let offset = CGPoint(x: scrollView.contentOffset.x, y: position)
+        if let guide = scrollView as? GuideCollectionView {
+            guide.owningVerticalOffset { guide.contentOffset = offset }
+        } else {
+            scrollView.contentOffset = offset
+        }
+        if done { stop() }
+    }
+}
+
+/// The focus look the guide draws itself while Up/Down is under way: the focused cell's white card (a plate's soft
+/// fill), without its text, sliding from row to row. The cell's own look comes back once it lands.
+final class PrototypeGuideFocusCard: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        layer.zPosition = 1_000
+        layer.cornerCurve = .continuous
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private(set) var isPlate = false
+
+    func style(isPlate: Bool) {
+        self.isPlate = isPlate
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backgroundColor = isPlate ? UIColor.white.withAlphaComponent(PrototypePlayingGlass.focusedPlateFillOpacity) : .white
+        layer.cornerRadius = isPlate ? PrototypeLayout.rowRadius : PrototypeLayout.programRadius
+        CATransaction.commit()
+    }
+
+    func place(_ rect: CGRect) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frame = rect
+        CATransaction.commit()
     }
 }
 #endif

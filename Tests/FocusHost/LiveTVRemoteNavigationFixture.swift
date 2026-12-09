@@ -17,9 +17,9 @@ struct LiveTVRemoteNavigationFixture: View {
     @State private var model = GuideNavigationFixture.makeModel(
         showsLongProgramme: false, showsLoopRun: false, benchmarksPagingDuration: false)
     @State private var imports = LiveTVPrototypeImportModel()
-    @State private var selectedID: String? = "channel-0"
-    @State private var selectedRow: LiveTVGuideRowID? = .init(channelID: "channel-0")
-    @State private var focusedProgram: LiveTVPrototypeProgram?
+    @State private var selection = LiveTVGuideHeroSelection(channelID: "channel-0", rowID: .init(channelID: "channel-0"))
+    private var selectedID: String? { selection.channelID }
+    private var focusedProgram: LiveTVPrototypeProgram? { selection.program }
     @State private var hasFocus = false
     @State private var railActive = false
     @State private var restoring = true
@@ -61,8 +61,7 @@ struct LiveTVRemoteNavigationFixture: View {
             .frame(height: layout.heroHeight)
             PrototypeBrowser(
                 model: model, imports: imports,
-                selectedID: $selectedID, selectedRowID: $selectedRow,
-                railActive: $railActive, focusedProgram: $focusedProgram, hasFocus: $hasFocus,
+                selection: selection, railActive: $railActive, hasFocus: $hasFocus,
                 topRequest: 0, nowRequest: 0,
                 guideOffset: $guideOffset, timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
                 restoreFocusRequest: 1, isPresented: true, isRestoringFocus: restoring,

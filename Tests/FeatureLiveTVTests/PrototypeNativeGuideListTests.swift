@@ -132,7 +132,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         }
     }
 
-    func testLayoutIncludesSectionHeadersAndOnlyReturnsIntersectingRows() throws {
+    func testLayoutIncludesSectionHeadersAndReturnsVisibleRowsPlusOneBufferRow() throws {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(
             frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
@@ -142,19 +142,21 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         for (index, height) in expectedHeights.enumerated() {
             let attributes = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: index, section: 0)))
             XCTAssertEqual(attributes.frame, CGRect(x: 0, y: y, width: 1_400, height: height))
+            // One row is kept built beyond each edge, so a move never builds the row it reveals.
             XCTAssertEqual(
-                layout.layoutAttributesForElements(in: attributes.frame)?.map(\.indexPath.item), [index])
+                layout.layoutAttributesForElements(in: attributes.frame)?.map(\.indexPath.item),
+                Array(max(0, index - 1)...(index + 1)))
             y += height
         }
         let target = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: 99_900, section: 0)))
         let visible = try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(
             x: 0, y: target.frame.minY, width: 1_400, height: 720)))
-        XCTAssertEqual(visible.map(\.indexPath.item), Array(99_900..<99_905))
+        XCTAssertEqual(visible.map(\.indexPath.item), Array(99_899...99_905))
         // The content ends at the last row's bottom edge (no gap under it), so the end is a whole number of rows.
         XCTAssertEqual(layout.collectionViewContentSize.height, PrototypeLayout.guideLead + 100_000 * 144 + 2 * 68 - PrototypeLayout.rowGap)
         XCTAssertEqual(layout.collectionViewContentSize.width, collection.bounds.width)
         XCTAssertNil(layout.layoutAttributesForItem(at: IndexPath(item: 100_000, section: 0)))
-        XCTAssertTrue(try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(x: 0, y: -100, width: 100, height: 10))).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(x: 0, y: -1_000, width: 100, height: 10))).isEmpty)
     }
 
     func testLayoutAdaptsToScaledHeightsWidthAndCatalogRemoval() throws {

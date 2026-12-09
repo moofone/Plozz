@@ -133,7 +133,10 @@ struct NavigationRailView: View {
     let profile: Profile
     let entries: [NavigationRailLibraryEntry]
     let destinations: [NavigationRailDestination]
-    @Binding var selection: NavigationRailDestination
+    /// The current destination, read only. A value rather than a binding: a binding is a dynamic property that SwiftUI
+    /// checked on every graph update, so every remote press re-ran this body (and resolved every row's text) even
+    /// though the selection never changed.
+    let selection: NavigationRailDestination
     /// Mirrors "focus is inside the rail" outward, so the shell can coordinate
     /// preferred focus and directional fallback while the overlay is open.
     @Binding var isExpandedOutward: Bool
