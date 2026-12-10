@@ -1030,6 +1030,21 @@ final class IPTVIntegrationTests: XCTestCase {
             let requested = Set(channels.map(\.id))
             return saved?.filter { requested.contains($0.channelID) }
         }
+        var searches: [(url: URL, query: String, channels: [String])] = []
+        func searchProgrammes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,
+            trustsGuideIDs: Bool, catalogRevision: String?,
+            pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
+        ) async throws -> [ServerLiveTVProgramme]? {
+            searches.append((url, query, channels.map(\.id)))
+            let requested = Set(channels.map(\.id))
+            return saved.map { saved in
+                Array(saved.filter {
+                    requested.contains($0.channelID) && $0.title.localizedCaseInsensitiveContains(query)
+                        && $0.startDate < to && $0.endDate > from
+                }.prefix(limit))
+            }
+        }
         func updateSaved(
             url: URL, catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
             download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
@@ -1074,6 +1089,39 @@ final class IPTVIntegrationTests: XCTestCase {
         XCTAssertEqual(listingRequests(), ["11", "10", "11"])
         downloads = await index.downloadsFor
         XCTAssertEqual(downloads, [["live:10", "live:11"]])
+    }
+
+    /// SIRI_LIVE_TV: an account's saved guide is searchable for every lineup channel, read locally without a request.
+    func testSearchSavedGuideReturnsSavedMatches() async throws {
+        IPTVFixture.state.handler = Self.twoChannelXtream
+        let from = Date(timeIntervalSince1970: 100), to = Date(timeIntervalSince1970: 500)
+        let index = SavedGuideIndex(saved: [
+            .init(id: "a", channelID: "live:10", title: "Pokémon Journeys", startDate: from, endDate: to),
+            .init(id: "b", channelID: "live:11", title: "Match of the Day", startDate: from, endDate: to),
+        ])
+        let provider = try await makeXtreamGuideProvider(guideIndex: index) { _, _, _, _, _ in
+            XCTFail("Searching never loads a guide document.")
+            return []
+        }
+        _ = try await provider.liveTVChannels()
+        let requestsBefore = IPTVFixture.state.requests.count
+
+        let all = try await provider.searchSavedLiveTVGuide(query: "pokémon", channelIDs: nil, from: from, to: to, limit: 10)
+        XCTAssertEqual(all.map(\.title), ["Pokémon Journeys"])
+        let narrowed = try await provider.searchSavedLiveTVGuide(
+            query: "pokémon", channelIDs: ["live:11"], from: from, to: to, limit: 10
+        )
+        XCTAssertEqual(narrowed, [], "Only the requested channels are searched.")
+        let unknown = try await provider.searchSavedLiveTVGuide(
+            query: "pokémon", channelIDs: ["live:999"], from: from, to: to, limit: 10
+        )
+        XCTAssertEqual(unknown, [])
+        XCTAssertEqual(IPTVFixture.state.requests.count, requestsBefore, "A saved-guide search makes no provider request.")
+        let searches = await index.searches
+        XCTAssertEqual(searches.map(\.channels), [["live:10", "live:11"], ["live:11"]])
+        let loads = await index.loads
+        XCTAssertEqual(loads, 0)
+        await provider.teardown()
     }
 
     func testSuccessfulEmptyXtreamBatchStillRequestsStreamsWithoutGuideIDs() async throws {

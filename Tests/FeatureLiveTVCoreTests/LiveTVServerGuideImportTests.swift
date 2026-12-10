@@ -926,6 +926,37 @@ final class LiveTVServerGuideImportTests: XCTestCase {
         XCTAssertEqual(model.programs(for: two, from: future, hours: 6).map(\.title), ["network-future"])
     }
 
+    /// SIRI_LIVE_TV "Unvisited channel, offline": the guide search reaches an account's saved guide for channels whose
+    /// listings were never loaded, without a guide request, and ranks name matches above details-only ones.
+    func testSearchProgramsIncludesSavedAccountGuideMatch() async throws {
+        let start = now.addingTimeInterval(3_600)
+        let provider = WindowGuideProvider(channels: channels, savedSearchPrograms: [
+            ServerLiveTVProgramme(
+                id: "cartoons", channelID: "one", title: "Cartoon Hour", overview: "Starring Pokémon.",
+                startDate: now, endDate: now.addingTimeInterval(1_800)
+            ),
+            ServerLiveTVProgramme(
+                id: "pokemon", channelID: "two", title: "Pokémon Journeys",
+                startDate: start, endDate: start.addingTimeInterval(1_800)
+            ),
+        ])
+        let (imports, model) = makeImport(provider)
+        await imports.reload(into: model)
+        let two = try globalID("two", in: imports)
+        let callsBefore = await provider.guideCalls.count
+
+        let found = try await imports.searchPrograms(
+            query: "find channels with pokemon", range: DateInterval(start: now, duration: 86_400), catalog: model
+        )
+        XCTAssertEqual(found.map(\.title), ["Pokémon Journeys", "Cartoon Hour"])
+        XCTAssertEqual(found.first?.channelID, two)
+        XCTAssertTrue(found.allSatisfy { imports.isProgramSearchResultAvailable($0, catalog: model) })
+        let callsAfter = await provider.guideCalls.count
+        XCTAssertEqual(callsAfter, callsBefore, "Searching reads the saved guide; it never requests listings.")
+        let queries = await provider.savedSearches
+        XCTAssertEqual(queries, ["pokemon"], "The dictated request reaches the provider as the name it asks for.")
+    }
+
     private func globalID(_ nativeID: String, in imports: LiveTVPrototypeImportModel) throws -> String {
         try XCTUnwrap(imports.serverChannelReferences.first { $0.value.channelID == nativeID }?.key)
     }
@@ -954,13 +985,17 @@ private actor WindowGuideProvider: ServerLiveTVProviding {
     private var nextGuideFailure: ServerLiveTVError?
     private var partialFailure: (any Error)?
     private(set) var guideCalls: [GuideCall] = []
+    private(set) var savedSearches: [String] = []
+    let savedSearchPrograms: [ServerLiveTVProgramme]
     private(set) var catalogLoads = 0
     private(set) var opens = 0
 
     init(
         channels: [ServerLiveTVChannel], programs: [ServerLiveTVProgramme] = [], supportsGuide: Bool = true,
-        usesPerChannelLiveTVGuide: Bool = false, cachedPrograms: [ServerLiveTVProgramme]? = nil
+        usesPerChannelLiveTVGuide: Bool = false, cachedPrograms: [ServerLiveTVProgramme]? = nil,
+        savedSearchPrograms: [ServerLiveTVProgramme] = []
     ) {
+        self.savedSearchPrograms = savedSearchPrograms
         self.channels = channels
         self.programs = programs
         self.supportsGuide = supportsGuide
@@ -989,6 +1024,16 @@ private actor WindowGuideProvider: ServerLiveTVProviding {
         guard let cachedPrograms else { return nil }
         let requested = Set(channelIDs)
         return cachedPrograms.filter { requested.contains($0.channelID) && $0.endDate > from && $0.startDate < to }
+    }
+
+    func searchSavedLiveTVGuide(
+        query: String, channelIDs: [String]?, from: Date, to: Date, limit: Int
+    ) async throws -> [ServerLiveTVProgramme] {
+        savedSearches.append(query)
+        let requested = channelIDs.map(Set.init)
+        return Array(savedSearchPrograms.filter {
+            requested?.contains($0.channelID) ?? true && $0.endDate > from && $0.startDate < to
+        }.prefix(limit))
     }
 
     func liveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {
