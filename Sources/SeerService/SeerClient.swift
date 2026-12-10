@@ -261,6 +261,21 @@ struct SeerClient: Sendable {
         return .failed(status: response.statusCode, message: message)
     }
 
+    /// `PUT /api/v1/request/{id}` — change an open request's server, quality
+    /// profile and folder in place, without creating a second request. Same
+    /// result shape as ``createRequest(_:actingUserID:)``.
+    func updateRequest(id: Int, body: SeerRequestUpdateBody) async throws -> CreateRequestResult {
+        let endpoint = try Endpoint(method: .put, path: "/api/v1/request/\(id)", headers: headers())
+            .jsonBody(body)
+        let (data, response) = try await http.sendRaw(endpoint, baseURL: baseURL)
+        if (200...299).contains(response.statusCode) {
+            let decoded = try? JSONDecoder.plozz.decode(SeerRequestResponse.self, from: data)
+            return .created(decoded, status: response.statusCode, rawBody: String(data: data, encoding: .utf8))
+        }
+        let message = (try? JSONDecoder.plozz.decode(SeerErrorBody.self, from: data))?.message
+        return .failed(status: response.statusCode, message: message)
+    }
+
     /// `DELETE /api/v1/request/{id}` — remove a request (used to clear a stale
     /// failed/declined request before recreating a fresh one). Returns whether the
     /// server accepted the delete (2xx); transport failures throw.

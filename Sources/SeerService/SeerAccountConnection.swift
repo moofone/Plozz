@@ -49,8 +49,16 @@ public struct SeerProfileConnections: Codable, Hashable, Sendable {
     public var configured = false
     /// Device-local, unauthenticated setup progress; never a request destination.
     public var setupServer: SeerServerIdentity?
+    /// ``MediaRequestAudio`` raw value Request asks for by default. Kept as a
+    /// string so a format this build doesn't know never fails the whole load.
+    public var requestAudio: String?
 
     public init() {}
+
+    /// The default audio for movie requests; Best Available when unset.
+    public var requestAudioDefault: MediaRequestAudio {
+        requestAudio.flatMap(MediaRequestAudio.init(rawValue:)) ?? .bestAvailable
+    }
 
     public var selected: SeerAccountConnection? {
         let id = rememberLastUsed ? lastSuccessfulID ?? defaultID : defaultID

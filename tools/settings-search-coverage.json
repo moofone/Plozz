@@ -3703,6 +3703,16 @@
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
       "covered_by": []
     },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|SettingsMenuRow|\"Audio\"": {
+      "count": 1,
+      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|Picker|\"Audio\"": {
+      "count": 1,
+      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
+      "covered_by": []
+    },
     "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Toggle|\"Use last account\"": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",

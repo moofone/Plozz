@@ -876,6 +876,9 @@ struct HomeTab: View {
                 director: runtime.screenshotDirector,
                 accounts: accounts,
                 isActive: isActiveTab,
+                findSeerrMovie: { [seer] title in
+                    try? await seer.search(title).first { $0.kind == .movie }
+                },
                 onHome: {
                     // The player is presented over the stack, not pushed onto
                     // it, so emptying the path leaves it up — and every request
@@ -931,6 +934,7 @@ struct HomeTab: View {
         let director: ScreenshotDirector
         let accounts: [ResolvedAccount]
         let isActive: Bool
+        let findSeerrMovie: (String) async -> MediaItem?
         let onHome: () -> Void
         let onPush: (any Hashable) -> Void
         let onPlay: (MediaItem, Double) -> Void
@@ -973,6 +977,11 @@ struct HomeTab: View {
 
             case let .detail(title):
                 guard let item = await find(title) else { return notFound }
+                await popToRoot()
+                onPush(route(for: item))
+
+            case let .seerr(title):
+                guard let item = await findSeerrMovie(title) else { return notFound }
                 await popToRoot()
                 onPush(route(for: item))
 

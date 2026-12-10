@@ -58,6 +58,9 @@ struct SeerConnectionsContent: View {
     @State private var editing: SeerAccountConnection?
     @State private var error: LocalizedStringResource?
     @State private var statusRetryID = UUID()
+    /// Formats the default Radarr server has a profile for; `nil` until loaded
+    /// or when the account can't choose a profile.
+    @State private var audioChoices: [MediaRequestAudio]?
 
     var body: some View {
         if let message = seer.storageFailure {
@@ -131,8 +134,38 @@ struct SeerConnectionsContent: View {
                         set: { update(askEachTime: $0) }
                     ))
                 }
+                audioDefaultRow
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            .task(id: seer.connectionRevision) { audioChoices = await seer.requestAudioChoices() }
+        }
+    }
+
+    /// The audio movie requests ask for by default. Shown when Radarr has a
+    /// profile for a specific format, or to undo a saved default.
+    @ViewBuilder
+    private var audioDefaultRow: some View {
+        let current = seer.requestAudioDefault
+        let choices = audioChoices ?? [.bestAvailable]
+        let shown = choices.contains(current) ? choices : choices + [current]
+        if shown.count > 1 {
+            SettingsMenuRow(title: "Audio", value: Text(current.title)) {
+                Picker("Audio", selection: Binding(
+                    get: { current },
+                    set: { audio in
+                        do {
+                            try seer.setRequestAudioDefault(audio)
+                            error = nil
+                        } catch { self.error = "Couldn’t save the Seerr preferences." }
+                    }
+                )) {
+                    ForEach(shown) { audio in
+                        Text(audio.title).tag(audio)
+                    }
+                }
+            }
+            Text("Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it.")
+                .font(.footnote).plozzForeground(.secondary)
         }
     }
 

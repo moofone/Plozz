@@ -133,6 +133,7 @@ public final class ScreenshotDirector {
         let environment = ProcessInfo.processInfo.environment
         #if DEBUG && targetEnvironment(simulator)
         if environment["PLOZZ_SHOTS_SETTINGS"] == "1" { return true }
+        if environment["PLOZZ_SHOTS_SEERR_URL"] != nil { return true }
         #endif
         return environment["PLOZZ_SHOTS_NFS_HOST"] != nil
     }
@@ -142,6 +143,9 @@ public final class ScreenshotDirector {
         case home
         /// Push the detail page for the best match of `title`.
         case detail(title: String)
+        /// Push the Seerr discovery page for the first movie Seerr finds for
+        /// `title`, as a Search result tap would.
+        case seerr(title: String)
         /// Push the detail page, then the person page for `person` in its cast.
         case person(title: String, person: String)
         /// Push the library grid whose name best matches, or the first library.
@@ -193,6 +197,9 @@ public final class ScreenshotDirector {
         case "detail":
             guard let title = query("title") else { return false }
             request = .detail(title: title)
+        case "seerr":
+            guard let title = query("title") else { return false }
+            request = .seerr(title: title)
         case "person":
             guard let title = query("title"), let person = query("person") else { return false }
             request = .person(title: title, person: person)

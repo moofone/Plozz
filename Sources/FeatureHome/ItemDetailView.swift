@@ -88,7 +88,12 @@ public struct ItemDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.seasonRequestContextID) private var seasonRequestContextID
+    @Environment(\.mediaRequestAudio) private var requestAudioActions
     @FocusState private var emptyBackFocused: Bool
+    /// The Seerr audio choice for a discovery movie, reloaded after each
+    /// request or switch. `nil` hides it.
+    @State private var requestAudio: MediaRequestAudioState?
+    @State private var requestAudioReload = 0
 
     /// This device's capabilities, used only as a conservative ordering hint for
     /// the smart default version/server. Actual delivery is resolved at play time.
@@ -342,6 +347,14 @@ public struct ItemDetailView: View {
         .task(id: seasonRequestRefreshKey) {
             await refreshVisibleSeasonRequests()
         }
+        .task(id: requestAudioKey) {
+            guard let requestAudioActions, seerConnected, isDiscoveryItem,
+                  let item = viewModel.state.value?.item, item.kind == .movie
+            else { requestAudio = nil; return }
+            let state = await requestAudioActions.state(item)
+            guard !Task.isCancelled else { return }
+            requestAudio = state
+        }
         .task(id: heroBackground.settings.trailerSources) {
             await viewModel.refreshTrailerPolicy()
         }
@@ -498,6 +511,10 @@ public struct ItemDetailView: View {
         requestOverride = .pending
         Task {
             let result = await onRequest(intent.item)
+            // The optimistic override already changed the key while the request
+            // was in flight; reload once it has landed so the pill names the
+            // audio Seerr actually recorded.
+            defer { requestAudioReload &+= 1 }
             if let status = result.status {
                 requestOverride = status
             } else {
@@ -508,6 +525,29 @@ public struct ItemDetailView: View {
                     requestFailure = RequestFailureAlert(title: Text(title), message: result.failureMessage)
                 }
             }
+        }
+    }
+
+    private var requestAudioKey: String {
+        let item = viewModel.state.value?.item
+        return "\(item?.id ?? "")|\(String(describing: requestOverride))|\(seasonRequestContextID)|\(requestAudioReload)"
+    }
+
+    private func selectRequestAudio(_ audio: MediaRequestAudio, for item: MediaItem) {
+        requestAudioActions?.select(audio, item)
+        requestAudio?.selected = audio
+    }
+
+    /// Moves the open request to Best Available, then reloads the choice.
+    private func switchToBestAvailable(_ item: MediaItem) {
+        guard let requestAudioActions else { return }
+        Task {
+            let result = await requestAudioActions.switchToBestAvailable(item)
+            if let status = result.status { requestOverride = status }
+            if let title = result.failureTitle {
+                requestFailure = RequestFailureAlert(title: Text(title), message: result.failureMessage)
+            }
+            requestAudioReload &+= 1
         }
     }
 
@@ -801,6 +841,9 @@ public struct ItemDetailView: View {
                                 && onRequest != nil
                                 && requestCTA == .request
                         ) ? { requestTapped(detail.item) } : nil,
+                        requestAudio: usesExternalDetail && detail.item.kind == .movie ? requestAudio : nil,
+                        onSelectRequestAudio: { audio in selectRequestAudio(audio, for: detail.item) },
+                        onSwitchToBestAvailable: { switchToBestAvailable(detail.item) },
                         seasonRequestAvailability:
                             usesExternalDetail && detail.item.kind == .series
                                 ? seasonRequestAvailability

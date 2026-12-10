@@ -407,6 +407,12 @@ struct PlozziOSHeroRequest {
     var seasonAvailability: MediaRequestAvailability? = nil
     /// Home and detail heroes open the same season manager.
     var onOpenSeasonRequests: (() -> Void)? = nil
+    /// The Seerr audio choice for a movie; two or more choices add an audio
+    /// menu beside Request. `nil` hides it.
+    var audio: MediaRequestAudioState? = nil
+    var onSelectAudio: ((MediaRequestAudio) -> Void)? = nil
+    /// Moves an open request waiting for one format to Best Available.
+    var onSwitchToBestAvailable: (() -> Void)? = nil
 }
 
 /// The shared Seerr request / download-status CTA for both the Home and detail
@@ -453,10 +459,29 @@ struct PlozziOSHeroRequestButton: View {
                         request.actingName.map { Text("Request as \($0)") }
                             ?? Text("Request")
                     )
+                    audioMenu
                 }
             case .requested, .awaitingRelease:
+                // Names the format even once approved; only a pending request can still switch.
+                let waitingFor = request.audio?.requested?.shortTitle
                 statusPill {
-                    Label(request.cta.requestStatusTitle, systemImage: request.cta.requestStatusSystemImage)
+                    Label {
+                        if let waitingFor {
+                            Text("\(Text(request.cta.requestStatusTitle)) · \(Text(waitingFor))")
+                        } else {
+                            Text(request.cta.requestStatusTitle)
+                        }
+                    } icon: {
+                        Image(systemName: request.cta.requestStatusSystemImage)
+                    }
+                }
+                if request.audio?.canSwitchToBestAvailable == true, let onSwitch = request.onSwitchToBestAvailable {
+                    Button(action: onSwitch) {
+                        Label("Get Best Available", systemImage: "speaker.wave.2")
+                    }
+                    .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+                    .disabled(request.isRequesting)
+                    .accessibilityHint("Stops waiting for this audio format.")
                 }
             case let .downloading(progress):
                 statusPill {
@@ -477,6 +502,33 @@ struct PlozziOSHeroRequestButton: View {
         Button {} label: { label() }
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
             .disabled(true)
+    }
+
+    /// Picks the audio Request asks for. Hidden unless Radarr has a profile
+    /// for at least one specific format.
+    @ViewBuilder
+    private var audioMenu: some View {
+        if let audio = request.audio, audio.offersChoice, let onSelectAudio = request.onSelectAudio {
+            Menu {
+                Picker("Audio", selection: Binding(get: { audio.selected }, set: onSelectAudio)) {
+                    ForEach(audio.choices) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .pickerStyle(.inline)
+                Text("Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it.")
+            } label: {
+                Label {
+                    Text(audio.selected.shortTitle ?? audio.selected.title)
+                } icon: {
+                    Image(systemName: "speaker.wave.2")
+                }
+            }
+            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+            .disabled(request.isRequesting)
+            .accessibilityLabel(Text("Audio"))
+            .accessibilityValue(Text(audio.selected.title))
+        }
     }
 
     @ViewBuilder
