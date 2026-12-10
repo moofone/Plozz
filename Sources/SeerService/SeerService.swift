@@ -743,6 +743,59 @@ public final class SeerService {
         return SeerMapper.requestAvailability(from: details)
     }
 
+    /// The non-4K Radarr (movies) or Sonarr (series) servers the active Seerr
+    /// account may send `item` to, with their quality profiles and root folders.
+    ///
+    /// Only accounts with Seerr's Admin, Manage Requests or Advanced Requests
+    /// permission may choose; others get ``SeerRequestDestinationsResult/notPermitted``
+    /// and keep requesting with their Seerr defaults. The permission is read
+    /// fresh from `/auth/me`, and ``request(_:seasons:identity:options:)``
+    /// checks it again before sending options.
+    public func requestDestinations(for item: MediaItem) async -> SeerRequestDestinationsResult {
+        synchronizeProfile()
+        let activeConfig = config
+        let activeRevision = connectionRevision
+        guard Self.hasUsableEndpoint(activeConfig),
+              let baseURL = activeConfig.baseURL,
+              let seerServer = SeerServerIdentity(baseURL: baseURL),
+              let mediaType = SeerMapper.requestMediaType(for: item)
+        else { return .unavailable }
+        let client = SeerClient(config: activeConfig, http: http)
+        do {
+            let me = try await client.currentUser()
+            guard let permissions = me.permissions, SeerPermission.allowsRequestOptions(permissions) else {
+                return .notPermitted
+            }
+            let servers = try await (mediaType == "tv" ? client.sonarrServers() : client.radarrServers())
+                .filter { $0.is4k != true }
+            var destinations: [SeerRequestDestination] = []
+            for server in servers {
+                try Task.checkCancellation()
+                let details = try await client.serviceServerDetails(mediaType: mediaType, serverID: server.id)
+                let folders = details.rootFolders.map(\.path)
+                destinations.append(SeerRequestDestination(
+                    seerServer: seerServer,
+                    id: server.id,
+                    name: details.server.name ?? server.name ?? "\(mediaType == "tv" ? "Sonarr" : "Radarr") \(server.id)",
+                    isDefault: server.isDefault ?? false,
+                    profiles: details.profiles.map { .init(id: $0.id, name: $0.name) },
+                    rootFolders: folders,
+                    defaultProfileID: details.server.activeProfileId ?? server.activeProfileId,
+                    defaultRootFolder: details.server.activeDirectory ?? server.activeDirectory,
+                    defaultLanguageProfileID: mediaType == "tv"
+                        ? details.server.activeLanguageProfileId ?? server.activeLanguageProfileId
+                        : nil
+                ))
+            }
+            guard connectionRevision == activeRevision else { return .failed }
+            // Default server first; otherwise keep Seerr's order.
+            let ordered = destinations.filter(\.isDefault) + destinations.filter { !$0.isDefault }
+            return .available(ordered)
+        } catch {
+            return .failed
+        }
+    }
+
     /// Complete metadata-only episode roster for one TV season. Unlike the
     /// upcoming schedule, Seerr's season endpoint returns past and future
     /// episodes together. Any malformed or internally inconsistent entry fails
@@ -926,6 +979,13 @@ public final class SeerService {
     /// - **Admin (unmapped):** seeds the default Radarr/Sonarr server itself, since
     ///   Seerr won't apply defaults for an omitted body with no user context.
     ///
+    /// - **Explicit options:** `options` (from ``requestDestinations(for:)``)
+    ///   replace both behaviours above with the chosen server, quality profile
+    ///   and folder. They are sent only to the Seerr server they came from and
+    ///   only for an account with Admin, Manage Requests or Advanced Requests
+    ///   permission; otherwise the request fails instead of silently using
+    ///   another quality.
+    ///
     /// Returns a ``SeerRequestOutcome`` — success carries the resulting
     /// availability (`.pending` = created, awaiting approval), failure a specific
     /// user-facing reason. Never throws; transport errors map to `.unreachable`.
@@ -933,7 +993,8 @@ public final class SeerService {
     public func request(
         _ item: MediaItem,
         seasons: [Int]? = nil,
-        identity: SeerRequestIdentity = .admin
+        identity: SeerRequestIdentity = .admin,
+        options: SeerRequestOptions? = nil
     ) async -> SeerRequestOutcome {
         // Snapshot first. Requests already in flight are intentionally allowed to
         // finish against this endpoint after a reconnect, but a mapping must
@@ -979,6 +1040,9 @@ public final class SeerService {
         guard !identity.requiresRelink(to: activeServerIdentity) else {
             return .failure(.mappingNeedsRelink)
         }
+        if let options, options.seerServer != activeServerIdentity {
+            return .failure(.unknown("The chosen request quality belongs to another Seerr server. Choose it again."))
+        }
         if refusesAdminRequests(),
            activeConfig.session.map({ $0.permissions & 2 != 0 }) ?? (identity == .admin) {
             return .failure(.unknown("Ask a grown-up to request this."))
@@ -997,11 +1061,22 @@ public final class SeerService {
 
         // Only the admin path seeds a server; a mapped user lets
         // Overseerr resolve their own defaults from the omitted body.
-        let server: SeerServiceServer? = identity == .admin
-            && activeConfig.session == nil
-            ? (isTV ? await defaultSonarr(using: activeClient, revision: activeRevision, useCache: !isOtherDestination)
-                    : await defaultRadarr(using: activeClient, revision: activeRevision, useCache: !isOtherDestination))
-            : nil
+        // Explicit options replace both and skip the default lookup.
+        let server: SeerServiceServer?
+        if let options {
+            server = SeerServiceServer(
+                id: options.serverID,
+                activeDirectory: options.rootFolder,
+                activeProfileId: options.profileID,
+                activeLanguageProfileId: options.languageProfileID
+            )
+        } else if identity == .admin, activeConfig.session == nil {
+            server = isTV
+                ? await defaultSonarr(using: activeClient, revision: activeRevision, useCache: !isOtherDestination)
+                : await defaultRadarr(using: activeClient, revision: activeRevision, useCache: !isOtherDestination)
+        } else {
+            server = nil
+        }
 
         let body = SeerRequestBody(
             mediaType: mediaType,
@@ -1050,6 +1125,14 @@ public final class SeerService {
             if refusesAdminRequests(),
                profileSource != nil ? (verifiedPermissions.map { $0 & 2 != 0 } ?? true) : identity == .admin {
                 return .failure(.noPermission)
+            }
+            if options != nil {
+                // Profile-bound connections were just verified through /auth/me;
+                // the legacy single connection may only choose as the API-key admin.
+                let mayChoose = profileSource != nil
+                    ? verifiedPermissions.map(SeerPermission.allowsRequestOptions) ?? false
+                    : identity == .admin && activeConfig.session == nil
+                guard mayChoose else { return .failure(.noPermission) }
             }
             let result = try await activeClient.createRequest(body, actingUserID: actingUserID)
             synchronizeProfile()
