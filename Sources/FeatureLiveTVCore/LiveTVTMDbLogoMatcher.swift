@@ -85,7 +85,28 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         normalized("CBC"): ["CBC Television", "CBC"],
         normalized("GLOBAL"): ["Global TV", "Global Television Network"],
         normalized("GLOBAL NEWS"): ["Global News"],
-        normalized("CW"): ["The CW"]
+        normalized("CW"): ["The CW"],
+        normalized("ABC"): ["American Broadcasting Company"],
+        normalized("MSNBC"): ["MS NOW"],
+        normalized("FS1"): ["Fox Sports 1"],
+        normalized("FS2"): ["Fox Sports 2"],
+        normalized("LCN"): ["Le Canal Nouvelles"],
+        normalized("TNT SPORT"): ["TNT Sports"],
+        normalized("PREMIER SPORT"): ["Premier Sports"],
+        normalized("BBC 1"): ["BBC One"],
+        normalized("BBC 2"): ["BBC Two"],
+        normalized("BBC 3"): ["BBC Three"],
+        normalized("BBC 4"): ["BBC Four"],
+        normalized("BBC CBBC"): ["CBBC"],
+        normalized("BBC CBEEBIES"): ["CBeebies"],
+        normalized("ITV 1"): ["ITV1"],
+        normalized("ITV 3"): ["ITV3"],
+        normalized("DAVE"): ["U&Dave"],
+        normalized("YESTERDAY"): ["U&Yesterday"],
+        normalized("BFM"): ["BFM TV"],
+        normalized("BFMTV"): ["BFM TV"],
+        normalized("EURO SPORT"): ["Eurosport"],
+        normalized("BEIN SPORT"): ["BeIN Sports"]
     ]
 
     public static let collapsedConfidence = 0.85
@@ -131,6 +152,25 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         return found.sorted { ($0.confidence, $1.networkID) > ($1.confidence, $0.networkID) }
     }
 
+    /// Exact curated Wikidata QID (`descriptors: false`), runs before country-list matching.
+    public static func exactCuratedWikidataQID(for query: LiveTVTMDbChannelQuery, country: String?) -> String? {
+        curatedEntry(for: query, descriptors: false)?.wikidataQID
+    }
+
+    /// Descriptor curated Wikidata QID (`descriptors: true`), runs only as fallback after country-list matching finds nothing.
+    public static func descriptorCuratedWikidataQID(for query: LiveTVTMDbChannelQuery, country: String?) -> String? {
+        curatedEntry(for: query, descriptors: true)?.wikidataQID
+    }
+
+    /// Curated Wikidata QID for a channel (exact first, then descriptor-accepting), when `LiveTVCuratedBrands` names one.
+    public static func curatedWikidataQID(for query: LiveTVTMDbChannelQuery, country: String?) -> String? {
+        exactCuratedWikidataQID(for: query, country: country) ?? descriptorCuratedWikidataQID(for: query, country: country)
+    }
+
+    public static func isCrossBorderNetwork(_ name: String) -> Bool {
+        crossBorderNetworks.contains(normalized(name))
+    }
+
     /// The curated entry for the channel's brand, if the table has one. An exact entry matches the brand key (or the brand followed
     /// only by variant words); a descriptor entry matches a brand followed by any other words and is meant as a last resort.
     public static func curatedEntry(for query: LiveTVTMDbChannelQuery, descriptors: Bool = false) -> LiveTVCuratedBrand? {
@@ -147,10 +187,17 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         }
         let words = splitGlued(alternate.split(separator: " ").map(String.init))
         for size in stride(from: words.count, through: 1, by: -1) {
-            if let entry = entry(collapsedKey(words[0..<size].joined(separator: " "))), entry.acceptsDescriptors { return entry }
+            let slice = words[0..<size]
+            let key = collapsedKey(slice.joined(separator: " "))
+            // Guard generic single-word collapsed keys (`"super"` from `"SUPER CHANNEL"`, `"movie"` from `"THE MOVIE CHANNEL"`,
+            // `"court"` from `"COURT TV"`) so `SUPER MARIO BROTHERS` never hits `SUPER CHANNEL` unless the full words match.
+            if size == 1, Self.guardedSingleWordDescriptorKeys.contains(key) { continue }
+            if let entry = entry(key), entry.acceptsDescriptors { return entry }
         }
         return nil
     }
+
+    private static let guardedSingleWordDescriptorKeys: Set<String> = ["super", "movie", "court"]
 
     private static func familyCuratedEntry(_ text: String, entry lookup: (String) -> LiveTVCuratedBrand?) -> LiveTVCuratedBrand? {
         let words = splitGlued(text.split(separator: " ").map(String.init))
@@ -242,6 +289,8 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     ]
 
     static func isUsableBrandPrefix(_ prefix: String) -> Bool {
+        // "THE FIRST 48" is a TV crime show, never "The First" + channel number 48.
+        if normalized(prefix) == normalized("THE FIRST") { return false }
         let letters = prefix.filter(\.isLetter).count
         guard letters >= 2 else { return false }
         return !genericBrandWords.contains(normalized(prefix)) || prefix.contains(" ")
@@ -253,8 +302,13 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     private static let glueableSuffixes = ["television", "network", "channel"]
 
     /// "OMNITELEVISION" is "OMNI" and "TELEVISION": a generic suffix glued to a brand of at least three letters.
+    /// Also splits `CANAL+LIVE` / `CANAL+FOOT` into `["CANAL+", "LIVE"]`.
     static func splitGlued(_ words: [String]) -> [String] {
         words.flatMap { word -> [String] in
+            if let plus = word.firstIndex(of: "+"), plus > word.startIndex, word.index(after: plus) < word.endIndex {
+                let after = word.index(after: plus)
+                return [String(word[...plus]), String(word[after...])]
+            }
             if let match = gluedNumber.firstRange(in: word) { return [String(word[match]), String(word[match.upperBound...])] }
             let lower = word.lowercased()
             if let suffix = glueableSuffixes.first(where: { lower.hasSuffix($0) && lower.count - $0.count >= 3 }) {
@@ -281,7 +335,8 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     /// A bare call sign counts only when `allowBareCallSigns` (a four-letter K/W word reads as a place's station).
     static func isVariantTail(_ tokens: [String], allowBareCallSigns: Bool) -> Bool {
         let folded = tokens.map { token -> String in
-            token.lowercased().replacingOccurrences(of: "'", with: "")
+            token.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                .replacingOccurrences(of: "'", with: "")
                 .trimmingCharacters(in: .punctuationCharacters.union(.symbols).union(.whitespaces))
         }.filter { !$0.isEmpty }
         var index = 0
@@ -319,23 +374,28 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     // MARK: Local stations
 
     /// Broadcast networks whose local stations are named by call sign. Evidence: the export's `US| NBC`, `FOX`, `CBS`, `ABC`, `CW`
-    /// and `TELEMUNDO NETWORK` groups hold about 1,300 stations named "NBC 13 (KCWY) CASPER/RIVERTON (D)".
-    static let affiliateBrands: Set<String> = ["abc", "nbc", "cbs", "fox", "cw", "pbs", "telemundo", "univision", "ion", "mynetworktv"]
+    /// and `TELEMUNDO`/`UNIVISION`/`UNIMAS` groups hold ~1,400 stations named "NBC 13 (KCWY) CASPER" or "PHOENIX: UNIVISION 33 KTVW-DT".
+    static let affiliateBrands: Set<String> = ["abc", "nbc", "cbs", "fox", "cw", "pbs", "telemundo", "univision", "unimas", "ion", "mynetworktv"]
 
     private static let parenCallSign = try! NSRegularExpression(pattern: #"\(\s*(?!WEST\b)[KWC][A-Z]{2,3}(?:-[A-Z]{1,2})?\d?\s*\)"#)
-    private static let bareCallSignBefore = try! NSRegularExpression(pattern: #"\b[KW][A-Z]{2,3}(?:-[A-Z0-9]{1,3})?\s+(?:ABC|NBC|CBS|FOX|CW|PBS|MNT)\b"#)
+    private static let bareCallSignBefore = try! NSRegularExpression(pattern: #"\b[KW][A-Z]{2,3}(?:-[A-Z0-9]{1,3})?\s+(?:ABC|NBC|CBS|FOX|CW|PBS|MNT|UNIVISION|UNIMAS|TELEMUNDO)\b"#)
+    private static let trailingCallSign = try! NSRegularExpression(pattern: #"\b[KW][A-Z]{3}(?:-(?:DT|CD|LP|LD|TV)\d?)\b"#)
 
-    /// A local station is its network's logo. Exactly one network word and a call sign (in brackets, or four letters starting K or W right
-    /// before the network) are required; anything without a call sign ("NBC BRAVO", "NBC SPORTS NOW") is left to the other rules.
+    /// A local station is its network's logo. Exactly one network word and a call sign (in brackets, right before the network, or
+    /// a US digital station suffix like `KTVW-DT`/`KBTF-CD`) are required; anything without a call sign is left to the other rules.
     private func affiliateCandidates(primary: String) -> [LiveTVTMDbCandidate] {
-        let words = primary.lowercased().split(whereSeparator: { " ,/".contains($0) }).map { $0.trimmingCharacters(in: .punctuationCharacters) }
+        let foldedPrimary = primary.folding(options: [.diacriticInsensitive], locale: nil)
+        let words = foldedPrimary.lowercased().split(whereSeparator: { " ,/:".contains($0) }).map { $0.trimmingCharacters(in: .punctuationCharacters) }
         let brands = Set(words.filter { Self.affiliateBrands.contains($0) })
         guard brands.count == 1, let brand = brands.first else { return [] }
-        let range = NSRange(primary.startIndex..., in: primary)
-        guard Self.parenCallSign.firstMatch(in: primary, range: range) != nil
-            || Self.bareCallSignBefore.firstMatch(in: primary.uppercased(), range: NSRange(primary.startIndex..., in: primary)) != nil
+        let upper = foldedPrimary.uppercased()
+        let range = NSRange(upper.startIndex..., in: upper)
+        guard Self.parenCallSign.firstMatch(in: upper, range: range) != nil
+            || Self.bareCallSignBefore.firstMatch(in: upper, range: range) != nil
+            || Self.trailingCallSign.firstMatch(in: upper, range: range) != nil
         else { return [] }
-        return brandNetworks(brand.uppercased()).map {
+        let targetBrand = brand == "unimas" ? "UNIMÁS" : brand.uppercased()
+        return brandNetworks(targetBrand).map {
             LiveTVTMDbCandidate(networkID: $0.id, networkName: $0.name, confidence: Self.groupBrandConfidence, rule: .affiliate)
         }
     }
@@ -478,22 +538,38 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     /// The channel's country: a `CA|`/`US|` group first, then a `CA EN:` name prefix,
     /// then the declared country. `nil` when none of them is a country code.
     public static func country(for query: LiveTVTMDbChannelQuery) -> String? {
+        let nameCountry = prefixCountry(query.name)
         for group in query.groups {
-            if let code = prefixCountry(group) { return code }
+            let trimmed = group.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.uppercased().hasPrefix("ASIA|"), let nameCountry { return nameCountry }
+            if let code = prefixCountry(trimmed) { return code }
         }
-        if let code = prefixCountry(query.name) { return code }
+        if let nameCountry { return nameCountry }
         return declaredCountry(query.country)
     }
 
     private static let countryPrefix = LiveTVNameRegex(#"^(?:[A-Za-z]{2})\s*(?:EN|FR)?\s*[:|]"#)
 
+    private static let knownCountryCodes: Set<String> = Set(
+        Locale.Region.isoRegions.map(\.identifier).filter { $0.count == 2 && $0.allSatisfy(\.isLetter) }
+    )
+
     private static func prefixCountry(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let bar = trimmed.firstIndex(of: "|") {
+            let prefix = trimmed[..<bar].trimmingCharacters(in: .whitespaces).uppercased()
+            let suffix = String(trimmed[trimmed.index(after: bar)...])
+            if let placed = LiveTVLineupPlace.groupPlacement(prefix: prefix, suffix: suffix, fullGroup: trimmed).country {
+                return placed
+            }
+        }
         guard let match = countryPrefix.firstRange(in: trimmed) else {
             return nil
         }
-        let code = String(trimmed[match].prefix(2)).uppercased()
-        return ["CA", "US", "GB", "UK", "AU", "NZ", "IE"].contains(code) ? (code == "UK" ? "GB" : code) : nil
+        let raw = String(trimmed[match].prefix(2)).uppercased()
+        if LiveTVLineupPlace.packagePrefixes.contains(raw) { return nil }
+        let code = raw == "UK" ? "GB" : raw
+        return knownCountryCodes.contains(code) ? code : nil
     }
 
     private static func declaredCountry(_ value: String?) -> String? {
@@ -511,7 +587,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     // MARK: Normalisation
 
     private static let qualityWords = try! NSRegularExpression(
-        pattern: #"\b(UHD|FHD|HD|SD|RAW|60\s?FPS|4K|8K|VIP|BK)\b"#, options: [.caseInsensitive]
+        pattern: #"\b(UHD|FHD|HD|SD|RAW|HEVC|H264|H265|HDR10?|60\s?FPS|50\s?FPS|1080P|720P|4K|8K|VIP|BACKUP|BK\d?|LQ)\b"#, options: [.caseInsensitive]
     )
 
     /// Quality tag stuck to the name ("MONTREALHD"): needs a space before the tag to be recognised.
@@ -536,8 +612,13 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         LiveTVChannelKind.isEventForLogos(name: name, groups: [])
     }
 
-    private static let sourcePrefix = LiveTVNameRegex(#"^\s*(?:CA|US|RK|AT&T|PRIME|TV|24/7)\s*(?:EN|FR)?\s*[:|]\s*"#, caseInsensitive: true)
-    private static let hashAndSpace = CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines)
+    private static let sourcePrefix = LiveTVNameRegex(
+        #"^\s*(?:CA|US|GB|UK|FR|DE|AT|ES|IT|NL|MX|BR|PL|AU|NZ|IE|BE|CH|SE|NO|DK|FI|PT|TR|IN|UA|AF|RK|AT&T|PRIME|VIP|NOW|TV|24/7)\s*(?:EN|FR)?\s*(?::+|;|\|)\s*"#,
+        caseInsensitive: true
+    )
+    private static let footballEmojiBetweenLetters = LiveTVNameRegex(#"(?<=[A-Za-z])⚽(?=[A-Za-z])"#)
+    private static let trailingTimeshift = LiveTVNameRegex(#"\s*\+[1-4]\s*$"#)
+    private static let hashAndSpace = CharacterSet(charactersIn: "#◉").union(.whitespacesAndNewlines)
     private static let emptyParens = LiveTVNameRegex(#"\(\s*\)"#)
     private static let slashBetweenLetters = LiveTVNameRegex(#"([A-Za-z])/([A-Za-z])"#)
 
@@ -566,9 +647,17 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     static func cleaned(_ raw: String) -> String {
         // Cheap string tests guard each pass: most names need only a few of them.
         var text = raw.utf8.allSatisfy { $0 < 0x80 } ? raw : raw.decomposedStringWithCompatibilityMapping
-        if Self.hasByte(text, ":") || Self.hasByte(text, "|") { text = sourcePrefix.replacing(text) }
+        if Self.hasByte(text, ":") || Self.hasByte(text, "|") || Self.hasByte(text, ";") {
+            let once = sourcePrefix.replacing(text)
+            text = (Self.hasByte(once, ":") || Self.hasByte(once, "|")) ? sourcePrefix.replacing(once) : once
+        }
         if !text.utf8.allSatisfy({ $0 < 0x80 }) {
-            text = text.replacingOccurrences(of: "\u{FE0F}", with: "").replacingOccurrences(of: "\u{2069}", with: "")
+            text = text.replacingOccurrences(of: "\u{FE0F}", with: "")
+                .replacingOccurrences(of: "\u{2069}", with: "")
+                .replacingOccurrences(of: "\u{25C9}", with: "")
+            if text.contains("⚽") {
+                text = footballEmojiBetweenLetters.replacing(text, with: "O")
+            }
         }
         return text.trimmingCharacters(in: Self.hashAndSpace)
     }
@@ -628,6 +717,9 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
             text = parenthesised.replacing(text, with: " ")
         }
         text = collapsingSpaces(text).trimmingCharacters(in: CharacterSet(charactersIn: " -_/"))
+        if Self.hasByte(text, "+") {
+            text = trailingTimeshift.replacing(text)
+        }
         if text.utf8.contains(where: { $0 >= 0x30 && $0 <= 0x39 }) {
             text = affiliateNumber.stringByReplacingMatches(
                 in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$1"
@@ -668,8 +760,11 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
 
     private static func trailingPlaceWords(_ words: [String]) -> Int? {
         for size in stride(from: min(LiveTVGazetteer.maximumPhraseWords, words.count - 1), through: 1, by: -1) {
-            let phrase = words.suffix(size).map { $0.lowercased().replacingOccurrences(of: "'", with: "") }
-                .map { $0.trimmingCharacters(in: .punctuationCharacters) }.joined(separator: " ")
+            let phrase = words.suffix(size).map {
+                $0.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                    .replacingOccurrences(of: "'", with: "")
+                    .trimmingCharacters(in: .punctuationCharacters)
+            }.joined(separator: " ")
             if LiveTVGazetteer.places.contains(phrase) { return size }
         }
         if let word = words.last, uniqueMisspelledPlace(word) { return 1 }

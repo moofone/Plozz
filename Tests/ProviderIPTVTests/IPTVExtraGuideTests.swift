@@ -6,7 +6,7 @@ import XCTest
 import zlib
 @testable import ProviderIPTV
 
-/// User-added extra XMLTV guides: they fill channels the provider's guide has nothing for and never replace or break it.
+/// User-added extra XMLTV guides: they take priority over the provider's guide, which fills any remaining rows they lack, and never break it.
 final class IPTVExtraGuideTests: XCTestCase {
     private let primary = URL(string: "https://cdn.test/primary.xml")!
     private let extra = URL(string: "http://cdn.test/extra.xml.gz")!
@@ -62,39 +62,41 @@ final class IPTVExtraGuideTests: XCTestCase {
 
     // MARK: Merge
 
-    func testExtraFillsOnlyRowsTheProviderGuideHasNoListingsFor() async throws {
+    func testExtraGuideTakesPriorityAndProviderFillsRemainingGaps() async throws {
         IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv>extra</tv>".utf8))
         let calls = Calls()
         let provider = try await makeProvider(extras: [extra]) { data, url, channels, from, to in
             calls.record(url: url, channels: channels.map(\.id))
-            if url == self.primary {
-                return [.init(id: "p10", channelID: "live:10", title: "Provider", startDate: from, endDate: to)]
+            if url == self.extra {
+                XCTAssertEqual(data, Data("<tv>extra</tv>".utf8))
+                return channels.filter { $0.id != "live:10" }
+                    .map { .init(id: "x\($0.id)", channelID: $0.id, title: "Extra", startDate: from, endDate: to) }
             }
-            XCTAssertEqual(data, Data("<tv>extra</tv>".utf8))
-            return channels.map { .init(id: "x\($0.id)", channelID: $0.id, title: "Extra", startDate: from, endDate: to) }
+            return channels.map { .init(id: "p\($0.id)", channelID: $0.id, title: "Provider", startDate: from, endDate: to) }
         }
         let rows = try await provider.liveTVGuide(
             channelIDs: ["live:10", "live:11", "live:12"], from: window.from, to: window.to
         )
         XCTAssertEqual(rows.filter { $0.channelID == "live:10" }.map(\.title), ["Provider"])
+        XCTAssertEqual(rows.filter { $0.channelID != "live:10" }.map(\.title), ["Extra", "Extra"])
         XCTAssertEqual(rows.filter { $0.channelID != "live:10" }.map(\.channelID).sorted(), ["live:11", "live:12"])
-        XCTAssertEqual(calls.channels(for: extra), [["live:11", "live:12"]], "The extra guide is offered only rows without listings")
-        XCTAssertEqual(calls.channels(for: primary).count, 1)
+        XCTAssertEqual(calls.channels(for: extra), [["live:10", "live:11", "live:12"]], "Extra guides are queried first")
+        XCTAssertEqual(calls.channels(for: primary), [["live:10"]], "The provider guide only fills channels the extra guide missed")
         let status = IPTVExtraGuideStatusStore.shared.statuses(for: try await credentialIdentity(provider), urls: [extra])
         XCTAssertEqual(status.first?.channelCount, 2, "Coverage: the extra guide supplied two channels")
         XCTAssertNotNil(status.first?.loadedAt)
         XCTAssertEqual(status.first?.couldNotLoad, false)
     }
 
-    func testExtraGuideIsNotReadWhenTheProviderGuideCoversEveryRow() async throws {
+    func testProviderGuideIsNotReadWhenExtraGuideCoversEveryRow() async throws {
         IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
         let provider = try await makeProvider(extras: [extra]) { _, url, channels, from, to in
-            XCTAssertEqual(url, self.primary, "No gap, so the extra guide is never downloaded")
-            return channels.map { .init(id: $0.id, channelID: $0.id, title: "Provider", startDate: from, endDate: to) }
+            XCTAssertEqual(url, self.extra, "No gap, so the provider guide is never downloaded")
+            return channels.map { .init(id: $0.id, channelID: $0.id, title: "Extra", startDate: from, endDate: to) }
         }
         let rows = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11"], from: window.from, to: window.to)
         XCTAssertEqual(rows.count, 2)
-        XCTAssertFalse(IPTVFixture.state.requests.contains { $0.url == extra })
+        XCTAssertFalse(IPTVFixture.state.requests.contains { $0.url == primary })
     }
 
     func testSecondExtraGuideOnlyFillsWhatTheFirstExtraLeftEmpty() async throws {
@@ -153,11 +155,12 @@ final class IPTVExtraGuideTests: XCTestCase {
             if request.url == self.primary { return (404, [:], Data()) }
             return try Self.handler(extraBody: Data("<tv/>".utf8))(request)
         }
-        let provider = try await makeProvider(extras: [extra]) { _, url, channels, from, to in
-            channels.map { .init(id: $0.id, channelID: $0.id, title: "Extra", startDate: from, endDate: to) }
+        let provider = try await makeProvider(extras: [extra]) { _, _, channels, from, to in
+            channels.filter { $0.id == "live:11" }
+                .map { .init(id: $0.id, channelID: $0.id, title: "Extra", startDate: from, endDate: to) }
         }
         do {
-            _ = try await provider.liveTVGuide(channelIDs: ["live:11"], from: window.from, to: window.to)
+            _ = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11"], from: window.from, to: window.to)
             XCTFail("The provider guide's failure must stay visible")
         } catch {
             let partial = try XCTUnwrap(error as? ServerLiveTVPartialGuideError)

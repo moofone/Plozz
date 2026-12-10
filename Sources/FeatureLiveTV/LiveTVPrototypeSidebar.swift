@@ -84,7 +84,7 @@ struct PrototypeBrowseSidebar: View {
             #if os(tvOS)
             PrototypeBrowseSourceMenu(
                 configuration: configuration, selectedSourceID: model.configuredSourceID,
-                includesLibraryChannels: model.channels.contains { $0.source == .plozz },
+                includesLibraryChannels: model.includesLibraryChannels,
                 selectSource: selectSource, addSource: addSource
             )
             .modifier(PrototypeSidebarNativeControl())
@@ -250,7 +250,7 @@ struct PrototypeBrowseSidebar: View {
         }
         if let manageChannels {
             Button(action: manageChannels) {
-                Label("Manage channels", systemImage: "slider.horizontal.3")
+                Label("Set Up My Channels", systemImage: "slider.horizontal.3")
                     #if os(tvOS)
                     .labelStyle(.iconOnly)
                     .font(.system(size: 30))
@@ -262,7 +262,7 @@ struct PrototypeBrowseSidebar: View {
             #if os(tvOS)
             .modifier(PrototypeSidebarNativeControl(iconOnly: true))
             .onMoveCommand { move(from: .manageChannels, direction: $0) }
-            .help("Manage channels")
+            .help("Set Up My Channels")
             #else
             .buttonStyle(.bordered)
             #endif

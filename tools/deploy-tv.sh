@@ -153,7 +153,8 @@ if [[ "$BRANDED" == "1" ]]; then
   # A fresh per-branch App ID can't auto-provision the canonical app's User
   # Management + App Group capabilities, so sign the branded build against the
   # stripped entitlements (both degrade gracefully — see the branded plists).
-  export PLOZZ_TV_APP_ENTITLEMENTS="App/Resources/Plozz.branded.entitlements"
+  # PLOZZ_BRANDED_TV_ENTITLEMENTS swaps in another set, e.g. Plozz.personal.entitlements for iCloud on your own team.
+  export PLOZZ_TV_APP_ENTITLEMENTS="${PLOZZ_BRANDED_TV_ENTITLEMENTS:-App/Resources/Plozz.branded.entitlements}"
   export PLOZZ_TV_TOPSHELF_ENTITLEMENTS="TopShelf/TopShelf.branded.entitlements"
   REGEN=1
   echo "▸ Branded build: installing separate app com.thatcube.Plozz.$SLUG (\"Plozz $SLUG\")"

@@ -36,6 +36,78 @@ enum LiveChannelCardTab: Hashable, CaseIterable {
     }
 }
 
+/// Pure focus-recovery routing for the Live TV transport badges (`Go Live | Audio | Subtitles | More`)
+/// and card tab strip (`Info | On Now | Guide`). Used when UIKit reports a failed directional focus
+/// move on tvOS, and tested directly without UIKit focus timing.
+enum LiveChannelTransportNavigation {
+    enum Direction: Equatable {
+        case left, right, up, down
+
+        #if os(tvOS)
+        init?(_ direction: MoveCommandDirection) {
+            switch direction {
+            case .left: self = .left
+            case .right: self = .right
+            case .up: self = .up
+            case .down: self = .down
+            @unknown default: return nil
+            }
+        }
+        #endif
+    }
+
+    static func horizontalNeighbor<Item: Equatable>(
+        from current: Item, in items: [Item], direction: Direction, isRightToLeft: Bool = false
+    ) -> Item? {
+        guard let index = items.firstIndex(of: current) else { return nil }
+        let step: Int
+        switch direction {
+        case .left: step = isRightToLeft ? 1 : -1
+        case .right: step = isRightToLeft ? -1 : 1
+        case .up, .down: return nil
+        }
+        let target = index + step
+        guard items.indices.contains(target) else { return nil }
+        return items[target]
+    }
+
+    static func recoverBadgeMove(
+        from current: LiveChannelControl,
+        availableBadges: [LiveChannelControl],
+        direction: Direction,
+        isRightToLeft: Bool = false
+    ) -> LiveChannelControl? {
+        switch direction {
+        case .left, .right:
+            return horizontalNeighbor(
+                from: current, in: availableBadges, direction: direction, isRightToLeft: isRightToLeft
+            )
+        case .down:
+            return .timeline
+        case .up:
+            return nil
+        }
+    }
+
+    static func recoverTabMove(
+        from current: LiveChannelCardTab,
+        availableTabs: [LiveChannelCardTab],
+        direction: Direction,
+        isRightToLeft: Bool = false
+    ) -> LiveChannelCardTab? {
+        horizontalNeighbor(
+            from: current, in: availableTabs, direction: direction, isRightToLeft: isRightToLeft
+        )
+    }
+
+    static func menuReturnLocksOut(
+        _ control: LiveChannelControl, returningMenu: LiveChannelTrackMenuKind?
+    ) -> Bool {
+        guard let returningMenu else { return false }
+        return returningMenu.control != control
+    }
+}
+
 /// The expanded live channel's transport, built from the VOD player's parts.
 ///
 /// Same stack as `PlayerControls`, bottom-up: the card, the tab row
@@ -115,6 +187,7 @@ struct LiveChannelOverlay: View {
     #if os(tvOS)
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var returningMenu: LiveChannelTrackMenuKind?
+    @State private var returningMenuGeneration = 0
     #else
     @State private var menuReturnFocus: LiveChannelControl?
     #endif
@@ -676,9 +749,10 @@ struct LiveChannelOverlay: View {
     // Otherwise the much wider timeline wins the native recovery before the badge.
     private func menuReturnLocksOut(_ control: LiveChannelControl) -> Bool {
         #if os(tvOS)
-        if let returningMenu { return returningMenu.control != control }
-        #endif
+        return LiveChannelTransportNavigation.menuReturnLocksOut(control, returningMenu: returningMenu)
+        #else
         return false
+        #endif
     }
 
     // MARK: Badges
@@ -733,6 +807,16 @@ struct LiveChannelOverlay: View {
                 .disabled(openMenu != nil || cardOpen || menuReturnLocksOut(.goLive))
                 .padding(.trailing, 16)
                 .accessibilityIdentifier("live-channel-go-live")
+                #if os(tvOS)
+                .background {
+                    if openMenu == nil, !cardOpen {
+                        TVFocusActivityObserver(
+                            onActivity: {}, observesDirectionalPresses: false,
+                            onFailedMove: { recoverMove(from: .goLive, direction: $0) }
+                        )
+                    }
+                }
+                #endif
             }
             if showsAudio {
                 badge(
@@ -753,16 +837,6 @@ struct LiveChannelOverlay: View {
                     toggleMenu(.playback)
                 }
                 .accessibilityIdentifier("live-channel-playback")
-                #if os(tvOS)
-                .background {
-                    if openMenu == nil, !cardOpen {
-                        TVFocusActivityObserver(
-                            onActivity: {}, observesDirectionalPresses: false,
-                            onFailedMove: recoverMoveFromMore
-                        )
-                    }
-                }
-                #endif
             }
         }
         .reportSubtitleControlsFrame(
@@ -779,22 +853,55 @@ struct LiveChannelOverlay: View {
     }
 
     #if os(tvOS)
-    // Called only when UIKit couldn't move *from this button*. A successful
-    // move (including a swipe) and navigation inside the menu stay native.
-    private func recoverMoveFromMore(_ direction: MoveCommandDirection) {
-        guard openMenu == nil, !cardOpen else { return }
-        let destination: LiveChannelControl
-        switch direction {
-        case .left where layoutDirection == .leftToRight, .right where layoutDirection == .rightToLeft:
-            if showsSubtitles { destination = .subtitles }
-            else if showsAudio { destination = .audio }
-            else if canGoLive { destination = .goLive }
-            else { destination = .timeline }
-        case .down: destination = .timeline
-        default: return
-        }
+    private var availableBadges: [LiveChannelControl] {
+        var controls: [LiveChannelControl] = []
+        if canGoLive { controls.append(.goLive) }
+        if showsAudio { controls.append(.audio) }
+        if showsSubtitles { controls.append(.subtitles) }
+        if showsZoom || onMultiview != nil { controls.append(.playback) }
+        return controls
+    }
+
+    // Called only when UIKit couldn't move *from this badge*. A successful
+    // move (including a swipe) and navigation inside menus stay native.
+    private func recoverMove(from control: LiveChannelControl, direction: MoveCommandDirection) {
+        guard openMenu == nil, !cardOpen,
+              let navDirection = LiveChannelTransportNavigation.Direction(direction),
+              let destination = LiveChannelTransportNavigation.recoverBadgeMove(
+                  from: control, availableBadges: availableBadges,
+                  direction: navDirection, isRightToLeft: layoutDirection == .rightToLeft
+              ) else { return }
+        let wasLocked = returningMenu != nil
         returningMenu = nil
         focus = destination
+        if wasLocked {
+            DispatchQueue.main.async { focus = destination }
+        }
+    }
+
+    // Called only when UIKit couldn't move *from this tab pill*. Handles both
+    // horizontal tab switches and Up out of the tab row without `.onMoveCommand`,
+    // which otherwise intercepts Left/Right on tvOS.
+    private func recoverMove(from tab: LiveChannelCardTab, direction: MoveCommandDirection) {
+        guard openMenu == nil,
+              let navDirection = LiveChannelTransportNavigation.Direction(direction) else { return }
+        if navDirection == .up {
+            guard cardOpen, let tabFocusedAt,
+                  Date.now.timeIntervalSince(tabFocusedAt) > 0.3 else { return }
+            exitCard()
+            return
+        }
+        guard let destination = LiveChannelTransportNavigation.recoverTabMove(
+            from: tab, availableTabs: availableTabs,
+            direction: navDirection, isRightToLeft: layoutDirection == .rightToLeft
+        ) else { return }
+        let wasLocked = returningMenu != nil || !cardOpen
+        returningMenu = nil
+        tabFocused(destination)
+        focus = .cardTab(destination)
+        if wasLocked {
+            DispatchQueue.main.async { focus = .cardTab(destination) }
+        }
     }
     #endif
 
@@ -809,6 +916,12 @@ struct LiveChannelOverlay: View {
         .background {
             if returningMenu?.control == control {
                 NativeFocusRegionObserver { returningMenu = nil }
+            }
+            if openMenu == nil, !cardOpen {
+                TVFocusActivityObserver(
+                    onActivity: {}, observesDirectionalPresses: false,
+                    onFailedMove: { recoverMove(from: control, direction: $0) }
+                )
             }
         }
         #endif
@@ -868,6 +981,12 @@ struct LiveChannelOverlay: View {
             .background(timelineScrubPan)
             // VOD's left/right skip, through the stream's own rewind window.
             .onMoveCommand { direction in
+                // tvOS's own search finds no tab below the lifted cluster, so Down would do nothing:
+                // land on the tab the card would open, VOD's `entryFocusTarget`.
+                if direction == .down {
+                    if openMenu == nil, isFocusable(.cardTab(cardTab)) { focus = .cardTab(cardTab) }
+                    return
+                }
                 guard let window = seekWindowSeconds, !scrubPanActive,
                       scrubEndedAt.map({ Date().timeIntervalSince($0) > 0.5 }) ?? true else { return }
                 // A click while a scrub waits moves the pending position, as VOD's skip does mid-scrub.
@@ -1113,6 +1232,16 @@ struct LiveChannelOverlay: View {
                     .reportSubtitleControlsFrame(
                         in: tracks.subtitles.controlsLayout, region: .tab(tab.identifier), isVisible: !styleEditing
                     )
+                    #if os(tvOS)
+                    .background {
+                        if openMenu == nil {
+                            TVFocusActivityObserver(
+                                onActivity: {}, observesDirectionalPresses: false,
+                                onFailedMove: { recoverMove(from: tab, direction: $0) }
+                            )
+                        }
+                    }
+                    #endif
             }
             Spacer(minLength: 20)
         }
@@ -1120,14 +1249,6 @@ struct LiveChannelOverlay: View {
         // Rides as an overlay so it adds no layout of its own.
         .overlay(alignment: .top) { cardExitGuide }
         .plozzFocusSection()
-        // Only presses made ON the row reach here — the card is a sibling —
-        // but the press that moved focus onto a pill can arrive after that
-        // focus, so the pill must have settled before Up counts.
-        .plozzMoveCommand { direction in
-            guard direction == .up, cardOpen, let tabFocusedAt,
-                  Date.now.timeIntervalSince(tabFocusedAt) > 0.3 else { return }
-            exitCard()
-        }
     }
 
     /// Something for Up to land on above the open card's tab row.
@@ -1255,6 +1376,9 @@ struct LiveChannelOverlay: View {
     // MARK: Behaviour
 
     private func focusChanged(_ control: LiveChannelControl?) {
+        #if os(tvOS)
+        if returningMenu != nil, control != nil { returningMenu = nil }
+        #endif
         switch control {
         case .cardTab(let tab):
             tabFocused(tab)
@@ -1278,6 +1402,9 @@ struct LiveChannelOverlay: View {
     /// view, and arriving here through it alone left the card closed until
     /// Select was pressed.
     private func tabFocused(_ tab: LiveChannelCardTab) {
+        #if os(tvOS)
+        if returningMenu != nil { returningMenu = nil }
+        #endif
         if !cardOpen {
             openCard(tab)
         } else if tab != cardTab {
@@ -1371,6 +1498,8 @@ struct LiveChannelOverlay: View {
     private func closeMenu() {
         #if os(tvOS)
         returningMenu = openMenu.flatMap { hasTVMenu($0) ? $0 : nil }
+        returningMenuGeneration &+= 1
+        let generation = returningMenuGeneration
         let returnFocus = returningMenu?.control ?? .timeline
         #else
         let returnFocus = menuReturnFocus
@@ -1381,6 +1510,13 @@ struct LiveChannelOverlay: View {
         playbackScreen = .options
         audioScreen = .options
         DispatchQueue.main.async { focus = returnFocus }
+        #if os(tvOS)
+        if returningMenu != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                if returningMenuGeneration == generation { returningMenu = nil }
+            }
+        }
+        #endif
     }
 
     private func handleExit() {

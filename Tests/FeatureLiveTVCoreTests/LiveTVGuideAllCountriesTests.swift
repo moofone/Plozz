@@ -44,6 +44,23 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         XCTAssertEqual(index.resolve(name: "US: ESPN", country: "US"), "ESPN.us")
     }
 
+    func testExactStemWinsOverInternationalOrSecondaryStationWithSameDisplayName() {
+        let international = LiveTVGuideStationIndex(guideChannels: [
+            "ESPN2.us@SD": ["ESPN2 HD"],
+            "ESPN2LatinAmerica.us@Chile": ["ESPN 2"],
+            "TCM.us@East": ["Turner Classic Movies USA"],
+            "TCMLatinAmerica.us@South": ["TCM"],
+            "ScrippsNews.us@SD": ["Scripps News"],
+            "Newsy.us@SD": ["Scripps News"],
+            "Sport1.us": ["Sport"],
+            "Sport2.us": ["Sport"]
+        ])
+        XCTAssertEqual(international.resolve(name: "US: ESPN 2 HD", country: "US"), "ESPN2.us@SD")
+        XCTAssertEqual(international.resolve(name: "US: TCM HD", country: "US"), "TCM.us@East")
+        XCTAssertEqual(international.resolve(name: "US: SCRIPPS NEWS ᴿᴬᵂ", country: "US"), "ScrippsNews.us@SD")
+        XCTAssertNil(international.resolve(name: "US: SPORT", country: "US"), "Two non-exact stems stay ambiguous")
+    }
+
     func testARowWithoutACountryNeedsAnUnambiguousStation() {
         let index = LiveTVGuideStationIndex(guideChannels: stations)
         XCTAssertNil(index.resolve(name: "ESPN", country: nil), "US and Brazil both claim it")
@@ -263,5 +280,150 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         XCTAssertEqual(model.guideChannels.count, 1)
         model.query = "disney"
         XCTAssertTrue(model.visibleChannels.isEmpty)
+    }
+
+    func testGroupBrandPrefixFallsBackToBareChannelNameWhileKeepingFullNameFirst() {
+        let guide: [String: [String]] = [
+            "Bravo.us@East": ["Bravo USA - Eastern Feed"],
+            "Bravo.us@West": ["Bravo USA - Pacific Feed"],
+            "CNBC.us@SD": ["CNBC USA HD"],
+            "NBCNewsNow.us@SD": ["NBC News NOW"]
+        ]
+        let matcher = LiveTVGuideMatcher()
+        let rows = [
+            channel("bravo-e", "US: NBC BRAVO (EAST) (D) ᴿᴬᵂ", group: "US| NBC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
+            channel("bravo-w", "US: NBC BRAVO (WEST) (D) ᴿᴬᵂ", group: "US| NBC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
+            channel("cnbc", "US: NBC CNBC ᴿᴬᵂ", group: "US| NBC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"),
+            channel("nbcnow", "US: NBC NEWS NOW ᴿᴬᵂ", group: "US| NBC ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ")
+        ]
+        let matched = matcher.matching(channels: rows, guideChannels: guide, trustsGuideIDs: true)
+        XCTAssertEqual(matched.assignments["bravo-e"]?.guideChannelID, "Bravo.us@East")
+        XCTAssertEqual(matched.assignments["bravo-w"]?.guideChannelID, "Bravo.us@West")
+        XCTAssertEqual(matched.assignments["cnbc"]?.guideChannelID, "CNBC.us@SD")
+        XCTAssertEqual(matched.assignments["nbcnow"]?.guideChannelID, "NBCNewsNow.us@SD")
+    }
+
+    func testCountryPrefixed247RowIsClassifiedAsShowLoopNotLinear() {
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: 24/7 SCRUBS HD", groups: ["US| MOVIES ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), "SCRUBS")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: 24/7 THE O.C. 4K", groups: ["US| MOVIES ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]), "THE O.C.")
+        XCTAssertNil(LiveTVChannelKind.showLoopTitle(name: "US: DATELINE 24/7 ᴿᴬᵂ", groups: ["US| NEWS ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]))
+    }
+
+    func testUKPlusOneAndRegionalAtFeedsResolveWithoutPollutingBaseStation() {
+        let guide: [String: [String]] = [
+            "E4.uk@SD": ["E4"],
+            "E4.uk@Plus1": ["E4+1"],
+            "Channel4.uk@UK": ["Channel 4"],
+            "Channel4.uk@UKPlus1": ["Channel 4+1"],
+            "DiscoveryChannel.uk@UK": ["Discovery"],
+            "DiscoveryChannel.uk@UKPlus1": ["Discovery+1"],
+            "BBCOne.uk@SouthWest": ["BBC ONE S West"],
+            "BBCOne.uk@London": ["BBC ONE Lon"],
+            "ITV1.uk@TyneTees": ["ITV1"],
+            "ITV1.uk@London": ["ITV1"],
+            "UAlibi.uk@Plus1": ["U&Alibi+1"],
+            "NickJr.uk@Plus1": ["Nick Jr+1"]
+        ]
+        let matcher = LiveTVGuideMatcher()
+        let rows = [
+            channel("e4", "UK: E4 ◉", group: "UK| GENERAL"),
+            channel("e4p1", "UK: E4 +1 ◉", group: "UK| GENERAL"),
+            channel("ch4p1", "UK: CHANNEL 4 +1 ◉", group: "UK| GENERAL"),
+            channel("discp1", "UK: DISCOVERY +1 ◉", group: "UK| DOCUMENTARY"),
+            channel("bbcsw", "UK: BBC ONE SOUTH WEST ◉", group: "UK| GENERAL"),
+            channel("itvtt", "UK: ITV 1 TYNE TEES ◉", group: "UK| GENERAL"),
+            channel("itvlon", "UK: ITV LONDON 4K ◉", group: "UK| GENERAL"),
+            channel("alibip1", "UK: ALIBI +1 ◉", group: "UK| GENERAL"),
+            channel("nickjrp1", "UK: NICK JUNIOR +1", group: "UK| KIDS")
+        ]
+        let matched = matcher.matching(channels: rows, guideChannels: guide, trustsGuideIDs: true)
+        XCTAssertEqual(matched.assignments["e4"]?.guideChannelID, "E4.uk@SD")
+        XCTAssertEqual(matched.assignments["e4p1"]?.guideChannelID, "E4.uk@Plus1")
+        XCTAssertEqual(matched.assignments["ch4p1"]?.guideChannelID, "Channel4.uk@UKPlus1")
+        XCTAssertEqual(matched.assignments["discp1"]?.guideChannelID, "DiscoveryChannel.uk@UKPlus1")
+        XCTAssertEqual(matched.assignments["bbcsw"]?.guideChannelID, "BBCOne.uk@SouthWest")
+        XCTAssertEqual(matched.assignments["itvtt"]?.guideChannelID, "ITV1.uk@TyneTees")
+        XCTAssertEqual(matched.assignments["itvlon"]?.guideChannelID, "ITV1.uk@London")
+        XCTAssertEqual(matched.assignments["alibip1"]?.guideChannelID, "UAlibi.uk@Plus1")
+        XCTAssertEqual(matched.assignments["nickjrp1"]?.guideChannelID, "NickJr.uk@Plus1")
+    }
+
+    func testTopTenGlobalMatcherAndClassifierRules() {
+        let guide: [String: [String]] = [
+            "GolfPlus.fr": ["Golf+"],
+            "GolfChannel.fr": ["Golf Channel"],
+            "CanalPlus.fr": ["Canal+"],
+            "tv3.dk": ["TV3"],
+            "tv3plus.dk": ["TV3+"],
+            "tv2ostjylland.dk": ["TV2 Ostjylland"],
+            "dk4.dk": ["DK 4"],
+            "TrtSporYildiz.tr": ["TRT Spor Yildiz"],
+            "SportsTV.tr": ["Sports TV"],
+            "skydocumentarieshd.de": ["Sky Documentaries"],
+            "Kabel1.de": ["Kabel Eins"],
+            "KabelEinsDoku.de": ["Kabel 1 Doku"],
+            "FilmAksion.al": ["AL: FILM AKSION"],
+            "filmaksion.al": ["SAT: FILM AKSION ᴿᴬᵂ"],
+            "euronews.al": ["Euronews"],
+            "100nltv.nl": ["100% NL TV"],
+            "NatGeoWild.nl": ["Nat Geo Wild"],
+            "InvestigationDiscovery.nl": ["Investigation Discovery"],
+            "RaiNews.it": ["Rai News 24"],
+            "Italia2.it": ["Italia 2"],
+            "tv4sportlive2.se": ["TV4 Sport Live 2"]
+        ]
+        let matcher = LiveTVGuideMatcher()
+        let rows = [
+            channel("golfplus", "FR: GOLF+ 4K", group: "FR| SPORT HD/4K"),
+            channel("canalplus", "FR: CANAL+ 4K", group: "FR| CINÉMA HD/4K"),
+            channel("tv3plus", "GOLD: TV3+ ᴿᴬᵂ", group: "DK| DENMARK ᴳᴼᴸᴰ ᴿᴬᵂ"),
+            channel("tv2ost", "GOLD: TV2 (ØSTJYLLAND) ᴿᴬᵂ", group: "DK| DENMARK ᴳᴼᴸᴰ ᴿᴬᵂ"),
+            channel("dk4", "DK: DK 4 ⱽᴵᴾ", group: "DK| DENMARK ⱽᴵᴾ"),
+            channel("yildiz", "TR VIP: TRT SPOR YıLDıZ HD+", group: "TR| SPOR KANALI VIP"),
+            channel("tabii", "TR: TABII SPORT ᴿᴬᵂ", group: "TR| TABII SPORT ᴿᴬᵂ"),
+            channel("skydoc", "DE: SKY DOCUMENTARIES HD (720P)", group: "DE| DOCUMENTARY"),
+            channel("kabel", "JOYN: KABEL EINS ᴿᴬᵂ", group: "DE| JOYN ᴿᴬᵂ"),
+            channel("kabeldoku", "DE: KABEL 1 DOKU HD", group: "DE| DOCUMENTARY", guideID: "KabelEinsDoku.de"),
+            channel("filmaksion", "AL-VIP: FILM AKSION ᴿᴬᵂ", group: "AL| ALBANIA ⱽᴵᴾ ᴿᴬᵂ"),
+            channel("euroal", "AL-VIP: EURO NEWS ALBANIA ᴿᴬᵂ", group: "AL| ALBANIA ⱽᴵᴾ ᴿᴬᵂ"),
+            channel("nl100", "T2: 100% NL ᴿᴬᵂ", group: "NL| TELE2 VERMAAK ᴿᴬᵂ ᴳᴼᴸᴰ"),
+            channel("ngw", "PLAY+: NATIONAL GEOGRAPHIC WILD ᴴᴰ", group: "NL| CANAL+ ONLINE VERMAAK ᴴᴰ"),
+            channel("idnl", "NL: ID ᴿᴬᵂ ◉", group: "NL| DOCUMENTAIRE HD/4K"),
+            channel("rainews", "IT: RAI NEWS 24 HD", group: "IT| GENERALE HD/4K", guideID: "RaiNews.it"),
+            channel("italia2", "IT: ITALIA 2 TV [NOT 24/7]", group: "IT| REGIONALI HD/4K"),
+            channel("tv4live2", "SE: TV4 Live 2 ᴿᴬᵂ ⁵⁰ᶠᵖˢ", group: "SE| SWEDEN ᴴᴰ/ᴿᴬᵂ", guideID: "tv4sportlive2.se")
+        ]
+        let matched = matcher.matching(channels: rows, guideChannels: guide, trustsGuideIDs: true)
+        XCTAssertEqual(matched.assignments["golfplus"]?.guideChannelID, "GolfPlus.fr")
+        XCTAssertEqual(matched.assignments["canalplus"]?.guideChannelID, "CanalPlus.fr")
+        XCTAssertEqual(matched.assignments["tv3plus"]?.guideChannelID, "tv3plus.dk")
+        XCTAssertEqual(matched.assignments["tv2ost"]?.guideChannelID, "tv2ostjylland.dk")
+        XCTAssertEqual(matched.assignments["dk4"]?.guideChannelID, "dk4.dk")
+        XCTAssertEqual(matched.assignments["yildiz"]?.guideChannelID, "TrtSporYildiz.tr")
+        XCTAssertNil(matched.assignments["tabii"], "Generic single-word remainder must not falsely match SportsTV.tr")
+        XCTAssertEqual(matched.assignments["skydoc"]?.guideChannelID, "skydocumentarieshd.de")
+        XCTAssertEqual(matched.assignments["kabel"]?.guideChannelID, "Kabel1.de")
+        XCTAssertEqual(matched.assignments["kabeldoku"]?.guideChannelID, "KabelEinsDoku.de")
+        XCTAssertNotNil(matched.channelsByGuideID["FilmAksion.al"])
+        XCTAssertNotNil(matched.channelsByGuideID["filmaksion.al"], "Case-duplicate spelling must also be attached")
+        XCTAssertEqual(matched.assignments["euroal"]?.guideChannelID, "euronews.al")
+        XCTAssertEqual(matched.assignments["nl100"]?.guideChannelID, "100nltv.nl")
+        XCTAssertEqual(matched.assignments["ngw"]?.guideChannelID, "NatGeoWild.nl")
+        XCTAssertEqual(matched.assignments["idnl"]?.guideChannelID, "InvestigationDiscovery.nl")
+        XCTAssertEqual(matched.assignments["rainews"]?.guideChannelID, "RaiNews.it")
+        XCTAssertEqual(matched.assignments["italia2"]?.guideChannelID, "Italia2.it")
+        XCTAssertEqual(matched.assignments["tv4live2"]?.guideChannelID, "tv4sportlive2.se")
+
+        // Negative time-shifts, 24/7 + PPV precedence, group-aware radio + TV-brand exemption, ONDEMAND, (MX) PPV service
+        XCTAssertTrue(LiveTVGuideStationIndex.isTimeShifted("MX: LAS ESTRELLAS -1 HORA"))
+        XCTAssertTrue(LiveTVGuideStationIndex.isTimeShifted("VIP: CANAL 6 DELAY -2HRS HD (MONTERREY)"))
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "DE: BOX ACTION 4K", groups: ["DE| 24/7 CINEMA PPV HD/4K"]), .showLoop)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "NL: THE CROWN ᴿᴬᵂ", groups: ["NL| NETFLIX 24/7 ᴿᴬᵂ"]), .showLoop)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "TR: Slow Türk", groups: ["TR| RADIO MIX"]), .radio)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "DE: RADIO BREMEN TV", groups: ["DE| GENERAL HD/4K"]), .linear)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "VIP: RADIO Y TV DE HIDALGO (PACHUCA)", groups: ["MX| MEXICO ⱽᴵᴾ"]), .linear)
+        XCTAssertEqual(LiveTVChannelKind.classify(name: "IT: RADIO KISS KISS TV HD", groups: ["IT| REGIONALI HD/4K"]), .linear)
+        XCTAssertTrue(LiveTVChannelKind.isReplaySlot(name: "SE: MARVEL ACTION 4K", groups: ["SE| ONDEMAND ᴿᴬᵂ"], hasGuideID: false))
+        XCTAssertEqual(LiveTVEventSlotClassifier.service(in: "(MX) (Dazn 001) | Nicolson vs. Turner (2026-04-29 03:00:00)"), "Dazn 001")
     }
 }

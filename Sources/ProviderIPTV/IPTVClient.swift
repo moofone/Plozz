@@ -112,7 +112,12 @@ actor IPTVClient: ApplicationStorageParticipant {
         self.storageLifecycle = storageLifecycle
         artworkSecrets = IPTVRedirectPolicy.protectedValues(url: credential.address, headers: credential.headers)
             + [credential.password].filter { !$0.isEmpty }
-        self.progress = progress
+        let source = credential.identity
+        // Also published app-wide, so an import with no setup screen (after pairing, say) still shows progress.
+        self.progress = { update in
+            progress(update)
+            ServerCatalogImportActivity.report(source: source, stage: update.stage.activityStage, entries: update.entries)
+        }
         http = IPTVHTTP(configuration: configuration, sensitiveValues: [credential.password])
         let directory = directory ?? (credential.mode == .file
             ? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -502,6 +507,7 @@ actor IPTVClient: ApplicationStorageParticipant {
     private func importCatalog(_ library: String) async throws {
         let admission = try await acquireRefreshWork(.catalog)
         defer { releaseRefreshWork(admission) }
+        defer { ServerCatalogImportActivity.finish(source: credential.identity) }
         let diagnostic = IPTVSetupDiagnostics.current
         if credential.mode == .xtream,
            authenticatedAt.map({ Date().timeIntervalSince($0) > 300 }) != false {
@@ -623,6 +629,7 @@ actor IPTVClient: ApplicationStorageParticipant {
 
     private func importFileContents(_ url: URL) async throws {
         IPTVSetupDiagnostics.current?.advance(to: .playlist)
+        defer { ServerCatalogImportActivity.finish(source: credential.identity) }
         let importID = try catalog.beginImport()
         defer { catalog.discardImport(importID) }
         try await importPlaylist(fileURL: url, importID: importID)
@@ -1305,7 +1312,7 @@ actor IPTVClient: ApplicationStorageParticipant {
             try await ensureDeliveryAuthentication(isLive: record.isLive)
             let group = record.isLive ? "live" : record.item.kind == .episode ? "series" : "movie"
             let fileExtension = record.isLive
-                ? try (liveFormatPreference?.load() ?? .hls).fileExtension(allowed: liveFormats)
+                ? try (liveFormatPreference?.load() ?? .transportStream).fileExtension(allowed: liveFormats)
                 : record.container ?? "mp4"
             let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
             let parts = [group, credential.username, credential.password, nativeID + "." + fileExtension]

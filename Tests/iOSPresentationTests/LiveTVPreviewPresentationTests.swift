@@ -925,10 +925,8 @@ private struct PreviewGuideFixture: View {
     let state: PreviewState
     @State private var model = LiveTVPrototypeModel()
     @State private var imports = LiveTVPrototypeImportModel(configuration: .empty)
-    @State private var selectedID: String?
-    @State private var selectedRowID: LiveTVGuideRowID?
+    @State private var selection = LiveTVGuideHeroSelection()
     @State private var active = false
-    @State private var focusedProgram: LiveTVPrototypeProgram?
     @State private var hasFocus = false
     @State private var offset: TimeInterval = 0
     @State private var time = Date()
@@ -950,8 +948,7 @@ private struct PreviewGuideFixture: View {
                     }
                 } guide: {
                     PrototypeBrowser(
-                        model: model, imports: imports, selectedID: $selectedID, selectedRowID: $selectedRowID,
-                        railActive: $active, focusedProgram: $focusedProgram, hasFocus: $hasFocus,
+                        model: model, imports: imports, selection: selection, railActive: $active, hasFocus: $hasFocus,
                         topRequest: 0, nowRequest: 0, guideOffset: $offset, timeAnchor: $time,
                         timelineOffset: $timeline, restoreFocusRequest: 0, isPresented: true,
                         isRestoringFocus: false, restoresPlaybackFocus: false, watchOrigin: nil,

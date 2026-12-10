@@ -64,7 +64,7 @@ public enum LiveTVLineupPlace {
         Region(id: "region.asia", title: "Asia", codes: [], prefixes: ["ASIA"]),
         Region(id: "region.europe", title: "Europe", codes: [], prefixes: ["EU", "EUR", "EUROPE"]),
         Region(id: "region.kurdistan", title: "Kurdistan", codes: [], prefixes: ["KU", "KURD"]),
-        Region(id: "region.caribbean", title: "Caribbean", codes: [], prefixes: ["CARIB", "CARIBBEAN", "CRB"])
+        Region(id: "region.caribbean", title: "Caribbean", codes: [], prefixes: ["CARIB", "CARIBBEAN", "CRB", "CR"])
     ]
 
     /// Prefixes this provider writes for a country that are not its ISO 3166 alpha-2 code. Each was checked against the provider's
@@ -73,7 +73,7 @@ public enum LiveTVLineupPlace {
         "UK": "GB", "ARG": "AR", "ARM": "AM", "ETH": "ET", "SRI": "LK", "NIG": "NG", "GHA": "GH", "SEN": "SN", "IRL": "IE",
         "AFG": "AF", "CHL": "CL", "CAM": "CM", "CON": "CD", "GUI": "GN", "MOZ": "MZ", "TOG": "TG", "NIC": "NI", "UGA": "UG",
         "BAN": "BD", "SOM": "SO", "BU": "BG", "CG": "ME", "SR": "RS", "IN-PREM": "IN", "PAK-PREM": "PK", "AL-VIP": "AL",
-        "BH": "BA", "KN": "KE", "PR": "PE", "SU": "SR"
+        "BH": "BA", "KN": "KE", "PR": "PE", "SU": "SR", "FL": "FI"
     ]
 
     /// ISO country codes this provider uses for a package or service, not a country ("TV: 1+1 INTERNACIONAL", "MC: 90S R&B", "NF: NETFLIX 01", "SC: CFL Plays", "TK: AD SPORTS", "TF: COMEDIA").
@@ -86,9 +86,56 @@ public enum LiveTVLineupPlace {
 
     static func region(forPrefix prefix: String) -> Region? { regions.first { $0.prefixes.contains(prefix) } }
 
+    /// 2-letter prefixes providers commonly reuse for another country's first two letters (`CH| CHINA`, `MA| MALTA`,
+    /// `MA| MALAYSIA`, `TN| TAIWAN`, `UK| UKRAINE`, `VI| VIETNAM`, `AG| AFGHANISTAN`). When the group text after `|`
+    /// explicitly names a country, that named country wins over the 2-letter prefix.
+    static let collidingCountryPrefixes: Set<String> = ["AG", "CH", "MA", "TN", "UK", "VI"]
+
+    /// Removes diaspora timezone markers such as `+6H USA` or `+6H NA` before reading a country name from a group suffix.
+    static func strippingDiasporaTimezone(_ text: String) -> String {
+        text.replacingOccurrences(of: #"[+-]\s*\d{1,2}\s*H\s+[A-Za-z]{2,12}\b"#, with: " ", options: .regularExpression)
+    }
+
+    /// Unified country/region placement for a provider group label (shared by `LiveTVLineupClassifier` and `LiveTVChannelTagging`).
+    /// `isExplicitlyCountryless` is true for global topic groups (`HR| HORSE RACING`) whose prefix must not be re-read as a country.
+    static func groupPlacement(prefix: String, suffix: String, fullGroup: String) -> (country: String?, regionID: String?, isExplicitlyCountryless: Bool) {
+        let cleanedSuffix = strippingDiasporaTimezone(suffix)
+        let suffixUpper = IPTVChannelName.foldingSuperscripts(cleanedSuffix)
+            .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
+        let suffixWords = Set(suffixUpper.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+
+        // `HR| HORSE RACING` is a global horse-racing group, not Croatia.
+        if prefix == "HR", suffixWords.contains("HORSE"), suffixWords.contains("RACING") {
+            return (nil, nil, true)
+        }
+        // `FR| CANAL+ AFRICA` carries African (`AF:`) feeds, not metropolitan France.
+        if prefix == "FR", suffixWords.contains("AFRICA") || suffixWords.contains("AFRIQUE") {
+            return (nil, "region.africa", false)
+        }
+        if let region = region(forPrefix: prefix) {
+            // "ASIA| BANGLADESH" is Bangladesh; "CR| HAITI" is Haiti; "AR| MBC +6H USA" stays Arabic after timezone strip.
+            if let code = countryNamed(in: cleanedSuffix) { return (code, nil, false) }
+            return (nil, region.id, false)
+        }
+        if collidingCountryPrefixes.contains(prefix), let code = countryNamed(in: cleanedSuffix) {
+            return (code, nil, false)
+        }
+        if let alias = countryPrefixAliases[prefix] {
+            return (alias, nil, false)
+        }
+        if !packagePrefixes.contains(prefix),
+           let raw = IPTVChannelName.split(fullGroup).tags.lazy.compactMap(\.country).first {
+            let key = raw.uppercased()
+            let code = LiveTVChannelTagging.countryCodes[key] ?? (key.count == 2 ? key : nil)
+            return (code, nil, false)
+        }
+        return (nil, nil, false)
+    }
+
     /// A country the text names ("24/7 INDIA", "BANGLADESH"), read as whole words; the first one in the text.
     static func countryNamed(in text: String) -> String? {
-        let words = IPTVChannelName.foldingSuperscripts(text).folding(options: [.diacriticInsensitive], locale: nil).uppercased()
+        let words = IPTVChannelName.foldingSuperscripts(strippingDiasporaTimezone(text))
+            .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
             .split(whereSeparator: { !$0.isLetter }).map(String.init)
         guard !words.isEmpty else { return nil }
         for start in words.indices {
@@ -110,8 +157,10 @@ public enum LiveTVLineupPlace {
         }
         let aliases: [String: String] = [
             "UK": "GB", "BRITAIN": "GB", "ENGLAND": "GB", "USA": "US", "AMERICA": "US", "TURKEY": "TR", "CZECH REPUBLIC": "CZ",
-            "CZECHIA": "CZ", "UAE": "AE", "IVORY COAST": "CI", "BOSNIA": "BA", "MACEDONIA": "MK", "CABO VERDE": "CV",
-            "CAPE VERDE": "CV", "ETHOPIA": "ET", "SOUTH KOREA": "KR", "KOREA": "KR", "RUSSIA": "RU", "IRAN": "IR", "VIETNAM": "VN"
+            "CZECHIA": "CZ", "UAE": "AE", "EMIRATES": "AE", "IVORY COAST": "CI", "BOSNIA": "BA", "MACEDONIA": "MK",
+            "CABO VERDE": "CV", "CAPE VERDE": "CV", "ETHOPIA": "ET", "SOUTH KOREA": "KR", "KOREA": "KR", "RUSSIA": "RU",
+            "IRAN": "IR", "VIETNAM": "VN", "CHINA": "CN", "ALGERIE": "DZ", "SAUDI": "SA", "PALESTINE": "PS",
+            "DOMINICANA": "DO", "VENEZULA": "VE", "PHILIPINES": "PH"
         ]
         table.merge(aliases) { _, alias in alias }
         return table
@@ -226,6 +275,7 @@ struct LiveTVLineupClassifier {
         var code: String?
         var regionID: String?
         var isAdult: Bool
+        var isExplicitlyCountryless: Bool
         /// The text before the group's `|` ("AFR"), upper case; "" when there is none.
         var prefix: String
     }
@@ -240,9 +290,11 @@ struct LiveTVLineupClassifier {
         var groupCode: String?
         var groupRegion: String?
         var adult = false
+        var countrylessGroup = false
         for group in groups {
             let info = information(group)
             adult = adult || info.isAdult
+            countrylessGroup = countrylessGroup || info.isExplicitlyCountryless
             if groupCode == nil { groupCode = info.code }
             if groupRegion == nil { groupRegion = info.regionID }
         }
@@ -252,6 +304,7 @@ struct LiveTVLineupClassifier {
         if let code = providerCode(of: channel) { lastRule = "provider-country"; return .country(code) }
         if let groupCode { lastRule = "group-country:" + (groups.first.map { information($0).prefix } ?? ""); return .country(groupCode) }
         if let groupRegion { lastRule = "group-region:" + (groups.first.map { information($0).prefix } ?? ""); return .region(groupRegion) }
+        if countrylessGroup { lastRule = "group-countryless"; return .group(groups.first ?? "") }
         if let named = namePrefixPlacement(of: channel) { lastRule = "name-prefix:" + (Self.namePrefixToken(channel.lineupName) ?? ""); return named }
         lastRule = "none"
         return .group(groups.first ?? "")
@@ -310,16 +363,12 @@ struct LiveTVLineupClassifier {
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "+" })
         let isAdult = tokens.contains { $0 == "XXX" || $0 == "ADULT" || $0 == "ADULTS" || $0 == "18+" || $0 == "PORN" }
         let prefix = Self.prefix(of: group)
-        var info = GroupInfo(code: nil, regionID: nil, isAdult: isAdult, prefix: prefix)
-        if let region = LiveTVLineupPlace.region(forPrefix: prefix) {
-            // "ASIA| BANGLADESH" is Bangladesh; "ASIA| HINDI" is only Asia.
-            let rest = group.drop { $0 != "|" }.dropFirst()
-            if let code = LiveTVLineupPlace.countryNamed(in: String(rest)) { info.code = code } else { info.regionID = region.id }
-        } else if let code = LiveTVLineupPlace.countryPrefixAliases[prefix] {
-            info.code = code
-        } else if !LiveTVLineupPlace.packagePrefixes.contains(prefix) {
-            info.code = IPTVChannelName.split(group).tags.lazy.compactMap(\.country).first.flatMap(Self.isoCode)
-        }
+        let suffix = group.firstIndex(of: "|").map { String(group[group.index(after: $0)...]) } ?? group
+        let placed = LiveTVLineupPlace.groupPlacement(prefix: prefix, suffix: suffix, fullGroup: group)
+        let info = GroupInfo(
+            code: placed.country, regionID: placed.regionID, isAdult: isAdult,
+            isExplicitlyCountryless: placed.isExplicitlyCountryless, prefix: prefix
+        )
         groupInfo[group] = info
         return info
     }

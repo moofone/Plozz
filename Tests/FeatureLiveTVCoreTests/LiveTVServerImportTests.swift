@@ -927,7 +927,13 @@ final class LiveTVServerImportTests: XCTestCase {
     }
 
     func testLastSeenReopenUsesCurrentHiddenPreferencesAndFiltersInsteadOfSavedAggregateCategories() async throws {
-        for boundary in ["hidden", "favorites-filter"] {
+        // Apple TV never restores Favorites only (its Favourites filter does that job), so only iOS reopens with it.
+        #if os(tvOS)
+        let boundaries = ["hidden"]
+        #else
+        let boundaries = ["hidden", "favorites-filter"]
+        #endif
+        for boundary in boundaries {
             let suite = "LiveTVServerImportTests.reopen.\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }

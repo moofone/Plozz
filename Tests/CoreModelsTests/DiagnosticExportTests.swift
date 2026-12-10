@@ -3,6 +3,13 @@ import XCTest
 @testable import CoreModels
 
 final class DiagnosticExportTests: XCTestCase {
+    func testCorrelationIDsAreTheFirstEightDigestBytesInLowercaseHex() {
+        XCTAssertEqual(HandoffDiagnostics.correlationID("abc"), "ba7816bf8f01cfea")
+        XCTAssertEqual(HandoffDiagnostics.correlationID("ünïcode-account"), "3d8f7c908bcc1f3c")
+        XCTAssertEqual(HandoffDiagnostics.correlationID(""), "none")
+        XCTAssertEqual(HandoffDiagnostics.correlationID(nil), "none")
+    }
+
     func testAliasesPreserveEqualityOnlyWithinTheReportAndNeverContainTheOriginal() {
         let first = DiagnosticExportScope()
         let second = DiagnosticExportScope()

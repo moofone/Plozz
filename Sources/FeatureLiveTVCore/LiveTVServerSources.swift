@@ -123,6 +123,23 @@ public struct LiveTVServerSourceStatus: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A server source's state without what changes as listings arrive (counts, refresh times, guide phase).
+public struct LiveTVServerSourceSummary: Equatable, Sendable {
+    public let isEnabled: Bool
+    public let phase: LiveTVImportPhase
+    public let availability: ServerLiveTVAvailability?
+    public let hasFailure: Bool
+    public let guideFailure: LiveTVServerImportError?
+
+    init(_ status: LiveTVServerSourceStatus) {
+        isEnabled = status.source.isEnabled
+        phase = status.phase
+        availability = status.availability
+        hasFailure = status.failure != nil
+        guideFailure = status.guideFailure
+    }
+}
+
 public struct LiveTVServerGuideWindowStatus: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let sourceID: String

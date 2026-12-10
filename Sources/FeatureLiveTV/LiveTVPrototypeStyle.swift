@@ -7,6 +7,9 @@ enum PrototypeLayout {
     static let sidebarAnimation = Animation.easeInOut(duration: 0.28)
     static let gap = PlozzTheme.Spacing.medium
     static let smallGap = PlozzTheme.Spacing.xSmall
+    /// The most guide rows the tvOS list shows at once, with or without a picture playing under it (so starting playback never
+    /// changes it): the glass behind them then ends under the last one, above the screen's bottom edge.
+    static let guideVisibleRows = 9
     #if os(tvOS)
     /// The row list's lead-in above its first row. Never more than the gap between rows: a list resting on a row edge starts
     /// this far above the row, and the row before it ends one row gap above that row, so a longer lead-in would let a sliver
@@ -86,9 +89,7 @@ enum PrototypeLayout {
     // The Liquid Glass guide: 82 pt rows and a 252 pt channel plate.
     static var rowHeight: CGFloat { LiveTVGlassLayout.active.rowHeight }
     static var stationColumnWidth: CGFloat { LiveTVGlassLayout.active.plateWidth }
-    /// The plate's channel-number column, its leading inset, and the ruler label metrics.
-    /// Fits five tabular digits at 25 pt after shrinking to 0.8 (about 61 pt), so a number never truncates.
-    static var plateNumberWidth: CGFloat { LiveTVGlassLayout.active.plateNumberWidth }
+    /// The plate's leading inset and logo trailing inset.
     static var plateLeadingInset: CGFloat { LiveTVGlassLayout.active.plateLeadingInset }
     static var plateLogoTrailingInset: CGFloat { LiveTVGlassLayout.active.plateLogoTrailingInset }
     static let cellInset: CGFloat = 24
@@ -736,3 +737,19 @@ enum PrototypeSheet: Identifiable {
     }
 }
 
+
+extension EnvironmentValues {
+    /// Settings > Live TV > Guide > Guide density, for the glass guide's programme cells.
+    @Entry var liveTVGuideDensity: LiveTVGuideDensity = .normal
+}
+
+extension LiveTVGuideDensity {
+    /// Dense titles are slightly smaller, so two lines fit in a cell.
+    static let denseFontScale: CGFloat = 0.84
+
+    /// The programme title size for the guide's `base` size.
+    func cellFontSize(_ base: CGFloat) -> CGFloat { self == .dense ? (base * Self.denseFontScale).rounded() : base }
+
+    /// How many lines a programme title may take before it is cut with "…".
+    var titleLines: Int { self == .dense ? 2 : 1 }
+}

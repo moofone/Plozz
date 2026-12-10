@@ -2,7 +2,7 @@ import CoreModels
 import Foundation
 import Observation
 
-/// The profile's favourite filters, the one selected, and the tag index they are matched against.
+/// The profile's Smart Guides, the one selected, and the tag index they are matched against.
 ///
 /// Owned by `LiveTVPrototypeModel`, which applies the selection to the guide's channel set. Every mutation validates first and
 /// persists before it changes what views see; a failed save leaves the list as it was and reports `.saveFailed`.
@@ -25,7 +25,7 @@ public final class LiveTVFavoriteFilterState {
     public private(set) var filters: [LiveTVFavoriteFilter] = []
     public private(set) var selectedFilterID: String?
     public private(set) var issue: LiveTVPreferencesIssue?
-    /// The tags a new favourite filter starts with, saved by "Save as Default"; empty until the person saves some.
+    /// The tags a new Smart Guide starts with, saved by "Save as Default"; empty until the person saves some.
     public private(set) var defaultTagIDs: [String] = []
     /// Changes whenever the tag index is replaced, for observers that cannot watch it.
     public private(set) var tagIndexRevision = 0
@@ -56,6 +56,8 @@ public final class LiveTVFavoriteFilterState {
             filters = try store.load()
 #endif
             isLoaded = true
+            // Live TV opens on the Smart Guide last chosen, while it still exists.
+            if let saved = store.loadSelectedFilterID(), filters.contains(where: { $0.id == saved }) { selectedFilterID = saved }
             defaultTagIDs = Self.unique(try store.loadDefaultTagIDs())
         } catch {
             issue = .loadFailed
@@ -163,6 +165,7 @@ public final class LiveTVFavoriteFilterState {
         let target = id.flatMap { id in filters.contains { $0.id == id } ? id : nil }
         guard target == id, selectedFilterID != target else { return false }
         selectedFilterID = target
+        store?.saveSelectedFilterID(target)
         return true
     }
 
@@ -173,7 +176,10 @@ public final class LiveTVFavoriteFilterState {
         }
         filters = updated
         issue = nil
-        if let selectedFilterID, !updated.contains(where: { $0.id == selectedFilterID }) { self.selectedFilterID = nil }
+        if let selectedFilterID, !updated.contains(where: { $0.id == selectedFilterID }) {
+            self.selectedFilterID = nil
+            store?.saveSelectedFilterID(nil)
+        }
         return true
     }
 

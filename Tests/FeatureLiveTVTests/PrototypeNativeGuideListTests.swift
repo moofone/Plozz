@@ -132,7 +132,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         }
     }
 
-    func testLayoutIncludesSectionHeadersAndOnlyReturnsIntersectingRows() throws {
+    func testLayoutIncludesSectionHeadersAndReturnsVisibleRowsPlusOneBufferRow() throws {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(
             frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
@@ -142,19 +142,21 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         for (index, height) in expectedHeights.enumerated() {
             let attributes = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: index, section: 0)))
             XCTAssertEqual(attributes.frame, CGRect(x: 0, y: y, width: 1_400, height: height))
+            // One row is kept built beyond each edge, so a move never builds the row it reveals.
             XCTAssertEqual(
-                layout.layoutAttributesForElements(in: attributes.frame)?.map(\.indexPath.item), [index])
+                layout.layoutAttributesForElements(in: attributes.frame)?.map(\.indexPath.item),
+                Array(max(0, index - 1)...(index + 1)))
             y += height
         }
         let target = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: 99_900, section: 0)))
         let visible = try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(
             x: 0, y: target.frame.minY, width: 1_400, height: 720)))
-        XCTAssertEqual(visible.map(\.indexPath.item), Array(99_900..<99_905))
+        XCTAssertEqual(visible.map(\.indexPath.item), Array(99_899...99_905))
         // The content ends at the last row's bottom edge (no gap under it), so the end is a whole number of rows.
         XCTAssertEqual(layout.collectionViewContentSize.height, PrototypeLayout.guideLead + 100_000 * 144 + 2 * 68 - PrototypeLayout.rowGap)
         XCTAssertEqual(layout.collectionViewContentSize.width, collection.bounds.width)
         XCTAssertNil(layout.layoutAttributesForItem(at: IndexPath(item: 100_000, section: 0)))
-        XCTAssertTrue(try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(x: 0, y: -100, width: 100, height: 10))).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(x: 0, y: -1_000, width: 100, height: 10))).isEmpty)
     }
 
     func testLayoutAdaptsToScaledHeightsWidthAndCatalogRemoval() throws {
@@ -299,9 +301,10 @@ final class PrototypeNativeGuideListTests: XCTestCase {
     func testRowEdgeStopKeepsTheFocusedRowWholeAndTheListHoldsWholeRows() {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
-        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [])
+        // The gap is given, not the screen's (7.5 at 4K), so the arithmetic below holds on any test device.
+        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [], trailingGap: 10)
         XCTAssertEqual(layout.collectionViewContentSize.width, collection.bounds.width)
-        let lead = PrototypeLayout.guideLead
+        let lead = layout.lead
         let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 100, gap: 10)
         XCTAssertEqual(height, lead + 7 * 100 - 10)
         XCTAssertEqual(PrototypeGuideCollectionLayout.wholeRowsHeight(available: 50, pitch: 100, gap: 10), 50)
@@ -324,7 +327,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
     func testFocusScrollTargetGoesOnToTheNextRowEdgeInItsDirection() {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
-        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [])
+        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [], trailingGap: 10)
         XCTAssertIdentical(collection.collectionViewLayout, layout)
         let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 100, gap: 10)
         // Down reveals the next row at the bottom: go on to the following edge, never back to a cut row.
@@ -339,6 +342,27 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         let maxY = layout.collectionViewContentSize.height - height
         XCTAssertEqual(layout.verticalStop(for: maxY - 5, height: height, movingDown: true), maxY)
         XCTAssertEqual(layout.verticalStop(for: 1_000_000, height: height, movingDown: true), maxY)
+    }
+
+    /// Up/Down rest with the top row exactly a lead-in below the list's top, so no pixel of the row above shows under the
+    /// ruler, also where the row gap (7.5 at 4K) is smaller than the usual lead-in.
+    func testUpDownStopsShowNoSliverOfTheRowAboveWhereTheGapIsSmall() {
+        let layout = PrototypeGuideCollectionLayout()
+        let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
+        layout.update(rowCount: 200, rowHeight: 69, sectionHeight: 0, sectionStarts: [], trailingGap: 7.5)
+        XCTAssertIdentical(collection.collectionViewLayout, layout)
+        XCTAssertEqual(layout.lead, 7.5)
+        let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 69, gap: 7.5)
+        for movingDown in [true, false] {
+            guard let stop = layout.verticalStop(for: 69 * 12 + 30, height: height, movingDown: movingDown) else {
+                return XCTFail("no stop")
+            }
+            // A cell's frame is its row plus the gap under it; the drawn row ends a gap short of the frame.
+            let cut = layout.layoutAttributesForElements(in: CGRect(x: 0, y: stop - 69, width: 1_400, height: 69))?
+                .filter { $0.frame.minY < stop && $0.frame.maxY - 7.5 > stop } ?? []
+            XCTAssertEqual(cut, [], "a row is cut at the list's top (moving \(movingDown ? "down" : "up"))")
+            XCTAssertEqual((stop + layout.lead).truncatingRemainder(dividingBy: 69), 7.5)
+        }
     }
 
     /// A ruler time the timeline scrolled past slides to the visible edge, and is hidden rather than drawn cut.
@@ -671,6 +695,59 @@ final class PrototypeNativeGuideListTests: XCTestCase {
             host.view.layoutIfNeeded()
         }
         XCTAssertEqual(state.made, 1, "moving on or off the sheet rebuilt the guide list")
+    }
+
+    /// Regression: holding Up/Down in large lineups (e.g. 11.6k channels) accelerates progressively,
+    /// caps gently on small filters so they do not overshoot, and clamps cleanly at both ends.
+    func testVerticalHoldAcceleratorRampsForLargeLineupsAndStaysGentleForSmallLists() {
+        typealias Accel = PrototypeGuideVerticalScrollAccelerator
+
+        // Large lineup (11,600 rows) accelerates smoothly through all tiers
+        XCTAssertEqual(Accel.step(heldDuration: 0.4, rowCount: 11_600).rows, 1)
+        XCTAssertEqual(Accel.step(heldDuration: 1.2, rowCount: 11_600).rows, 2)
+        XCTAssertEqual(Accel.step(heldDuration: 2.0, rowCount: 11_600).rows, 5)
+        XCTAssertEqual(Accel.step(heldDuration: 3.0, rowCount: 11_600).rows, 15)
+        XCTAssertEqual(Accel.step(heldDuration: 4.5, rowCount: 11_600).rows, 40)
+
+        // Small filter (22 rows) never jumps multiple rows at a time
+        XCTAssertEqual(Accel.step(heldDuration: 0.4, rowCount: 22).rows, 1)
+        XCTAssertEqual(Accel.step(heldDuration: 5.0, rowCount: 22).rows, 1)
+
+        // Medium filter (200 rows) caps at 5 rows/step
+        XCTAssertEqual(Accel.step(heldDuration: 5.0, rowCount: 200).rows, 5)
+
+        // Clamping at boundaries
+        XCTAssertEqual(Accel.nextIndex(from: 10, rowCount: 100, step: 15, movingDown: true), 25)
+        XCTAssertEqual(Accel.nextIndex(from: 95, rowCount: 100, step: 15, movingDown: true), 99)
+        XCTAssertNil(Accel.nextIndex(from: 99, rowCount: 100, step: 1, movingDown: true))
+        XCTAssertEqual(Accel.nextIndex(from: 20, rowCount: 100, step: 15, movingDown: false), 5)
+        XCTAssertEqual(Accel.nextIndex(from: 5, rowCount: 100, step: 15, movingDown: false), 0)
+        XCTAssertNil(Accel.nextIndex(from: 0, rowCount: 100, step: 1, movingDown: false))
+    }
+
+    /// Regression: pinning the press-originating row in the layout keeps its cell in the responder chain
+    /// even after scrolling thousands of points past it, without duplicating attributes when still visible.
+    func testLayoutPinsOriginatingPressCellWhileHeldAndReleasesItAfterward() {
+        let layout = PrototypeGuideCollectionLayout()
+        let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
+        layout.update(rowCount: 10_000, rowHeight: 100, sectionHeight: 0, sectionStarts: [])
+        XCTAssertIdentical(collection.collectionViewLayout, layout)
+
+        layout.pinnedPressIndex = 3
+        // While row 3 is inside the visible rect, it appears exactly once
+        let topRect = CGRect(x: 0, y: 0, width: 1_400, height: 720)
+        let topItems = (layout.layoutAttributesForElements(in: topRect) ?? []).map(\.indexPath.item)
+        XCTAssertEqual(topItems.filter { $0 == 3 }.count, 1)
+
+        // Far down the list (row 500+), row 3 stays pinned so UIKit never cancels the held press
+        let farRect = CGRect(x: 0, y: 50_000, width: 1_400, height: 720)
+        let farItems = (layout.layoutAttributesForElements(in: farRect) ?? []).map(\.indexPath.item)
+        XCTAssertTrue(farItems.contains(3), "Originating press cell must stay mounted while arrow is held")
+
+        // Clearing the pin on release lets UICollectionView recycle row 3 immediately
+        layout.pinnedPressIndex = nil
+        let releasedItems = (layout.layoutAttributesForElements(in: farRect) ?? []).map(\.indexPath.item)
+        XCTAssertFalse(releasedItems.contains(3))
     }
 }
 

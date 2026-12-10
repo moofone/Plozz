@@ -431,7 +431,10 @@ public actor LiveTVChannelLogoService {
             if case .logo? = wikidataMatch { return false }
             // A league badge is stored once the league's list answers; until then the event is asked again.
             if Self.eventLeague(of: request.identity) != nil { return true }
-            return wikidataMatch == nil && Self.hasWikidataList(request.query)
+            if wikidataMatch == nil {
+                return Self.hasWikidataList(request.query) || Self.hasCuratedWikidata(request.query)
+            }
+            return false
         }
     }
 
@@ -443,6 +446,12 @@ public actor LiveTVChannelLogoService {
     private nonisolated static func hasWikidataList(_ query: LiveTVTMDbChannelQuery) -> Bool {
         LiveTVChannelKind.showLoopTitle(name: query.name, groups: query.groups) == nil
             && LiveTVTMDbLogoMatcher.country(for: query).map { WikidataLogoDirectory.countryItems[$0] != nil } == true
+    }
+
+    private nonisolated static func hasCuratedWikidata(_ query: LiveTVTMDbChannelQuery) -> Bool {
+        guard LiveTVChannelKind.showLoopTitle(name: query.name, groups: query.groups) == nil else { return false }
+        let country = LiveTVTMDbLogoMatcher.country(for: query)
+        return LiveTVTMDbLogoMatcher.curatedWikidataQID(for: query, country: country) != nil
     }
 
     /// Lineup maintenance after a complete lineup fetch (see ``LiveTVChannelLogoStore/noteCompleteLineup(channelIDsBySource:iconURLs:)``).
@@ -466,17 +475,39 @@ public actor LiveTVChannelLogoService {
         guard !Task.isCancelled else { return }
         let automatic = requests.filter { $0.matchesAutomatically && store.override(for: $0.key) == nil }
         guard !automatic.isEmpty else { return }
-        // The requests arrive in priority order (visible channels first). Each chunk runs TMDB, then Wikidata
-        // for what TMDB left, so the first rows get logos in seconds rather than after a whole-catalog pass.
+        // The requests arrive in priority order (visible channels first). Pre-fetch all distinct curated & league QIDs
+        // in one batched Wikidata call so per-chunk matching resolves from cache in milliseconds instead of 60+ SPARQL calls.
+        var prefetchedQIDs = Set<String>()
+        for request in automatic {
+            if case .logo? = store.wikidataMatch(for: request.identity) { continue }
+            if LiveTVChannelKind.showLoopTitle(name: request.query.name, groups: request.query.groups) == nil {
+                let country = LiveTVTMDbLogoMatcher.country(for: request.query)
+                if let qid = LiveTVTMDbLogoMatcher.curatedWikidataQID(for: request.query, country: country) {
+                    prefetchedQIDs.insert(qid)
+                }
+            }
+            if let event = LiveTVSportsEventParser.parse(request.query.name, groups: request.query.groups) {
+                prefetchedQIDs.insert(event.league.wikidataItem)
+            }
+        }
+        if !prefetchedQIDs.isEmpty, !Task.isCancelled {
+            _ = await wikidata.items(Array(prefetchedQIDs))
+        }
+        var matchedFiles = Set<String>()
         var index = 0
         while index < automatic.count, !Task.isCancelled {
             let chunk = Array(automatic[index..<min(index + Self.batchSize, automatic.count)])
             index += Self.batchSize
             if access.isEnabled { await matchTMDb(chunk, access: access, publish: publish) }
             guard !Task.isCancelled else { return }
-            await matchWikidata(chunk, tmdbEnabled: access.isEnabled, publish: publish)
+            let wdFiles = await matchWikidata(chunk, tmdbEnabled: access.isEnabled, publish: publish)
+            matchedFiles.formUnion(wdFiles)
             guard !Task.isCancelled else { return }
-            await matchSportsLeagues(chunk, tmdbEnabled: access.isEnabled, publish: publish)
+            let leagueFiles = await matchSportsLeagues(chunk, tmdbEnabled: access.isEnabled, publish: publish)
+            matchedFiles.formUnion(leagueFiles)
+        }
+        if !matchedFiles.isEmpty, !Task.isCancelled {
+            await wikidata.prefetchLicences(forFiles: Array(matchedFiles))
         }
     }
 
@@ -485,7 +516,7 @@ public actor LiveTVChannelLogoService {
     private func matchSportsLeagues(
         _ automatic: [LiveTVLogoRequest], tmdbEnabled: Bool,
         publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
-    ) async {
+    ) async -> Set<String> {
         var byLeague: [LiveTVSportsLeague: [LiveTVLogoRequest]] = [:]
         for request in automatic {
             if tmdbEnabled, let match = store.match(for: request.identity), !Self.isNoMatch(match) { continue }
@@ -493,7 +524,7 @@ public actor LiveTVChannelLogoService {
             guard let event = LiveTVSportsEventParser.parse(request.query.name, groups: request.query.groups) else { continue }
             byLeague[event.league, default: []].append(request)
         }
-        guard !byLeague.isEmpty else { return }
+        guard !byLeague.isEmpty else { return [] }
         let entries = await wikidata.items(byLeague.keys.map(\.wikidataItem))
         var updates: [LiveTVChannelLogoIdentity: LiveTVWikidataLogoMatch] = [:]
         var urls: [LiveTVChannelLogoKey: URL] = [:]
@@ -507,10 +538,7 @@ public actor LiveTVChannelLogoService {
         }
         store.recordWikidataMatches(updates)
         if !urls.isEmpty, !Task.isCancelled { await publish(urls) }
-        for file in Set(updates.values.compactMap { if case .logo(_, let f) = $0 { f } else { nil } }).sorted() {
-            if Task.isCancelled { return }
-            _ = await wikidata.licence(forFile: file)
-        }
+        return Set(updates.values.compactMap { if case .logo(_, let f) = $0 { f } else { nil } })
     }
 
     private static func isNoMatch(_ match: LiveTVChannelLogoMatch) -> Bool {
@@ -563,23 +591,64 @@ public actor LiveTVChannelLogoService {
     private func matchWikidata(
         _ automatic: [LiveTVLogoRequest], tmdbEnabled: Bool,
         publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
-    ) async {
+    ) async -> Set<String> {
         let pending = automatic.filter { request in
             if tmdbEnabled, let match = store.match(for: request.identity), !Self.isNoMatch(match), !tmdbLogoIsSoft(request.identity), !tmdbLogoIsMonochrome(request.identity) { return false }
             return LiveTVChannelKind.showLoopTitle(name: request.query.name, groups: request.query.groups) == nil
         }
         var byCountry: [String: [LiveTVLogoRequest]] = [:]
+        var exactCurated: [(request: LiveTVLogoRequest, qid: String)] = []
+        var descriptorCurated: [LiveTVChannelLogoIdentity: (request: LiveTVLogoRequest, qid: String)] = [:]
         for request in pending {
-            guard let country = LiveTVTMDbLogoMatcher.country(for: request.query),
-                  WikidataLogoDirectory.countryItems[country] != nil else { continue }
+            let country = LiveTVTMDbLogoMatcher.country(for: request.query)
+            if let qid = LiveTVTMDbLogoMatcher.exactCuratedWikidataQID(for: request.query, country: country) {
+                exactCurated.append((request, qid))
+            } else if let qid = LiveTVTMDbLogoMatcher.descriptorCuratedWikidataQID(for: request.query, country: country) {
+                descriptorCurated[request.identity] = (request, qid)
+            }
+            guard let country, WikidataLogoDirectory.countryItems[country] != nil else { continue }
             byCountry[country, default: []].append(request)
         }
         var files = Set<String>()
+        // 1. Exact curated Wikidata QIDs (`descriptors: false`) run before country lists.
+        let unresolvedExact = exactCurated.filter { pair in
+            if case .logo? = store.wikidataMatch(for: pair.request.identity) { return false }
+            return true
+        }
+        if !unresolvedExact.isEmpty, !Task.isCancelled {
+            let entries = await wikidata.items(unresolvedExact.map(\.qid))
+            let byQID = Dictionary(uniqueKeysWithValues: entries.map { ($0.qid, $0) })
+            var curatedUpdates: [LiveTVChannelLogoIdentity: LiveTVWikidataLogoMatch] = [:]
+            var curatedURLs: [LiveTVChannelLogoKey: URL] = [:]
+            for pair in unresolvedExact {
+                guard let entry = byQID[pair.qid] else { continue }
+                curatedUpdates[pair.request.identity] = .logo(qid: entry.qid, file: entry.file)
+                files.insert(entry.file)
+            }
+            if !curatedUpdates.isEmpty {
+                store.recordWikidataMatches(curatedUpdates)
+                for pair in unresolvedExact {
+                    guard case .logo? = curatedUpdates[pair.request.identity], let url = storedLogoURL(for: pair.request.identity) else { continue }
+                    curatedURLs[pair.request.key] = url
+                }
+                if !curatedURLs.isEmpty, !Task.isCancelled { await publish(curatedURLs) }
+            }
+        }
+        // 2. Match remaining channels against their country's Wikidata list (with CA -> US cross-border fallback for shared US networks),
+        // deferring `.none` for channels that have a descriptor curated fallback (`descriptors: true`) so specific sub-channels win first.
+        var usFallbackMatcher: LiveTVWikidataLogoMatcher?
+        var deferredNone: [LiveTVChannelLogoIdentity: Date] = [:]
         for country in byCountry.keys.sorted() {
-            if Task.isCancelled { return }
+            if Task.isCancelled { return files }
             let entries = await wikidata.channels(country: country)
             guard !entries.isEmpty, let refreshedAt = await wikidata.refreshedAt(country: country) else { continue }
             let matcher = wikidataMatcher(country: country, entries: entries, refreshedAt: refreshedAt)
+            if country == "CA", usFallbackMatcher == nil {
+                let usEntries = await wikidata.channels(country: "US")
+                if !usEntries.isEmpty, let usRefreshedAt = await wikidata.refreshedAt(country: "US") {
+                    usFallbackMatcher = wikidataMatcher(country: "US", entries: usEntries, refreshedAt: usRefreshedAt)
+                }
+            }
             var updates: [LiveTVChannelLogoIdentity: LiveTVWikidataLogoMatch] = [:]
             var urls: [LiveTVChannelLogoKey: URL] = [:]
             for request in byCountry[country] ?? [] {
@@ -589,6 +658,14 @@ public actor LiveTVChannelLogoService {
                 if let entry = matcher.match(request.query, country: country) {
                     updates[request.identity] = .logo(qid: entry.qid, file: entry.file)
                     files.insert(entry.file)
+                } else if country == "CA", let usFallbackMatcher,
+                          let entry = usFallbackMatcher.match(request.query, country: "US"),
+                          LiveTVTMDbLogoMatcher.isCrossBorderNetwork(entry.label),
+                          Self.crossBorderMatchesPrimaryLabel(queryName: request.query.name, entryLabel: entry.label) {
+                    updates[request.identity] = .logo(qid: entry.qid, file: entry.file)
+                    files.insert(entry.file)
+                } else if descriptorCurated[request.identity] != nil {
+                    deferredNone[request.identity] = refreshedAt
                 } else {
                     updates[request.identity] = .none(directoryDate: refreshedAt)
                 }
@@ -601,11 +678,43 @@ public actor LiveTVChannelLogoService {
             }
             if !urls.isEmpty, !Task.isCancelled { await publish(urls) }
         }
-        // Each matched file's licence is read once and kept with the list.
-        for file in files.sorted() {
-            if Task.isCancelled { return }
-            _ = await wikidata.licence(forFile: file)
+        // 3. Descriptor curated Wikidata fallbacks (`descriptors: true`) run only for channels left unmatched by country lists.
+        let unresolvedDescriptor = descriptorCurated.values.filter { pair in
+            if case .logo? = store.wikidataMatch(for: pair.request.identity) { return false }
+            return true
         }
+        if !unresolvedDescriptor.isEmpty, !Task.isCancelled {
+            let entries = await wikidata.items(unresolvedDescriptor.map(\.qid))
+            let byQID = Dictionary(uniqueKeysWithValues: entries.map { ($0.qid, $0) })
+            var fallbackUpdates: [LiveTVChannelLogoIdentity: LiveTVWikidataLogoMatch] = [:]
+            var fallbackURLs: [LiveTVChannelLogoKey: URL] = [:]
+            for pair in unresolvedDescriptor {
+                if let entry = byQID[pair.qid] {
+                    fallbackUpdates[pair.request.identity] = .logo(qid: entry.qid, file: entry.file)
+                    files.insert(entry.file)
+                } else if let refreshedAt = deferredNone[pair.request.identity] {
+                    fallbackUpdates[pair.request.identity] = .none(directoryDate: refreshedAt)
+                }
+            }
+            if !fallbackUpdates.isEmpty {
+                store.recordWikidataMatches(fallbackUpdates)
+                for pair in unresolvedDescriptor {
+                    guard case .logo? = fallbackUpdates[pair.request.identity], let url = storedLogoURL(for: pair.request.identity) else { continue }
+                    fallbackURLs[pair.request.key] = url
+                }
+                if !fallbackURLs.isEmpty, !Task.isCancelled { await publish(fallbackURLs) }
+            }
+        }
+        return files
+    }
+
+    /// Prevents short US aliases (`"Max"` on Cinemax) from hijacking distinct Canadian channels (`CA: MAX` in Quebec)
+    /// during CA -> US cross-border fallback.
+    private static func crossBorderMatchesPrimaryLabel(queryName: String, entryLabel: String) -> Bool {
+        let queryKey = LiveTVTMDbLogoMatcher.collapsedKey(LiveTVTMDbLogoMatcher.alternateKey(queryName))
+        let labelKey = LiveTVTMDbLogoMatcher.collapsedKey(entryLabel)
+        guard !queryKey.isEmpty, !labelKey.isEmpty else { return false }
+        return queryKey == labelKey || queryKey.hasPrefix(labelKey) || labelKey.hasPrefix(queryKey)
     }
 
     private func wikidataMatcher(

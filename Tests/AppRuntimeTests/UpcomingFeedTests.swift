@@ -18,6 +18,21 @@ final class UpcomingFeedTests: XCTestCase {
         )
     }
 
+    func testScopeDescriptionMatchesTheReflectedIdentityTextUsedByExistingCacheKeys() throws {
+        let servers = try ["https://seer.example.com", "http://192.168.1.4:5055/base/", "https://Example.COM/a%20b"]
+            .map { try XCTUnwrap(SeerServerIdentity(baseURL: XCTUnwrap(URL(string: $0)))) }
+        let identities: [SeerRequestIdentity] = [.admin, .user(id: 7, server: nil), .user(id: -1, server: nil)]
+            + servers.map { .user(id: 42, server: $0) }
+        for identity in identities {
+            XCTAssertEqual(UpcomingFeedLoader.scopeDescription(identity), String(describing: identity))
+        }
+        XCTAssertEqual(UpcomingFeedLoader.scopeDescription(.admin), "admin")
+        XCTAssertEqual(
+            UpcomingFeedLoader.scopeDescription(.user(id: 42, server: servers[0])),
+            "user(id: 42, server: Optional(CoreModels.SeerServerIdentity(canonicalURL: \"\(servers[0].canonicalURL)\")))"
+        )
+    }
+
     func testVideoSourcesIncludeCaughtUpShowsBeyondFirstPageButNotUnwatchedLibrary() async throws {
         for kind: ProviderKind in [.jellyfin, .plex, .iptv] {
             var watched = MediaItem(id: "returning", title: "Returning", kind: .series, providerIDs: ["Tvmaze": "42"])

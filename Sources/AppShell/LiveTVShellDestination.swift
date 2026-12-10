@@ -312,7 +312,7 @@ struct LiveTVShellSourcesDestination: View {
             isPresented: isPresented, isProfileAuthorized: isProfileAuthorized
         ) { runtime in
             LiveTVShellSourcesContent(
-                runtime: runtime, library: library, accounts: accountsProviders,
+                runtime: runtime, library: library, accounts: accountsProviders, preferencesNamespace: preferencesNamespace,
                 connectServer: connectServer, didConfigurePlaylist: didConfigurePlaylist,
                 settingsPreferences: settingsPreferences, sourcePresentation: sourcePresentation
             )
@@ -324,6 +324,7 @@ struct LiveTVShellSourcesContent: View {
     let runtime: LiveTVSourcesRuntime
     let library: LiveTVLibraryRuntime?
     let accounts: AccountsProvidersModel
+    var preferencesNamespace: String? = nil
     let connectServer: (() -> Void)?
     let didConfigurePlaylist: () -> Void
     var settingsPreferences: AnyView? = nil
@@ -347,7 +348,15 @@ struct LiveTVShellSourcesContent: View {
                 scanChannels: { scansChannels = true },
                 scanCoordinator: runtime.scanBinding.coordinator,
                 didImportPlaylist: { scanOfferSourceID = $0 },
-                settingsPreferences: settingsPreferences,
+                settingsPreferences: settingsPreferences.map { preferences in
+                    // My Channels (the guide's set-up, also in its filter list) heads the settings, before Smart Guides.
+                    AnyView(Group {
+                        if sourcePresentation == .settingsPane, runtime.isPresentationCurrent {
+                            LiveTVLineupSettingsLink(namespace: preferencesNamespace)
+                        }
+                        preferences
+                    })
+                },
                 automaticChannels: library?.automaticChannelsPresentation,
                 customChannelCount: library?.service.visibleDefinitions.filter { !$0.isAutomatic }.count ?? 0
             )
@@ -365,9 +374,9 @@ struct LiveTVShellSourcesContent: View {
             LiveTVSourcesScanView(runtime: runtime) {
                 LiveTVScanSourcesView(
                     coordinator: runtime.scanBinding.coordinator,
-                    sourceNames: Dictionary(uniqueKeysWithValues: runtime.catalog.imports.configuration.playlists.map {
-                        ($0.id, $0.name)
-                    })
+                    sourceNames: LiveTVScanSourcesView.sourceNames(for: runtime.catalog.imports.configuration),
+                    filterOptions: runtime.catalog.catalog.scanFilterOptions(),
+                    isLoadingCatalog: runtime.catalog.isLoading
                 )
             }
         }

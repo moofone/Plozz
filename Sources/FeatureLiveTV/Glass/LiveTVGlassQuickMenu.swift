@@ -4,7 +4,7 @@ import FeatureLiveTVCore
 import SwiftUI
 
 /// The filter list that opens over the heading: one list on one sheet of glass (the mockup's native `listPanel`). My Channels and
-/// the favourite filters are the large rows, each with its count right after the name; a divider, then New Favourite Filter and
+/// the Smart Guides are the large rows, each with its count right after the name; a divider, then New Smart Guide and
 /// Search. The ticked row opens exactly over the heading, so the heading itself is not drawn. Only the entries supplied are drawn.
 /// Hold Select on a row asks the host for that row's options (`onHold`); in move mode (`movingID`) only that row takes focus, Up and
 /// Down move it (`onMoveRow`) and Select, Hold, Left and Back end the mode (`onEndMove`). Left otherwise closes the list like Back.
@@ -190,8 +190,9 @@ private struct LiveTVGlassQuickMenuLabel: View {
     }
 
     private var isLarge: Bool { entry.kind != .facet }
-    /// New Favourite Filter and Search lead with their glyph (the plus, the magnifier); the filters lead with their name.
-    private var leadsWithGlyph: Bool { entry.kind == .newFilter || entry.kind == .search }
+    /// New Smart Guide, Set Up My Channels and Search lead with their glyph (the plus, the sliders, the magnifier); the filters
+    /// lead with their name.
+    private var leadsWithGlyph: Bool { entry.kind == .newFilter || entry.kind == .setUpMyChannels || entry.kind == .search }
     private var fontSize: CGFloat { isLarge ? Self.largeFontSize : Self.rowFontSize }
     /// Ink on the focused row's white fill, and the softer ink for counts and chevrons.
     private var ink: Color { isFocused ? LiveTVGlassInk.menuFocusedInk : .white }
@@ -342,7 +343,7 @@ struct LiveTVGlassMockupShape: Shape {
     .background(Color.black)
 }
 
-/// The mockup's own menu content (`#v=browse&m=filter`): My Channels 16.3k, Canada 7 (ticked), Sports · 4K 5, Edit Favourite Filters.
+/// The mockup's own menu content (`#v=browse&m=filter`): My Channels 16.3k, Canada 7 (ticked), Sports · 4K 5, Edit Smart Guides.
 enum LiveTVGlassQuickMenuFixture {
     static let tools: [LiveTVGlassQuickMenuEntry] = [
         .init(id: "search", kind: .tool, title: "Search", glyph: .search),
@@ -353,7 +354,7 @@ enum LiveTVGlassQuickMenuFixture {
         .init(id: "all", kind: .myChannels, title: "My Channels", count: "16.3k"),
         .init(id: "filter:canada", kind: .favoriteFilter, title: "Canada", count: "7", isSelected: true),
         .init(id: "filter:sports", kind: .favoriteFilter, title: "Sports · 4K", count: "5"),
-        .init(id: "editFilters", kind: .facet, title: "Edit Favourite Filters", glyph: .pencil)
+        .init(id: "editFilters", kind: .facet, title: "Edit Smart Guides", glyph: .pencil)
     ] + tools
 }
 #endif

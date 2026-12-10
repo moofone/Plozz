@@ -39,12 +39,12 @@ struct PrototypeMountedRows: Equatable {
 struct PrototypeBrowser: View {
     let model: LiveTVPrototypeModel
     let imports: LiveTVPrototypeImportModel
-    /// Says a selected favourite filter's country is not in My Channels (shown when the filter matches nothing).
+    /// Says a selected Smart Guide's country is not in My Channels (shown when the filter matches nothing).
     var lineupNotice: String?
-    @Binding var selectedID: String?
-    @Binding var selectedRowID: LiveTVGuideRowID?
+    /// The focused channel, row and programme. Not a binding: a binding is a dynamic property, so every Up/Down that set it
+    /// re-ran this body (and again at the next press, which then dropped a frame) though nothing it draws had changed.
+    let selection: LiveTVGuideHeroSelection
     @Binding var railActive: Bool
-    @Binding var focusedProgram: LiveTVPrototypeProgram?
     @Binding var hasFocus: Bool
     let topRequest: Int
     /// False when a new top request must not take focus into the guide (a filter chosen from the list leaves it on the heading).
@@ -90,12 +90,16 @@ struct PrototypeBrowser: View {
     var onProgramHold: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram?, CGRect) -> Void)?
     /// Select on a programme that starts later (G7): the viewer's reminder for it. Nil keeps Select opening the programme's details.
     var onProgramRemind: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram) -> Void)?
-    @State private var scrollID: LiveTVGuideRowID?
+    /// The guide's top visible row. Only the listings loads (`PrototypeGuideLoads`) observe it on tvOS: when the browser
+    /// read it, every row the list scrolled re-ran this whole body, at rest between presses or mid-press.
+    @State private var viewport = PrototypeGuideViewport()
     @State private var pendingFocus: PrototypeBrowseFocus?
     @State private var restorationFallback: PrototypeBrowseFocus?
     @State private var verticalFade = PrototypeScrollFade()
-    @State private var lastFocused: PrototypeBrowseFocus?
-    @State private var confirmedFocus: PrototypeBrowseFocus?
+    /// The remembered and the confirmed cell, kept outside SwiftUI state: a move inside the guide changes them but nothing
+    /// this body draws, so writing them must not re-run it (see `confirmFocus`). Other writes bump `focusEpoch`.
+    @State private var focusMemory = PrototypeBrowseFocusMemory()
+    @State private var focusEpoch = 0
     @State private var mountedRows = PrototypeMountedRows()
     @State private var restrictDirectionalEntry = true
     @State private var guideHours = Self.initialGuideHours
@@ -111,6 +115,20 @@ struct PrototypeBrowser: View {
     @Environment(\.prototypeGuideSheetPlan) private var sheetPlan
     @ScaledMetric(relativeTo: .subheadline) private var nativeRowHeight = PrototypeLayout.rowHeight
     @Environment(\.displayScale) private var displayScale
+    /// The glass rows are UIKit (`PrototypeGuideGlassRow`): focus moves into them through the list, not `@FocusState`.
+    @FocusState private var nativeListFocused: Bool
+    @ScaledMetric(relativeTo: .subheadline) private var scaledGlassFontSize = PrototypeLayout.guideFontSize
+    @Environment(\.liveTVGuideDensity) private var guideDensity
+    private var glassFontSize: CGFloat { guideDensity.cellFontSize(scaledGlassFontSize) }
+    @Environment(\.themePalette) private var palette
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
+    @Environment(\.calendar) private var calendar
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.prototypeGuideAnimationsPaused) private var animationsPaused
+    @Environment(\.liveTVGuideStationMarks) private var stationMarks
+    @Environment(\.changeChannelLogo) private var changeLogo
 
     /// One row and the gap under it, as the list lays rows out. On the glass sheet it is the sheet's own pitch, so the
     /// sheet and the list can never disagree about where a row ends.
@@ -124,29 +142,74 @@ struct PrototypeBrowser: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
-    private struct GuideWorkRequest: Equatable {
+    private var lastFocused: PrototypeBrowseFocus? {
+        get { focusMemory.lastFocused }
+        nonmutating set { focusMemory.lastFocused = newValue; focusEpoch &+= 1 }
+    }
+
+    private var confirmedFocus: PrototypeBrowseFocus? {
+        get { focusMemory.confirmedFocus }
+        nonmutating set { focusMemory.confirmedFocus = newValue; focusEpoch &+= 1 }
+    }
+
+    /// The selection as this body reads it. While the guide holds focus its own moves set it, and they change nothing drawn
+    /// here, so it is read untracked; otherwise (the screen selecting a row, say) it is tracked and redraws.
+    private var selectedID: String? {
+        get { focusMemory.confirmedFocus == nil ? selection.channelID : selection.untracked.channelID }
+        nonmutating set { selection.setChannel(newValue) }
+    }
+
+    private var selectedRowID: LiveTVGuideRowID? {
+        get { focusMemory.confirmedFocus == nil ? selection.rowID : selection.untracked.rowID }
+        nonmutating set { selection.setRow(newValue) }
+    }
+
+    private var focusedProgram: LiveTVPrototypeProgram? {
+        get { selection.untracked.program }
+        nonmutating set { selection.setProgram(newValue) }
+    }
+
+    fileprivate struct GuideWorkRequest: Equatable {
         let window: PrototypeServerGuideRequest?
         let preparationRevision: Int
     }
 
+    /// The listings to load for the guide scrolled to `top`. Runs in `PrototypeGuideLoads`' body, so everything read
+    /// from this view's environment (`active`, `preparationRevision`) is read here in the browser's body and passed in.
+    private func loadRequests(active: Bool, preparationRevision: Int) -> (LiveTVGuideRowID?) -> PrototypeGuideLoads.Requests {
+        { top in
+            .init(
+                server: GuideWorkRequest(
+                    window: guideOpenTraced("browse.serverGuideRequest") { serverGuideRequest(top: top, active: active) },
+                    preparationRevision: preparationRevision),
+                cached: cachedGuideRequest(top: top, active: active),
+                library: libraryGuideRequest(top: top, active: active))
+        }
+    }
+
     var body: some View {
-        let guideRequest = guideOpenTraced("browse.serverGuideRequest") { serverGuideRequest }
-        let cachedWindowRequest = cachedGuideRequest
-        let generatedWindowRequest = libraryGuideRequest
-        let preparationRevision = guidePreparation?.completionRevision ?? 0
+        let _ = focusEpoch
         GeometryReader { geometry in
             let focusReturnTarget = returnTarget
             VStack(spacing: PrototypeLayout.rulerGap) {
                 if !guideOpenTraced("browse.guideChannels", { model.guideChannels.isEmpty }) || isLoading {
                     if geometry.size.width > 0 {
+                        #if os(tvOS)
+                        // Drawn by UIKit and moved by the timeline directly: a page move renders nothing in SwiftUI.
+                        PrototypeGuideRuler(
+                            timeline: timeline, start: guideStart, now: model.now, width: geometry.size.width,
+                            tickAnchor: timelineOffset, span: guideSpan, isLoading: isLoading)
+                        .prototypeFocusGate(railActive || isRestoringFocus)
+                        #else
                         PrototypeTimelineReader(timeline: timeline) { offset, shiftAnimation in
                             PrototypeTimeRuler(
                                 start: guideStart, now: model.now, width: geometry.size.width,
-                                timelineOffset: offset, shiftAnimation: shiftAnimation, section: currentSection,
-                                showsNowMarker: !isLoading, isLoading: isLoading, span: guideSpan
+                                timelineOffset: offset, tickAnchor: timelineOffset, shiftAnimation: shiftAnimation,
+                                section: currentSection, showsNowMarker: !isLoading, isLoading: isLoading, span: guideSpan
                             )
                         }
                         .prototypeFocusGate(railActive || isRestoringFocus)
+                        #endif
                     } else {
                         PrototypeGuideSectionLabel(section: currentSection)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -154,6 +217,7 @@ struct PrototypeBrowser: View {
                 }
                 if isLoading {
                     PrototypeGuideSkeletonRows(width: geometry.size.width)
+                        .overlay { PrototypeGuideLoadingStatus(preparation: guidePreparation?.notificationStatus) }
                 } else if model.channels.isEmpty && loadFailed {
                     ContentUnavailableView {
                         Label("Channels unavailable", systemImage: "wifi.exclamationmark")
@@ -180,10 +244,10 @@ struct PrototypeBrowser: View {
                     ContentUnavailableView {
                         Label("All channels are hidden", systemImage: "eye.slash")
                     } description: {
-                        Text("Your channels are still saved. Review Hidden channels to show them again.")
+                        Text("Your channels are still saved. Show Hidden Channels to bring them back.")
                     } actions: {
                         if let openChannelManagement {
-                            Button("Manage channels", action: openChannelManagement)
+                            Button("Show Hidden Channels", action: openChannelManagement)
                                 .buttonStyle(PrototypeButtonStyle())
                                 .focused($recoveryFocused)
                         }
@@ -258,8 +322,9 @@ struct PrototypeBrowser: View {
                         isAtNowBoundary: plateRequest != nil && !gatesFocus && !voiceOver ? isAtNowBoundary : nil,
                         focusChannel: focusChannelPlate,
                         focusEarlierSlot: plateRequest != nil && !gatesFocus && !voiceOver ? focusEarlierSlot : nil,
-                        didBrowseHorizontally: { browsesTimeline = true },
+                        didBrowseHorizontally: { if !browsesTimeline { browsesTimeline = true } },
                         focusAdjacentCurrent: !browsesTimeline && !voiceOver && !gatesFocus ? focusCurrentRow : nil,
+                        focusAcceleratedRow: !voiceOver && !gatesFocus ? focusCurrentRow : nil,
                         hasProgrammePlane: { row in
                             !model.programs(for: row.channelID, from: guideStart, hours: guideHours).isEmpty
                         },
@@ -267,7 +332,16 @@ struct PrototypeBrowser: View {
                         pinnedWidth: PrototypeLayout.stationWidth(for: geometry.size.width) + PrototypeLayout.columnGap,
                         initialTimelineOffset: timelineOffset,
                         timelineJump: timelineJump,
-                        timelineDidScroll: { timeline.scrolled(to: $0, animated: $1) }
+                        timelineDidScroll: { timeline.scrolled(to: $0, animated: $1) },
+                        glassRow: { row in
+                            glassRowInput(row, width: geometry.size.width, gatesFocus: gatesFocus,
+                                          returnTarget: focusReturnTarget)
+                        },
+                        glassInputs: glassInputs(width: geometry.size.width, gatesFocus: gatesFocus,
+                                                 returnTarget: focusReturnTarget),
+                        glassFocusChanged: confirmFocus,
+                        requestListFocus: { nativeListFocused = true },
+                        motionChanged: { imports.guideMotion.isMoving = $0 }
                     ) { row in
                         if let entry = model.guideEntry(for: row) {
                             let content = guideRow(entry, width: geometry.size.width, returnTarget: focusReturnTarget,
@@ -283,13 +357,15 @@ struct PrototypeBrowser: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         }
                     }
+                    .focused($nativeListFocused)
                     // The list holds whole rows only: on the glass sheet it ends where the sheet's last row does, elsewhere
                     // after the last row that fits. Settled scrolling rests on row edges, so no row is cut under the times.
                     .frame(height: sheetPlan?.listHeight)
                     .modifier(PrototypeWholeGuideRows(
                         isActive: sheetPlan == nil,
                         pitch: rowPitch(width: geometry.size.width),
-                        gap: PrototypeLayout.rowGap))
+                        gap: PrototypeLayout.rowGap,
+                        maxRows: PrototypeLayout.guideVisibleRows))
                     .onChange(of: topRequest) { _, _ in
                         goToTop(scrollTo: nativeScroll.scrollTo, movesFocus: !railActive && topRequestMovesFocus)
                     }
@@ -332,7 +408,7 @@ struct PrototypeBrowser: View {
                         } action: { _, fade in
                             verticalFade = fade
                         }
-                        .scrollPosition(id: $scrollID, anchor: .top)
+                        .scrollPosition(id: Binding(get: { viewport.rowID }, set: { viewport.setRow($0) }), anchor: .top)
                         .onChange(of: topRequest) { _, _ in
                             goToTop { proxy.scrollTo($0, anchor: $1) }
                         }
@@ -353,6 +429,8 @@ struct PrototypeBrowser: View {
                     / PrototypeLayout.timelineX(1, for: old > 0 ? old : new)
                 let adjustedOffset = max(0, PrototypeLayout.timelineX(seconds.isFinite ? seconds : 0, for: new))
                 guideHours = max(guideHours, PrototypeLayout.hoursCoveringTimelineOffset(adjustedOffset, for: new))
+                // Two pages ahead from the start, so the first Right presses never extend the guide mid-move.
+                Self.extendGuideIfNeeded(at: adjustedOffset, width: new, hours: $guideHours, pages: 2)
                 setTimelineOffset(min(
                     PrototypeLayout.maximumTimelineOffset(for: new, span: guideSpan),
                     adjustedOffset
@@ -363,14 +441,20 @@ struct PrototypeBrowser: View {
             let committed = $timelineOffset
             let hours = $guideHours
             let width = $guideWidth
-            timeline.settled = { committed.wrappedValue = $0 }
-            timeline.moved = { Self.extendGuideIfNeeded(at: $0, width: width.wrappedValue, hours: hours) }
+            // Extending the guide re-renders it, so it is done once the timeline settles, two pages ahead, in the same update
+            // as the committed offset; during a move only when the next page is already in view.
+            timeline.settled = {
+                committed.wrappedValue = $0
+                Self.extendGuideIfNeeded(at: $0, width: width.wrappedValue, hours: hours, pages: 2)
+            }
+            timeline.moved = { Self.extendGuideIfNeeded(at: $0, width: width.wrappedValue, hours: hours, pages: 0.5) }
         }
         .onDisappear {
             timeline.stop()
         }
         .onChange(of: guideStart) { _, _ in
             guideHours = PrototypeLayout.hoursCoveringTimelineOffset(timelineOffset, for: guideWidth)
+            Self.extendGuideIfNeeded(at: timelineOffset, width: guideWidth, hours: $guideHours, pages: 2)
             refocusIfProgramLeftWindow()
         }
         .onChange(of: model.guideWindowStart) { old, new in
@@ -427,30 +511,10 @@ struct PrototypeBrowser: View {
         }
         .clipShape(PrototypeLayout.guideShape)
         #endif
-        .onChange(of: confirmedFocus, initial: true) { _, target in
-            hasFocus = target != nil
-            if let target {
-                if pendingFocus == target { pendingFocus = nil }
-                switch target {
-                case .channel, .channelContent:
-                    focusedProgram = nil
-                case .program(let channelID, let programID, _):
-                    focusedProgram = model.programs(for: channelID, from: guideStart, hours: guideHours)
-                        .first { $0.id == programID }
-                }
-                selectedID = target.channelID
-                selectedRowID = target.rowID
-                if !isEmbeddedInPlayer { imports.noteGuideFocus(target.channelID) }
-                lastFocused = target
-                restrictDirectionalEntry = true
-                railActive = false
-                if isRestoringFocus, target == returnTarget {
-                    focusRestored(restoreFocusRequest)
-                }
-            }
-        }
+        // The initial focus; later ones apply as they are confirmed (`confirmFocus`), in the same update.
+        .onAppear { applyConfirmedFocus(confirmedFocus) }
         #if os(iOS)
-        .onChange(of: selectedRowID) { _, row in
+        .onChange(of: selection.rowID) { _, row in
             // A tapped cell is already on screen; only follow selections made
             // elsewhere (search, playback return) so the guide stays put.
             guard row != confirmedFocus?.rowID else { return }
@@ -470,11 +534,12 @@ struct PrototypeBrowser: View {
             railActive = false
             focusRestored(request)
         }
-        .onChange(of: model.guideChannels) { _, rows in
+        .onChange(of: model.guideChannelsRevision) { _, _ in
+            let rows = model.guideChannels
             if rows.isEmpty, isRestoringFocus {
                 focusRestored(restoreFocusRequest)
             }
-            if !rows.contains(where: { $0.id == selectedRowID }) {
+            if selectedRowID.flatMap({ model.guideEntry(for: $0) }) == nil {
                 focusedProgram = nil
                 let replacement = selectedID.flatMap { model.guideRow(for: $0) } ?? rows.first?.id
                 selectedRowID = replacement
@@ -485,63 +550,109 @@ struct PrototypeBrowser: View {
                 }
                 if hasFocus, !isRestoringFocus {
                     pendingFocus = lastFocused
-                    focused = lastFocused
+                    setFocus(lastFocused)
                 }
             }
         }
         .onChange(of: browseReturnTarget) { _, target in
             guard requiresContentFocusHandoff, let target else { return }
             pendingFocus = target
-            focused = target
+            setFocus(target)
         }
-        .task(id: GuideWorkRequest(window: guideRequest, preparationRevision: preparationRevision)) {
-            guard let guideRequest else { return }
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            // Block by block, so extending the guide fetches only the new hours
-            // instead of re-requesting the whole span as one partly loaded chunk.
-            var blockStart = guideRequest.from
-            let force = appliedPreparationRevision != preparationRevision
-            while blockStart < guideRequest.to, !Task.isCancelled {
-                let blockEnd = min(guideRequest.to, blockStart.addingTimeInterval(Self.guideStepSeconds))
-                await imports.reloadServerGuides(
-                    channelIDs: guideRequest.channels.map(\.id),
-                    from: blockStart, to: blockEnd, into: model, force: force
-                )
-                blockStart = blockEnd
-            }
-            if !Task.isCancelled { appliedPreparationRevision = preparationRevision }
-        }
-        .task(id: cachedWindowRequest) {
-            guard let cachedWindowRequest else { return }
-            do {
-                try await Task.sleep(for: .milliseconds(250))
-            } catch is CancellationError {
-                return
-            } catch {
-                assertionFailure("Unexpected guide window delay failure")
-                return
-            }
-            guard !Task.isCancelled else { return }
-            await imports.loadGuideWindow(
-                channelIDs: cachedWindowRequest.channelIDs,
-                range: cachedWindowRequest.range, into: model
-            )
-        }
-        .task(id: generatedWindowRequest) {
-            guard let generatedWindowRequest else { return }
-            do {
-                try await Task.sleep(for: .milliseconds(250))
-            } catch is CancellationError {
-                return
-            } catch {
-                assertionFailure("Unexpected library guide delay failure")
-                return
-            }
-            guard !Task.isCancelled else { return }
-            loadLibraryGuide?(generatedWindowRequest.channelIDs, generatedWindowRequest.range)
+        .background {
+            PrototypeGuideLoads(
+                viewport: viewport,
+                requests: loadRequests(
+                    active: isPresented && scenePhase == .active,
+                    preparationRevision: guidePreparation?.completionRevision ?? 0),
+                loadServer: loadServerGuides, loadCached: loadCachedWindow, loadLibrary: loadLibraryWindow)
         }
         .onDisappear { hasFocus = false }
+    }
+
+    private func loadServerGuides(_ work: GuideWorkRequest) async {
+        guard let guideRequest = work.window else { return }
+        let preparationRevision = work.preparationRevision
+        let channelIDs = guideRequest.channels.map(\.id)
+        // Publish already-saved local guide rows immediately (0 ms, no network) so
+        // scrolling never shows "No guide information" while waiting on debounce,
+        // per-channel gap fills, or a background VOD catalogue refresh.
+        var preloadStart = guideRequest.from
+        while preloadStart < guideRequest.to, !Task.isCancelled {
+            let preloadEnd = min(guideRequest.to, preloadStart.addingTimeInterval(Self.guideStepSeconds))
+            await imports.preloadCachedServerGuides(
+                channelIDs: channelIDs,
+                from: preloadStart, to: preloadEnd, into: model
+            )
+            preloadStart = preloadEnd
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        // Starting a fetch marks its rows loading, which re-renders them and the screens reading the source status:
+        // wait for the guide to pause, so stepping through rows (each step can change the request) costs no frame.
+        await imports.guideMotion.waitUntilStill()
+        guard !Task.isCancelled else { return }
+        // Block by block, so extending the guide fetches only the new hours
+        // instead of re-requesting the whole span as one partly loaded chunk.
+        var blockStart = guideRequest.from
+        let force = appliedPreparationRevision != preparationRevision
+        while blockStart < guideRequest.to, !Task.isCancelled {
+            let blockEnd = min(guideRequest.to, blockStart.addingTimeInterval(Self.guideStepSeconds))
+            await imports.reloadServerGuides(
+                channelIDs: channelIDs,
+                from: blockStart, to: blockEnd, into: model, force: force
+            )
+            blockStart = blockEnd
+        }
+        guard !Task.isCancelled else { return }
+        appliedPreparationRevision = preparationRevision
+        // Then the rest of the guide, nearest rows first, so rows are filled before they are scrolled to rather than as
+        // they arrive. Loaded listings are skipped, so a move that restarts this picks up where it stopped.
+        let rest = PrototypeServerGuideRequest.remainingChannelIDs(
+            rows: model.guideRowIDs, requested: channelIDs,
+            references: imports.serverChannelReferences, enabledSourceIDs: serverGuideSourceIDs)
+        for offset in stride(from: 0, to: rest.count, by: PrototypeServerGuideRequest.prefetchBatchSize) {
+            let batch = Array(rest[offset..<min(rest.count, offset + PrototypeServerGuideRequest.prefetchBatchSize)])
+            var start = guideRequest.from
+            while start < guideRequest.to {
+                await imports.guideMotion.waitUntilStill()
+                guard !Task.isCancelled else { return }
+                let end = min(guideRequest.to, start.addingTimeInterval(Self.guideStepSeconds))
+                await imports.reloadServerGuides(channelIDs: batch, from: start, to: end, into: model)
+                start = end
+            }
+        }
+    }
+
+    private func loadCachedWindow(_ cachedWindowRequest: PrototypeGuideWindowRequest?) async {
+        guard let cachedWindowRequest else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(250))
+        } catch is CancellationError {
+            return
+        } catch {
+            assertionFailure("Unexpected guide window delay failure")
+            return
+        }
+        guard !Task.isCancelled else { return }
+        await imports.loadGuideWindow(
+            channelIDs: cachedWindowRequest.channelIDs,
+            range: cachedWindowRequest.range, into: model
+        )
+    }
+
+    private func loadLibraryWindow(_ generatedWindowRequest: PrototypeLibraryGuideRequest?) async {
+        guard let generatedWindowRequest else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(250))
+        } catch is CancellationError {
+            return
+        } catch {
+            assertionFailure("Unexpected library guide delay failure")
+            return
+        }
+        guard !Task.isCancelled else { return }
+        loadLibraryGuide?(generatedWindowRequest.channelIDs, generatedWindowRequest.range)
     }
 
     /// The tvOS glass guide draws no section labels.
@@ -600,10 +711,10 @@ struct PrototypeBrowser: View {
         return PrototypeLayout.timelineX(model.now.timeIntervalSince(guideStart), for: guideWidth)
     }
 
-    private func isAtNowBoundary(_ row: LiveTVGuideRowID, offset: CGFloat) -> Bool {
+    private func isAtNowBoundary(_ row: LiveTVGuideRowID, offset: CGFloat, focus: PrototypeBrowseFocus?) -> Bool {
         let nowX = PrototypeLayout.timelineX(model.now.timeIntervalSince(guideStart), for: guideWidth)
         return model.now >= guideStart && model.now < guideStart.addingTimeInterval(guideSpan)
-            && offset <= nowX + 1 && confirmedFocus == horizontalNowTarget(on: row)
+            && offset <= nowX + 1 && (focus ?? confirmedFocus) == horizontalNowTarget(on: row)
     }
 
     private func focusChannelPlate(_ row: LiveTVGuideRowID) {
@@ -633,9 +744,12 @@ struct PrototypeBrowser: View {
 
     /// UIKit can ignore a clipped preceding cell even when a few points of it are visible.
     /// Reveal and focus that cell together, without using the press on the pinned column.
-    private func focusEarlierSlot(_ row: LiveTVGuideRowID, offset: CGFloat, viewport: CGFloat) -> Bool {
+    private func focusEarlierSlot(
+        _ row: LiveTVGuideRowID, offset: CGFloat, viewport: CGFloat, focus: PrototypeBrowseFocus?
+    ) -> Bool {
+        let current = focus ?? confirmedFocus
         let slots = horizontalSlots(on: row)
-        guard let index = slots.firstIndex(where: { horizontalTarget(for: $0, on: row) == confirmedFocus }),
+        guard let index = slots.firstIndex(where: { horizontalTarget(for: $0, on: row) == current }),
               index > slots.startIndex else { return false }
         let previous = slots[index - 1]
         let start = PrototypeLayout.timelineX(previous.start.timeIntervalSince(guideStart), for: guideWidth)
@@ -654,6 +768,15 @@ struct PrototypeBrowser: View {
     private func requestRowFocus(_ target: PrototypeBrowseFocus, usesNativeCell: Bool = false) {
         let row = target.rowID
         pendingFocus = target
+        if !isRestoringFocus {
+            // The glass list scrolls the row in and retries until the control is drawn.
+            #if DEBUG
+            GuideNavigationProfileHook.verticalRoute?("submit row=\(row.channelID) glass=true")
+            #endif
+            nativeScroll.focus(target)
+            pendingFocus = nil
+            return
+        }
         let ready = usesNativeCell ? nativeScroll.hasVisibleCell(row) : mountedRows.contains(row)
         #if DEBUG
         GuideNavigationProfileHook.verticalRoute?("request row=\(row.channelID) nativeReady=\(ready) mounted=\(mountedRows.contains(row)) visible=\(nativeScroll.isVisible(row)) restoring=\(isRestoringFocus)")
@@ -726,16 +849,21 @@ struct PrototypeBrowser: View {
         )
     }
 
-    private var serverGuideRequest: PrototypeServerGuideRequest? {
-        guard isPresented, scenePhase == .active else { return nil }
-        let guideSources = Set(imports.serverSources.filter {
-            $0.source.isEnabled && $0.availability?.supportsGuide == true
-                && $0.guideFailure != .permissionDenied
-        }.map(\.id))
+    /// Enabled server sources whose guide can be read.
+    private var serverGuideSourceIDs: Set<String> {
+        Set(imports.serverSourceSummaries.filter {
+            $0.value.isEnabled && $0.value.availability?.supportsGuide == true
+                && $0.value.guideFailure != .permissionDenied
+        }.map(\.key))
+    }
+
+    private func serverGuideRequest(top: LiveTVGuideRowID?, active: Bool) -> PrototypeServerGuideRequest? {
+        guard active else { return nil }
+        let guideSources = serverGuideSourceIDs
         guard !guideSources.isEmpty else { return nil }
         return PrototypeServerGuideRequest(
             rows: model.guideRowIDs,
-            anchorIndex: guideAnchorIndex,
+            anchorIndex: guideAnchorIndex(near: top),
             references: imports.serverChannelReferences, enabledSourceIDs: guideSources,
             from: dataRange.start, to: dataRange.end
         )
@@ -745,26 +873,37 @@ struct PrototypeBrowser: View {
         timeAnchor.addingTimeInterval(guideOffset)
     }
 
-    private var guideAnchorIndex: Int? {
-        model.guideRowIndex(near: scrollID ?? confirmedFocus?.rowID ?? selectedRowID)
+    private var scrollID: LiveTVGuideRowID? {
+        get {
+            #if os(tvOS)
+            viewport.untracked
+            #else
+            viewport.rowID
+            #endif
+        }
+        nonmutating set { viewport.setRow(newValue) }
     }
 
-    private var cachedGuideRequest: PrototypeGuideWindowRequest? {
-        guard isPresented, scenePhase == .active, imports.supportsDurableCatalog else { return nil }
+    private func guideAnchorIndex(near top: LiveTVGuideRowID?) -> Int? {
+        model.guideRowIndex(near: top ?? confirmedFocus?.rowID ?? selectedRowID)
+    }
+
+    private func cachedGuideRequest(top: LiveTVGuideRowID?, active: Bool) -> PrototypeGuideWindowRequest? {
+        guard active, imports.supportsDurableCatalog else { return nil }
         return PrototypeGuideWindowRequest(
             rows: model.guideRowIDs,
-            anchorIndex: guideAnchorIndex,
+            anchorIndex: guideAnchorIndex(near: top),
             from: dataRange.start, to: dataRange.end,
             sources: imports.guideSources, enabledSourceIDs: imports.enabledSourceIDs,
             mappings: imports.mappingOverrides
         )
     }
 
-    private var libraryGuideRequest: PrototypeLibraryGuideRequest? {
-        guard isPresented, scenePhase == .active, let libraryCatalog, !libraryCatalog.channels.isEmpty else { return nil }
+    private func libraryGuideRequest(top: LiveTVGuideRowID?, active: Bool) -> PrototypeLibraryGuideRequest? {
+        guard active, let libraryCatalog, !libraryCatalog.channels.isEmpty else { return nil }
         return PrototypeLibraryGuideRequest(
             catalog: libraryCatalog, rows: model.guideRowIDs,
-            anchorIndex: guideAnchorIndex,
+            anchorIndex: guideAnchorIndex(near: top),
             from: dataRange.start, to: dataRange.end
         )
     }
@@ -832,7 +971,7 @@ struct PrototypeBrowser: View {
         #if DEBUG && os(tvOS)
         GuideNavigationProfileHook.verticalRoute?("submit row=\(id.channelID) repeated=\(focused == pendingFocus) alreadyConfirmed=\(confirmedFocus == pendingFocus) visible=\(nativeScroll.isVisible(id))")
         #endif
-        focused = pendingFocus
+        setFocus(pendingFocus)
         pendingFocus = nil
     }
 
@@ -845,13 +984,148 @@ struct PrototypeBrowser: View {
         #endif
     }
 
+    /// Moves focus to `target`: through the native list on tvOS, whose rows are UIKit.
+    private func setFocus(_ target: PrototypeBrowseFocus?) {
+        #if os(tvOS)
+        if let target { nativeScroll.focus(target) }
+        #else
+        focused = target
+        #endif
+    }
+
+    #if os(tvOS)
+    /// Everything `glassRowInput` reads that isn't observable model data, so the list reuses a row's input until one changes.
+    private struct GlassInputs: Hashable {
+        let start: Date
+        let hours: Int
+        let width: CGFloat
+        let rowHeight: CGFloat
+        let fontSize: CGFloat
+        let titleLines: Int
+        let dataRange: DateInterval
+        let gatesFocus: Bool
+        let returnTarget: PrototypeBrowseFocus?
+        let selectionAction: String?
+        let selected: Set<String>
+        let offersReminders: Bool
+        let isLight: Bool
+        let isRightToLeft: Bool
+        let locale: Locale
+        let timeZone: TimeZone
+        let calendar: Calendar
+        let isEnabled: Bool
+        let animatesBars: Bool
+        /// Which optional actions exist (their closures aren't compared).
+        let actions: [Bool]
+    }
+
+    private func glassInputs(width: CGFloat, gatesFocus: Bool, returnTarget: PrototypeBrowseFocus?) -> AnyHashable {
+        AnyHashable(GlassInputs(
+            start: guideStart, hours: guideHours, width: width, rowHeight: nativeRowHeight, fontSize: glassFontSize,
+            titleLines: guideDensity.titleLines, dataRange: dataRange, gatesFocus: gatesFocus, returnTarget: gatesFocus ? returnTarget : nil,
+            selectionAction: selectionAction.map { String(localized: $0) }, selected: selectedChannelIDs,
+            offersReminders: onProgramRemind != nil, isLight: palette.isLight,
+            isRightToLeft: layoutDirection == .rightToLeft, locale: locale, timeZone: timeZone, calendar: calendar,
+            isEnabled: isEnabled, animatesBars: !reduceMotion && !animationsPaused,
+            actions: [hideChannel != nil, changeLogo != nil, previewChannel != nil, onChannelSelect != nil,
+                      onProgramHold != nil, openLibraryItem != nil]))
+    }
+
+    /// One glass row's drawing and actions (the UIKit counterpart of `guideRow`).
+    private func glassRowInput(
+        _ row: LiveTVGuideRowID, width: CGFloat, gatesFocus: Bool, returnTarget: PrototypeBrowseFocus?
+    ) -> PrototypeGuideGlassRowInput? {
+        guard let entry = model.guideEntry(for: row) else { return nil }
+        let channel = entry.channel
+        let programs = model.programs(for: channel.id, from: guideStart, hours: guideHours)
+        let slots = programs.isEmpty ? [] : PrototypeGuideRow.drawnSlots(
+            programs: programs, start: guideStart, span: guideSpan, width: width)
+        let marked = selectedChannelIDs.contains(channel.id)
+        let rowModel = PrototypeGuideGlassRowModel(
+            row: row, channel: channel, programs: programs, slots: slots,
+            start: guideStart, span: guideSpan, now: model.now, width: width,
+            rowHeight: PrototypeLayout.rowHeight(for: width, scaledHeight: nativeRowHeight),
+            fontSize: glassFontSize,
+            favorite: model.favoriteIDs.contains(channel.id),
+            playing: model.playingChannelID == channel.id,
+            gapState: imports.gapState(for: channel, from: dataRange.start, to: dataRange.end),
+            selectionAction: selectionAction.map { marked ? "Show in Multiview" : $0 },
+            selectionMarked: marked,
+            offersReminders: onProgramRemind != nil,
+            reminders: onProgramRemind == nil ? [] : model.reminders.programIDs(on: channel.id),
+            gatesFocus: gatesFocus,
+            returnTarget: gatesFocus && returnTarget?.rowID == row ? returnTarget : nil,
+            plate: PrototypeGuideGlassPlateModel(
+                mark: stationMarks.read(channel), qualityBadge: channel.guideQualityBadgeText(),
+                isLightTheme: palette.isLight),
+            animatesBars: !reduceMotion && !animationsPaused,
+            isRightToLeft: layoutDirection == .rightToLeft,
+            isEnabled: isEnabled, locale: locale, timeZone: timeZone, calendar: calendar,
+            titleLines: guideDensity.titleLines)
+        var actions = PrototypeGuideGlassRowActions()
+        actions.tune = { tune(row) }
+        actions.details = details
+        actions.controls = openControls
+        actions.top = { goToTop(scrollTo: nativeScroll.scrollTo) }
+        actions.goToNow = goToNow
+        actions.sources = openSources
+        actions.guideTime = openGuideTime
+        actions.toggleFavorite = { model.toggleFavoriteWithFeedback(channel.id) }
+        actions.hide = hideChannel.map { action in { action(channel, row) } }
+        if let changeLogo, model.canChangeLogo(of: channel) { actions.changeLogo = { changeLogo(channel) } }
+        actions.openLibraryItem = openLibraryItem
+        actions.selectForPreview = previewChannel.map { action in { action(row) } }
+        actions.onChannelSelect = onChannelSelect.map { action in { action(channel) } }
+        actions.onProgramHold = onProgramHold.map { action in { program, frame in action(channel, program, frame) } }
+        actions.onProgramRemind = onProgramRemind.map { action in { program in action(channel, program) } }
+        actions.logoModel = model
+        return PrototypeGuideGlassRowInput(model: rowModel, actions: actions)
+    }
+    #endif
+
     private func confirmFocus(_ target: PrototypeBrowseFocus, _ isFocused: Bool) {
         #if DEBUG && os(tvOS)
         if isFocused { GuideNavigationProfileHook.focus?(target) }
         #endif
         model.noteGuideInteraction()
-        if isFocused { confirmedFocus = target }
-        else if confirmedFocus == target { confirmedFocus = nil }
+        let previous = focusMemory.confirmedFocus
+        let next = isFocused ? target : (previous == target ? nil : previous)
+        guard next != previous else { return }
+        #if os(tvOS)
+        // From one cell to another: only bookkeeping changes, so it is recorded without re-running the body.
+        if previous != nil, let next {
+            focusMemory.confirmedFocus = next
+            applyConfirmedFocus(next, quietly: true)
+            return
+        }
+        #endif
+        confirmedFocus = next
+        applyConfirmedFocus(next)
+    }
+
+    /// What a confirmed focus changes: the selection, the remembered cell, the rail. Applied with the focus itself, so a
+    /// move re-renders the guide once rather than once for the focus and again for what follows from it.
+    private func applyConfirmedFocus(_ target: PrototypeBrowseFocus?, quietly: Bool = false) {
+        if hasFocus != (target != nil) { hasFocus = target != nil }
+        if let target {
+            if pendingFocus == target { pendingFocus = nil }
+            switch target {
+            case .channel, .channelContent:
+                focusedProgram = nil
+            case .program(let channelID, let programID, _):
+                focusedProgram = model.programs(for: channelID, from: guideStart, hours: guideHours)
+                    .first { $0.id == programID }
+            }
+            selectedID = target.channelID
+            selectedRowID = target.rowID
+            if !isEmbeddedInPlayer { imports.noteGuideFocus(target.channelID) }
+            if quietly { focusMemory.lastFocused = target } else { lastFocused = target }
+            if !restrictDirectionalEntry { restrictDirectionalEntry = true }
+            if railActive { railActive = false }
+            if isRestoringFocus, target == returnTarget {
+                focusRestored(restoreFocusRequest)
+            }
+        }
     }
 
     /// `isVisible` lets a row that is already on screen keep its position: focus is restored on it without a scroll.
@@ -899,7 +1173,7 @@ struct PrototypeBrowser: View {
         #endif
         await waitForRow(latestTarget.rowID)
         guard !Task.isCancelled else { return }
-        focused = latestTarget
+        setFocus(latestTarget)
         await waitForFocus(latestTarget)
         guard !Task.isCancelled else { return }
         if confirmedFocus == latestTarget {
@@ -912,7 +1186,7 @@ struct PrototypeBrowser: View {
         await Task.yield()
         guard !Task.isCancelled else { return }
         HandoffDiagnostics.emit("LIVE_TV event=guideFocusFallback kind=channel")
-        focused = fallback
+        setFocus(fallback)
         await waitForFocus(fallback)
         guard !Task.isCancelled else { return }
         if confirmedFocus != fallback {
@@ -926,7 +1200,11 @@ struct PrototypeBrowser: View {
 
     private func waitForRow(_ row: LiveTVGuideRowID) async {
         for _ in 0..<10 {
+            #if os(tvOS)
+            guard !Task.isCancelled, !nativeScroll.hasVisibleCell(row, layingOut: true) else { return }
+            #else
             guard !Task.isCancelled, !mountedRows.contains(row) else { return }
+            #endif
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -967,7 +1245,7 @@ struct PrototypeBrowser: View {
             ?? .defaultContent(in: model, row: row, from: guideStart, hours: guideHours)
         lastFocused = target
         pendingFocus = target
-        focused = target
+        setFocus(target)
     }
 
     private func revealCurrentTime(width: CGFloat) {
@@ -993,11 +1271,11 @@ struct PrototypeBrowser: View {
 
     /// Adds the next six hours once the viewer is within a screen of the end,
     /// so listings are requested before they are reached.
-    private static func extendGuideIfNeeded(at offset: CGFloat, width: CGFloat, hours: Binding<Int>) {
+    private static func extendGuideIfNeeded(at offset: CGFloat, width: CGFloat, hours: Binding<Int>, pages: CGFloat) {
         let span = TimeInterval(hours.wrappedValue) * 3_600
         guard width > 0, span < PrototypeLayout.maximumTimelineSpanSeconds else { return }
         let remaining = PrototypeLayout.maximumTimelineOffset(for: width, span: span) - offset
-        guard remaining <= PrototypeLayout.timelineWidth(for: width) else { return }
+        guard remaining <= PrototypeLayout.timelineWidth(for: width) * pages else { return }
         hours.wrappedValue = min(
             Int(PrototypeLayout.maximumTimelineSpanSeconds / 3_600),
             hours.wrappedValue + Int(Self.guideStepSeconds / 3_600))
@@ -1026,7 +1304,7 @@ struct PrototypeBrowser: View {
             let target = PrototypeBrowseFocus.defaultContent(in: model, row: row, from: guideStart, hours: guideHours)
             lastFocused = target
             pendingFocus = target
-            focused = target
+            setFocus(target)
         }
     }
 
@@ -1039,7 +1317,7 @@ struct PrototypeBrowser: View {
         if movesFocus {
             railActive = false
             pendingFocus = .defaultContent(in: model, row: first.id, from: guideStart, hours: guideHours)
-            focused = pendingFocus
+            setFocus(pendingFocus)
         } else {
             // Down from the heading then lands on the first row's current programme, not the cell of the old list.
             lastFocused = .defaultContent(in: model, row: first.id, from: guideStart, hours: guideHours)
@@ -1072,6 +1350,9 @@ struct PrototypeTimeRuler: View {
     let now: Date
     let width: CGFloat
     let timelineOffset: CGFloat
+    /// The offset the time labels are built around: the committed (resting) one, so a page move only slides the labels
+    /// already built instead of formatting new ones in the press's frame. `nil` builds around `timelineOffset`.
+    var tickAnchor: CGFloat?
     var shiftAnimation: Animation?
     let section: LiveTVGuideSection
     let showsNowMarker: Bool
@@ -1197,9 +1478,12 @@ struct PrototypeTimeRuler: View {
         let count = Int(span / 1_800)
         guard tickWidth > 0, count > 0 else { return 0..<0 }
         let perScreen = Int(ceil(PrototypeLayout.viewportSeconds(for: width) / 1_800))
-        let first = Int(max(0, timelineOffset) / tickWidth)
-        let lower = min(count, max(0, first - perScreen))
-        return lower..<min(count, first + perScreen * 2 + 1)
+        let live = Int(max(0, timelineOffset) / tickWidth)
+        let anchor = tickAnchor.map { Int(max(0, $0) / tickWidth) } ?? live
+        // A screen behind and two ahead of the anchor; the live offset only needs its own screen (and the next label)
+        // covered, so one page either way from rest keeps the same labels.
+        let lower = min(count, max(0, min(anchor - perScreen, live)))
+        return lower..<min(count, max(lower, anchor + perScreen * 2 + 1, live + perScreen + 1))
     }
 
     /// The day at the visible timeline's leading edge, when it isn't today.
@@ -1267,7 +1551,9 @@ struct PrototypeNowMarker: View {
 
 struct PrototypeElapsedProgramFill: View {
     let elapsedWidth: CGFloat
-    @Environment(\.isFocused) private var focused
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.prototypeGuideFocusLit) private var focusLit
+    private var focused: Bool { focusLit ?? isFocused }
     @Environment(\.plozzCardFocusStyle) private var focusStyle
 
     var body: some View {
@@ -1973,7 +2259,9 @@ struct PrototypeGuideGap: View {
     /// An event slot with no event: the cell says so instead of "No guide information".
     var isIdleEvent = false
     @Environment(\.themePalette) private var palette
-    @Environment(\.isFocused) private var focused
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.prototypeGuideFocusLit) private var focusLit
+    private var focused: Bool { focusLit ?? isFocused }
     @ScaledMetric(relativeTo: .subheadline) private var fontSize = PrototypeLayout.guideFontSize
     var body: some View {
         VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
@@ -2019,6 +2307,11 @@ final class PrototypeTimelineScroll {
     @ObservationIgnored var settled: ((CGFloat) -> Void)?
     /// Called during motion to prefetch the next timeline block.
     @ObservationIgnored var moved: ((CGFloat) -> Void)?
+    /// Every offset change, with whether it is the guide's animated shift: the tvOS ruler follows the timeline here,
+    /// outside SwiftUI, so a page move renders nothing.
+    @ObservationIgnored var offsetChanged: ((CGFloat, Bool) -> Void)?
+    /// The offset, read without observing it.
+    var untrackedOffset: CGFloat { _offset }
     @ObservationIgnored private var commit: Task<Void, Never>?
 
     init(offset: CGFloat = 0) {
@@ -2041,12 +2334,14 @@ final class PrototypeTimelineScroll {
         commit = nil
         shiftAnimation = animated ? PrototypeLayout.timelineShiftAnimation : nil
         offset = value
+        offsetChanged?(value, animated)
     }
 
     /// Publishes the scroll owner's position, then commits it after movement stops.
     func scrolled(to value: CGFloat, animated: Bool = false) {
         shiftAnimation = animated ? PrototypeLayout.timelineShiftAnimation : nil
         offset = value
+        offsetChanged?(value, animated)
         moved?(value)
         commit?.cancel()
         commit = Task { [weak self] in
@@ -2061,6 +2356,7 @@ final class PrototypeTimelineScroll {
         commit = nil
         settled = nil
         moved = nil
+        offsetChanged = nil
     }
 }
 
@@ -2073,14 +2369,17 @@ struct PrototypeWholeGuideRows: ViewModifier {
     let isActive: Bool
     let pitch: CGFloat
     let gap: CGFloat
+    var maxRows: Int?
 
     func body(content: Content) -> some View {
         GeometryReader { geometry in
             content
                 .frame(height: isActive
                     ? PrototypeGuideCollectionLayout.wholeRowsHeight(
-                        available: geometry.size.height, pitch: pitch, gap: gap)
+                        available: geometry.size.height, pitch: pitch, gap: gap, maxRows: maxRows)
                     : nil)
+                // Where the rows end, for the glass behind them (`PrototypeGuideBacking`).
+                .anchorPreference(key: PrototypeGuideListBoundsKey.self, value: .bounds) { $0 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
@@ -2196,3 +2495,46 @@ private struct PrototypeTouchTimelineEdgeFade: ViewModifier {
     }
 }
 #endif
+
+/// `PrototypeBrowser`'s remembered and confirmed cells. A reference, so a move inside the guide can record them without
+/// re-running the browser's body.
+@MainActor
+final class PrototypeBrowseFocusMemory {
+    var lastFocused: PrototypeBrowseFocus?
+    var confirmedFocus: PrototypeBrowseFocus?
+}
+
+/// The guide's top visible row, observed only by the views that need it.
+@MainActor
+@Observable
+final class PrototypeGuideViewport {
+    private(set) var rowID: LiveTVGuideRowID?
+    var untracked: LiveTVGuideRowID? { _rowID }
+    func setRow(_ row: LiveTVGuideRowID?) { if _rowID != row { rowID = row } }
+}
+
+/// Runs the guide's listings loads for the rows in view. A view of its own, so a scroll that changes the top row
+/// recomputes the requests (and restarts a load) here, without re-rendering the browser.
+private struct PrototypeGuideLoads: View {
+    struct Requests {
+        let server: PrototypeBrowser.GuideWorkRequest
+        let cached: PrototypeGuideWindowRequest?
+        let library: PrototypeLibraryGuideRequest?
+    }
+
+    let viewport: PrototypeGuideViewport
+    let requests: (LiveTVGuideRowID?) -> Requests
+    let loadServer: (PrototypeBrowser.GuideWorkRequest) async -> Void
+    let loadCached: (PrototypeGuideWindowRequest?) async -> Void
+    let loadLibrary: (PrototypeLibraryGuideRequest?) async -> Void
+
+    var body: some View {
+        let current = requests(viewport.rowID)
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: current.server) { await loadServer(current.server) }
+            .task(id: current.cached) { await loadCached(current.cached) }
+            .task(id: current.library) { await loadLibrary(current.library) }
+    }
+}

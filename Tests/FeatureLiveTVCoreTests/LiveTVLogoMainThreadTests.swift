@@ -555,7 +555,6 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
         time("channelsEqual") { _ = numbered == channels }
         time("channelsEqualSame") { _ = channels == channels }
         time("placeholders") { _ = LiveTVLogoPlaceholders.placeholders(in: channels) }
-        time("widestDigits") { _ = LiveTVPrototypeModel.widestNumberDigits(channels) }
         time("encodeNumbers") { _ = try? JSONEncoder().encode(LiveTVPreferences(stableChannelNumbers: numbers)) }
         report("PROFILE " + parts.joined(separator: " ") + " ids=\(ids.count)")
     }

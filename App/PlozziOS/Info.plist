@@ -74,6 +74,8 @@
 	<string>Plozz uses device motion to follow your phone's landscape direction during playback.</string>
 	<key>OMDBAPIKey</key>
 	<string>$(OMDB_API_KEY)</string>
+	<key>PlozzCloudContainer</key>
+	<string>$(PLOZZ_CLOUD_CONTAINER)</string>
 	<key>PlozzDevelopmentFeature</key>
 	<string>$(PLOZZ_DEV_FEATURE)</string>
 	<key>PlozzReleaseChannel</key>

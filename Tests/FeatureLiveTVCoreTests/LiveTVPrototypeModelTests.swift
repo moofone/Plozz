@@ -28,11 +28,7 @@ final class LiveTVPrototypeModelTests: XCTestCase {
             XCTAssertEqual(lhs.favoriteIDs, rhs.favoriteIDs, line: line)
         }
 
-        func cleaning() -> LiveTVPrototypeModel {
-            let model = LiveTVPrototypeModel(channels: [])
-            model.cleanChannelNames = true
-            return model
-        }
+        func cleaning() -> LiveTVPrototypeModel { LiveTVPrototypeModel(channels: []) }
 
         let direct = cleaning()
         try direct.replaceCatalog(channels: lineup, programs: [])

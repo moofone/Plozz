@@ -69,15 +69,20 @@ public struct LiveTVStableChannelNumbers: Equatable, Sendable {
 
     /// Per channel the earliest assignment wins; then no number is shared (see the type's description).
     public func merging(_ other: Self) -> Self {
-        merging(assignments: other.assignments)
+        guard !other.isEmpty, other != self else { return self }
+        return merging(assignments: other.assignments)
     }
 
     public func merging(assignments other: [String: LiveTVChannelNumberAssignment]) -> Self {
+        guard !other.isEmpty else { return self }
         var merged = assignments
+        var changed = false
         for (id, candidate) in other {
             if let existing = merged[id], !candidate.precedes(existing) { continue }
             merged[id] = candidate
+            changed = true
         }
+        guard changed else { return self }
         return Self(assignments: merged)
     }
 

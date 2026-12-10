@@ -271,10 +271,9 @@ let package = Package(
         // Native media-selection IPC uses bounded off-main readers during media-service stalls.
         // Selective P7 conversion requires positive MEL/FEL evidence; unknown P7 keeps HDR10.
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
-        // 7.75.0 with Plozz playback fixes; Aether owns FFmpegBuild 3.19.1.
+        // 7.77.0 + moofone/feat/live-fast-start (ed46d5c) + liveFastJoin acting witness.
         localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves"]) } ?? .package(
-            url: "https://github.com/brandomoore/AetherEngine",
-            revision: "6c5bc85ad3507cea9cfff762e2090dd0d45d5813",
+            path: "/Users/greg/dev/git/wt/AetherEngine/live-fast-start-all/AetherEngine",
             traits: ["DolbyVisionFelCurves"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n8.1.x media libraries) and LibDovi (Dolby Vision

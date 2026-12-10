@@ -447,8 +447,12 @@ remain Debug-only; neither is a production default or a source offered to users.
 
 On Apple TV, Live TV remains inside the selected native tab/sidebar, including
 its normal title/header. Browsing never presents a separate fullscreen host or
-reparents the player to reveal navigation. One Back from the guide or browsing
-controls belongs to native navigation. The native sidebar also owns the leading
+reparents the player to reveal navigation. Back in the guide moves focus to the
+Smart Guide heading; Back on the heading belongs to native navigation (the
+sidebar). Live TV opens on the Smart Guide the profile last chose (My Channels
+when that was the last choice, or when the chosen guide has since been deleted);
+the choice is device-local, like the Smart Guides themselves. A picture playing under the guide keeps playing through both presses:
+Back never stops it or takes it full-screen. The native sidebar also owns the leading
 direction from categories (Left in LTR, Right in RTL). Search, dialogs, pending
 channel preparation, and expanded playback retain their own Back handling.
 Menu round trips preserve the guide and playback session; a genuine
@@ -1528,7 +1532,13 @@ is no prior in-memory history to migrate on the first updated launch.
   not a separate rounded face.
   A small Liquid Glass surface anchors Search on the left; compact windows
   retain the glass control group. Programme cells do not create individual glass
-  surfaces. Glass reduction preferences and Reduce Transparency use the existing shared
+  surfaces: on tvOS the ruler and rows sit on one sheet. Over a picture it is
+  the full-screen player's panel glass (untinted, with the same rim); with
+  nothing playing it is a light white frost with a brighter rim. Resting
+  cells are lightly filled with a faint 1-point edge. Multiview, increased
+  contrast and Reduce Transparency keep the plain look. Guide density (Normal or
+  Dense, per profile) sets the title size; Dense uses slightly smaller titles
+  that may take two lines before they are cut. Glass reduction preferences and Reduce Transparency use the existing shared
   fallbacks. Guide focus uses a crisp rounded outline and tonal fill, with a
   solid high-contrast treatment under increased contrast or Reduce Transparency.
   Focus outlines pair a bright outer edge with a dark inner keyline so white
@@ -1644,24 +1654,24 @@ or invisible focusable target is used.
 
 ### Preview display mode and original titles
 
-On tvOS, all guide previews, including Plozz channels, leave dynamic-range and
-refresh-rate matching off. They keep the Apple TV's configured menu format
-(SDR when that is the menu default), without changing system settings. Opening a
-channel full-screen enables matching; returning to the guide disables it even
-when Keep watching while browsing retains the player. Multiview still has one
-display owner, independent of which pane supplies audio.
+On tvOS, Live TV never changes the display mode. Previews, full-screen channels,
+Multiview and Plozz channels all leave dynamic-range and refresh-rate matching
+off and keep the Apple TV's configured menu format (SDR when that is the menu
+default), without changing system settings. Matching only full screen blanked the
+TV for an HDMI mode change on every move between the guide and the picture, so
+Back would show black before the guide. With no mode change there is no black
+fade on entering or leaving full screen. Movies and episodes still match through
+the regular player. `LiveChannelDisplayPolicy` holds this rule.
 
 Plozzigen applies this policy before source loading with explicit host-owned
-display criteria for previews, not AVKit-owned matching. Ready SDR players change
+display criteria, not AVKit-owned matching. Ready SDR players change
 policy in place through AetherEngine's `updateDisplayMatching(enabled:)`, retaining
 the player, item, buffers, playhead, pause intent and tracks. HDR sources still use
 the session-preserving option reload when the output pipeline must change; an SDR
 output badge is not proof that an HDR source can skip that rebuild. Queued
 superseded requests, source replacement and stop cannot revive an older policy.
 Failed changes surface through playback recovery instead of silently retrying.
-Fullscreen frame-rate or dynamic-range matching can still cause an HDMI blackout
-when entering or leaving watching, but browsing does not request a new HDMI mode
-for every automatically previewed channel. Changing channels can briefly leave
+Changing channels can briefly leave
 the preview unavailable while the new source loads; no second decoder or held-frame
 crossfade is used.
 Plozz channels play normal library files through that decoder, with a scheduling

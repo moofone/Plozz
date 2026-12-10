@@ -3,7 +3,7 @@ import XCTest
 
 /// Phase B of the Live TV remote map (`.pi-brief/remote-nav-brief.md`): the filter list (G9, L1–L6, R8), its options (O1, O2), move
 /// mode (M1, M2) and the Info panel (I1, I3, I4). Drives the production `LiveTVPrototypeView` (the `--live-root-fixture` guide inside the
-/// pinned sidebar shell) with `XCUIRemote` only. `--live-root-filters` gives the profile four favourite filters (Alpha, Bravo, Charlie
+/// pinned sidebar shell) with `XCUIRemote` only. `--live-root-filters` gives the profile four Smart Guides (Alpha, Bravo, Charlie
 /// and the Debug seed "Canada News") so the list starts the same every launch. Every press asserts the focused identifier and is
 /// logged in the `live-tv-filter-list-trace` attachment; the map row IDs are in the test names and trace lines.
 @MainActor
@@ -24,6 +24,7 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         static let charlie = row + "filter:fixture-charlie"
         static let canadaNews = row + "filter:test-seed.canada-news"
         static let newFilter = row + "newFilter"
+        static let setUp = row + "setUpMyChannels"
         static let search = row + "search"
         static let option = "live-tv-option-"
     }
@@ -57,10 +58,11 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         step(.down, ID.bravo, "L1")
         step(.down, ID.charlie, "L1")
         step(.down, ID.canadaNews, "L1")
-        step(.down, ID.newFilter, "L1 New Favourite Filter follows the filters")
+        step(.down, ID.newFilter, "L1 New Smart Guide follows the filters")
+        step(.down, ID.setUp, "L1 Set Up My Channels follows New Smart Guide")
         step(.down, ID.search, "L1 Search is the last row")
         step(.down, ID.search, "L1 Down on the last row stays")
-        step(.up, ID.newFilter, "L1 Up")
+        step(.up, ID.setUp, "L1 Up")
         step(.menu, ID.heading, "L5 Back closes the list; focus is the heading, not the held plate")
         XCTAssertFalse(app.buttons[ID.all].exists, "the list is closed")
         step(.down, ID.plate1, "R4 Down from the heading returns to the plate that was held")
@@ -129,10 +131,11 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         for id in [ID.alpha, ID.bravo, ID.charlie, ID.canadaNews, ID.newFilter] { step(.down, id, "L1") }
         XCUIRemote.shared.press(.select)
         Thread.sleep(forTimeInterval: 1.0)
-        record("Select expected=tag picker actual=\(focusedIdentifier()) :: L3 New Favourite Filter opens the existing tag picker")
+        record("Select expected=tag picker actual=\(focusedIdentifier()) :: L3 New Smart Guide opens the existing tag picker")
         XCTAssertFalse(app.buttons[ID.all].exists, "the list gave way to the picker")
         XCTAssertFalse(focusedIdentifier().hasPrefix(ID.row))
         step(.menu, ID.newFilter, "Back from the picker returns to the list on the row that opened it")
+        step(.down, ID.setUp, "L1")
         step(.down, ID.search, "L1")
         XCUIRemote.shared.press(.select)
         let search = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'live-tv-search-'")).firstMatch
@@ -176,8 +179,9 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", ID.option)).count, 1)
         step(.menu, ID.all, "O2")
         for id in [ID.alpha, ID.bravo, ID.charlie, ID.canadaNews, ID.newFilter] { step(.down, id, "L1") }
-        step(.hold, ID.newFilter, "L6 Hold on New Favourite Filter does nothing")
+        step(.hold, ID.newFilter, "L6 Hold on New Smart Guide does nothing")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", ID.option)).count, 0)
+        step(.down, ID.setUp, "L1")
         step(.down, ID.search, "L1")
         step(.hold, ID.search, "L6 Hold on Search does nothing")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", ID.option)).count, 0)

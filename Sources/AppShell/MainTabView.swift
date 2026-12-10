@@ -1157,7 +1157,8 @@ struct MainTabView: View {
                     && owner?.activeProfile.effectiveLockRevision == profile.effectiveLockRevision
                     && owner?.activeProfile.effectiveKidsProfileRevision == profile.effectiveKidsProfileRevision
                     && owner?.parentalPIN == pin
-            }, liveControls: { profileLiveSection(.profileAccount(accountID)) }
+            // Its Live TV controls live in Settings > Live TV > TV Sources, not again here.
+            }, liveControls: { EmptyView() }
         ).environment(owner))
     }
 

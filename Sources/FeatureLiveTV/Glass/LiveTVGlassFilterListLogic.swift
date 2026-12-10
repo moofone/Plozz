@@ -9,21 +9,29 @@ import Foundation
 enum LiveTVFilterListRow: Equatable {
     case myChannels
     case filter(String)
+    /// One of the provider's groups (Settings → Live TV → Filter channels by → Provider Groups).
+    case providerGroup(String)
     case newFilter
+    case setUpMyChannels
     case search
 
     static let myChannelsID = "all"
     static let newFilterID = "newFilter"
+    static let setUpMyChannelsID = "setUpMyChannels"
     static let searchID = "search"
     static let filterPrefix = "filter:"
+    static let providerGroupPrefix = "group:"
 
     init?(entryID: String) {
         switch entryID {
         case Self.myChannelsID: self = .myChannels
         case Self.newFilterID: self = .newFilter
+        case Self.setUpMyChannelsID: self = .setUpMyChannels
         case Self.searchID: self = .search
         case let id where id.hasPrefix(Self.filterPrefix) && id.count > Self.filterPrefix.count:
             self = .filter(String(id.dropFirst(Self.filterPrefix.count)))
+        case let id where id.hasPrefix(Self.providerGroupPrefix) && id.count > Self.providerGroupPrefix.count:
+            self = .providerGroup(String(id.dropFirst(Self.providerGroupPrefix.count)))
         default: return nil
         }
     }
@@ -32,7 +40,9 @@ enum LiveTVFilterListRow: Equatable {
         switch self {
         case .myChannels: Self.myChannelsID
         case let .filter(id): Self.filterPrefix + id
+        case let .providerGroup(name): Self.providerGroupPrefix + name
         case .newFilter: Self.newFilterID
+        case .setUpMyChannels: Self.setUpMyChannelsID
         case .search: Self.searchID
         }
     }
@@ -45,13 +55,24 @@ struct LiveTVFilterListFilter: Equatable {
     var channelCount: Int
 }
 
+/// A provider group as the list shows it.
+struct LiveTVFilterListGroup: Equatable {
+    var name: String
+    var channelCount: Int
+}
+
 enum LiveTVFilterList {
-    /// The rows, in order (owner decision 2): My Channels, the favourite filters, New Favourite Filter, then Search. Counts are always the
+    /// The rows, in order (owner decision 2): My Channels, the Smart Guides, New Smart Guide, Set Up My Channels (owner: the
+    /// country lineup is a visible row, not only My Channels' hold option), then Search. Counts are always the
     /// short form ("950", "9.6k", "12.4k"), never "9600". A Kids profile has one list (the channels a grown-up approved) and Search:
     /// it cannot make filters.
+    ///
+    /// With `providerGroups` (Settings → Live TV → Filter channels by → Provider Groups) the provider's groups take the place of the
+    /// Smart Guides and New Smart Guide; the group in `selectedCategory` is ticked.
     static func entries(
         allowsManaging: Bool, myChannelsCount: Int, mergedTotal: Int, showsTotal: Bool,
-        filters: [LiveTVFilterListFilter], selectedFilterID: String?, categoryIsSelected: Bool
+        filters: [LiveTVFilterListFilter], selectedFilterID: String?, categoryIsSelected: Bool,
+        providerGroups: [LiveTVFilterListGroup]? = nil, selectedCategory: String? = nil
     ) -> [LiveTVGlassQuickMenuEntry] {
         var entries: [LiveTVGlassQuickMenuEntry]
         if allowsManaging {
@@ -59,13 +80,26 @@ enum LiveTVFilterList {
                 id: LiveTVFilterListRow.myChannelsID, title: String(localized: "My Channels"), count: myChannelsCount,
                 mergedTotal: mergedTotal, showsTotal: showsTotal,
                 isSelected: !categoryIsSelected && selectedFilterID == nil)]
-            entries += filters.map { filter in
-                LiveTVGlassQuickMenuEntry(
-                    id: LiveTVFilterListRow.filter(filter.id).entryID, kind: .favoriteFilter, title: filter.name,
-                    count: LiveTVGlassFormatting.shortCount(filter.channelCount), isSelected: filter.id == selectedFilterID)
+            if let providerGroups {
+                entries += providerGroups.map { group in
+                    LiveTVGlassQuickMenuEntry(
+                        id: LiveTVFilterListRow.providerGroup(group.name).entryID, kind: .favoriteFilter, title: group.name,
+                        count: LiveTVGlassFormatting.shortCount(group.channelCount),
+                        isSelected: selectedFilterID == nil && group.name == selectedCategory)
+                }
+            } else {
+                entries += filters.map { filter in
+                    LiveTVGlassQuickMenuEntry(
+                        id: LiveTVFilterListRow.filter(filter.id).entryID, kind: .favoriteFilter, title: filter.name,
+                        count: LiveTVGlassFormatting.shortCount(filter.channelCount), isSelected: filter.id == selectedFilterID)
+                }
+                entries.append(.init(
+                    id: LiveTVFilterListRow.newFilterID, kind: .newFilter, title: String(localized: "New Smart Guide"),
+                    glyph: .plus))
             }
             entries.append(.init(
-                id: LiveTVFilterListRow.newFilterID, kind: .newFilter, title: String(localized: "New Favourite Filter"), glyph: .plus))
+                id: LiveTVFilterListRow.setUpMyChannelsID, kind: .setUpMyChannels, title: LiveTVFilterOption.setUp.title,
+                glyph: .sliders))
         } else {
             entries = [LiveTVGlassQuickMenuEntry(
                 id: LiveTVFilterListRow.myChannelsID, kind: .myChannels, title: String(localized: "Kids' Channels"),
@@ -84,12 +118,10 @@ enum LiveTVFilterList {
         return LiveTVFilterListRow.filter(remaining[min(index, remaining.count - 1)]).entryID
     }
 
-    /// Where focus lands in the list when it reopens after a page the row opened closes: the row that opened it. Search and the
-    /// applied filters leave the list for good, so nothing returns to them.
+    /// Where focus lands in the list when it reopens after a page or inline search the row opened closes: the row that opened it.
     static func returnFocusID(afterOpening row: LiveTVFilterListRow) -> String? {
         switch row {
-        case .myChannels, .filter, .newFilter: row.entryID
-        case .search: nil
+        case .myChannels, .filter, .providerGroup, .newFilter, .setUpMyChannels, .search: row.entryID
         }
     }
 }
@@ -126,12 +158,12 @@ enum LiveTVFilterOption: String, Equatable {
 
 enum LiveTVFilterOptions {
     /// Filter rows: Edit, Move, Delete. My Channels: only Set Up My Channels (and only where the profile manages channels). New
-    /// Favourite Filter and Search have no options: holding them does nothing (L6).
+    /// Smart Guide and Search have no options: holding them does nothing (L6).
     static func options(for row: LiveTVFilterListRow, allowsManaging: Bool) -> [LiveTVFilterOption] {
         switch row {
         case .filter: [.edit, .move, .delete]
         case .myChannels: allowsManaging ? [.setUp] : []
-        case .newFilter, .search: []
+        case .providerGroup, .newFilter, .setUpMyChannels, .search: []
         }
     }
 }

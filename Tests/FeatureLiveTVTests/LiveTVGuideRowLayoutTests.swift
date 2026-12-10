@@ -37,56 +37,9 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         XCTAssertEqual(PrototypeGuidePlateContent.breakableName("FOX/NBC"), "FOX/\u{200B}NBC")
     }
 
-    func testChannelNumbersOfEveryWidthFitTheNumberColumnAtBothSizes() {
-        // The number draws at 25 pt (reference) medium with tabular digits and may shrink to PrototypeGuidePlateContent.numberMinimumScale.
-        for layout in [LiveTVGlassLayout.hd1080, .uhd4K] {
-            LiveTVGlassLayout.override = layout
-            let scale = layout.rowHeight / 82
-            let font = UIFont.monospacedDigitSystemFont(ofSize: 25 * scale, weight: .medium)
-            for digits in 1...6 {
-                let widest = String(repeating: "8", count: digits)
-                let width = (widest as NSString).size(withAttributes: [.font: font]).width
-                let column = PrototypeGuidePlateContent.numberColumnWidth(
-                    digits: digits, scale: scale, layoutWidth: PrototypeLayout.plateNumberWidth * scale)
-                XCTAssertLessThanOrEqual(
-                    width * PrototypeGuidePlateContent.numberMinimumScale, column, "\(digits) digits at \(layout.rowHeight) pt rows")
-                XCTAssertGreaterThanOrEqual(column, PrototypeLayout.plateNumberWidth * scale)
-            }
-        }
-    }
-
-    func testAFiveDigitNumberWidensTheColumnOnlyWhereTheLayoutIsTooNarrow() {
-        let narrow = PrototypeGuidePlateContent.numberColumnWidth(digits: 5, scale: 0.677, layoutWidth: 36.75)
-        XCTAssertGreaterThan(narrow, 36.75)
-        XCTAssertEqual(PrototypeGuidePlateContent.numberColumnWidth(digits: 2, scale: 0.677, layoutWidth: 36.75), 36.75)
-        XCTAssertEqual(PrototypeGuidePlateContent.numberColumnWidth(digits: 5, scale: 1, layoutWidth: 64), 64)
-    }
-
-    func testHiddenChannelNumbersRemoveTheGuideRowsNumberColumnAndShownOnesKeepIt() {
-        let scale: CGFloat = 1
-        let layoutWidth = PrototypeLayout.plateNumberWidth * scale
-        XCTAssertEqual(
-            PrototypeGuidePlateContent.numberColumn(showsNumber: false, digits: 5, scale: scale, layoutWidth: layoutWidth), 0)
-        XCTAssertEqual(
-            PrototypeGuidePlateContent.numberColumn(showsNumber: true, digits: 2, scale: scale, layoutWidth: layoutWidth),
-            layoutWidth)
-        XCTAssertFalse(LiveTVPrototypeModel(channels: []).showsChannelNumbers, "Numbers are hidden by default")
-    }
-
-    func testTheChannelPanelAlwaysShowsTheNumberWhateverTheSetting() {
-        let model = LiveTVPrototypeModel(channels: [])
-        model.showsChannelNumbers = false
-        XCTAssertEqual(LiveTVGlassChannelPanelContent.numberText(forChannelNumber: 42, isEvent: false), "42")
-        model.showsChannelNumbers = true
+    func testTheChannelPanelShowsTheNumberExceptForEvents() {
         XCTAssertEqual(LiveTVGlassChannelPanelContent.numberText(forChannelNumber: 42, isEvent: false), "42")
         XCTAssertEqual(LiveTVGlassChannelPanelContent.numberText(forChannelNumber: 42, isEvent: true), "")
-    }
-
-    func testTheModelReportsTheWidestChannelNumberOfTheLineup() {
-        let lineup = [7, 16_939, 120].map {
-            LiveTVPrototypeChannel(id: "c\($0)", number: $0, name: "Channel \($0)", category: "x", symbol: "tv", accent: 0, source: .iptv, tagline: "")
-        }
-        XCTAssertEqual(LiveTVPrototypeModel(channels: lineup).widestChannelNumberDigits, 5)
     }
 
     func testTheFourKWordHangsOutsideTheNamesTopTrailingCorner() throws {
@@ -361,7 +314,7 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
                 )
                 #if os(tvOS)
                 if navigationInset > 0 {
-                    // Beside the rail the guide sits on the mockup's 144 / 80 screen edges.
+                    // Beside the (hidden) rail the guide sits on its equal 92 / 80 + cell gap screen edges.
                     XCTAssertEqual(layout.guideTrailingExtension, 0)
                     XCTAssertEqual(layout.contentFrame.maxX, layout.bounds.maxX - 80)
                     XCTAssertEqual(
@@ -526,8 +479,8 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
             try model.replacePrograms(programs)
             let browser = PrototypeBrowser(
                 model: model, imports: LiveTVPrototypeImportModel(configuration: .init(playlists: [])),
-                selectedID: .constant(nil), selectedRowID: .constant(nil),
-                railActive: .constant(false), focusedProgram: .constant(nil), hasFocus: .constant(false),
+                selection: LiveTVGuideHeroSelection(),
+                railActive: .constant(false), hasFocus: .constant(false),
                 topRequest: 0, nowRequest: 0, guideOffset: .constant(0), timeAnchor: .constant(start),
                 timelineOffset: .constant(0), restoreFocusRequest: 0, isPresented: true,
                 isRestoringFocus: false, restoresPlaybackFocus: false, watchOrigin: nil,
@@ -546,7 +499,11 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
                 points: [(x, top + 2), (x, top + 40),
                          (x, top + 44 + Int(PrototypeLayout.gap - PrototypeNowMarker.size.height) + 4)]
             )
+            #if !os(tvOS)
+            // tvOS draws the ruler in UIKit (`PrototypeGuideRulerView`), which `ImageRenderer` shows as an opaque
+            // placeholder; its own transparency is covered by `PrototypeGuideRulerViewTests`.
             XCTAssertTrue(samples.prefix(2).allSatisfy { $0 < 80 }, "\(samples)")
+            #endif
             XCTAssertGreaterThan(try XCTUnwrap(samples.last), 190, "\(samples), listings: \(programs.count)")
         }
     }
@@ -852,10 +809,8 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
                 size: CGSize(width: 1_740, height: 960), safeAreaInsets: insets, isSearching: true
             )
             XCTAssertEqual(normal.contentFrame.minX - normal.bounds.minX, 32)
-            XCTAssertGreaterThanOrEqual(
-                pinned.contentFrame.minX - normal.contentFrame.minX,
-                64 + PrototypeLayout.inset
-            )
+            // Live TV hides the collapsed rail: the guide keeps equal screen margins instead of clearing it.
+            XCTAssertEqual(pinned.guideScreenLeading, pinned.glass.trailingInset + pinned.glass.cellGap)
             XCTAssertEqual(pinned.contentFrame.minX - pinned.bounds.minX, pinned.guideScreenLeading)
             XCTAssertEqual(pinned.contentFrame.maxX, pinned.bounds.maxX - 80)
             XCTAssertEqual(pinned.videoFrame, normal.videoFrame)

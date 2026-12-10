@@ -33,6 +33,26 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
 
     // MARK: Store: create, edit, order, delete
 
+    /// Live TV opens on the Smart Guide last chosen, per profile; My Channels when it was chosen last or the guide was deleted.
+    func testTheLastChosenSmartGuideIsRememberedPerProfile() throws {
+        let store = unseededStore(namespace: "alice")
+        let first = model(favoriteFilterStore: store)
+        let filter = try XCTUnwrap(first.createFavoriteFilter(tagIDs: ["sports", "4k"]))
+        XCTAssertTrue(first.selectFavoriteFilter(filter.id))
+
+        let reopened = model(favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults, namespace: "alice"))
+        XCTAssertEqual(reopened.selectedFavoriteFilterID, filter.id)
+        XCTAssertEqual(Set(reopened.guideChannels.map(\.channel.id)), Set(first.guideChannels.map(\.channel.id)))
+        XCTAssertNil(model(favoriteFilterStore: unseededStore(namespace: "bob")).selectedFavoriteFilterID)
+
+        XCTAssertTrue(reopened.selectFavoriteFilter(nil))
+        XCTAssertNil(model(favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults, namespace: "alice")).selectedFavoriteFilterID)
+
+        XCTAssertTrue(reopened.selectFavoriteFilter(filter.id))
+        XCTAssertTrue(reopened.deleteFavoriteFilter(id: filter.id))
+        XCTAssertNil(model(favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults, namespace: "alice")).selectedFavoriteFilterID)
+    }
+
     func testFirstRunHasNoFilterAndShowsAllChannels() {
         let model = model()
         XCTAssertEqual(model.favoriteFilterList, [])

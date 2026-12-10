@@ -14,52 +14,59 @@ public enum LiveTVGuideUpdateInterval: Int, CaseIterable, Sendable {
     public var seconds: TimeInterval? { self == .off ? nil : TimeInterval(rawValue) * 3_600 }
 }
 
+/// What the guide's filter list offers under My Channels.
+public enum LiveTVChannelFilterStyle: String, CaseIterable, Sendable {
+    /// Plozz's Smart Guides, built from the tags Plozz reads from each channel (country, language, genre, 4K…).
+    case favouriteFilters
+    /// The provider's own groups, as the playlist names them.
+    case providerGroups
+}
+
+/// How much the Apple TV guide fits into its programme cells.
+public enum LiveTVGuideDensity: String, CaseIterable, Sendable {
+    /// One line per programme, cut with "…" when its slot is too short.
+    case normal
+    /// Slightly smaller titles that take a second line in a short slot instead of being cut.
+    case dense
+}
+
 /// Profile-scoped preferences that control how Live TV channels are presented.
 public struct LiveTVViewSettings: Equatable, Sendable {
     public var startsWithCategories: Bool
     public var sortByName: Bool
-    public var cleanChannelNames: Bool
     public var autoPreview: Bool
     public var hasChosenAutoPreview: Bool
     public var keepWatchingWhileBrowsing: Bool
-    public var favoritesOnly: Bool
-    public var guideOnly: Bool
     public var wifiOnly: Bool
-    /// Keep the channel playing behind the guide after leaving fullscreen.
-    public var previewAfterWatching: Bool
     /// Show the Recently watched row at the top of the guide.
     public var showsRecentChannels: Bool
-    /// Show Plozz's channel numbers in the guide, search results and other lists. The channel panel always shows its number.
-    public var showsChannelNumbers: Bool
     public var guideUpdateInterval: LiveTVGuideUpdateInterval
+    /// What the guide's filter list offers: Smart Guides (the default) or the provider's groups.
+    public var channelFilterStyle: LiveTVChannelFilterStyle
+    /// How the Apple TV guide draws programme titles: Normal (the default) or Dense.
+    public var guideDensity: LiveTVGuideDensity
 
     public init(
         sortByName: Bool = false,
         autoPreview: Bool = true,
         keepWatchingWhileBrowsing: Bool = false,
-        favoritesOnly: Bool = false,
-        guideOnly: Bool = false,
         wifiOnly: Bool = false,
-        previewAfterWatching: Bool = true,
         showsRecentChannels: Bool = true,
         hasChosenAutoPreview: Bool = false,
         startsWithCategories: Bool = true,
-        cleanChannelNames: Bool = true,
         guideUpdateInterval: LiveTVGuideUpdateInterval = .twelveHours,
-        showsChannelNumbers: Bool = false
+        channelFilterStyle: LiveTVChannelFilterStyle = .favouriteFilters,
+        guideDensity: LiveTVGuideDensity = .normal
     ) {
+        self.channelFilterStyle = channelFilterStyle
+        self.guideDensity = guideDensity
         self.startsWithCategories = startsWithCategories
         self.sortByName = sortByName
-        self.cleanChannelNames = cleanChannelNames
         self.autoPreview = autoPreview
         self.hasChosenAutoPreview = hasChosenAutoPreview
         self.keepWatchingWhileBrowsing = keepWatchingWhileBrowsing
-        self.favoritesOnly = favoritesOnly
-        self.guideOnly = guideOnly
         self.wifiOnly = wifiOnly
-        self.previewAfterWatching = previewAfterWatching
         self.showsRecentChannels = showsRecentChannels
-        self.showsChannelNumbers = showsChannelNumbers
         self.guideUpdateInterval = guideUpdateInterval
     }
 
@@ -83,53 +90,44 @@ public protocol LiveTVViewSettingsStoring: Sendable {
 public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecked Sendable {
     public static let didChange = Notification.Name("com.plozz.liveTV.view.didChange")
     static let sortByNameKey = "com.plozz.liveTV.view.sortByName"
-    static let cleanChannelNamesKey = "com.plozz.liveTV.view.cleanChannelNames"
     static let autoPreviewKey = "com.plozz.liveTV.view.autoPreview"
     static let hasChosenAutoPreviewKey = "com.plozz.liveTV.view.hasChosenAutoPreview"
     static let keepWatchingWhileBrowsingKey = "com.plozz.liveTV.view.keepWatchingWhileBrowsing"
-    static let favoritesOnlyKey = "com.plozz.liveTV.view.favoritesOnly"
-    static let guideOnlyKey = "com.plozz.liveTV.view.guideOnly"
     static let wifiOnlyKey = "com.plozz.liveTV.view.wifiOnly"
-    static let previewAfterWatchingKey = "com.plozz.liveTV.view.previewAfterWatching"
     static let showsRecentChannelsKey = "com.plozz.liveTV.view.showsRecentChannels"
-    static let showsChannelNumbersKey = "com.plozz.liveTV.view.showsChannelNumbers"
     static let startsWithCategoriesKey = "com.plozz.liveTV.view.startsWithCategories"
     static let guideUpdateIntervalKey = "com.plozz.liveTV.view.guideUpdateHours"
+    static let channelFilterStyleKey = "com.plozz.liveTV.view.channelFilterStyle"
+    static let guideDensityKey = "com.plozz.liveTV.view.guideDensity"
 
     private let defaults: UserDefaults
     private let sortByNameKey: String
-    private let cleanChannelNamesKey: String
     private let autoPreviewKey: String
     private let hasChosenAutoPreviewKey: String
     private let keepWatchingWhileBrowsingKey: String
-    private let favoritesOnlyKey: String
-    private let guideOnlyKey: String
     private let wifiOnlyKey: String
-    private let previewAfterWatchingKey: String
     private let showsRecentChannelsKey: String
-    private let showsChannelNumbersKey: String
     private let startsWithCategoriesKey: String
     private let guideUpdateIntervalKey: String
+    private let channelFilterStyleKey: String
+    private let guideDensityKey: String
 
     /// - Parameter namespace: per-profile scope. `nil` (the default/primary
     ///   profile) uses un-suffixed keys; other profiles pass their `Profile.id`.
     public init(defaults: UserDefaults = .standard, namespace: String? = nil) {
         self.defaults = defaults
         self.sortByNameKey = SettingsKey.scoped(Self.sortByNameKey, namespace: namespace)
-        self.cleanChannelNamesKey = SettingsKey.scoped(Self.cleanChannelNamesKey, namespace: namespace)
         self.autoPreviewKey = SettingsKey.scoped(Self.autoPreviewKey, namespace: namespace)
         self.hasChosenAutoPreviewKey = SettingsKey.scoped(Self.hasChosenAutoPreviewKey, namespace: namespace)
         self.keepWatchingWhileBrowsingKey = SettingsKey.scoped(
             Self.keepWatchingWhileBrowsingKey, namespace: namespace
         )
-        self.favoritesOnlyKey = SettingsKey.scoped(Self.favoritesOnlyKey, namespace: namespace)
-        self.guideOnlyKey = SettingsKey.scoped(Self.guideOnlyKey, namespace: namespace)
         self.wifiOnlyKey = SettingsKey.scoped(Self.wifiOnlyKey, namespace: namespace)
-        self.previewAfterWatchingKey = SettingsKey.scoped(Self.previewAfterWatchingKey, namespace: namespace)
         self.showsRecentChannelsKey = SettingsKey.scoped(Self.showsRecentChannelsKey, namespace: namespace)
-        self.showsChannelNumbersKey = SettingsKey.scoped(Self.showsChannelNumbersKey, namespace: namespace)
         self.startsWithCategoriesKey = SettingsKey.scoped(Self.startsWithCategoriesKey, namespace: namespace)
         self.guideUpdateIntervalKey = SettingsKey.scoped(Self.guideUpdateIntervalKey, namespace: namespace)
+        self.channelFilterStyleKey = SettingsKey.scoped(Self.channelFilterStyleKey, namespace: namespace)
+        self.guideDensityKey = SettingsKey.scoped(Self.guideDensityKey, namespace: namespace)
     }
 
     public func load() -> LiveTVViewSettings {
@@ -140,34 +138,30 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
             keepWatchingWhileBrowsing: value(
                 forKey: keepWatchingWhileBrowsingKey, default: fallback.keepWatchingWhileBrowsing
             ),
-            favoritesOnly: value(forKey: favoritesOnlyKey, default: fallback.favoritesOnly),
-            guideOnly: value(forKey: guideOnlyKey, default: fallback.guideOnly),
             wifiOnly: value(forKey: wifiOnlyKey, default: fallback.wifiOnly),
-            previewAfterWatching: value(forKey: previewAfterWatchingKey, default: fallback.previewAfterWatching),
             showsRecentChannels: value(forKey: showsRecentChannelsKey, default: fallback.showsRecentChannels),
             hasChosenAutoPreview: value(forKey: hasChosenAutoPreviewKey, default: fallback.hasChosenAutoPreview),
             startsWithCategories: value(forKey: startsWithCategoriesKey, default: fallback.startsWithCategories),
-            cleanChannelNames: value(forKey: cleanChannelNamesKey, default: fallback.cleanChannelNames),
             guideUpdateInterval: (defaults.object(forKey: guideUpdateIntervalKey) as? Int)
                 .flatMap(LiveTVGuideUpdateInterval.init) ?? fallback.guideUpdateInterval,
-            showsChannelNumbers: value(forKey: showsChannelNumbersKey, default: fallback.showsChannelNumbers)
+            channelFilterStyle: defaults.string(forKey: channelFilterStyleKey)
+                .flatMap(LiveTVChannelFilterStyle.init(rawValue:)) ?? fallback.channelFilterStyle,
+            guideDensity: defaults.string(forKey: guideDensityKey)
+                .flatMap(LiveTVGuideDensity.init(rawValue:)) ?? fallback.guideDensity
         )
     }
 
     public func save(_ settings: LiveTVViewSettings) {
         defaults.set(settings.sortByName, forKey: sortByNameKey)
-        defaults.set(settings.cleanChannelNames, forKey: cleanChannelNamesKey)
         defaults.set(settings.autoPreview, forKey: autoPreviewKey)
         defaults.set(settings.hasChosenAutoPreview, forKey: hasChosenAutoPreviewKey)
         defaults.set(settings.keepWatchingWhileBrowsing, forKey: keepWatchingWhileBrowsingKey)
-        defaults.set(settings.favoritesOnly, forKey: favoritesOnlyKey)
-        defaults.set(settings.guideOnly, forKey: guideOnlyKey)
         defaults.set(settings.wifiOnly, forKey: wifiOnlyKey)
-        defaults.set(settings.previewAfterWatching, forKey: previewAfterWatchingKey)
         defaults.set(settings.showsRecentChannels, forKey: showsRecentChannelsKey)
-        defaults.set(settings.showsChannelNumbers, forKey: showsChannelNumbersKey)
         defaults.set(settings.startsWithCategories, forKey: startsWithCategoriesKey)
         defaults.set(settings.guideUpdateInterval.rawValue, forKey: guideUpdateIntervalKey)
+        defaults.set(settings.channelFilterStyle.rawValue, forKey: channelFilterStyleKey)
+        defaults.set(settings.guideDensity.rawValue, forKey: guideDensityKey)
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 

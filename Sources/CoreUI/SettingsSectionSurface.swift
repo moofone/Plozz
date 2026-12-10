@@ -297,6 +297,9 @@ public struct SettingsSectionGroup<Content: View, Footer: View>: View {
     /// which would touch every call site in the app. A header accessory is a
     /// single small control, so the cost is irrelevant here.
     private let accessory: AnyView?
+    /// One line under the title saying what the section is for (`sectionDescription(_:)`); it reads as part of the header, so
+    /// it never looks like it belongs to the section above, as a footer can.
+    private var description: Text?
 
     /// Section header that is app COPY — the common case, so literals still work.
     public init(
@@ -378,6 +381,16 @@ public struct SettingsSectionGroup<Content: View, Footer: View>: View {
                 .padding(.top, 8)
                 #endif
             }
+            if let description {
+                description
+                    .font(SettingsRowMetrics.helperFont)
+                    .plozzForeground(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    #if os(iOS)
+                    .padding(.horizontal, horizontalInset)
+                    #endif
+                    .padding(.bottom, 6)
+            }
 
             let cardRadii = SettingsFormMetrics.rowCornerRadii(first: isFirstCard, last: isLastCard, outer: cornerRadius)
             VStack(spacing: 0) {
@@ -450,6 +463,15 @@ public struct SettingsSectionGroup<Content: View, Footer: View>: View {
         #if !os(tvOS)
         .listRowSeparator(.hidden)
         #endif
+    }
+}
+
+public extension SettingsSectionGroup {
+    /// Adds a line under the section's title saying what the section is for.
+    func sectionDescription(_ text: Text) -> Self {
+        var copy = self
+        copy.description = text
+        return copy
     }
 }
 

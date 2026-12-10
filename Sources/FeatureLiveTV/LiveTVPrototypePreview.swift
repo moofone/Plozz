@@ -172,7 +172,7 @@ struct PrototypePreviewLayout {
         // Beside the rail the guide's leading edge is `guideScreenLeading` on screen,
         // whatever the shell's own content inset is.
         let leading = topNavigationInsets.top > 0 ? topNavigationInsets.leading
-            : (alignsToScreen ? max(0, glass.leadingInset - navigationInset) : 32)
+            : (alignsToScreen ? glass.leadingInset - navigationInset : 32)
         let top = max(32, topNavigationInsets.top > 0 ? topNavigationInsets.top : safeAreaInsets.top)
             + (nativeNavigation || topNavigationInsets.top > 0 ? 16 : 0)
         let bottom: CGFloat = 20
