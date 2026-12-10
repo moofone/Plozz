@@ -164,6 +164,18 @@ default quality after one was chosen. Quality and language rules, such as
 "1080p or better, prefer French", belong in the Radarr/Sonarr profile.
 Requests without options keep the behavior above.
 
+Movie requests can ask for one audio format (`MediaRequestAudio`). Each format
+maps by name to a quality profile on the default Radarr server (a profile named
+for both Atmos and TrueHD counts as Atmos); Best Available sends no profile.
+A chosen format without a matching profile fails the request rather than
+downloading other audio. The default is stored per Plozz profile and a pick
+lasts for one title; explicit options win, and TV requests ignore audio.
+`requestAudioState(for:)` reports the open request's format from its
+`profileId`. `switchToBestAvailable(_:)` moves that request to the default
+profile with `PUT /request/{id}`, which Seerr allows only while the request is
+pending: an approved request has already reached Radarr, so Plozz names its
+format but offers no switch.
+
 Upcoming uses the selected connection's server-bound request identity for both
 loading and cache ownership, including after changing an API-key request user.
 It validates the personal request list before fetching title details, then reads

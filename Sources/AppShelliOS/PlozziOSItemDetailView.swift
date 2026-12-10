@@ -315,6 +315,10 @@ private struct PlozziOSCanonicalItemDetailView: View {
     @State private var isRefreshingSeasonRequests = false
     @State private var seasonRequestRetryToken = 0
     @State private var requestStatusOverride: MediaAvailabilityStatus?
+    /// The Seerr audio choice for a discovery movie, reloaded after each
+    /// request or switch. `nil` hides it.
+    @State private var requestAudio: MediaRequestAudioState?
+    @State private var requestAudioReload = 0
     @State private var sourceOverride: String?
     @State private var versionOverride: String?
     @State private var seasonSheet: PlozziOSSeasonPickerMode?
@@ -547,6 +551,14 @@ private struct PlozziOSCanonicalItemDetailView: View {
             requestConfirmationContext = nil
             requestStatusOverride = nil
             requestError = nil
+        }
+        .task(id: requestAudioKey) {
+            guard isDiscoveryItem, let seerService, seerService.isConfigured,
+                  let item = viewModel.state.value?.item, item.kind == .movie
+            else { requestAudio = nil; return }
+            let state = await seerService.requestAudioState(for: item)
+            guard !Task.isCancelled else { return }
+            requestAudio = state
         }
         .task(id: locale.identifier) {
             viewModel.configureSeriesSelection(
@@ -938,8 +950,35 @@ private struct PlozziOSCanonicalItemDetailView: View {
             onRequest: { beginRequest($0) },
             requestTitle: "Request Movie",
             unavailableStatus: availability == .available ? "Available on Server"
-                : availability == .partiallyAvailable ? "Partially available" : nil
+                : availability == .partiallyAvailable ? "Partially available" : nil,
+            audio: requestAudio,
+            onSelectAudio: { audio in
+                seerService.selectRequestAudio(audio, for: item)
+                requestAudio?.selected = audio
+            },
+            onSwitchToBestAvailable: { switchToBestAvailable(item) }
         )
+    }
+
+    private var requestAudioKey: String {
+        "\(viewModel.state.value?.item.id ?? "")|\(String(describing: requestStatusOverride))|"
+            + "\(appModel.plozziOSSeasonRequestContextID)|\(requestAudioReload)"
+    }
+
+    /// Moves the open request to Best Available in place, then reloads.
+    private func switchToBestAvailable(_ item: MediaItem) {
+        guard !isRequesting, let seerService else { return }
+        isRequesting = true
+        requestError = nil
+        Task {
+            defer { isRequesting = false }
+            switch await seerService.switchToBestAvailable(item) {
+            case let .success(status): requestStatusOverride = status
+            case .successElsewhere, .failure(.cancelled): break
+            case let .failure(reason): requestError = reason.userMessage
+            }
+            requestAudioReload &+= 1
+        }
     }
 
     private func seriesDownloadPresentation(
