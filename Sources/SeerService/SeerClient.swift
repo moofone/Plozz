@@ -170,6 +170,14 @@ struct SeerClient: Sendable {
         return try await http.decode([SeerServiceServer].self, from: endpoint, baseURL: baseURL)
     }
 
+    /// `GET /api/v1/service/{radarr|sonarr}/{id}` — one server's quality
+    /// profiles and root folders, for choosing a request destination.
+    func serviceServerDetails(mediaType: String, serverID: Int) async throws -> SeerServiceServerDetails {
+        let service = mediaType == "tv" ? "sonarr" : "radarr"
+        let endpoint = Endpoint(method: .get, path: "/api/v1/service/\(service)/\(serverID)", headers: headers())
+        return try await http.decode(SeerServiceServerDetails.self, from: endpoint, baseURL: baseURL)
+    }
+
     // MARK: - Requests
 
     func authenticatedUser() async throws -> SeerUserDTO {
