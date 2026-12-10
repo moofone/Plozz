@@ -141,6 +141,17 @@ live identity are rechecked before a request is sent. Profile or credential
 changes invalidate pending authentication, selection, and request results.
 Results from another destination must not become availability overrides for
 the server currently being browsed.
+Request options are explicit. `requestDestinations(for:)` lists the non-4K
+Radarr or Sonarr servers, their quality profiles and root folders only for an
+account whose fresh `/auth/me` permissions include Admin, Manage Requests or
+Advanced Requests. `request(_:seasons:identity:options:)` sends the chosen
+server, profile and folder instead of the account defaults; the permission is
+checked again before sending. Options carry the Seerr server identity they came
+from and are refused for any other server; a request never falls back to the
+default quality after one was chosen. Quality and language rules, such as
+"1080p or better, prefer French", belong in the Radarr/Sonarr profile.
+Requests without options keep the behavior above.
+
 Upcoming uses the selected connection's server-bound request identity for both
 loading and cache ownership, including after changing an API-key request user.
 It includes pending and approved personal movie and TV requests, deduplicating
