@@ -997,19 +997,13 @@ public final class LiveTVPrototypeModel {
         return age >= 0 && age < LiveTVGuideClock.labelRefresh && sameSlot ? .deferred : .immediate
     }
 
-    func cachedNativePrograms(
-        matching matcher: LiveTVProgramSearchMatcher, range: DateInterval, limit: Int,
-        allowedChannelIDs: Set<String>
-    ) -> [LiveTVPrototypeProgram] {
-        var result = LiveTVProgramSearchResults(limit: limit)
-        for id in allowedChannelIDs {
-            guard let channel = channelsByID[id], channel.source != .iptv else { continue }
-            for program in importedPrograms[id] ?? [] where
-                program.start < range.end && program.end > range.start && matcher.matches(program.title) {
-                result.insert(program)
-            }
+    /// The loaded listings of the allowed non-IPTV channels, for a search to match off the main actor.
+    /// Arrays are shared, not copied.
+    func cachedNativeProgramLists(allowedChannelIDs: Set<String>) -> [[LiveTVPrototypeProgram]] {
+        allowedChannelIDs.compactMap { id in
+            guard let channel = channelsByID[id], channel.source != .iptv else { return nil }
+            return importedPrograms[id]
         }
-        return result.sorted
     }
 
     public func channel(id: String) -> LiveTVPrototypeChannel? {
@@ -2070,6 +2064,9 @@ public final class LiveTVPrototypeModel {
         var sort: LiveTVPrototypeSort
         /// The selected favourite filter's tags; empty when none is selected.
         var tagIDs: [String] = []
+        /// Less specific readings of a typed or dictated query, tried in order when `query` lists no channel
+        /// (`LiveTVSearchPhrase`): "find cbc halifax channel" lists CBC Halifax.
+        var fallbackQueries: [String] = []
     }
 
     /// Everything a lineup's derived lists are computed from.
@@ -2167,10 +2164,12 @@ public final class LiveTVPrototypeModel {
     }
 
     private var browseFilter: BrowseFilter {
-        BrowseFilter(
-            query: query, category: category, source: source, language: language, country: country,
+        // Typed and dictated wording ("find channels with pokemon") searches the name it asks for.
+        let phrase = LiveTVSearchPhrase(query)
+        return BrowseFilter(
+            query: phrase.name, category: category, source: source, language: language, country: country,
             playlistSourceID: playlistSourceID, favoritesOnly: favoritesOnly, guideOnly: guideOnly, sort: sort,
-            tagIDs: favoriteFilters.selectedTagIDs
+            tagIDs: favoriteFilters.selectedTagIDs, fallbackQueries: Array(phrase.readings.dropFirst())
         )
     }
 
@@ -2436,7 +2435,36 @@ public final class LiveTVPrototypeModel {
         refreshGuideChannels()
     }
 
+    /// The query's most specific reading that lists any channel; the counts come from the first pass.
     private nonisolated static func filteredCatalog(
+        channels: [LiveTVPrototypeChannel], searchIndex: SearchIndex?, filter: BrowseFilter, hidden: Set<String>, favoriteIDs: Set<String>,
+        tagMembers: Set<String>?, categories: [String], categoryIndices: [String: [Int]], previous: FilteredCatalog,
+        refreshCategoryCounts: Bool, hasGuide: (LiveTVPrototypeChannel) -> Bool
+    ) -> FilteredCatalog {
+        let first = filteredCatalogReading(
+            channels: channels, searchIndex: searchIndex, filter: filter, hidden: hidden, favoriteIDs: favoriteIDs,
+            tagMembers: tagMembers, categories: categories, categoryIndices: categoryIndices, previous: previous,
+            refreshCategoryCounts: refreshCategoryCounts, hasGuide: hasGuide
+        )
+        guard first.channels.isEmpty, !filter.fallbackQueries.isEmpty else { return first }
+        var examined = first.candidatesExamined
+        for fallback in filter.fallbackQueries {
+            var reading = filter
+            reading.query = fallback
+            reading.fallbackQueries = []
+            var result = filteredCatalogReading(
+                channels: channels, searchIndex: searchIndex, filter: reading, hidden: hidden, favoriteIDs: favoriteIDs,
+                tagMembers: tagMembers, categories: categories, categoryIndices: categoryIndices, previous: first,
+                refreshCategoryCounts: false, hasGuide: hasGuide
+            )
+            examined += result.candidatesExamined
+            result.candidatesExamined = examined
+            if !result.channels.isEmpty { return result }
+        }
+        return first
+    }
+
+    private nonisolated static func filteredCatalogReading(
         channels: [LiveTVPrototypeChannel], searchIndex: SearchIndex?, filter: BrowseFilter, hidden: Set<String>, favoriteIDs: Set<String>,
         tagMembers: Set<String>?, categories: [String], categoryIndices: [String: [Int]], previous: FilteredCatalog,
         refreshCategoryCounts: Bool, hasGuide: (LiveTVPrototypeChannel) -> Bool

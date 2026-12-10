@@ -3,7 +3,7 @@ import Foundation
 public struct LiveTVProgramSearchMatcher: Sendable {
     let tokens: [String]
 
-    init(_ query: String) {
+    public init(_ query: String) {
         tokens = Self.words(String(query.prefix(2_048))).prefix(12).map { String($0.prefix(128)) }
     }
 
@@ -13,15 +13,73 @@ public struct LiveTVProgramSearchMatcher: Sendable {
         return tokens.allSatisfy { token in words.contains { $0.hasPrefix(token) } }
     }
 
-    private static func words(_ text: String) -> [String] {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    /// Every word in the programme's title or subtitle.
+    public func matchesName(_ program: LiveTVPrototypeProgram) -> Bool {
+        matches(program.subtitle.isEmpty ? program.title : program.title + " " + program.subtitle)
+    }
+
+    /// Every word somewhere in what Plozz holds about the programme; the words may be in different fields.
+    public func matchesAnyField(_ program: LiveTVPrototypeProgram) -> Bool {
+        guard !tokens.isEmpty else { return false }
+        if matchesName(program) { return true }
+        guard program.details != nil else { return false }
+        let fields = LiveTVProgramSearchText.fields(program)
+        // Most programmes hold none of the words: a substring search rejects them before any text is split.
+        guard tokens.allSatisfy({ token in fields.contains { Self.mayContain($0, token) } }) else { return false }
+        return matches(fields.joined(separator: " "))
+    }
+
+    private static func mayContain(_ text: String, _ token: String) -> Bool {
+        let text = LiveTVProgramSearchText.joiningApostrophes(text)
+        return text.range(of: token, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
+    /// Apostrophes join a word rather than split it ("Grey's" is "greys"), as in `LiveTVSearchPhrase`.
+    static func words(_ text: String) -> [String] {
+        LiveTVProgramSearchText.joiningApostrophes(text)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+}
+
+/// The searchable text of one programme: its name (title and subtitle), ranked first, and its other metadata.
+/// Indexed as words only (`program_text_*`); the readable copy stays in the sealed programme payload.
+struct LiveTVProgramSearchText {
+    let name: String
+    let details: String
+
+    init(_ program: LiveTVPrototypeProgram) {
+        name = Self.joiningApostrophes(program.title + " " + program.subtitle)
+        details = Self.joiningApostrophes(Self.fields(program).dropFirst(2).joined(separator: " "))
+    }
+
+    /// Title, subtitle, then every other searchable field.
+    static func fields(_ program: LiveTVPrototypeProgram) -> [String] {
+        var fields = [program.title, program.subtitle]
+        guard let details = program.details else { return fields }
+        if let description = details.description { fields.append(description) }
+        if let episode = details.episode { fields.append(episode) }
+        fields += details.categories
+        fields += details.languages
+        if let rating = details.rating { fields.append(rating) }
+        return fields
+    }
+
+    static func joiningApostrophes(_ text: String) -> String {
+        guard text.contains(where: { $0 == "'" || $0 == "\u{2019}" }) else { return text }
+        return text.replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\u{2019}", with: "")
+    }
+
+    /// FTS5 expressions over `program_text_*`: every token as a word prefix, in the name only or in any field.
+    static func nameExpression(_ tokens: [String]) -> String { "{name} : (\(anyExpression(tokens)))" }
+    static func anyExpression(_ tokens: [String]) -> String {
+        tokens.map { "\"\($0.prefix(128))\"*" }.joined(separator: " AND ")
     }
 }
 
 /// Bounded merge for already-cached native programmes; never sort/materialize a
 /// second full catalogue on the main actor just to display the first 100 matches.
-struct LiveTVProgramSearchResults {
+struct LiveTVProgramSearchResults: Sendable {
     let limit: Int
     private var heap: [LiveTVPrototypeProgram] = []
     private var ids: Set<String> = []
@@ -60,5 +118,33 @@ struct LiveTVProgramSearchResults {
 
     private static func precedes(_ lhs: LiveTVPrototypeProgram, _ rhs: LiveTVPrototypeProgram) -> Bool {
         lhs.start == rhs.start ? lhs.id < rhs.id : lhs.start < rhs.start
+    }
+}
+
+/// Name matches and details-only matches, each bounded and ordered by start, joined names first.
+struct LiveTVProgramSearchGroups: Sendable {
+    let limit: Int
+    private(set) var names: LiveTVProgramSearchResults
+    private(set) var details: LiveTVProgramSearchResults
+
+    init(limit: Int) {
+        self.limit = min(max(0, limit), 500)
+        names = LiveTVProgramSearchResults(limit: self.limit)
+        details = LiveTVProgramSearchResults(limit: self.limit)
+    }
+
+    mutating func insert(_ program: LiveTVPrototypeProgram, matcher: LiveTVProgramSearchMatcher) {
+        if matcher.matchesName(program) { names.insert(program) } else { details.insert(program) }
+    }
+
+    mutating func formUnion(_ other: LiveTVProgramSearchGroups) {
+        for program in other.names.sorted { names.insert(program) }
+        for program in other.details.sorted { details.insert(program) }
+    }
+
+    var sorted: [LiveTVPrototypeProgram] {
+        let leading = names.sorted
+        let named = Set(leading.map(\.id))
+        return leading + details.sorted.filter { !named.contains($0.id) }.prefix(limit - leading.count)
     }
 }

@@ -36,6 +36,13 @@ public protocol IPTVGuideIndexLoading: Sendable {
         trustsGuideIDs: Bool, catalogRevision: String?,
         pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
     ) async throws -> [ServerLiveTVProgramme]?
+    /// Programmes in the saved index alone whose words match `query`, as listings of `channels`: name matches first,
+    /// then programmes matched only in other metadata. `nil` when the saved guide cannot answer.
+    func searchProgrammes(
+        url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,
+        trustsGuideIDs: Bool, catalogRevision: String?,
+        pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
+    ) async throws -> [ServerLiveTVProgramme]?
     /// Brings an already saved guide up to date when the profile's update interval has
     /// passed. Returns when it next falls due; nil when updates are off or nothing is saved.
     func updateSaved(
@@ -93,6 +100,12 @@ public extension IPTVGuideIndexLoading {
     }
 
     func snapshotRecords(url: URL, from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]? { nil }
+
+    func searchProgrammes(
+        url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,
+        trustsGuideIDs: Bool, catalogRevision: String?,
+        pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
+    ) async throws -> [ServerLiveTVProgramme]? { nil }
 
     func cachedProgrammes(
         url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
