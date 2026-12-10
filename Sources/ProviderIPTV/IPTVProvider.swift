@@ -471,6 +471,42 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         return result
     }
 
+    /// Searches the saved account and extra guides only: no network request, no refresh lock, no stream.
+    /// The same airing found through two guides for one channel is returned once.
+    public func searchSavedLiveTVGuide(
+        query: String, channelIDs: [String]?, from: Date, to: Date, limit: Int
+    ) async throws -> [ServerLiveTVProgramme] {
+        guard from < to, to.timeIntervalSince(from) <= 32 * 86_400, limit > 0 else { return [] }
+        guard let guideIndex, let lineup = try await client.savedGuideLineup() else { return [] }
+        let channels: [IPTVGuideChannel]
+        if let channelIDs {
+            var seen = Set<String>()
+            channels = channelIDs.filter { seen.insert($0).inserted }.compactMap { lineup.byID[$0] }
+        } else {
+            channels = lineup.ordered
+        }
+        guard !channels.isEmpty else { return [] }
+        let providerURLs = (try? await client.savedGuideURLs()) ?? []
+        let trustsProviderGuideIDs = client.credential.mode == .xtream && client.credential.explicitGuideURLs.isEmpty
+        let guides = client.credential.extraGuideURLs.map { ($0, false) } + providerURLs.map { ($0, trustsProviderGuideIDs) }
+        var result: [ServerLiveTVProgramme] = []
+        var seen = Set<String>()
+        for (url, trustsGuideIDs) in guides {
+            try Task.checkCancellation()
+            guard let rows = try? await guideIndex.searchProgrammes(
+                url: url, channels: channels, query: query, from: from, to: to, limit: limit,
+                trustsGuideIDs: trustsGuideIDs, catalogRevision: lineup.revision, pinnedCatalog: { lineup.ordered }
+            ) else { continue }
+            for row in rows {
+                let key = [row.channelID, String(row.startDate.timeIntervalSince1970), row.title].joined(separator: "\u{1F}")
+                if seen.insert(key).inserted { result.append(row) }
+            }
+        }
+        try Task.checkCancellation()
+        guard try await client.isCurrentGuideLineup(lineup) else { return [] }
+        return result
+    }
+
     public func liveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {
         guard from < to, to.timeIntervalSince(from) <= 172_800, channelIDs.count <= 2_000 else {
             throw ServerLiveTVError.invalidGuideWindow

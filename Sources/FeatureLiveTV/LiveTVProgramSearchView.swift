@@ -34,29 +34,24 @@ public struct LiveTVProgramSearchView: View {
     public var body: some View {
         let request = searchRequest
         let displayedPrograms = visiblePrograms(for: request)
-        SettingsSectionGroup("Programs") {
-            if loading { ProgressView("Searching programs") }
-            ForEach(displayedPrograms) { program in
-                if let channel = model.channel(id: program.channelID) {
-                    Button {
-                        guard completedRequest == searchRequest,
-                              searchRequest.channelIDs.contains(program.channelID),
-                              imports.isProgramSearchResultAvailable(program, catalog: model) else { return }
-                        if let showDetails { showDetails(program) }
-                        else { fallbackDetails = program }
-                    } label: {
-                        LiveTVProgramSearchRow(program: program, channelName: channel.name, now: model.now)
-                            #if os(iOS)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            #endif
-                    }
-                    .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+        // Programmes named by the search first; those that only mention it in their details below every name match.
+        let matchers = LiveTVSearchPhrase(request.query).readings.map(LiveTVProgramSearchMatcher.init)
+        let named = displayedPrograms.filter { program in matchers.contains { $0.matchesName(program) } }
+        let mentioned = displayedPrograms.filter { program in !matchers.contains { $0.matchesName(program) } }
+        VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
+            SettingsSectionGroup("Programs") {
+                if loading { ProgressView("Searching programs") }
+                ForEach(named) { program in programButton(program) }
+                if failed, completedRequest == request {
+                    Text("Program search couldn't load. Your channel results are still available.")
+                } else if !loading, completedRequest == request, displayedPrograms.isEmpty, !request.query.isEmpty {
+                    Text("No matching programs in the retained guide.")
                 }
             }
-            if failed, completedRequest == request {
-                Text("Program search couldn't load. Your channel results are still available.")
-            } else if !loading, completedRequest == request, displayedPrograms.isEmpty, !request.query.isEmpty {
-                Text("No matching programs in the retained guide.")
+            if !mentioned.isEmpty {
+                SettingsSectionGroup("Mentioned in details") {
+                    ForEach(mentioned) { program in programButton(program) }
+                }
             }
         }
         .task(id: request) {
@@ -71,7 +66,7 @@ public struct LiveTVProgramSearchView: View {
             loading = true
             defer { if !Task.isCancelled, request == searchRequest { loading = false } }
             do {
-                try await Task.sleep(for: .milliseconds(250))
+                // No pause before searching: a newer request cancels this task, and matching runs off the main actor.
                 guard model.now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
                 // Do not use the channel-name query to narrow schedule-title results.
                 let matches = try await imports.searchPrograms(
@@ -115,6 +110,25 @@ public struct LiveTVProgramSearchView: View {
                 || !imports.isProgramSearchResultAvailable(program, catalog: model) {
                 fallbackDetails = nil
             }
+        }
+    }
+
+    @ViewBuilder
+    private func programButton(_ program: LiveTVPrototypeProgram) -> some View {
+        if let channel = model.channel(id: program.channelID) {
+            Button {
+                guard completedRequest == searchRequest,
+                      searchRequest.channelIDs.contains(program.channelID),
+                      imports.isProgramSearchResultAvailable(program, catalog: model) else { return }
+                if let showDetails { showDetails(program) }
+                else { fallbackDetails = program }
+            } label: {
+                LiveTVProgramSearchRow(program: program, channelName: channel.name, now: model.now)
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    #endif
+            }
+            .buttonStyle(SettingsFocusButtonStyle(size: .contained))
         }
     }
 

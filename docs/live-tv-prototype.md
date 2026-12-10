@@ -367,6 +367,20 @@ The 28-day program search projects library channels without publishing guide
 cells or moving the edit boundary. It searches each overlapping revision's cycle
 once off the main actor and repeats only matching slots up to the result limit.
 These future results, unlike a published guide window, can change after an edit.
+Typed text and Siri Remote dictation are read by one resolver,
+`LiveTVSearchPhrase`, before channels or programs are matched. Request wording
+is not part of the name: "find channels with pokemon", "find anything matching
+pokemon", "which channels have pokemon" and "search for Pokémon." all search for
+"pokemon"; quoted text is searched exactly. Wording that can also belong to a
+name gives more than one reading, most specific first, and a search uses the
+first reading that finds anything: "find Disney Channel" lists Disney Channel,
+while "find cbc halifax channel" lists CBC Halifax. Program search covers every
+saved guide, including an account's saved XMLTV for channels never opened, and
+reads only what is saved. Programs whose title or subtitle matches come first;
+those matching only in their description, episode, categories, languages or
+rating follow under **Mentioned in details**. Each saved guide indexes its
+programs' words when it is saved; a guide saved by an earlier version is
+searchable by title until its next update.
 Watching from those details clears the search query while retaining the selected
 source. Selecting a result outside the previous category returns to all categories
 so the playing channel is included in the guide and channel transport.

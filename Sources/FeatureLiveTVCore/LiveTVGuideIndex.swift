@@ -335,6 +335,40 @@ public actor LiveTVGuideIndex {
         return result
     }
 
+    /// Programmes in the saved guide for `url` whose words match `query`, as listings of `channels`: name matches first,
+    /// then programmes matched only in other metadata. Reads only what is saved; never the network.
+    /// `nil` when the saved guide cannot answer (nothing saved, past its reuse limit, awaiting revalidation, or saved
+    /// for another lineup).
+    public func searchPrograms(
+        from url: URL, channels: [LiveTVPrototypeChannel], query: String, range: DateInterval, limit: Int = 100,
+        trustsGuideIDs: Bool = false, catalogRevision: String?, pinnedCatalog: @escaping PinnedCatalog
+    ) async throws -> [LiveTVPrototypeProgram]? {
+        guard range.duration > 0, range.duration <= 32 * 86_400,
+              range.start.timeIntervalSince1970.isFinite, range.end.timeIntervalSince1970.isFinite,
+              channels.count <= 100_000 else { throw LiveTVCacheError.invalidRange }
+        try Task.checkCancellation()
+        guard !closed, !invalidating else { throw CancellationError() }
+        guard !requiresValidation || validated[url] == epoch else { return nil }
+        guard !LiveTVGuideSnapshotWriter.stationDumpOwed() else { return nil }
+        let requestEpoch = epoch
+        let sourceID = Self.sourceID(url)
+        guard let state = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url),
+              state.isReusable(at: clock()) else { return nil }
+        try checkRequest(requestEpoch)
+        let (projection, _) = try prepareProjection(revision: catalogRevision, catalog: pinnedCatalog)
+        guard state.projection == projection else { return nil }
+        var result: [LiveTVPrototypeProgram]?
+        do {
+            result = try await cache.searchAccountPrograms(
+                sourceID: sourceID, sourceURL: url, generation: state.generation, channels: channels,
+                query: query, range: range, limit: limit, trustsGuideIDs: trustsGuideIDs,
+                isEligible: { [clock] current in current.projection == projection && current.isReusable(at: clock()) }
+            )
+        } catch LiveTVGuideIndexError.generationChanged { result = nil }
+        try checkRequest(requestEpoch)
+        return result
+    }
+
     private func prepareProjection(
         revision: String?, catalog: PinnedCatalog
     ) throws -> (String, [LiveTVPrototypeChannel]?) {
