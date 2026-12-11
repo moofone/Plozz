@@ -50,7 +50,7 @@ public final class SonosPlaybackSession {
         nightEnds: String = "07:00",
         showsVolume: Bool = true,
         showsFormat: Bool = true,
-        interval: Duration = .milliseconds(250),
+        interval: Duration = .seconds(1),
         toastDuration: Duration = .milliseconds(1600),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
@@ -67,7 +67,7 @@ public final class SonosPlaybackSession {
 
     // MARK: Polling
 
-    /// Starts the quick volume read (four times a second). Call when the player appears; idempotent.
+    /// Starts reading the speaker: once a second until its events arrive, then a slow check every 15 s. Call when the player appears; idempotent.
     public func beginPolling() {
         guard pollTask == nil else { return }
         attachEvents()
@@ -75,7 +75,7 @@ public final class SonosPlaybackSession {
             while !Task.isCancelled {
                 await self?.poll(announce: true)
                 guard self != nil else { return }
-                let wait = self?.hasEvents == true ? Duration.seconds(2) : interval
+                let wait = self?.hasEvents == true ? Duration.seconds(15) : interval
                 try? await sleep(wait)
             }
         }
@@ -140,7 +140,8 @@ public final class SonosPlaybackSession {
     /// One poll: the volume and mute only, with the full state (the format line, Night) read every 20th time or when
     /// nothing is known yet. The full read is many requests and waits for the slowest, which made the toast lag.
     public func poll(announce: Bool) async {
-        guard live != nil, readsSinceFullState < 20 else {
+        // With pushed events the poll is only a slow check of the rest of the state (the format line, Night).
+        guard live != nil, !hasEvents, readsSinceFullState < 20 else {
             readsSinceFullState = 0
             await refresh(announce: announce)
             return

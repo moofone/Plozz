@@ -1,9 +1,6 @@
 import Foundation
-#if canImport(Network)
-import Network
-#endif
 
-/// A volume event from the speaker. Either part can be missing: an event carries only what changed.
+/// A volume event from the speaker. Either part can be missing.
 public struct SonosVolumeEvent: Sendable, Equatable {
     public var volume: Int?
     public var isMuted: Bool?
@@ -14,211 +11,132 @@ public struct SonosVolumeEvent: Sendable, Equatable {
     }
 }
 
-/// Pure parsing for UPnP RenderingControl event bodies.
+/// Pure parsing for the speaker's local event connection.
 public enum SonosEventParser {
-    /// The Master volume and mute in a NOTIFY body, whose `LastChange` holds an escaped XML event.
-    public static func volumeEvent(fromNotify body: String) -> SonosVolumeEvent? {
-        let text = body
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&amp;", with: "&")
-        let volume = masterValue(of: "Volume", in: text).flatMap(Int.init)
-        let mute = masterValue(of: "Mute", in: text).map { $0 == "1" }
-        guard volume != nil || mute != nil else { return nil }
-        return SonosVolumeEvent(volume: volume, isMuted: mute)
+    /// `[{header}, {"_objectType":"playerVolume","volume":24,"muted":false}]` → the level and mute.
+    public static func volumeEvent(fromMessage text: String) -> SonosVolumeEvent? {
+        guard let data = text.data(using: .utf8),
+              let array = try? JSONSerialization.jsonObject(with: data) as? [Any], array.count >= 2,
+              let header = array[0] as? [String: Any], let body = array[1] as? [String: Any],
+              (header["type"] as? String) == "playerVolume" || (body["_objectType"] as? String) == "playerVolume"
+        else { return nil }
+        let volume = (body["volume"] as? NSNumber)?.intValue
+        let muted = (body["muted"] as? NSNumber)?.boolValue
+        guard volume != nil || muted != nil else { return nil }
+        return SonosVolumeEvent(volume: volume, isMuted: muted)
     }
 
-    private static func masterValue(of element: String, in text: String) -> String? {
-        let pattern = "<\(element)\\s+channel=\"Master\"\\s+val=\"([0-9]+)\""
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(match.range(at: 1), in: text) else { return nil }
-        return String(text[range])
-    }
-
-    /// Seconds from a `TIMEOUT: Second-600` header.
-    public static func timeoutSeconds(_ header: String?) -> Int? {
-        guard let header, let value = header.split(separator: "-").last.flatMap({ Int($0) }) else { return nil }
-        return value
-    }
-
-    /// `Content-Length` of an HTTP request head, and where its body starts. nil until the head is complete.
-    static func head(of data: Data) -> (bodyStart: Int, contentLength: Int)? {
-        guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-        let head = String(decoding: data[data.startIndex..<end.lowerBound], as: UTF8.self)
-        var length = 0
-        for line in head.split(separator: "\r\n") {
-            let parts = line.split(separator: ":", maxSplits: 1)
-            if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "content-length" {
-                length = Int(parts[1].trimmingCharacters(in: .whitespaces)) ?? 0
-            }
-        }
-        return (end.upperBound - data.startIndex, length)
+    /// The subscribe command for a player's volume.
+    static func subscribeMessage(playerID: String) -> String {
+        #"[{"namespace":"playerVolume:1","command":"subscribe","playerId":"\#(playerID)","cmdId":"1"},{}]"#
     }
 }
 
-#if canImport(Network)
-/// Subscribes to a speaker's RenderingControl events and calls `onEvent` the moment its volume or mute changes, instead of
-/// waiting for the next poll. A small HTTP listener on this device receives the speaker's NOTIFY requests.
-public final class SonosVolumeEvents: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "plozz.sonos.events")
-    private let session: URLSession
-    private var listener: NWListener?
-    private var sid: String?
-    private var host: String?
-    private var renewTask: Task<Void, Never>?
-    private let onEvent: @Sendable (SonosVolumeEvent) -> Void
+/// The speaker's local event connection (`wss://<ip>:1443/websocket/api`, the one the Sonos app uses). Plozz opens it, so
+/// nothing has to reach the Apple TV from outside; the speaker pushes each volume or mute change the moment it happens.
+public final class SonosVolumeEvents: NSObject, URLSessionDelegate, @unchecked Sendable {
+    /// The documented key for the speaker's local control API.
+    private static let apiKey = "123e4567-e89b-12d3-a456-426655440000"
 
-    public init(session: URLSession = .shared, onEvent: @escaping @Sendable (SonosVolumeEvent) -> Void) {
-        self.session = session
+    private let onEvent: @Sendable (SonosVolumeEvent) -> Void
+    private let lock = NSLock()
+    private var session: URLSession?
+    private var task: URLSessionWebSocketTask?
+    private var speakerIP: String?
+    private var keepAlive: Task<Void, Never>?
+    private var stopped = false
+
+    public init(onEvent: @escaping @Sendable (SonosVolumeEvent) -> Void) {
         self.onEvent = onEvent
     }
 
-    deinit { renewTask?.cancel(); listener?.cancel() }
-
-    /// Starts the listener and subscribes. Throws when either fails; the caller keeps polling then.
-    public func start(host: String) async throws {
-        let port = try await listen()
-        guard let callbackAddress = Self.localAddress(reaching: host) else { throw SonosError.badResponse }
-        let callback = "http://\(callbackAddress):\(port)/sonos"
-        let timeout = try await subscribe(host: host, callback: callback)
-        queue.sync { self.host = host }
-        renewTask = Task { [weak self] in
-            var seconds = max(60, timeout - 60)
+    /// Connects and subscribes. Reconnects on its own after a drop until `stop()`.
+    public func start(host: String, playerID: String) async throws {
+        let ip = host.split(separator: ":").first.map(String.init) ?? host
+        guard let url = URL(string: "wss://\(ip):1443/websocket/api") else { throw SonosError.badResponse }
+        lock.withLock { speakerIP = ip; stopped = false }
+        try await connect(url: url, playerID: playerID)
+        keepAlive = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(seconds))
+                try? await Task.sleep(for: .seconds(30))
                 guard let self, !Task.isCancelled else { return }
-                if let renewed = try? await self.renew(host: host) {
-                    seconds = max(60, renewed - 60)
-                } else if let fresh = try? await self.subscribe(host: host, callback: callback) {
-                    seconds = max(60, fresh - 60)
-                } else {
-                    seconds = 30
+                if await !self.ping() {
+                    try? await Task.sleep(for: .seconds(5))
+                    try? await self.connect(url: url, playerID: playerID)
                 }
             }
         }
     }
 
     public func stop() {
-        renewTask?.cancel()
-        renewTask = nil
-        let (sid, host) = queue.sync { (self.sid, self.host) }
-        listener?.cancel()
-        listener = nil
-        guard let sid, let host, let url = Self.eventURL(host: host) else { return }
-        var request = URLRequest(url: url, timeoutInterval: 2)
-        request.httpMethod = "UNSUBSCRIBE"
-        request.setValue(sid, forHTTPHeaderField: "SID")
-        session.dataTask(with: request).resume()
-    }
-
-    // MARK: Subscription
-
-    private static func eventURL(host: String) -> URL? {
-        URL(string: "http://\(host)/MediaRenderer/RenderingControl/Event")
-    }
-
-    private func subscribe(host: String, callback: String) async throws -> Int {
-        guard let url = Self.eventURL(host: host) else { throw SonosError.badResponse }
-        var request = URLRequest(url: url, timeoutInterval: 3)
-        request.httpMethod = "SUBSCRIBE"
-        request.setValue("<\(callback)>", forHTTPHeaderField: "CALLBACK")
-        request.setValue("upnp:event", forHTTPHeaderField: "NT")
-        request.setValue("Second-600", forHTTPHeaderField: "TIMEOUT")
-        return try await send(request)
-    }
-
-    private func renew(host: String) async throws -> Int {
-        guard let url = Self.eventURL(host: host), let sid = queue.sync(execute: { self.sid }) else {
-            throw SonosError.badResponse
+        keepAlive?.cancel()
+        keepAlive = nil
+        let (task, session) = lock.withLock { () -> (URLSessionWebSocketTask?, URLSession?) in
+            stopped = true
+            defer { self.task = nil; self.session = nil }
+            return (self.task, self.session)
         }
-        var request = URLRequest(url: url, timeoutInterval: 3)
-        request.httpMethod = "SUBSCRIBE"
-        request.setValue(sid, forHTTPHeaderField: "SID")
-        request.setValue("Second-600", forHTTPHeaderField: "TIMEOUT")
-        return try await send(request)
+        task?.cancel(with: .goingAway, reason: nil)
+        session?.invalidateAndCancel()
     }
 
-    private func send(_ request: URLRequest) async throws -> Int {
-        let (_, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let sid = http.value(forHTTPHeaderField: "SID") else { throw SonosError.badResponse }
-        queue.sync { self.sid = sid }
-        return SonosEventParser.timeoutSeconds(http.value(forHTTPHeaderField: "TIMEOUT")) ?? 600
+    private func connect(url: URL, playerID: String) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.setValue(Self.apiKey, forHTTPHeaderField: "X-Sonos-Api-Key")
+        request.setValue("v1.api.smartspeaker.audio", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        let task = session.webSocketTask(with: request)
+        let previous = lock.withLock { () -> (URLSessionWebSocketTask?, URLSession?) in
+            defer { self.task = task; self.session = session }
+            return (self.task, self.session)
+        }
+        previous.0?.cancel(with: .goingAway, reason: nil)
+        previous.1?.invalidateAndCancel()
+        task.resume()
+        try await task.send(.string(SonosEventParser.subscribeMessage(playerID: playerID)))
+        receive(on: task)
     }
 
-    // MARK: Listener
-
-    /// A fixed port first (one listener per speaker in practice), so the callback is easy to check on the network.
-    static let preferredPort: UInt16 = 3401
-
-    private func listen() async throws -> UInt16 {
-        if let port = try? await listen(on: NWEndpoint.Port(rawValue: Self.preferredPort) ?? .any) { return port }
-        return try await listen(on: .any)
-    }
-
-    private func listen(on port: NWEndpoint.Port) async throws -> UInt16 {
-        let listener = try NWListener(using: .tcp, on: port)
-        self.listener = listener
-        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-        return try await withCheckedThrowingContinuation { continuation in
-            var resumed = false
-            listener.stateUpdateHandler = { state in
-                guard !resumed else { return }
-                switch state {
-                case .ready:
-                    resumed = true
-                    continuation.resume(returning: listener.port?.rawValue ?? 0)
-                case .failed(let error):
-                    resumed = true
-                    listener.cancel()
-                    continuation.resume(throwing: error)
-                case .cancelled:
-                    resumed = true
-                    continuation.resume(throwing: CancellationError())
-                default:
-                    break
+    private func receive(on task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(.string(let text)):
+                if let event = SonosEventParser.volumeEvent(fromMessage: text) { self.onEvent(event) }
+                self.receive(on: task)
+            case .success(.data(let data)):
+                if let event = SonosEventParser.volumeEvent(fromMessage: String(decoding: data, as: UTF8.self)) {
+                    self.onEvent(event)
                 }
-            }
-            listener.start(queue: queue)
-        }
-    }
-
-    private func accept(_ connection: NWConnection) {
-        connection.start(queue: queue)
-        receive(on: connection, buffer: Data())
-    }
-
-    private func receive(on connection: NWConnection, buffer: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
-            guard let self else { connection.cancel(); return }
-            var buffer = buffer
-            if let data { buffer.append(data) }
-            if let head = SonosEventParser.head(of: buffer), buffer.count >= head.bodyStart + head.contentLength {
-                let body = String(decoding: buffer.dropFirst(head.bodyStart).prefix(head.contentLength), as: UTF8.self)
-                let reply = Data("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
-                connection.send(content: reply, completion: .contentProcessed { _ in connection.cancel() })
-                if let event = SonosEventParser.volumeEvent(fromNotify: body) { self.onEvent(event) }
-            } else if isComplete || error != nil || buffer.count > 256 * 1024 {
-                connection.cancel()
-            } else {
-                self.receive(on: connection, buffer: buffer)
+                self.receive(on: task)
+            case .success:
+                self.receive(on: task)
+            case .failure:
+                break // The keep-alive notices and reconnects.
             }
         }
     }
 
-    // MARK: Address
+    private func ping() async -> Bool {
+        guard let task = lock.withLock({ self.task }), !lock.withLock({ stopped }) else { return false }
+        return await withCheckedContinuation { continuation in
+            task.sendPing { error in continuation.resume(returning: error == nil) }
+        }
+    }
 
-    /// This device's IPv4 address on the speaker's network.
-    static func localAddress(reaching host: String) -> String? {
-        let ip = host.split(separator: ":").first.map(String.init) ?? host
-        var target = in_addr()
-        guard inet_pton(AF_INET, ip, &target) == 1 else { return nil }
-        let speaker = UInt32(bigEndian: target.s_addr)
-        let interfaces = LocalSubnetScanner.localIPv4Interfaces()
-        let match = interfaces.first { ($0.address & $0.netmask) == (speaker & $0.netmask) } ?? interfaces.first
-        return match.map { LocalSubnetScanner.dottedDecimal($0.address) }
+    // MARK: URLSessionDelegate
+
+    /// The speaker's certificate is self-signed. Trust it only for the speaker's own address.
+    public func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        let ip = lock.withLock { speakerIP }
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              challenge.protectionSpace.host == ip, let trust = challenge.protectionSpace.serverTrust else {
+            return (.performDefaultHandling, nil)
+        }
+        return (.useCredential, URLCredential(trust: trust))
     }
 }
-#endif

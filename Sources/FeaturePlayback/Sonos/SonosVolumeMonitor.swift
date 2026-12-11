@@ -18,7 +18,7 @@ enum SonosVolumeMonitor {
         store: any SonosSoundProfilesStoring = SonosSoundProfilesStore(namespace: nil),
         discovery: any SonosDiscovering = SonosClient(),
         controller: any SonosControlling = SonosClient(),
-        interval: Duration = .milliseconds(250),
+        interval: Duration = .seconds(1),
         retry: Duration = .seconds(20),
         present: @MainActor (SonosPlaybackSession?) -> Void
     ) async {
@@ -44,7 +44,7 @@ enum SonosVolumeMonitor {
                 }
             }
             await session?.poll(announce: SonosPlaybackActivity.runningSessions == 0)
-            try? await Task.sleep(for: session?.hasEvents == true ? .seconds(2) : interval)
+            try? await Task.sleep(for: session?.hasEvents == true ? .seconds(15) : interval)
         }
     }
 
@@ -129,9 +129,10 @@ final class SonosVolumeEventHub {
         }
         let events = SonosVolumeEvents(onEvent: deliver)
         subscription.events = events
+        let playerID = session.player.id
         let starting = Task { @MainActor () -> Bool in
             do {
-                try await events.start(host: host)
+                try await events.start(host: host, playerID: playerID)
                 return true
             } catch {
                 PlozzLog.playback.debug("Sonos volume events unavailable; polling instead.")

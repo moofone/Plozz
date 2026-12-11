@@ -422,25 +422,17 @@ private final class LockedBox<Value>: @unchecked Sendable {
 }
 
 final class SonosEventParserTests: XCTestCase {
-    func testANotifyCarriesTheMasterVolumeAndMute() {
-        let body = """
-        <e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><LastChange>&lt;Event xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/RCS/&quot;&gt;&lt;InstanceID val=&quot;0&quot;&gt;&lt;Volume channel=&quot;Master&quot; val=&quot;23&quot;/&gt;&lt;Volume channel=&quot;LF&quot; val=&quot;100&quot;/&gt;&lt;Mute channel=&quot;Master&quot; val=&quot;0&quot;/&gt;&lt;/InstanceID&gt;&lt;/Event&gt;</LastChange></e:property></e:propertyset>
-        """
-        XCTAssertEqual(SonosEventParser.volumeEvent(fromNotify: body), SonosVolumeEvent(volume: 23, isMuted: false))
+    func testAVolumeMessageCarriesTheLevelAndMute() {
+        let text = #"[{"namespace":"playerVolume:1","playerId":"RINCON_1","name":"playerVolume","type":"playerVolume"},{"_objectType":"playerVolume","volume":23,"muted":false,"fixed":false}]"#
+        XCTAssertEqual(SonosEventParser.volumeEvent(fromMessage: text), SonosVolumeEvent(volume: 23, isMuted: false))
     }
 
-    func testAnEventWithoutVolumeIsIgnored() {
-        XCTAssertNil(SonosEventParser.volumeEvent(fromNotify: "<LastChange>&lt;Event&gt;&lt;Bass val=&quot;2&quot;/&gt;&lt;/Event&gt;</LastChange>"))
-        XCTAssertEqual(
-            SonosEventParser.volumeEvent(fromNotify: "&lt;Mute channel=&quot;Master&quot; val=&quot;1&quot;/&gt;"),
-            SonosVolumeEvent(volume: nil, isMuted: true))
+    func testOtherMessagesAreIgnored() {
+        XCTAssertNil(SonosEventParser.volumeEvent(fromMessage: #"[{"type":"groupVolume"},{"volume":5}]"#))
+        XCTAssertNil(SonosEventParser.volumeEvent(fromMessage: "not json"))
     }
 
-    func testTimeoutAndRequestHead() {
-        XCTAssertEqual(SonosEventParser.timeoutSeconds("Second-600"), 600)
-        let request = Data("NOTIFY /sonos HTTP/1.1\r\nContent-Length: 4\r\nSID: uuid:1\r\n\r\nbody".utf8)
-        let head = SonosEventParser.head(of: request)
-        XCTAssertEqual(head?.contentLength, 4)
-        XCTAssertEqual(head.map { String(decoding: request.dropFirst($0.bodyStart), as: UTF8.self) }, "body")
+    func testTheSubscribeMessageNamesThePlayer() {
+        XCTAssertTrue(SonosEventParser.subscribeMessage(playerID: "RINCON_1").contains(#""playerId":"RINCON_1""#))
     }
 }
