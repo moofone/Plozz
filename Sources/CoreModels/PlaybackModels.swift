@@ -265,6 +265,9 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
     /// Provider source revision used to retain asynchronously-probed facts only
     /// while the underlying file is unchanged.
     public var sourceRevision: String?
+    /// The whole file's bitrate in bits per second, when the provider reports only that and not the streams'.
+    /// Optional so older cached metadata remains readable.
+    public var bitrate: Int?
     public var video: VideoStream?
     public var audio: AudioStream?
     public var subtitle: SubtitleStream?
@@ -277,6 +280,7 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
         fileSizeBytes: Int64? = nil,
         fileName: String? = nil,
         sourceRevision: String? = nil,
+        bitrate: Int? = nil,
         video: VideoStream? = nil,
         audio: AudioStream? = nil,
         subtitle: SubtitleStream? = nil,
@@ -286,6 +290,7 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
         self.fileSizeBytes = fileSizeBytes
         self.fileName = fileName
         self.sourceRevision = sourceRevision
+        self.bitrate = bitrate
         self.video = video
         self.audio = audio
         self.subtitle = subtitle
@@ -298,6 +303,7 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
             && fileSizeBytes == nil
             && fileName == nil
             && sourceRevision == nil
+            && bitrate == nil
             && video == nil
             && audio == nil
             && subtitle == nil

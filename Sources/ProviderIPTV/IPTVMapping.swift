@@ -29,6 +29,16 @@ enum IPTVMapping {
             streamID: nativeID, container: value.text("container_extension"),
             guideID: value.text("epg_channel_id"), isLive: library == "live"
         )
+        if kind != .video {
+            // `4K-A+ - Before (2024) (US)` reads as "Before" (2024); the language/service codes tell copies apart.
+            // A name that follows none of the conventions is kept exactly as the panel wrote it.
+            let parsed = IPTVTitleParser.parse(name)
+            if !parsed.codes.isEmpty || parsed.year != nil || parsed.country != nil {
+                record.item.title = parsed.title
+                record.item.productionYear = parsed.year
+                record.item.edition = parsed.label
+            }
+        }
         record = enrich(record, with: value)
         record.listingStamp = ["name", "added", "last_modified", "tmdb", "tmdb_id", "container_extension"]
             .map { value.text($0) ?? "" }.joined(separator: "|")
@@ -71,13 +81,15 @@ enum IPTVMapping {
     }
 
     /// The panel's probe of one file (`info.video`, `info.audio`, `info.bitrate` in kbit/s), or nil when it
-    /// reports neither stream. Xtream panels fill this for series episodes; most send `null` for movies.
+    /// reports none of them. Xtream panels fill the streams for series episodes; for movies most send `null`
+    /// streams and only the file's bitrate, which is kept on its own (it says nothing about resolution or range).
     static func streamFacts(_ value: IPTVObject, container: String?) -> MediaSourceMetadata? {
         let video = value.object("video")
         let audio = value.object("audio")
-        guard !video.isEmpty || !audio.isEmpty else { return nil }
         func positive(_ number: Int?) -> Int? { number.flatMap { $0 > 0 ? $0 : nil } }
-        var facts = MediaSourceMetadata(container: container?.lowercased())
+        let fileBitrate = positive(value.integer("bitrate")).map { $0 * 1_000 }
+        guard !video.isEmpty || !audio.isEmpty || fileBitrate != nil else { return nil }
+        var facts = MediaSourceMetadata(container: container?.lowercased(), bitrate: fileBitrate)
         if !video.isEmpty {
             let codec = video.text("codec_name")?.lowercased()
             let dolbyVision = video.array("side_data_list").map(\.object).first { $0.integer("dv_profile") != nil }
@@ -93,8 +105,8 @@ enum IPTVMapping {
                 width: positive(video.integer("width")),
                 height: positive(video.integer("height")),
                 bitDepth: bitDepth(video),
-                // The file's own total when the panel has no per-stream figure.
-                bitrate: positive(video.integer("bit_rate")) ?? positive(value.integer("bitrate")).map { $0 * 1_000 },
+                // Matroska carries the stream's rate as the `BPS` statistics tag; the file's total is the last resort.
+                bitrate: positive(video.integer("bit_rate")) ?? positive(video.object("tags").integer("BPS")) ?? fileBitrate,
                 frameRate: frameRate(video.text("avg_frame_rate")) ?? frameRate(video.text("r_frame_rate")),
                 videoRangeType: dolbyVision.map { side in
                     switch side.integer("dv_bl_signal_compatibility_id") {
@@ -117,7 +129,7 @@ enum IPTVMapping {
                 channels: positive(audio.integer("channels")),
                 channelLayout: audio.text("channel_layout"),
                 sampleRate: positive(audio.integer("sample_rate")),
-                bitrate: positive(audio.integer("bit_rate")),
+                bitrate: positive(audio.integer("bit_rate")) ?? positive(audio.object("tags").integer("BPS")),
                 language: audio.object("tags").text("language")
             )
         }
@@ -178,7 +190,7 @@ enum IPTVMapping {
         guard let nativeID = value.text("id"), nativeID.allSatisfy(\.isNumber),
               let seriesID = series.streamID else { throw IPTVError.malformed }
         let number = value.integer("episode_num")
-        let title = value.text("title") ?? number.map(String.init) ?? nativeID
+        let title = value.text("title").map(IPTVTitleParser.episodeTitle) ?? number.map(String.init) ?? nativeID
         let result = IPTVRecord(
             item: MediaItem(
                 id: "episode:\(seriesID):\(nativeID)", title: title, kind: .episode,

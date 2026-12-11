@@ -80,7 +80,32 @@ final class IPTVStreamFactsTests: XCTestCase {
         XCTAssertEqual(item.technicalBadges.map(\.accessibilityText), ["4K", "Dolby Vision HDR10"])
     }
 
-    func testPanelWithoutStreamFactsStoresNone() throws {
+    /// Dolby Vision profile 5 has no HDR10 base layer, so the panel reports no transfer at all (a real 4K-A+ episode).
+    /// Matroska keeps each stream's rate only in its `BPS` statistics tag.
+    func testDolbyVisionProfileFiveAndMatroskaStatisticsTags() throws {
+        let item = try Self.episode(#"""
+        {"bitrate":28402,
+         "video":{"codec_name":"hevc","profile":"Main 10","width":3840,"height":1746,"pix_fmt":"yuv420p10le",
+                  "tags":{"language":"eng","BPS":"24541954","DURATION":"00:59:52.422166666"},
+                  "side_data_list":[{"side_data_type":"DOVI configuration record","dv_version_major":1,"dv_profile":5,
+                                     "dv_level":6,"rpu_present_flag":1,"el_present_flag":0,"bl_present_flag":1,
+                                     "dv_bl_signal_compatibility_id":0}]},
+         "audio":{"codec_name":"ac3","channels":6,"channel_layout":"5.1(side)","sample_rate":"48000",
+                  "tags":{"language":"eng","BPS":"640000"}}}
+        """#)
+        let facts = try XCTUnwrap(item.mediaInfo)
+        XCTAssertEqual(facts.video?.dolbyVisionProfile, 5)
+        XCTAssertEqual(facts.video?.videoRangeType, "DOVI")
+        XCTAssertNil(facts.video?.colorTransfer)
+        XCTAssertEqual(facts.video?.profile, "Main 10", "A named profile is kept as written.")
+        XCTAssertEqual(facts.video?.bitrate, 24_541_954, "The stream's own rate wins over the file's total.")
+        XCTAssertEqual(facts.bitrate, 28_402_000)
+        XCTAssertEqual(facts.audio?.bitrate, 640_000)
+        XCTAssertEqual(item.technicalBadges.map(\.label).first, "4K", "A 3840-wide scope frame is still 4K.")
+        XCTAssertTrue(item.technicalBadges.map(\.accessibilityText).contains { $0.hasPrefix("Dolby Vision") })
+    }
+
+    func testMovieWithOnlyAFileBitrateKeepsItWithoutInventingStreams() throws {
         let movie = IPTVRecord(
             item: MediaItem(id: "movie:1", title: "Movie", kind: .movie, libraryID: "movies"),
             streamID: "1", container: "mkv"
@@ -88,8 +113,27 @@ final class IPTVStreamFactsTests: XCTestCase {
         let enriched = IPTVMapping.enrich(movie, with: try Self.object(
             #"{"plot":"Plot","bitrate":9150,"duration_secs":6000,"video":null,"audio":null}"#
         ))
-        XCTAssertNil(enriched.item.mediaInfo, "A bare bitrate says nothing about the picture; nothing is invented.")
+        let facts = try XCTUnwrap(enriched.item.mediaInfo)
+        XCTAssertEqual(facts.bitrate, 9_150_000)
+        XCTAssertEqual(facts.container, "mkv")
+        XCTAssertNil(facts.video, "A bare bitrate says nothing about the picture; nothing is invented.")
+        XCTAssertNil(facts.audio)
+        XCTAssertTrue(enriched.item.technicalBadges.isEmpty, "No resolution, range or audio badge from a bitrate.")
+        let version = MediaVersion.synthesized(from: enriched.item)
+        XCTAssertEqual(version.bitrate, 9_150_000, "The version row can still show the file's bitrate.")
+        XCTAssertNil(version.resolutionLabel)
         XCTAssertEqual(enriched.item.runtime, 6000)
+    }
+
+    func testPanelWithoutAnyFactsStoresNone() throws {
+        let movie = IPTVRecord(
+            item: MediaItem(id: "movie:1", title: "Movie", kind: .movie, libraryID: "movies"),
+            streamID: "1", container: "mkv"
+        )
+        let enriched = IPTVMapping.enrich(movie, with: try Self.object(
+            #"{"plot":"Plot","bitrate":"0","video":[],"audio":[]}"#
+        ))
+        XCTAssertNil(enriched.item.mediaInfo)
     }
 
     func testSeriesInfoNeverCarriesFileFacts() throws {

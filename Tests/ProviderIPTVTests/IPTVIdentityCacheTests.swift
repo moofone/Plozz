@@ -44,9 +44,10 @@ final class IPTVIdentityCacheTests: XCTestCase {
             case "get_vod_streams": payload = listing.movies
             case "get_series": payload = listing.series
             case "get_live_streams": payload = "[]"
-            case "get_vod_info": payload = #"{"info":{"plot":"Plot","tmdb_id":"555"},"movie_data":{"container_extension":"mkv"}}"#
+            case "get_vod_info":
+                payload = #"{"info":{"plot":"Plot","tmdb_id":"555","bitrate":9150,"video":null,"audio":null},"movie_data":{"container_extension":"mkv"}}"#
             case "get_series_info":
-                payload = #"{"info":{"plot":"Series plot"},"episodes":{"1":[{"id":31,"episode_num":1,"title":"Pilot","container_extension":"mp4","info":{"video":{"codec_name":"h264","width":1920,"height":1080}}}]}}"#
+                payload = #"{"info":{"plot":"Series plot"},"episodes":{"1":[{"id":31,"episode_num":1,"title":"Pilot","container_extension":"mp4","info":{"bitrate":25009,"video":{"codec_name":"hevc","width":1920,"height":1080,"pix_fmt":"yuv420p10le","color_transfer":"smpte2084"},"audio":{"codec_name":"eac3","channels":6,"channel_layout":"5.1(side)"}}}]}}"#
             default: throw URLError(.unsupportedURL)
             }
             return (200, ["Content-Type": "application/json"], Data(payload.utf8))
@@ -191,6 +192,37 @@ final class IPTVIdentityCacheTests: XCTestCase {
         _ = try await relaunched.record("movie:21", details: true)
         XCTAssertEqual(requests("get_series_info"), 2, "Upgraded details survive repeats and an unchanged listing refetch.")
         XCTAssertEqual(requests("get_vod_info"), 2)
+    }
+
+    /// The panel's stream facts are part of the stored record: a relaunch reads them from the catalogue
+    /// without asking the panel again.
+    func testStreamFactsSurviveARelaunchWithoutAnotherDetailRequest() async throws {
+        let client = try makeClient()
+        _ = try await movies(client)
+        let seasons = try await client.children("series:30")
+        _ = try await client.children(seasons[0].id)
+        _ = try await client.record("movie:21", details: true)
+        XCTAssertEqual(requests("get_series_info"), 1)
+        XCTAssertEqual(requests("get_vod_info"), 1)
+
+        let relaunched = try makeClient()
+        let episodes = try await relaunched.children(seasons[0].id)
+        let episode = try XCTUnwrap(episodes.first)
+        let movie = try await relaunched.record("movie:21", details: true).item
+        XCTAssertEqual(requests("get_series_info"), 1, "Stored details are not fetched again.")
+        XCTAssertEqual(requests("get_vod_info"), 1)
+
+        let video = try XCTUnwrap(episode.mediaInfo?.video)
+        XCTAssertEqual(video.codec, "hevc")
+        XCTAssertEqual(video.height, 1080)
+        XCTAssertEqual(video.bitDepth, 10)
+        XCTAssertEqual(video.colorTransfer, "smpte2084")
+        XCTAssertEqual(episode.mediaInfo?.audio?.codec, "eac3")
+        XCTAssertEqual(episode.mediaInfo?.audio?.channels, 6)
+        XCTAssertEqual(episode.mediaInfo?.bitrate, 25_009_000)
+        XCTAssertEqual(episode.technicalBadges.map(\.accessibilityText), ["1080p", "HDR10", "Dolby Digital+ 5.1"])
+        XCTAssertEqual(movie.mediaInfo?.bitrate, 9_150_000)
+        XCTAssertNil(movie.mediaInfo?.video)
     }
 
     func testListingFingerprintChangesOnlyWhenTheListingDoes() async throws {
