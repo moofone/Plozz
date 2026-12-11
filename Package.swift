@@ -2,6 +2,14 @@
 import PackageDescription
 import Foundation
 
+// Until the pre-enqueue API has a fetchable upstream revision, a local build
+// can consume a separately prepared checkout without changing either lockfile.
+let frameEnginePath = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent(".build/normal-ass/AetherEngine").path
+let localASSEngine = FileManager.default.fileExists(atPath: frameEnginePath + "/.plozz-frame-ass")
+    ? frameEnginePath : nil
+let assEngineSettings: [SwiftSetting] = localASSEngine == nil ? [] : [.define("PLOZZ_FRAME_ASS", .when(platforms: [.tvOS]))]
+
 // Experimental Java menus are local-only. Native compilation also rejects
 // this opt-in in Release, including a cached experimental package graph.
 let experimentalDiscJava = ProcessInfo.processInfo.environment["PLOZZ_EXPERIMENTAL_BDJ"] == "1"
@@ -50,6 +58,7 @@ let package = Package(
         .library(name: "TraktService", targets: ["TraktService"]),
         .library(name: "CoreTrackerAuth", targets: ["CoreTrackerAuth"]),
         .library(name: "WetrakrService", targets: ["WetrakrService"]),
+        .library(name: "PublicMetaDBService", targets: ["PublicMetaDBService"]),
         .library(name: "SeerService", targets: ["SeerService"]),
         .library(name: "SchedulesDirectService", targets: ["SchedulesDirectService"]),
         .library(name: "SimklService", targets: ["SimklService"]),        .library(name: "AniListService", targets: ["AniListService"]),
@@ -255,15 +264,17 @@ let package = Package(
         // Shared SDR/HDR active-picture measurements include host-owned native players.
         // 7.53.1 corrects remote-HLS buffering, short forward seeks and tvOS MetalFX
         // availability. FFmpegBuild 3.11.1 adds AV1 forward-keyframe detection.
-        // Audio shaping and low-resolution upscaling remain opt-in and disabled.
+        // Audio shaping stays off; the host selects profile-scoped SDR upscaling.
         // Resume preroll backfill no longer opens a false native-scrub landing watch.
         // 7.66.0 includes AAC/PCE, subtitle-seek and packet-wait fixes.
         // FEL curve folding is available for beta on-demand playback; engine-owned Now Playing stays off.
         // Native media-selection IPC uses bounded off-main readers during media-service stalls.
         // Selective P7 conversion requires positive MEL/FEL evidence; unknown P7 keeps HDR10.
-        .package(
-            url: "https://github.com/brandomoore/AetherEngine",
-            revision: "055860a0accaaafa1852d1a65c4f7f505cb7e6ab",
+        // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
+        // 7.77.0 + moofone/feat/live-fast-start (ed46d5c) + liveFastJoin acting witness.
+        localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves"]) } ?? .package(
+            url: "https://github.com/moofone/AetherEngine",
+            revision: "a70dab0920f075a06a038bbb749dfb841e156ffd",
             traits: ["DolbyVisionFelCurves"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n8.1.x media libraries) and LibDovi (Dolby Vision
@@ -291,7 +302,7 @@ let package = Package(
         // SMBClient transitively and owns the playback byte-reads (SMBConnection);
         // SwiftPM unifies both onto one version.
         //
-        // Pinned to thatcube/SMBClient@smb3, our fork that adds SMB 3.x + 3.1.1
+        // Pinned to our SMBClient fork, which adds SMB 3.x + 3.1.1
         // GCM encryption and Session.isGuestSession (see the guest/credential
         // handling in ProviderShare/SMBDiscovery). This root-level reference
         // overrides the same-identity ("smbclient") reference AetherEngine pulls
@@ -301,7 +312,9 @@ let package = Package(
         // once that lands.
         // This pin also consumes connection completion once across queued
         // network-state callbacks, including failure after a successful connect.
-        .package(url: "https://github.com/thatcube/SMBClient.git", revision: "5d5bceb6fa0833c98b0eecc676609c9476bd9423"),
+        // Its checked share-list decoder handles Windows replies with null fields.
+        // Authenticated, unencrypted SMB 3.1.1 share connections are always signed.
+        .package(url: "https://github.com/thatcube/SMBClient.git", revision: "1a3cea5931e78fa8fb45d8dd3b617d537ae1e237"),
 
         // swift-nio-ssh — Apple's pure-Swift SSH protocol implementation
         // (Apache-2.0), used ONLY by the isolated **MediaTransportSFTP** adapter.
@@ -343,9 +356,13 @@ let package = Package(
         // MARK: Shared UI (design system + reusable tvOS components)
         .target(
             name: "CoreUI",
-            dependencies: ["CoreModels", "MetadataKit"],
+            dependencies: [
+                "CoreModels", "MetadataKit",
+                .target(name: "NavigationUpdateLink", condition: .when(platforms: [.iOS]))
+            ],
             resources: [.process("Resources")]
         ),
+        .target(name: "NavigationUpdateLink"),
 
         // MARK: Scalable external metadata/artwork (content-type-routed providers)
         //
@@ -382,12 +399,11 @@ let package = Package(
             name: "ProviderPlex",
             dependencies: ["CoreModels", "CoreNetworking"]
         ),
-        // Second-class local media-share backend (SMB today). Scans a share into
-        // a synthesised library and conforms to `MediaProvider` so the rest of the
-        // app treats it like Plex/Jellyfin. Runtime browsing/scanning use injected
-        // MediaTransportCore sessions; SMBClient remains here only for setup-time
-        // SMB discovery/share enumeration. Playback still flows through
-        // EnginePlozzigen's existing SMB path. See docs/media-share-proposal.md.
+        // Network-share backend for SMB, WebDAV, NFS, SFTP and FTP/FTPS.
+        // Owns the local catalog and watch state behind `MediaProvider`.
+        // Browsing, scanning and playback use injected MediaTransportCore sessions;
+        // SMBClient remains for setup-time SMB discovery/share enumeration.
+        // See docs/media-share-work-scope.md and docs/playback-engines.md.
         .target(
             name: "ProviderShare",
             dependencies: [
@@ -413,6 +429,10 @@ let package = Package(
         .target(
             name: "WetrakrService",
             dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore", "CoreTrackerAuth"]
+        ),
+        .target(
+            name: "PublicMetaDBService",
+            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore"]
         ),
         .target(
             name: "SeerService",
@@ -482,8 +502,12 @@ let package = Package(
             dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "FeatureHomeCore", "HeroUI", "MetadataKit", "TopShelfKit", "RatingsService"]
         ),
         .target(
+            name: "OpenSubtitlesService",
+            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore"]
+        ),
+        .target(
             name: "FeaturePlayback",
-            dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "TraktService", "MetadataKit"],
+            dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "TraktService", "MetadataKit", "OpenSubtitlesService"],
             resources: [.process("Resources")],
             linkerSettings: [
                 // Force-link AVKit on tvOS so its `UIWindow (AVAdditions)`
@@ -497,7 +521,7 @@ let package = Package(
         ),
         .target(
             name: "FeatureSearchCore",
-            dependencies: ["CoreModels"]
+            dependencies: ["CoreModels", "CoreNetworking"]
         ),
         .target(
             name: "FeatureSearch",
@@ -505,7 +529,8 @@ let package = Package(
         ),
         .target(
             name: "FeatureLiveTVCore",
-            dependencies: ["CoreModels", "CoreNetworking", "MetadataKit"]
+            dependencies: ["CoreModels", "CoreNetworking", "MetadataKit"],
+            resources: [.process("Resources")]
         ),
         .target(
             name: "FeatureLiveTV",
@@ -513,7 +538,7 @@ let package = Package(
         ),
         .target(
             name: "FeatureSettings",
-            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "SeerService", "SchedulesDirectService", "SimklService", "AniListService", "MALService", "LastFmService"]
+            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "PublicMetaDBService", "SeerService", "SchedulesDirectService", "SimklService", "AniListService", "MALService", "LastFmService", "OpenSubtitlesService"]
         ),
         .target(
             name: "FeatureProfiles",
@@ -556,7 +581,7 @@ let package = Package(
 
         // MARK: Top Shelf (shared with the tvOS Top Shelf extension)
         //
-        // `TopShelfSnapshot` + `TopShelfStore` are Foundation-only and are also
+        // `TopShelfSnapshot` + `TopShelfStore` have no package dependencies and are also
         // compiled directly into the Top Shelf extension by source path (see
         // project.yml). `TopShelfPublisher` imports CoreModels and is therefore
         // app-only — the extension never compiles it.
@@ -834,12 +859,14 @@ let package = Package(
             dependencies: [
                 "CoreModels",
                 "CoreNetworking",
+                "MetadataKit",
                 "MediaTransportCore",
                 "FeaturePlayback",
                 .product(name: "AetherEngine", package: "AetherEngine"),
                 "Libass",
                 .target(name: "DiscNavigation", condition: .when(platforms: [.iOS, .tvOS])),
-            ]
+            ],
+            swiftSettings: assEngineSettings
         ),
 
         .target(
@@ -871,6 +898,8 @@ let package = Package(
                 "ProviderShare",
                 "CoreSecureStore",
                 "TraktService",
+                "RatingsService",
+                "PublicMetaDBService",
                 "SeerService",
                 "FeatureSyncCloud"
             ]
@@ -926,6 +955,7 @@ let package = Package(
                 "SeerService",
                 "SimklService",
                 "WetrakrService",
+                "PublicMetaDBService",
                 "AniListService",
                 "MALService",
                 "LastFmService",
@@ -982,6 +1012,7 @@ let package = Package(
                 "TraktService",
                 "SimklService",
                 "WetrakrService",
+                "PublicMetaDBService",
                 "AniListService",
                 "MALService",
                 "FeatureSyncSetup",
@@ -1022,7 +1053,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CrashReportingTests",
-            dependencies: ["CrashReporting"]
+            dependencies: ["CrashReporting", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "FeatureWatchlistCoreTests",
@@ -1039,9 +1070,9 @@ let package = Package(
         .testTarget(
             name: "AppRuntimeTests",
             dependencies: [
-                "AppRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore",
+                "AppRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore", "FeatureSearchCore",
                 .target(name: "FeatureHome", condition: .when(platforms: [.tvOS])),
-                "FeatureSyncCloud", "TestSupportPerformance"
+                "FeatureSyncCloud", "TestSupportPerformance", "TestSupportNetworking"
             ]
         ),
         .testTarget(
@@ -1059,7 +1090,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CoreNetworkingTests",
-            dependencies: ["CoreNetworking", "CoreModels"]
+            dependencies: ["CoreNetworking", "CoreModels", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "MetadataKitTests",
@@ -1087,7 +1118,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ProviderPlexTests",
-            dependencies: ["ProviderPlex", "CoreModels", "CoreNetworking"]
+            dependencies: ["ProviderPlex", "CoreModels", "CoreNetworking", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "RatingsServiceTests",
@@ -1102,6 +1133,10 @@ let package = Package(
             dependencies: ["WetrakrService", "CoreTrackerAuth", "CoreModels", "CoreNetworking", "TestSupportNetworking"]
         ),
         .testTarget(
+            name: "PublicMetaDBServiceTests",
+            dependencies: ["PublicMetaDBService", "CoreModels", "CoreNetworking", "CoreSecureStore", "FeatureWatchlistCore", "TestSupportNetworking"]
+        ),
+        .testTarget(
             name: "SimklServiceTests",
             dependencies: ["SimklService", "CoreModels", "CoreNetworking", "TestSupportNetworking"]
         ),
@@ -1114,12 +1149,16 @@ let package = Package(
             dependencies: ["MALService", "CoreModels", "CoreNetworking", "TestSupportNetworking"]
         ),
         .testTarget(
+            name: "LastFmServiceTests",
+            dependencies: ["LastFmService", "CoreModels", "CoreNetworking", "TestSupportNetworking"]
+        ),
+        .testTarget(
             name: "SchedulesDirectServiceTests",
             dependencies: ["SchedulesDirectService", "CoreModels", "CoreNetworking"]
         ),
         .testTarget(
             name: "SeerServiceTests",
-            dependencies: ["SeerService", "CoreModels", "CoreNetworking"]
+            dependencies: ["SeerService", "CoreModels", "CoreNetworking", "FeatureSearchCore", "TestSupportPerformance"]
         ),
         .testTarget(
             name: "FeatureAuthTests",
@@ -1163,7 +1202,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FeaturePlaybackTests",
-            dependencies: ["FeaturePlayback", "CoreModels", "CoreUI", "TestSupportPerformance", "TestSupportNetworking"]
+            dependencies: ["FeaturePlayback", "CoreModels", "CoreUI", "CoreNetworking", "CoreSecureStore", "OpenSubtitlesService", "TestSupportPerformance", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "ProviderPlaybackIntegrationTests",
@@ -1175,7 +1214,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FeatureSettingsTests",
-            dependencies: ["FeatureSettings", "CoreModels"]
+            dependencies: ["FeatureSettings", "CoreModels", "PublicMetaDBService", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "MediaTransportCoreTests",
@@ -1262,7 +1301,10 @@ let package = Package(
                 "TestSupportPerformance",
                 .product(name: "AetherEngine", package: "AetherEngine"),
             ],
-            resources: [.copy("Fixtures")]
+            resources: [.copy("Fixtures"),
+                        .copy("../SubtitlePresentationSupport/Fixtures/hevc-empty-sdtp-init.mp4"),
+                        .copy("../SubtitlePresentationSupport/Fixtures/hevc-empty-sdtp-0.m4s")],
+            swiftSettings: assEngineSettings
         ),
     ],
     // Pin Swift 5 language mode: bumping tools-version to 6.0 (required for the

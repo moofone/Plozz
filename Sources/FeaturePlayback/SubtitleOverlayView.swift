@@ -5,6 +5,36 @@ import CoreModels
 import CoreUI
 
 enum SubtitleOverlayGeometry {
+    struct BitmapLayout: Equatable {
+        var style: SubtitleStyle
+        var videoRect: CGRect?
+        var activePictureRect: CGRect?
+        var sourceAspectRatio: CGFloat?
+        var controls: [CGRect]
+
+        func frames(for images: [SubtitleImage], in bounds: CGRect) -> [CGRect] {
+            let video = videoRect ?? bounds
+            let reference = positionReference(style: style, video: video, active: activePictureRect, bounds: bounds)
+            let offsets = pictureBitmapOffsets(
+                images: images, style: style, video: video, reference: reference, bounds: bounds,
+                controls: controls, sourceAspectRatio: sourceAspectRatio
+            )
+            return images.enumerated().map { index, image in
+                let frame = bitmapRect(normalizedRect: image.normalizedRect, canvasSize: image.canvasSize,
+                                       videoRect: video, sourceAspectRatio: sourceAspectRatio)
+                let lift = offsets[index] ?? bitmapOffset(for: image, videoRect: video, controls: controls,
+                                                          bounds: bounds, sourceAspectRatio: sourceAspectRatio)
+                let width = max(1, frame.width), height = max(1, frame.height)
+                return CGRect(x: frame.midX - width / 2, y: frame.midY + lift - height / 2,
+                              width: width, height: height)
+            }
+        }
+    }
+
+    static func localControls(_ frames: [CGRect], style: SubtitleStyle, origin: CGPoint) -> [CGRect] {
+        style.avoidsPlayerControls ? frames.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) } : []
+    }
+
     static func positionReference(style: SubtitleStyle, video: CGRect, active: CGRect?, bounds: CGRect) -> CGRect {
         guard style.positionReference == .picture else { return bounds }
         let visible = (active ?? video).intersection(bounds)
@@ -309,6 +339,16 @@ private struct SubtitlePositionLayout: Layout {
         )
     }
 
+    func blockOrigin(height: CGFloat, in bounds: CGRect) -> CGFloat {
+        let travel = bounds.height - height
+        if verticalPosition < 0 {
+            // Continue smoothly below 0% regardless of the selected anchor.
+            return travel - bounds.height * verticalPosition
+        }
+        let anchored = bounds.height * (1 - verticalPosition) - height * anchorFraction
+        return min(max(anchored, min(0, travel)), max(0, travel))
+    }
+
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard !subviews.isEmpty else { return }
         let contentProposal = ProposedViewSize(width: bounds.width, height: nil)
@@ -319,15 +359,7 @@ private struct SubtitlePositionLayout: Layout {
         let bottomInset = sizes[last].height > 0
             ? (heights[last] - sizes[last].height) * (1 - anchorFraction) : 0
         let height = heights.reduce(0, +) + spacing * CGFloat(last) - topInset - bottomInset
-        let travel = bounds.height - height
-        let origin: CGFloat
-        if verticalPosition < 0 {
-            // Continue smoothly below 0% regardless of the selected anchor.
-            origin = travel - bounds.height * verticalPosition
-        } else {
-            let anchored = bounds.height * (1 - verticalPosition) - height * anchorFraction
-            origin = min(max(anchored, min(0, travel)), max(0, travel))
-        }
+        let origin = blockOrigin(height: height, in: bounds)
         var visibleBlock = CGRect.null
         var naturalY = origin - topInset
         for index in sizes.indices {
@@ -463,6 +495,9 @@ public struct SubtitleOverlayView: View {
     /// Visible bottom controls in global coordinates; never a persisted position.
     public var controlsFrame: CGRect?
     public var controlsFrames: [CGRect]
+    #if os(tvOS)
+    var retainsDialogueView = false
+    #endif
 
     public init(
         primary: [SubtitleCue],
@@ -476,8 +511,8 @@ public struct SubtitleOverlayView: View {
         controlsFrame: CGRect? = nil,
         controlsFrames: [CGRect] = []
     ) {
-        self.primary = primary
-        self.secondary = secondary
+        self.primary = style.overridesASSStyling ? primary.map(\.removingASSMarkup) : primary
+        self.secondary = style.overridesASSStyling ? secondary.map(\.removingASSMarkup) : secondary
         self.secondaryActive = secondaryActive
         self.style = style
         self.isHDR = isHDR
@@ -505,11 +540,23 @@ public struct SubtitleOverlayView: View {
         GeometryReader { geo in
             let rect = videoRect ?? CGRect(origin: .zero, size: geo.size)
             let origin = geo.frame(in: .global).origin
-            let controls = (style.avoidsPlayerControls ? controlsFrames + (controlsFrame.map { [$0] } ?? []) : [])
-                .map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }
+            let controls = SubtitleOverlayGeometry.localControls(
+                controlsFrames + (controlsFrame.map { [$0] } ?? []), style: style, origin: origin
+            )
             ZStack {
                 bitmapLayer(in: rect, bounds: CGRect(origin: .zero, size: geo.size), controls: controls)
+                #if os(tvOS)
+                if retainsDialogueView, isHDR, style.positionReference == .screen, style.verticalAnchor == .bottom,
+                   !secondaryActive, controlsFrames.isEmpty, controlsFrame == nil, rect.height > 0,
+                   rect.maxY > 0, rect.maxY < geo.size.height,
+                   primary.count <= 1, primary.allSatisfy({ !$0.isImage && !isSourcePositioned($0) }) {
+                    letterboxDialogue(in: geo.size, videoBottom: rect.maxY)
+                } else {
+                    textLayer(in: geo.size, videoRect: rect, controls: controls)
+                }
+                #else
                 textLayer(in: geo.size, videoRect: rect, controls: controls)
+                #endif
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -527,35 +574,18 @@ public struct SubtitleOverlayView: View {
             if case .image(let image) = cue.body { return image }
             return nil
         }
-        let reference = SubtitleOverlayGeometry.positionReference(
-            style: style, video: rect, active: activePictureRect, bounds: bounds
-        )
-        let offsets = SubtitleOverlayGeometry.pictureBitmapOffsets(
-            images: images, style: style, video: rect, reference: reference, bounds: bounds,
-            controls: controls, sourceAspectRatio: sourceVideoAspectRatio.map { CGFloat($0) }
-        )
+        let frames = SubtitleOverlayGeometry.BitmapLayout(
+            style: style, videoRect: rect, activePictureRect: activePictureRect,
+            sourceAspectRatio: sourceVideoAspectRatio.map { CGFloat($0) }, controls: controls
+        ).frames(for: images, in: bounds)
         ForEach(Array(cues.enumerated()), id: \.element.id) { index, cue in
             if case .image(let img) = cue.body {
-                let frame = SubtitleOverlayGeometry.bitmapRect(
-                    normalizedRect: img.normalizedRect,
-                    canvasSize: img.canvasSize,
-                    videoRect: rect,
-                    sourceAspectRatio: sourceVideoAspectRatio.map { CGFloat($0) }
-                )
-                let w = max(1, frame.width)
-                let h = max(1, frame.height)
-                let lift = offsets[index] ?? SubtitleOverlayGeometry.bitmapOffset(
-                    for: img, videoRect: rect, controls: controls, bounds: bounds,
-                    sourceAspectRatio: sourceVideoAspectRatio.map { CGFloat($0) }
-                )
+                let frame = frames[index]
                 Image(decorative: img.cgImage, scale: 1)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: w, height: h)
-                    .position(
-                        x: frame.midX,
-                        y: frame.midY + lift
-                    )
+                    .frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY)
                     // HDR-only luminance clamp on the bitmap (white-multiply dims).
                     .colorMultiply(Color(white: lumaScale))
             }
@@ -564,15 +594,37 @@ public struct SubtitleOverlayView: View {
 
     // MARK: - Text cues (primary + secondary)
 
+    #if os(tvOS)
+    private func letterboxDialogue(in size: CGSize, videoBottom: CGFloat) -> some View {
+        let text: SubtitleText
+        if case let .text(active)? = primary.first?.body { text = active } else { text = SubtitleText("") }
+        return LetterboxDialogueSurface(
+            line: StyledCueText(text: text, fontSize: Self.baseFontSize * style.fontScale,
+                                fillColor: scaled(style.textColor), style: style, colorScale: lumaScale)
+                .renderedLine.configuration,
+            size: size, videoBottom: videoBottom, style: style
+        )
+        .frame(width: size.width, height: size.height)
+    }
+    #endif
+
     /// Fraction of the container kept as a title-safe margin for edge-anchored
     /// cues, so ASS signs near a screen edge aren't lost to tvOS overscan.
     private static let titleSafeFraction: CGFloat = 0.05
 
     @ViewBuilder
     private func textLayer(in size: CGSize, videoRect: CGRect, controls: [CGRect]) -> some View {
-        let reference = SubtitleOverlayGeometry.positionReference(
-            style: style, video: videoRect, active: activePictureRect, bounds: CGRect(origin: .zero, size: size)
+        let bounds = CGRect(origin: .zero, size: size)
+        let vertical = SubtitleOverlayGeometry.positionReference(
+            style: style, video: videoRect, active: activePictureRect, bounds: bounds
         )
+        // Picture analysis can change the side-bar estimates while a line is held.
+        // Only its vertical edges should affect the dialogue's bottom reference.
+        let horizontal = SubtitleOverlayGeometry.positionReference(
+            style: style, video: videoRect, active: nil, bounds: bounds
+        )
+        let reference = CGRect(x: horizontal.minX, y: vertical.minY,
+                               width: horizontal.width, height: vertical.height)
         let text = primary.filter { !$0.isImage }
         // A cue whose layout is source-positioned is a sign/caption placed
         // independently in its own plane (against the video rect). Everything
@@ -729,6 +781,45 @@ public struct SubtitleOverlayView: View {
         return Color(.sRGB, red: c.red * k, green: c.green * k, blue: c.blue * k, opacity: c.alpha)
     }
 }
+
+#if os(tvOS)
+/// Keep the transparent drawing surface stationary while dialogue fits below the picture.
+private struct LetterboxDialogueSurface: UIViewRepresentable {
+    final class Surface: UIView {
+        let line = SubtitleLineView()
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isOpaque = false
+            isUserInteractionEnabled = false
+            addSubview(line)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    }
+
+    let line: SubtitleLineView.Config
+    let size: CGSize
+    let videoBottom: CGFloat
+    let style: SubtitleStyle
+
+    func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
+
+    func updateUIView(_ surface: Surface, context: Context) {
+        let screen = CGRect(origin: .zero, size: size)
+        let scale = context.environment.displayScale
+        let top = ceil(videoBottom * scale) / scale
+        let band = CGRect(x: 0, y: top, width: size.width, height: max(0, size.height - top))
+        let layout = SubtitlePositionLayout(verticalPosition: style.verticalPosition, verticalAnchor: .bottom,
+                                            spacing: 0, controlsFrames: [])
+        UIView.performWithoutAnimation {
+            surface.line.configureDialogue(line, in: band, maxWidth: size.width * 0.92) { measured in
+                CGRect(x: screen.midX + style.horizontalOffset * (size.width * 0.25) - measured.width / 2,
+                       y: layout.blockOrigin(height: measured.height, in: screen),
+                       width: measured.width, height: measured.height)
+            }
+        }
+    }
+}
+#endif
 
 // MARK: - ASS `\an` plane → text justification
 

@@ -1,4 +1,5 @@
 #if DEBUG && canImport(UIKit)
+import CoreModels
 import XCTest
 @testable import FeaturePlayback
 
@@ -12,6 +13,8 @@ final class LiveChannelOutputGroupTests: XCTestCase {
         XCTAssertTrue(preview.outputPolicy.isAudible)
         XCTAssertTrue(preview.outputPolicy.suppressesDisplayMatching)
         group.unregister(id)
+        XCTAssertTrue(preview.outputPolicy.suppressesDisplayMatching, "Never submit fullscreen criteria while retiring a preview.")
+        XCTAssertFalse(preview.outputPolicy.sharesAudioSession)
     }
 
     func testWatchingEnablesMatchingAndReturningToGuideDisablesIt() {
@@ -126,6 +129,21 @@ final class LiveChannelOutputGroupTests: XCTestCase {
         XCTAssertFalse(second.outputPolicy.suppressesDisplayMatching)
     }
 
+    /// tvOS Live TV never matches the display: leaving it must not switch the TV to the channel's format just before the stop
+    /// switches it back to the menu format (a black screen on the way into Discover).
+    func testLastDepartingEngineThatNeverMatchedTheDisplayStaysSuppressed() {
+        let group = LiveChannelOutputGroup()
+        let engine = LiveEngineSpy()
+        let id = UUID()
+        group.register(engine, id: id, audible: true, allowsDisplayMatching: false)
+        var policies: [LiveChannelOutputPolicy] = []
+        engine.onOutputPolicy = { policies.append($0) }
+        group.unregister(id)
+        engine.onOutputPolicy = nil
+        XCTAssertFalse(engine.outputPolicy.sharesAudioSession, "The last stop still resets the shared audio session")
+        XCTAssertTrue(policies.allSatisfy(\.suppressesDisplayMatching), "Display matching is never switched on while leaving")
+    }
+
     func testLateDepartingRendererCannotMuteOrUnregisterItsReplacement() {
         let group = LiveChannelOutputGroup()
         let old = LiveEngineSpy()
@@ -161,6 +179,49 @@ final class LiveChannelOutputGroupTests: XCTestCase {
         XCTAssertEqual(first.liveLoads, 1)
         XCTAssertTrue(first.outputPolicy.isAudible)
         firstModel.stop()
+    }
+
+    func testReadinessCallbackPresentsFirstFrameImmediatelyWithoutMonitorPoll() async {
+        let engine = LiveEngineSpy()
+        engine.liveSnapshot = .init(phase: .loading, firstFrameReady: false)
+        let model = LiveChannelPlayerModel(
+            engine: engine, streamURL: URL(string: "https://example.invalid/live.ts")!
+        )
+        await model.start()
+        XCTAssertFalse(model.hasPresentedFrame)
+        engine.liveSnapshot = .init(phase: .playing, firstFrameReady: true)
+        engine.onLiveOutputReadinessChanged?()
+        XCTAssertTrue(model.hasPresentedFrame)
+        XCTAssertEqual(model.phase, .playing)
+        model.stop()
+    }
+
+    func testDisplayTransitionUnveiledFastPathAndVeiledGuard() async {
+        let transition = LiveChannelDisplayTransition()
+        var unveiledSettings = PlaybackSettings.default
+        unveiledSettings.fadeOnDynamicRangeChange = false
+        unveiledSettings.fadeOnFrameRateChange = false
+        let inlineToken = transition.beginPlayback(
+            isFullscreen: false, changesSource: false, range: nil, settings: unveiledSettings
+        )
+        XCTAssertFalse(transition.preparePlaybackImmediatelyIfUnveiled(UUID()))
+        XCTAssertTrue(transition.preparePlaybackImmediatelyIfUnveiled(inlineToken))
+
+        var veiledSettings = PlaybackSettings.default
+        veiledSettings.fadeOnDynamicRangeChange = true
+        veiledSettings.fadeOnFrameRateChange = true
+        let veiledToken = transition.beginPlayback(
+            isFullscreen: true, changesSource: true, range: .hdr10, settings: veiledSettings
+        )
+        if transition.veil.isVeiled {
+            XCTAssertFalse(
+                transition.preparePlaybackImmediatelyIfUnveiled(veiledToken),
+                "Active transition veil must wait for opacity instead of taking the unveiled fast path."
+            )
+        } else {
+            XCTAssertTrue(transition.preparePlaybackImmediatelyIfUnveiled(veiledToken))
+        }
+        transition.reset()
     }
 }
 #endif

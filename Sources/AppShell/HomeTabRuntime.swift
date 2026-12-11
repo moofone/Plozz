@@ -2,6 +2,7 @@
 import CoreUI
 import CoreModels
 import FeatureHomeCore
+import TopShelfKit
 
 /// The Home tab's session-scoped handles: things owned **above** the tab so
 /// that SwiftUI churn inside the tab tree cannot destroy them.
@@ -23,6 +24,8 @@ struct HomeTabRuntime {
     let homeViewModel: LazyViewState<HomeViewModel>
     /// Identity of the account/profile scope the view model belongs to.
     let scopeKey: String
+    var allowsSnapshot: @MainActor (String) -> Bool = { _ in true }
+    let topShelf: TopShelfPublication
     /// Home's Continue Watching row as shown, for the player (#388).
     @MainActor var continueWatchingRow: [MediaItem] {
         homeViewModel.existingValue(forKey: scopeKey)?.state.value?.continueWatching ?? []
@@ -37,5 +40,9 @@ struct HomeTabRuntime {
     /// The capture rig's screen requests, carried by reference for the same
     /// reason as ``pendingPlay``. Never populated outside DEBUG.
     let screenshotDirector: ScreenshotDirector
+    var mediaLinkPresentationReady = true
+    var resolveMediaLink: @MainActor (MediaDeepLink, [ResolvedAccount], LibraryMatchScope) async throws -> [MediaItem] = { _, _, _ in
+        throw AppError.notFound
+    }
 }
 #endif

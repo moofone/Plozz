@@ -15,13 +15,12 @@ final class LiveTVGlassLayoutTests: XCTestCase {
     func testGuideTokensAreTheMockupFourKValuesTimesThreeQuarters() {
         let l = LiveTVGlassLayout.uhd4K
         let table: [(String, CGFloat, CGFloat)] = [
-            ("rowH", l.rowHeight, 74), ("rowGap", l.rowGap, 10), ("cg", l.cellGap, 10), ("cellR", l.cellRadius, 22),
+            ("rowH", l.rowHeight, 82), ("rowGap", l.rowGap, 10), ("cg", l.cellGap, 10), ("cellR", l.cellRadius, 24),
             ("rulerH", l.rulerHeight, 50), ("ruler to first row", l.rulerRowGap, 14), ("plateW (+8, as appleScreen)", l.plateWidth, 202 + 8),
-            ("fsCell", l.cellFontSize, 25), ("fsRuler", l.rulerFontSize, 22)]
+            ("fsCell", l.cellFontSize, 28), ("fsRuler", l.rulerFontSize, 24)]
         for (name, value, mockup) in table { XCTAssertEqual(value, mockup * u, accuracy: 0.001, name) }
-        // The plate scales its parts by rowHeight / 82, so the reference values give numW 49, pPad 8 and logoPad 22 once scaled.
+        // The plate scales its parts by rowHeight / 82, so the reference values give pPad 8 and logoPad 22 once scaled.
         let scale = l.rowHeight / 82
-        XCTAssertEqual(l.plateNumberWidth * scale, 49 * u, accuracy: 0.001)
         XCTAssertEqual(l.plateLeadingInset * scale, 8 * u, accuracy: 0.001)
         XCTAssertEqual(l.plateLogoTrailingInset * scale, 22 * u, accuracy: 0.001)
         XCTAssertEqual(l.windowMinutes, 180)
@@ -30,11 +29,11 @@ final class LiveTVGlassLayoutTests: XCTestCase {
 
     func testScreenFrameHeroPanelAndTrayTokensAreTheMockupValuesTimesThreeQuarters() {
         let l = LiveTVGlassLayout.uhd4K
-        XCTAssertEqual(l.leadingInset, z(144) * u, accuracy: 0.001, "LX")
+        XCTAssertEqual(l.leadingInset, (96 + 10) * u, accuracy: 0.001, "LX: PX + cg, both sides alike")
         XCTAssertEqual(l.trailingInset, 96 * u, accuracy: 0.001, "PX")
-        XCTAssertEqual(l.heroBlockBottom, z(330) * u, accuracy: 0.001, "hb")
-        XCTAssertEqual(l.guideTop, (z(330) + z(28)) * u, accuracy: 0.001, "gy")
-        XCTAssertEqual(l.headingLeadingX, (z(144) + 8 - z(22)) * u, accuracy: 0.001, "heading")
+        XCTAssertEqual(l.heroBlockBottom, z(330) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "hb, lowered by the block drop")
+        XCTAssertEqual(l.guideTop, (z(330) + z(28)) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "gy")
+        XCTAssertEqual(l.headingLeadingX, (96 + 10 + 8 - z(22)) * u, accuracy: 0.001, "heading")
         XCTAssertEqual(l.panelWidth, 760 * u, accuracy: 0.001)
         XCTAssertEqual(l.panelMargin, 40 * u, accuracy: 0.001)
         XCTAssertEqual(l.uiScale, 1.2 * u, accuracy: 0.0001)
@@ -43,7 +42,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         XCTAssertEqual(l.ui(52), z(52) * u, accuracy: 0.5, "hero title")
         let hd = LiveTVGlassLayout.hd1080
         XCTAssertEqual([hd.leadingInset, hd.trailingInset, hd.guideTop, hd.headingLeadingX, hd.panelWidth, hd.panelMargin, hd.uiScale],
-                       [144, 80, 358, 130, 600, 40, 1])
+                       [92, 80, 358, 78, 600, 40, 1])
     }
 
     func testChooserPicksUHDFromThe3840By2160Mode() {
@@ -52,14 +51,23 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         XCTAssertEqual(LiveTVGlassLayout.chooser(pixelWidth: 2_560, pixelHeight: 1_440), .hd1080)
     }
 
-    func testFourKShowsAtLeastNineRowsAndThreeHours() {
+    func testFourKShowsTenBrowsingRowsNineSheetRowsAndThreeHours() {
         let layout = LiveTVGlassLayout.uhd4K
-        let guideHeight: CGFloat = 1080 - layout.guideTop - layout.rulerHeight - 14
-        XCTAssertGreaterThanOrEqual(Int(guideHeight / (layout.rowHeight + layout.rowGap)), 9)
+        let canvas = CGSize(width: 1_920, height: 1_080)
+        // Plain browsing guide: 1080 canvas minus 20 pt bottom inset, ruler, and ruler-to-list gap.
+        let lead = min(CGFloat(8), layout.rowGap)
+        let listTop = layout.guideTop + layout.rulerHeight + (layout.rulerRowGap - lead)
+        let available = canvas.height - 20 - listTop
+        let pitch = layout.rowHeight + layout.rowGap
+        let browsingRows = Int(((available - lead + layout.rowGap) / pitch).rounded(.down))
+        // The block drop leaves room for exactly the guide's nine rows (it was ten, capped to nine, with empty screen under them).
+        XCTAssertEqual(browsingRows, PrototypeLayout.guideVisibleRows)
+        let sheetPlan = PrototypeGuideSheetPlan(glass: layout, canvas: canvas, rowCount: 50, displayScale: 2)
+        XCTAssertEqual(sheetPlan.fitRows, 9)
         XCTAssertEqual(layout.windowSeconds, 3 * 3_600)
         let hd = LiveTVGlassLayout.hd1080
-        let hdHeight: CGFloat = 1080 - hd.guideTop - hd.rulerHeight - 14
-        XCTAssertGreaterThan(Int(guideHeight / (layout.rowHeight + layout.rowGap)), Int(hdHeight / (hd.rowHeight + hd.rowGap)))
+        let hdSheet = PrototypeGuideSheetPlan(glass: hd, canvas: canvas, rowCount: 50, displayScale: 1)
+        XCTAssertGreaterThan(sheetPlan.fitRows, hdSheet.fitRows)
     }
 
     func testTheEnvironmentDefaultsTo1080pAndAnOverrideWins() {

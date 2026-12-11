@@ -101,6 +101,33 @@ final class LiveTVSourcesStoreTests: XCTestCase {
         XCTAssertTrue(server.servers[0].isEnabled)
     }
 
+    func testSourceIDsAllowOnlyLettersDigitsAndDashUnderscoreDot() throws {
+        for id in ["abc", "A-b_c.9", "é1"] {
+            XCTAssertNoThrow(try source(id: id).validate(), id)
+            XCTAssertNoThrow(try LiveTVServerSource(id: id, name: "Server", accountID: "account").validate(), id)
+        }
+        for id in ["a/b", "a b", "a:b", "a+b", ""] {
+            XCTAssertThrowsError(try source(id: id).validate(), id) {
+                XCTAssertEqual($0 as? LiveTVSourcesValidationError, .invalidSourceID)
+            }
+            XCTAssertThrowsError(try LiveTVServerSource(id: id, name: "Server", accountID: "account").validate(), id) {
+                XCTAssertEqual($0 as? LiveTVSourcesValidationError, .invalidSourceID)
+            }
+        }
+        let playlist = source()
+        let guide = playlist.guideURLs[0]
+        XCTAssertNoThrow(try LiveTVPlaylistSource(
+            id: playlist.id, name: playlist.name, playlistURL: playlist.playlistURL,
+            guideURLs: [guide], guideSourceIDs: ["guide-1.a_b"]
+        ).validate())
+        XCTAssertThrowsError(try LiveTVPlaylistSource(
+            id: playlist.id, name: playlist.name, playlistURL: playlist.playlistURL,
+            guideURLs: [guide], guideSourceIDs: ["guide/1"]
+        ).validate()) {
+            XCTAssertEqual($0 as? LiveTVSourcesValidationError, .invalidGuideSources)
+        }
+    }
+
     func testSourcesMustHaveUniqueIDsAcrossPlaylistsAndServersAndValidAccountReferences() {
         let playlist = source()
         let duplicate = LiveTVServerSource(id: playlist.id, name: "Server", accountID: "account")
@@ -335,6 +362,52 @@ final class LiveTVSourcesStoreTests: XCTestCase {
         }
         XCTAssertThrowsError(try store.save(.empty))
         XCTAssertEqual(secure.writeCount, 0)
+    }
+
+    func testCachedDecodeTracksHitsExternalMutationsDeletionCorruptionAndReadFailures() throws {
+        let secure = LiveTVSecureStoreDouble()
+        let store = LiveTVSourcesStore(secureStore: secure)
+        let first = LiveTVSourcesConfiguration(playlists: [source(id: "first")])
+        let second = LiveTVSourcesConfiguration(playlists: [source(id: "second")])
+
+        // Initial miss -> empty.
+        XCTAssertEqual(try store.load(), .empty)
+
+        // Save populates decoded cache; repeated loads hit cache and return identical configuration.
+        try store.save(first)
+        XCTAssertEqual(try store.load(), first)
+        XCTAssertEqual(try store.load(), first)
+
+        // External write to the backing secure store bypasses stale cache and decodes new value.
+        let encodedSecond = try String(
+            decoding: JSONEncoder().encode(second),
+            as: UTF8.self
+        )
+        secure.values[LiveTVSourcesStore.baseKey] = encodedSecond
+        XCTAssertEqual(try store.load(), second)
+        XCTAssertEqual(try store.load(), second)
+
+        // External corruption is reported immediately rather than masked by cached value.
+        secure.values[LiveTVSourcesStore.baseKey] = "{corrupt"
+        XCTAssertThrowsError(try store.load()) {
+            XCTAssertEqual($0 as? LiveTVSourcesStoreError, .invalidStoredValue)
+        }
+
+        // Restoring valid data after corruption recovers cleanly.
+        secure.values[LiveTVSourcesStore.baseKey] = encodedSecond
+        XCTAssertEqual(try store.load(), second)
+
+        // Backing read failure invalidates cache and throws .loadFailed.
+        secure.failRead = true
+        XCTAssertThrowsError(try store.load()) {
+            XCTAssertEqual($0 as? LiveTVSourcesStoreError, .loadFailed)
+        }
+        secure.failRead = false
+        XCTAssertEqual(try store.load(), second)
+
+        // External removal clears cache and returns .empty.
+        secure.values[LiveTVSourcesStore.baseKey] = nil
+        XCTAssertEqual(try store.load(), .empty)
     }
 
     private func source(id: String = "stable-source") -> LiveTVPlaylistSource {

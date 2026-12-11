@@ -54,6 +54,8 @@ public enum LiveTVGuideMatchMethod: Int, Codable, Comparable, Sendable {
     case idCase
     /// The row's name matched a station of a country that shares its feeds (a Canadian `CNN` reads `CNN.us`).
     case foreignFeed
+    /// Identity resolved through the bundled iptv-org station snapshot.
+    case iptvOrg
 
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.trust < rhs.trust }
 
@@ -69,6 +71,7 @@ public enum LiveTVGuideMatchMethod: Int, Codable, Comparable, Sendable {
     public var sourceLabel: String {
         switch self {
         case .exactID, .nativeID, .verifiedAlias: "id"
+        case .iptvOrg: "iptv-org"
         case .idCase: "id-case"
         case .displayName, .providerName: "name"
         case .foreignFeed: "name-foreign-feed"

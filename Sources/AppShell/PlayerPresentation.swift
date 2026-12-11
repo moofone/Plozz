@@ -59,6 +59,8 @@ struct PlayerPresentation: View {
     @Environment(\.externalPlaybackContext) private var externalContext
     @State private var versionChoice = PlaybackVersionChoiceModel()
     @State private var versionChoiceFailed = false
+    @State private var rateLimited = false
+    @State private var preparationAttempt = 0
     @State private var sourceUnavailable = false
     @State private var versionChoiceFailureMessage: LocalizedStringResource = "Please try playing this video again."
 
@@ -109,7 +111,7 @@ struct PlayerPresentation: View {
                     .tint(.white)
             }
         }
-        .task {
+        .task(id: preparationAttempt) {
             if viewModel == nil {
                 guard externalContext?().isAuthorized != false else {
                     dismiss()
@@ -170,6 +172,9 @@ struct PlayerPresentation: View {
             dismiss()
         } : nil)
         .alert(sourceUnavailable ? "Source Unavailable" : "Couldn't load versions", isPresented: $versionChoiceFailed) {
+            if rateLimited && viewModel == nil {
+                Button("Try Again") { preparationAttempt += 1 }
+            }
             Button("Close player") { dismiss() }
         } message: {
             if sourceUnavailable {
@@ -253,7 +258,7 @@ struct PlayerPresentation: View {
             let opened = try await ExternalPlaybackRuntime.shared.launch(
                 item: activeRequest.item, startPosition: activeRequest.startPosition,
                 settings: playbackSettings, selection: deviceSettings.settings,
-                context: externalContext, isPresented: { isPresented }
+                context: externalContext, isPresented: { isPresented && activeRequest.linkAuthorization?() != false }
             )
             if opened { dismiss() }
             return opened
@@ -321,7 +326,9 @@ struct PlayerPresentation: View {
         outgoing.controls.versions.options = []
         outgoing.controls.versions.onSelect = nil
         let incomingRequest = request
+        let previousCancellation = versionChoice.lastPromptCancelledByViewer
         handoffTask = Task { @MainActor in
+            let handoffStart = Date()
             let request: PlayRequest
             do {
                 // An in-player version change or source failover is already a
@@ -330,6 +337,13 @@ struct PlayerPresentation: View {
                     ? try await preparedRequest(incomingRequest) : incomingRequest
             } catch is CancellationError {
                 handoffTask = nil
+                if preparesEpisodeHandoff || playlistIndex != nil, versionChoice.lastPromptCancelledByViewer != previousCancellation,
+                   !Task.isCancelled, isPresented, externalContext?().isAuthorized != false,
+                   activeRequest.linkAuthorization?() != false, viewModel === outgoing,
+                   outgoing.restoreUpNextAfterCancelledChoice() {
+                    updateVersionMenu()
+                    return
+                }
                 if isPresented { dismiss() }
                 return
             } catch {
@@ -338,25 +352,50 @@ struct PlayerPresentation: View {
                 showVersionChoiceFailure(error)
                 return
             }
+            let versionDone = Date()
             let prepared = preparesEpisodeHandoff
                 ? await outgoing.prepareEpisodeHandoff(to: request.item) : nil
+            let prefetchDone = Date()
             guard !Task.isCancelled, isPresented, externalContext?().isAuthorized != false,
-                  viewModel === outgoing else {
+                  !outgoing.isDismissingForDisplayTransition, viewModel === outgoing else {
                 await outgoing.discardEpisodeHandoff(prepared)
                 handoffTask = nil
                 return
             }
             let preserveDisplayMode = preparesEpisodeHandoff
                 && outgoing.shouldPreserveDisplayMode(forNext: prepared)
-            let prefetched = prepared?.inheritingPreservedDisplayMode(preserveDisplayMode)
-            await outgoing.stop(preserveDisplayMode: preserveDisplayMode)
+            let unchanged = preserveDisplayMode && outgoing.expectsUnchangedDisplayMode(forNext: prepared)
+            let prefetched = prepared?.inheritingPreservedDisplayMode(unchanged, keepingRange: preserveDisplayMode)
+            defer {
+                if preparesEpisodeHandoff, !unchanged, viewModel === outgoing {
+                    outgoing.cancelEpisodeHandoffFade()
+                }
+            }
+            if preparesEpisodeHandoff, !unchanged {
+                await outgoing.fadeBeforeEpisodeHandoff(keepingRange: preserveDisplayMode)
+                guard !Task.isCancelled, isPresented, externalContext?().isAuthorized != false,
+                      !outgoing.isDismissingForDisplayTransition, viewModel === outgoing else {
+                    await outgoing.discardEpisodeHandoff(prefetched)
+                    handoffTask = nil
+                    return
+                }
+            }
+            await outgoing.stop(
+                preserveDisplayMode: preserveDisplayMode,
+                advancingTo: preparesEpisodeHandoff ? incomingRequest.item : nil
+            )
+            HandoffDiagnostics.emit(
+                "handoff GAP episode=\(preparesEpisodeHandoff) prefetched=\(prepared != nil)"
+                    + " version=\(HandoffDiagnostics.ms(handoffStart, versionDone))"
+                    + " prefetch=\(HandoffDiagnostics.ms(versionDone, prefetchDone))"
+                    + " stop=\(HandoffDiagnostics.ms(prefetchDone)) total=\(HandoffDiagnostics.ms(handoffStart))"
+            )
             guard !Task.isCancelled, isPresented, externalContext?().isAuthorized != false,
-                  viewModel === outgoing else {
+                  !outgoing.isDismissingForDisplayTransition, viewModel === outgoing else {
                 await outgoing.discardEpisodeHandoff(prefetched)
                 handoffTask = nil
                 return
             }
-            if let playlistIndex { request.playlist?.advance(to: playlistIndex) }
             let incoming: PlayerViewModel
             do {
                 incoming = try make(request, prefetched, continuation)
@@ -366,6 +405,7 @@ struct PlayerPresentation: View {
                 showVersionChoiceFailure(error)
                 return
             }
+            if let playlistIndex { request.playlist?.advance(to: playlistIndex) }
             activeRequest = request
             viewModel = incoming
             handoffTask = nil
@@ -376,6 +416,12 @@ struct PlayerPresentation: View {
     private func preparedRequest(_ request: PlayRequest) async throws -> PlayRequest {
         try checkPresentationAuthorization()
         guard !request.item.isYouTubeTrailer else { throw AppError.invalidResponse }
+        // The link resolver already verified this item/file. Normal preparation
+        // discovers alternate editions and can silently retarget that selection.
+        if let authorized = request.linkAuthorization {
+            guard authorized() else { throw CancellationError() }
+            return request
+        }
         let opened = request.item.effectiveDiscPlayback(default: playbackSettings.discPlayback) == .openMenu
             ? request.item.requestingDiscPlayback(.openMenu) : request.item
         let prepared = try await PlaybackVersionChoiceModel.prepareWithFailover(
@@ -396,13 +442,15 @@ struct PlayerPresentation: View {
 
     private func checkPresentationAuthorization() throws {
         try Task.checkCancellation()
-        guard isPresented, externalContext?().isAuthorized != false else { throw CancellationError() }
+        guard isPresented, externalContext?().isAuthorized != false,
+              activeRequest.linkAuthorization?() != false else { throw CancellationError() }
     }
 
     private func showVersionChoiceFailure(_ error: Error) {
         guard isPresented else { return }
         viewModel?.setPaused(true)
         sourceUnavailable = error as? AppError == .unauthorized
+        if case .rateLimited = error as? AppError { rateLimited = true } else { rateLimited = false }
         versionChoiceFailureMessage = PlaybackVersionChoiceModel.reportFailure(error)
         versionChoiceFailed = true
     }

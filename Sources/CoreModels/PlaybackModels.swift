@@ -22,6 +22,8 @@ public struct MediaTrack: Hashable, Identifiable, Sendable {
     public var id: Int
     public var kind: Kind
     public var displayTitle: String
+    /// Original container track name, separate from a server-generated display label.
+    public var sourceTitle: String?
     /// BCP-47 / ISO language code if known (e.g. `en`, `fra`).
     public var language: String?
     /// Raw codec token from the source/demuxer, lowercased where known
@@ -47,10 +49,17 @@ public struct MediaTrack: Hashable, Identifiable, Sendable {
     /// `true` for commentary tracks (director/cast). Surfaces a "Commentary"
     /// qualifier on audio and subtitle labels.
     public var isCommentary: Bool
+    /// Explicit audio-description disposition; not inferred from a track name.
+    public var isVisualImpaired: Bool
     /// For subtitle tracks: credential-free instructions for loading subtitle
     /// text. Managed-provider credentials are resolved only when the engine or
     /// overlay begins I/O; local share sidecars reference their temporary file.
     public var deliverySource: SubtitleDeliverySource?
+    /// A server extraction of this exact stream in the playing original file.
+    /// Not the provider's inventory index; never valid for a server remux.
+    public var originalSubtitleStreamIndex: Int?
+    /// Provider inventory identity for the same file across playback renditions.
+    public var providerSubtitleID: String?
     /// `true` for image-based subtitles (PGS/VOBSUB/DVDSUB) that no on-device
     /// engine can render — only a server burn-in transcode shows them. A *text*
     /// subtitle embedded in the container (so it has no delivery source) is **not**
@@ -69,6 +78,7 @@ public struct MediaTrack: Hashable, Identifiable, Sendable {
         id: Int,
         kind: Kind,
         displayTitle: String,
+        sourceTitle: String? = nil,
         language: String? = nil,
         codec: String? = nil,
         profile: String? = nil,
@@ -79,6 +89,7 @@ public struct MediaTrack: Hashable, Identifiable, Sendable {
         isDTSX: Bool = false,
         isHearingImpaired: Bool = false,
         isCommentary: Bool = false,
+        isVisualImpaired: Bool = false,
         deliverySource: SubtitleDeliverySource? = nil,
         isImageBasedSubtitle: Bool = false,
         isExternal: Bool = false
@@ -86,6 +97,7 @@ public struct MediaTrack: Hashable, Identifiable, Sendable {
         self.id = id
         self.kind = kind
         self.displayTitle = displayTitle
+        self.sourceTitle = sourceTitle
         self.language = language
         self.codec = codec
         self.profile = profile
@@ -96,6 +108,7 @@ public struct MediaTrack: Hashable, Identifiable, Sendable {
         self.isDTSX = isDTSX
         self.isHearingImpaired = isHearingImpaired
         self.isCommentary = isCommentary
+        self.isVisualImpaired = isVisualImpaired
         self.deliverySource = deliverySource
         self.isImageBasedSubtitle = isImageBasedSubtitle
         self.isExternal = isExternal
@@ -252,31 +265,41 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
     /// Provider source revision used to retain asynchronously-probed facts only
     /// while the underlying file is unchanged.
     public var sourceRevision: String?
+    /// The whole file's bitrate in bits per second, when the provider reports only that and not the streams'.
+    /// Optional so older cached metadata remains readable.
+    public var bitrate: Int?
     public var video: VideoStream?
     public var audio: AudioStream?
     public var subtitle: SubtitleStream?
     /// All provider-reported audio languages for this file, not subtitle languages.
     /// Optional so older cached metadata remains readable.
     public var audioLanguages: [String]?
+    /// A resolution tier the provider states without describing the streams, e.g. `4K` for an IPTV title the panel
+    /// files under a 4K code. Shown only while ``video`` gives no dimensions: real stream facts always win.
+    public var declaredResolution: String?
 
     public init(
         container: String? = nil,
         fileSizeBytes: Int64? = nil,
         fileName: String? = nil,
         sourceRevision: String? = nil,
+        bitrate: Int? = nil,
         video: VideoStream? = nil,
         audio: AudioStream? = nil,
         subtitle: SubtitleStream? = nil,
-        audioLanguages: [String]? = nil
+        audioLanguages: [String]? = nil,
+        declaredResolution: String? = nil
     ) {
         self.container = container
         self.fileSizeBytes = fileSizeBytes
         self.fileName = fileName
         self.sourceRevision = sourceRevision
+        self.bitrate = bitrate
         self.video = video
         self.audio = audio
         self.subtitle = subtitle
         self.audioLanguages = audioLanguages?.isEmpty == false ? audioLanguages : nil
+        self.declaredResolution = declaredResolution
     }
 
     /// True when no useful field was populated (lets callers skip wiring it up).
@@ -285,10 +308,12 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
             && fileSizeBytes == nil
             && fileName == nil
             && sourceRevision == nil
+            && bitrate == nil
             && video == nil
             && audio == nil
             && subtitle == nil
             && audioLanguages?.isEmpty != false
+            && declaredResolution == nil
     }
 }
 
@@ -352,6 +377,8 @@ public struct PlaybackServerDecision: Codable, Hashable, Sendable {
 public struct PlaybackRequest: Hashable, Sendable {
     /// Host-selected policy for this playback, not provider metadata. Preview/live callers stay conservative.
     public var dolbyVisionFELConversion: Bool = false
+    /// Host-resolved policy; nil leaves classification to the engine's playback context.
+    public var videoUpscaling: PlaybackVideoUpscaling?
     public var discPlayback: DiscPlaybackBehavior = .playVideo
     public var discRegionOverride: UInt32? = nil
     public var discPlaylistOverride: Int? = nil
@@ -450,12 +477,46 @@ public struct PlaybackRequest: Hashable, Sendable {
     /// express no preference (engine uses the container default). Not part of the
     /// memberwise init so the many provider construction sites stay untouched.
     public var preferredAudioLanguages: [String] = []
-    /// Explicit provider/container stream index used only when a resolved
-    /// language cannot match because every audio track is untagged. Language
-    /// matching remains authoritative whenever tags exist; this deterministic
-    /// fallback prevents FFmpeg's unrelated best-stream heuristic from selecting
-    /// another untagged track over the provider-declared default.
+    /// Opaque identity of the provider's selected physical source (not its playback session).
+    public var audioSourceID: String?
+    public var rememberedMovieAudio: RememberedMovieAudio?
+    public var rememberedSeriesAudio: RememberedSeriesAudio?
+    /// Explicit stream for a verified manual choice, a regional match, or an untagged default.
     public var preferredAudioTrackID: Int?
+    /// Silo identifies audio rows by audio-only ordinal, not the container stream index.
+    public var decoderIndexedAudioTracks: [MediaTrack] { sourceProvider == .silo ? [] : audioTracks }
+    public var serverRenditionAudioOptions: StreamingPlaybackOptions? {
+        isTranscoding && !audioTracks.isEmpty ? streamingOptions : nil
+    }
+    public func independentAudioIDs(engine: PlaybackEngineKind) -> Bool {
+        sourceProvider == .silo && serverRenditionAudioOptions == nil && engine == .plozzigen
+    }
+    public func providerAudioTrack(for track: MediaTrack, in playedTracks: [MediaTrack], engine: PlaybackEngineKind) -> MediaTrack? {
+        guard independentAudioIDs(engine: engine) else { return audioTracks.first { $0.id == track.id } }
+        guard let i = playedTracks.firstIndex(of: track),
+              let j = AudioLanguagePolicy.counterpart(i, in: playedTracks, other: audioTracks) else { return nil }
+        return audioTracks[j]
+    }
+
+    /// Keep selectable engine IDs while filling metadata from verified provider counterparts.
+    public func enrichedAudioTracks(_ played: [MediaTrack], engine: PlaybackEngineKind) -> [MediaTrack] {
+        played.map { row in
+            var source = providerAudioTrack(for: row, in: played, engine: engine)
+            source?.id = row.id
+            return row.enriched(withProvider: source)
+        }
+    }
+
+    public func decoderAudioTrack(for track: MediaTrack, in discovered: [MediaTrack]) -> MediaTrack? {
+        guard let i = audioTracks.firstIndex(of: track),
+              let j = AudioLanguagePolicy.counterpart(i, in: audioTracks, other: discovered) else { return nil }
+        return discovered[j]
+    }
+    public func preferredAudioTrack(in tracks: [MediaTrack]) -> MediaTrack? {
+        rememberedMovieAudio?.match(in: tracks, copyID: audioSourceID)
+            ?? rememberedSeriesAudio?.match(in: tracks)
+            ?? AudioLanguagePolicy.regionalTrack(preferredAudioLanguages, in: tracks)
+    }
     /// Ordered ISO-639 subtitle languages to steer the engine's initial subtitle
     /// selection at load, the subtitle counterpart to `preferredAudioLanguages`.
     public var preferredSubtitleLanguages: [String] = []
@@ -583,18 +644,22 @@ public struct PlaybackProgress: Hashable, Sendable {
     /// position to render a Continue Watching progress bar (`position / duration`)
     /// — a bare position can't be turned into a percentage without it.
     public var durationSeconds: TimeInterval?
+    /// Set only when `durationSeconds` was measured by the engine for this file revision.
+    public var measuredFileRevision: String?
 
     public init(
         itemID: String,
         playSessionID: String?,
         positionSeconds: TimeInterval,
         isPaused: Bool,
-        durationSeconds: TimeInterval? = nil
+        durationSeconds: TimeInterval? = nil,
+        measuredFileRevision: String? = nil
     ) {
         self.itemID = itemID
         self.playSessionID = playSessionID
         self.positionSeconds = positionSeconds
         self.isPaused = isPaused
         self.durationSeconds = durationSeconds
+        self.measuredFileRevision = measuredFileRevision
     }
 }

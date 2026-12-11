@@ -152,6 +152,32 @@ final class LiveTVServerImportTests: XCTestCase {
         XCTAssertTrue(model.recentChannelIDs.isEmpty)
     }
 
+    func testServerChannelReferencesRevisionIncrementsOnReferenceUpdates() async throws {
+        let server = source()
+        let provider = ServerImportProvider(
+            channels: [ServerLiveTVChannel(id: "one", name: "Channel One")],
+            programs: []
+        )
+        let context = authorized(server, provider)
+        let imports = LiveTVPrototypeImportModel(
+            configuration: LiveTVSourcesConfiguration(playlists: [], servers: [server]),
+            loader: ServerMixPlaylistLoader(),
+            serverProviderResolver: { $0 == server.accountID ? context : nil }
+        )
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        XCTAssertEqual(imports.serverChannelReferencesRevision, 0)
+        XCTAssertTrue(imports.serverChannelReferences.isEmpty)
+
+        await imports.reload(into: model)
+        let afterLoad = imports.serverChannelReferencesRevision
+        XCTAssertGreaterThan(afterLoad, 0)
+        XCTAssertEqual(imports.serverChannelReferences.count, 1)
+
+        try imports.applyConfiguration(LiveTVSourcesConfiguration(playlists: [], servers: []), into: model)
+        XCTAssertGreaterThan(imports.serverChannelReferencesRevision, afterLoad)
+        XCTAssertTrue(imports.serverChannelReferences.isEmpty)
+    }
+
     func testSameProviderIDsAreNamespacedBySourceAndAccountAndNamesNeverChangeIdentity() async throws {
         let first = source(id: "first", accountID: "one")
         let second = source(id: "second", accountID: "two")
@@ -927,7 +953,13 @@ final class LiveTVServerImportTests: XCTestCase {
     }
 
     func testLastSeenReopenUsesCurrentHiddenPreferencesAndFiltersInsteadOfSavedAggregateCategories() async throws {
-        for boundary in ["hidden", "favorites-filter"] {
+        // Apple TV never restores Favorites only (its Favourites filter does that job), so only iOS reopens with it.
+        #if os(tvOS)
+        let boundaries = ["hidden"]
+        #else
+        let boundaries = ["hidden", "favorites-filter"]
+        #endif
+        for boundary in boundaries {
             let suite = "LiveTVServerImportTests.reopen.\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }

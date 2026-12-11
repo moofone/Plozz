@@ -62,6 +62,7 @@ public final class LiveTVSourcesCatalog {
         cache: LiveTVIndexedCache,
         loader: any LiveTVSourceLoading,
         preferencesStore: any LiveTVPreferencesStoring,
+        favoriteFilterStore: (any LiveTVFavoriteFilterStoring)? = nil,
         authority: @escaping @MainActor () throws -> LiveTVSourcesCatalogAuthority?,
         presentationIsAuthorized: @escaping @MainActor () -> Bool = { true },
         serverProviderResolver: @escaping LiveTVServerProviderResolver = { _ in nil },
@@ -75,7 +76,12 @@ public final class LiveTVSourcesCatalog {
         self.admission = admission
         self.clock = clock
         self.prepareSources = prepareSources
-        catalog = LiveTVPrototypeModel(now: clock(), channels: [], preferencesStore: preferencesStore)
+        catalog = LiveTVPrototypeModel(
+            now: clock(),
+            channels: [],
+            preferencesStore: preferencesStore,
+            favoriteFilterStore: favoriteFilterStore
+        )
         imports = LiveTVPrototypeImportModel(
             loader: loader, serverProviderResolver: serverProviderResolver, cache: cache,
             catalogIsAuthorized: { admission.isClearing || admission.isCurrent }

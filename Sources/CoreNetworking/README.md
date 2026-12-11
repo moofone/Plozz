@@ -9,8 +9,31 @@ and every provider/feature that talks to a remote server.
   - serializes an `Endpoint` against a `baseURL`,
   - returns `(Data, HTTPURLResponse)` or throws `AppError`,
   - exposes a typed `decode(_:from:baseURL:)` convenience.
+- Ordinary and foreground HTTP clients reuse separate process-wide session pools.
+  Discovery keeps per-client ephemeral sessions, including isolated cookie stores.
+  Overlapping bodyless GETs share a transfer only when URL, effective request
+  headers, session identity and redirect policy match **and the endpoint opts in**.
+  `allowsRequestCoalescing` defaults to false. Enable it at an audited read
+  definition, never for every GET in a provider or transport wrapper. Unreviewed
+  integrations remain independent; missing an opt-in costs a duplicate read,
+  not a suppressed action. This policy is independent of address retry.
+  Mutations, requests that disable address retry, and requests requiring their
+  own delivery evidence are never shared. This includes Plex write/session GETs
+  and Last.fm/Simkl challenge creation and consumption. Each caller retains its
+  own error mapping and diagnostics.
+  Reads used to authorize writes also need their own transfer: Jellyfin/Emby
+  item detail and Plex metadata stay independent so stale-reset checks cannot
+  join a response captured before newer playback. A bodyless GET is not enough
+  to establish sharing safety, even when completed responses are never cached.
+  `SharedAsyncRequests` provides the same independent-reader cancellation used
+  by Jellyfin discovery: the last cancelled reader retires the transfer, late
+  completions cannot overwrite replacements, and finished values are not cached.
 - `Endpoint`: a transport-agnostic request description (method, path, query,
   headers, body) — providers build these, not raw `URLRequest`s.
+  Redirects can follow normally, stay within the original origin, or use
+  `doNotFollow` to return the original redirect response and Location header.
+  The last policy blocks same-origin redirects too; use it for header-only
+  resolvers rather than fetching a human-facing destination.
 - `HTTPResponseDiagnostics`: opt-in task-local decode and paging evidence for library
   failures. It preserves the existing thrown `AppError` and fallback contracts,
   discards evidence when the enclosing operation succeeds, and retains at most
@@ -64,6 +87,14 @@ and every provider/feature that talks to a remote server.
   entry point. Backed by `OSLog` on Apple platforms, no-op on non-Apple
   hosts. Must never log tokens, Quick Connect secrets, or full
   `Authorization` headers.
+- `LocalMediaWatchStore`: durable, profile-and-source-scoped watch state for
+  shares and IPTV. Marking watched or unwatched clears progress but retains
+  the duration measured during playback, including across relaunch, so later
+  resume imports can still check runtime compatibility. Unknown durations stay
+  unknown; stale writes never replace newer state. Share show/season actions
+  update the indexed episode-file records in one persistence operation, with
+  timestamp ordering checked per episode. Containers derive their indicators
+  from those records rather than storing a separate played flag.
 
 ## Invariants
 
@@ -89,7 +120,8 @@ and every provider/feature that talks to a remote server.
   all four managed providers. These controlled protocol fixtures are not live
   upstream-server interoperability tests.
 - **Secret-safe by default.** `Authorization`, Quick Connect codes, Plex
-  tokens, etc. must not reach `PlozzLog` — pass redacted strings or omit.
+  tokens and profile PINs must not reach `PlozzLog` or Recent Activity.
+  The Plex Home switch request omits its entire URL from logging.
 - **Provider-agnostic.** No Jellyfin/Plex specifics here. Provider modules
   layer their own headers/DTOs on top.
 - **Throws `AppError`, not transport errors.** Non-2xx responses map onto

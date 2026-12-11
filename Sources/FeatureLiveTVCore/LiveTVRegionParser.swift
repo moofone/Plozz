@@ -3,7 +3,12 @@ import Foundation
 /// The name-reading part of `LiveTVChannelRegion`. Pure and free of the channel model so it can be tested on bare names.
 enum LiveTVRegionParser {
     /// A place at the end of the name, ignoring what providers append (quality, state code, call sign, "NEWS"), or a leading "CITY, ST".
-    static func places(inRawName raw: String) -> [String] {
+    /// When `country` matches a country-scoped regional table (`FR`, `GB`, `DE`, `AT`, `ES`, `NL`, `MX`, `BR`, `AU`, `PL`), reads
+    /// against that country's table only; otherwise uses the North American table so place names never collide across countries.
+    static func places(inRawName raw: String, country: String? = nil) -> [String] {
+        if let country, let rule = countryRules[country] {
+            return countryPlaces(inRawName: raw, rule: rule)
+        }
         let name = body(of: raw)
         guard !name.isEmpty, !raw.drop(while: \.isWhitespace).hasPrefix("24/7") else { return [] }
         var tokens = tokenize(name)
@@ -12,6 +17,131 @@ enum LiveTVRegionParser {
         let words = tokens.filter { !separators.contains($0) }.joined(separator: " ")
         if brandsContainingAPlace.contains(where: { words.hasSuffix($0) }) { return [] }
         return trailingPlaces(in: tokens, mayBeOnlyAPlace: hadBrandSuffix)
+    }
+
+    private struct CountryRule {
+        let index: [String: Entry]
+        let maxWords: Int
+        let brandExclusions: [String]
+        let extraNoiseWords: Set<String>
+        let serviceSuffixes: Set<String>
+        let allowBareKeys: Set<String>
+        let directionalPlaces: Set<String>
+        let directionalPrefixWords: Set<String>
+        let allowMultiplePlaces: Bool
+    }
+
+    private static let commonCountryNoiseWords: Set<String> = [
+        "HD", "SD", "FHD", "UHD", "4K", "8K", "RAW", "60FPS", "50FPS", "HEVC", "VIP", "LIVE", "TV",
+        "◉", "+1", "+", "3840P", "1080P", "720P", "NA", "SAT", "LOW", "BIT", "LOWBIT"
+    ]
+
+    private static let countryRules: [String: CountryRule] = {
+        func make(
+            _ code: String,
+            exclusions: [String] = [],
+            extraNoise: Set<String> = [],
+            serviceSuffixes: Set<String> = [],
+            allowBare: [String] = [],
+            directionalPlaces: Set<String> = [],
+            directionalPrefixes: Set<String> = [],
+            allowMultiple: Bool = false
+        ) -> CountryRule {
+            let idx = buildIndex(from: LiveTVPlaceNames.countryTables[code] ?? "")
+            return CountryRule(
+                index: idx,
+                maxWords: idx.values.map(\.words).max() ?? 1,
+                brandExclusions: exclusions,
+                extraNoiseWords: commonCountryNoiseWords.union(extraNoise),
+                serviceSuffixes: serviceSuffixes,
+                allowBareKeys: Set(allowBare.map(normalizedKey)),
+                directionalPlaces: directionalPlaces,
+                directionalPrefixWords: directionalPrefixes,
+                allowMultiplePlaces: allowMultiple
+            )
+        }
+        return [
+            "FR": make("FR", exclusions: ["PARIS PREMIERE"], extraNoise: ["1ERE", "PREMIERE"], serviceSuffixes: ["1ERE", "PREMIERE", "TV"]),
+            "GB": make("GB", exclusions: ["COMEDY CENTRAL", "MANCHESTER UNITED", "WESTWORLD", "SOUTH PARK", "EASTENDERS"], extraNoise: ["1"], serviceSuffixes: ["LIVE", "TV"], directionalPlaces: ["East of England", "West of England", "South of England", "Northern England", "Midlands"], directionalPrefixes: ["BBC", "ITV", "STV", "CHANNEL"]),
+            "DE": make("DE", exclusions: ["FC BAYERN", "BAYERN MUNCHEN", "BAYERN MUNICH", "COMEDY CENTRAL"], extraNoise: ["FERNSEHEN"], serviceSuffixes: ["TV", "FERNSEHEN"], allowBare: ["BR Fernsehen Nord", "BR Fernsehen Sud", "BR Fernsehen HD Nord", "BR Fernsehen HD Sud", "Hessischer Rundfunk", "HR", "SR", "Allgautv", "Augsburgtv", "TVIngolstadt"], allowMultiple: true),
+            "AT": make("AT", exclusions: ["RED BULL SALZBURG"], extraNoise: ["FERNSEHEN"], serviceSuffixes: ["TV", "FERNSEHEN"], allowBare: ["ORF2B", "ORF2K", "ORF2N", "ORF2O", "ORF2S", "ORF2St", "ORF2T", "ORF2V", "ORF2W", "Tiroler Heimat", "Landle"]),
+            "ES": make("ES", exclusions: ["REAL MADRID", "REALMADRID", "SEVILL AFC", "SEVILLA FC", "BETIS", "ATLETICO DE MADRID", "FC BARCELONA", "BARCA"], extraNoise: ["INT", "INTERNACIONAL", "GLOBAL", "EUROPA", "1", "2", "3", "4", "7", "8"], serviceSuffixes: ["TV", "SAT", "INT", "INTERNACIONAL", "GLOBAL", "EUROPA"], allowBare: ["AndaluciaTV", "Canal Sur", "CanalSur", "CanalSur2", "Canal Sur A", "AragonTV", "TPA", "IB3", "IB 3", "TVCanaria", "CMM", "CMMTV", "CyL7", "CyL8", "TV3", "TV3 Cat", "TV3 Cast", "TeveCat", "CanalExtremadura", "TVG", "TVGA2", "TeleMadrid", "Tele Madrid", "La Otra", "LaOtra", "7RM", "TVMurciana", "ETB", "ETB1", "ETB2", "ETB3", "ETB4", "A Punt", "APunt", "Beteve", "HuelvaTV", "LebrijaTV"]),
+            "NL": make("NL", exclusions: ["WILD WEST", "COMEDY CENTRAL"], extraNoise: ["TOTAAL"], serviceSuffixes: ["TV", "TOTAAL"], allowBare: ["AT5", "L1", "NH", "Oost", "UStad", "Studio040", "Den Haag Totaal"], directionalPlaces: ["Zuid-Holland", "Groningen"], directionalPrefixes: ["TV", "RTV", "OMROEP"]),
+            "MX": make("MX", exclusions: ["ACAPULCO SHORE", "REAL MADRID", "LA ROSA DE GUADALUPE"], extraNoise: ["4"]),
+            "BR": make("BR"),
+            "AU": make("AU"),
+            "PL": make("PL")
+        ]
+    }()
+
+    private static func matchCountryPlaceEnding(
+        at end: Int, in tokens: [String], rule: CountryRule
+    ) -> (start: Int, entry: Entry, matchedKey: String)? {
+        guard end > 0 else { return nil }
+        if closers.contains(tokens[end - 1]) {
+            let openChar = tokens[end - 1] == ")" ? "(" : "["
+            guard let open = tokens[..<end].lastIndex(of: openChar), open + 1 < end - 1 else { return nil }
+            let inner = Array(tokens[(open + 1)..<(end - 1)])
+            let k = key(of: inner)
+            if let entry = rule.index[k] {
+                return (open, entry, k)
+            }
+            return nil
+        }
+        if let matched = placeEnding(at: end, in: tokens, table: rule.index, maxWords: rule.maxWords) {
+            return (matched.start, matched.entry, key(of: tokens[matched.start..<end]))
+        }
+        return nil
+    }
+
+    private static func countryPlaces(inRawName raw: String, rule: CountryRule) -> [String] {
+        let name = body(of: raw)
+        guard !name.isEmpty, !raw.drop(while: \.isWhitespace).hasPrefix("24/7") else { return [] }
+        var tokens = tokenize(name)
+        let rawWords = tokens.filter { !separators.contains($0) }.joined(separator: " ")
+        if rule.brandExclusions.contains(where: { rawWords.contains($0) }) { return [] }
+        var hadServiceSuffix = false
+        while let last = tokens.last {
+            if separators.contains(last) && !closers.contains(last) { tokens.removeLast(); continue }
+            if matchCountryPlaceEnding(at: tokens.count, in: tokens, rule: rule) != nil { break }
+            if closers.contains(last) {
+                let openChar = last == ")" ? "(" : "["
+                guard let open = tokens.lastIndex(of: openChar) else { break }
+                let innerWords = tokens[(open + 1)..<(tokens.count - 1)].filter { !separators.contains($0) }
+                if !innerWords.isEmpty, innerWords.allSatisfy({ rule.extraNoiseWords.contains($0) }) {
+                    tokens.removeSubrange(open...)
+                    continue
+                }
+                break
+            }
+            if rule.extraNoiseWords.contains(last) {
+                if rule.serviceSuffixes.contains(last) { hadServiceSuffix = true }
+                tokens.removeLast()
+                continue
+            }
+            break
+        }
+        var end = tokens.count
+        var found: [(start: Int, entry: Entry, matchedKey: String)] = []
+        while end > 0 {
+            guard let matched = matchCountryPlaceEnding(at: end, in: tokens, rule: rule) else { break }
+            found.insert(matched, at: 0)
+            end = matched.start
+            guard rule.allowMultiplePlaces, end > 1, ["/", "-"].contains(tokens[end - 1]) else { break }
+            end -= 1
+        }
+        guard let first = found.first else { return [] }
+        let prefixWords = tokens[..<first.start].filter { !separators.contains($0) }
+        guard !prefixWords.isEmpty || hadServiceSuffix || rule.allowBareKeys.contains(first.matchedKey) else { return [] }
+        if !rule.directionalPlaces.isEmpty {
+            let prefixSet = Set(prefixWords)
+            if found.contains(where: { rule.directionalPlaces.contains($0.entry.canonical) && !rule.allowBareKeys.contains($0.matchedKey) }) {
+                guard !prefixSet.isDisjoint(with: rule.directionalPrefixWords) else { return [] }
+            }
+        }
+        var names: [String] = []
+        for item in found where names.last != item.entry.canonical { names.append(item.entry.canonical) }
+        return names
     }
 
     // MARK: Normalising
@@ -28,7 +158,9 @@ enum LiveTVRegionParser {
     /// Upper case, accent-free, compatibility-folded (superscript quality tags become plain letters) and without the provider's
     /// "CA EN:" style prefix.
     static func body(of raw: String) -> String {
-        var text = raw.decomposedStringWithCompatibilityMapping.folding(options: [.diacriticInsensitive], locale: nil).uppercased()
+        var text = raw.decomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: "Ł", with: "L").replacingOccurrences(of: "ł", with: "l")
+            .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
         if let colon = text.firstIndex(of: ":") {
             let prefix = text[..<colon]
             if prefix.count <= 8, prefix.allSatisfy({ $0.isLetter || $0.isNumber || " &/".contains($0) }) {
@@ -141,21 +273,25 @@ enum LiveTVRegionParser {
     private struct Entry { let canonical: String; let words: Int; let type: Character }
 
     /// Normalised term → canonical name; built once.
-    private static let index: [String: Entry] = {
+    private static let index: [String: Entry] = buildIndex(from: LiveTVPlaceNames.table)
+
+    private static func buildIndex(from table: String) -> [String: Entry] {
         var result: [String: Entry] = [:]
-        for line in LiveTVPlaceNames.table.split(separator: "\n") {
+        for line in table.split(separator: "\n") {
             let parts = line.split(separator: "|").map(String.init)
             guard parts.count == 3, let type = parts[2].first else { continue }
             let key = normalizedKey(parts[0])
             if result[key] == nil { result[key] = Entry(canonical: parts[1], words: key.split(whereSeparator: { $0 == " " || $0 == "-" }).count, type: type) }
         }
         return result
-    }()
+    }
 
     private static let maximumWords: Int = index.values.map(\.words).max() ?? 1
 
     static func normalizedKey(_ term: String) -> String {
-        let text = term.decomposedStringWithCompatibilityMapping.folding(options: [.diacriticInsensitive], locale: nil).uppercased()
+        let text = term.decomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: "Ł", with: "L").replacingOccurrences(of: "ł", with: "l")
+            .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
         return key(of: tokenize(text)[...])
     }
 
@@ -183,13 +319,15 @@ enum LiveTVRegionParser {
 
     /// The longest place whose last word is at `end - 1`: its first token's index, canonical name and type. A hyphen may sit inside
     /// a place ("WINSTON-SALEM").
-    private static func placeEnding(at end: Int, in tokens: [String]) -> (start: Int, entry: Entry)? {
+    private static func placeEnding(
+        at end: Int, in tokens: [String], table: [String: Entry] = index, maxWords: Int = maximumWords
+    ) -> (start: Int, entry: Entry)? {
         guard end > 0, !separators.contains(tokens[end - 1]) else { return nil }
-        for size in stride(from: min(maximumWords * 2, end), through: 1, by: -1) {
+        for size in stride(from: min(maxWords * 2, end), through: 1, by: -1) {
             let slice = tokens[(end - size)..<end]
             guard let first = slice.first, !separators.contains(first) else { continue }
             if slice.contains(where: { separators.contains($0) && $0 != "-" }) { continue }
-            if let entry = index[key(of: slice)] { return (end - size, entry) }
+            if let entry = table[key(of: slice)] { return (end - size, entry) }
         }
         return nil
     }

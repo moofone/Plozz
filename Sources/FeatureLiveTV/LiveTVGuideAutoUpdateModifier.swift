@@ -153,7 +153,7 @@ private struct LiveTVGuideAutoUpdateModifier: ViewModifier {
 
 public extension View {
     /// Keeps the active profile's saved programme guides current while the app is in the
-    /// foreground, following that profile's "Update guide automatically" setting. It also owns the profile's shared
+    /// foreground, following that profile's "Refresh while open" setting. It also owns the profile's shared
     /// refresh coordinator and publishes it to descendants as `\.savedGuideRefresh` for Settings "Sync Now".
     /// `didRefresh` is awaited once per shared run (timer or manual) after the sync-time themed artwork writer has
     /// prepared the run's committed inputs (the writer runs only when the root supplies `sources`, the profile's

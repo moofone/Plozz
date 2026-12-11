@@ -51,24 +51,24 @@ enum TrackMenuBuilder {
         preferred: [String?],
         locale: Locale = .current
     ) -> [PlayerTrackOption] {
-        tracks.sortedByPreferredLanguage(preferred).map { track in
-            let label = presentation(for: TrackLabeling.audioLabel(
-                    displayTitle: track.displayTitle,
-                    language: track.language,
-                    codec: track.codec,
-                    profile: track.profile,
-                    channels: track.channels,
-                    isAtmos: track.isAtmos,
-                    isDTSX: track.isDTSX,
-                    isCommentary: track.isCommentary,
-                    trackID: track.id,
-                    locale: locale
-                ), locale: locale)
+        let options = tracks.sortedByPreferredLanguage(preferred).map { track in
+            let label = withoutFormatTitles(TrackLabeling.audioLabel(
+                displayTitle: track.displayTitle, sourceTitle: track.sourceTitle, language: track.language,
+                codec: track.codec, profile: track.profile, channels: track.channels,
+                isAtmos: track.isAtmos, isDTSX: track.isDTSX, isCommentary: track.isCommentary,
+                isVisualImpaired: track.isVisualImpaired, trackID: track.id, locale: locale
+            ))
+            let badges = audioBadges(for: track)
+            // The pills carry the format, so the title keeps only what they can't say (language,
+            // Commentary...). UIKit menus can't draw pills, so their title keeps the format in words.
+            let shown = presentation(for: badges.isEmpty ? label : withoutFormat(label, trackID: track.id), locale: locale)
+            let native = presentation(for: label, locale: locale)
             return PlayerTrackOption(
-                id: track.id, title: label.text,
-                isSelected: track.id == selectedID, nativeTitle: label.nativeTitle
+                id: track.id, title: shown.text,
+                isSelected: track.id == selectedID, nativeTitle: native.nativeTitle, badges: badges
             )
         }
+        return disambiguatedOptions(options, locale: locale)
     }
 
     /// Primary subtitle picker rows: "Off" pinned first, real tracks
@@ -83,8 +83,9 @@ enum TrackMenuBuilder {
     ) -> [PlayerTrackOption] {
         guard !tracks.isEmpty else { return [] }
         var options = [subtitleOffOption(isSelected: selectedID == nil, locale: locale)]
-        options.append(contentsOf: tracks.sortedByPreferredLanguage(preferred).map { track in
-            let label = subtitlePresentation(track, detectedLanguages: detectedLanguages, locale: locale)
+        options.append(contentsOf: subtitlePresentations(
+            tracks.sortedByPreferredLanguage(preferred), detectedLanguages: detectedLanguages, locale: locale
+        ).map { track, label in
             return PlayerTrackOption(
                 id: track.id,
                 title: label.text,
@@ -92,7 +93,7 @@ enum TrackMenuBuilder {
                 isExternal: track.isExternal, nativeTitle: label.nativeTitle
             )
         })
-        return options
+        return disambiguatedOptions(options, locale: locale)
     }
 
     /// Second-line (dual) subtitle picker rows: "Off" pinned first, eligible
@@ -108,16 +109,19 @@ enum TrackMenuBuilder {
     ) -> [PlayerTrackOption] {
         guard !eligible.isEmpty else { return [] }
         var options = [subtitleOffOption(isSelected: selectedID == nil, locale: locale)]
-        options.append(contentsOf: eligible.sortedByPreferredLanguage(preferred).map { track in
-            let track = track.enriched(withProvider: providerTracks.first { $0.id == track.id })
-            let label = subtitlePresentation(track, detectedLanguages: detectedLanguages, locale: locale)
+        let tracks = eligible.sortedByPreferredLanguage(preferred).map { track in
+            track.enriched(withProvider: providerTracks.first { $0.id == track.id })
+        }
+        options.append(contentsOf: subtitlePresentations(
+            tracks, detectedLanguages: detectedLanguages, locale: locale
+        ).map { track, label in
             return PlayerTrackOption(
                 id: track.id,
                 title: label.text,
                 isSelected: track.id == selectedID, nativeTitle: label.nativeTitle
             )
         })
-        return options
+        return disambiguatedOptions(options, locale: locale)
     }
 
     /// The tracks a second subtitle line can show.
@@ -169,6 +173,71 @@ enum TrackMenuBuilder {
 
     // MARK: - Private
 
+    /// The info panel's audio pills for one track: codec with its layout, then Atmos or DTS:X.
+    static func audioBadges(for track: MediaTrack) -> [MediaBadge] {
+        var profile = MediaSourceMetadata.audioProfile(
+            track.profile, displayTitles: [track.displayTitle, track.sourceTitle]
+        ) ?? ""
+        if track.isAtmos, !profile.localizedCaseInsensitiveContains("atmos") { profile += " Atmos" } // l10n:content - format token
+        if track.isDTSX, !profile.localizedCaseInsensitiveContains("dts:x") { profile += " DTS:X" } // l10n:content - format token
+        return MediaSourceMetadata.audioBadges(codec: track.codec, profile: profile, channels: track.channels)
+    }
+
+    private static func withoutFormat(_ label: TrackLabel, trackID: Int) -> TrackLabel {
+        var base = label.base
+        // An untagged track is named after its format; with the pill beside it, that name would say it twice.
+        if case .content(let name) = base, words(name).allSatisfy({ formatWords.contains($0) || $0.allSatisfy(\.isNumber) }) {
+            base = .trackNumber(trackID)
+        }
+        return TrackLabel(base: base, qualifiers: label.qualifiers.filter {
+            switch $0 {
+            case .format, .channelCount: false
+            default: true
+            }
+        })
+    }
+
+    /// Drops a container title that only restates the format ("Surround 7.1", "English DTS-HD MA 5.1").
+    private static func withoutFormatTitles(_ label: TrackLabel) -> TrackLabel {
+        var known = formatWords
+        if case .content(let base) = label.base { known.formUnion(words(base)) }
+        return TrackLabel(base: label.base, qualifiers: label.qualifiers.filter {
+            guard case .title(let title) = $0 else { return true }
+            return !words(title).allSatisfy { known.contains($0) || $0.allSatisfy(\.isNumber) }
+        })
+    }
+
+    private static func words(_ text: String) -> Set<String> { // l10n:content - provider track title
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+    }
+
+    private static let formatWords: Set<String> = [ // l10n:content - codec and layout tokens in provider titles
+        "surround", "stereo", "mono", "channel", "channels", "ch", "audio", "sound", "lossless",
+        "dolby", "digital", "plus", "truehd", "atmos", "dd", "ddp", "eac3", "ac3", "joc",
+        "dts", "hd", "ma", "hra", "master", "high", "resolution", "x", "imax", "es",
+        "aac", "flac", "alac", "pcm", "lpcm", "opus", "vorbis", "mp3", "mp2", "wma"
+    ]
+
+    private static func disambiguatedOptions(_ options: [PlayerTrackOption], locale: Locale) -> [PlayerTrackOption] {
+        let counts = Dictionary(grouping: options, by: \.nativeTitle).mapValues(\.count)
+        // Reserve authored labels too: a numbered fallback must not copy another track's title.
+        var occupied = Set(options.map(\.nativeTitle))
+        return options.map { option in
+            guard option.id != PlayerTrackOption.offID, counts[option.nativeTitle, default: 0] > 1 else {
+                return option
+            }
+            let number = presentation(for: TrackLabel(base: .trackNumber(option.id)), locale: locale)
+            let suffix = LabelPresentation(content: " (") + number + .init(content: ")")
+            var result = option
+            repeat {
+                result.title = result.title + suffix.text
+                result.nativeTitle += suffix.nativeTitle
+            } while occupied.contains(result.nativeTitle)
+            occupied.insert(result.nativeTitle)
+            return result
+        }
+    }
+
     private static func bitmapPrimary(
         selectedPrimaryID: Int?,
         engineTracks: [MediaTrack],
@@ -190,10 +259,34 @@ enum TrackMenuBuilder {
         return PlayerTrackOption(id: PlayerTrackOption.offID, title: label.text, isSelected: isSelected, nativeTitle: label.nativeTitle)
     }
 
-    private static func subtitlePresentation(_ track: MediaTrack, detectedLanguages: [Int: String],
-                                             locale: Locale) -> LabelPresentation {
-        presentation(for: TrackLabeling.subtitleLabel(
+    private static func subtitlePresentations(
+        _ tracks: [MediaTrack], detectedLanguages: [Int: String], locale: Locale
+    ) -> [(MediaTrack, LabelPresentation)] {
+        var labels = tracks.map { subtitleLabel($0, detectedLanguages: detectedLanguages, locale: locale) }
+        let titles = labels.map { presentation(for: $0, locale: locale).nativeTitle }
+        let groups = Dictionary(grouping: tracks.indices, by: { titles[$0] })
+        for indices in groups.values where indices.count > 1 {
+            let formats = indices.map {
+                TrackLabeling.subtitleFormatHint(
+                    codec: tracks[$0].codec, isImageBased: tracks[$0].isImageBasedSubtitle,
+                    includesTextFormats: true
+                )
+            }
+            // Use known format differences before resorting to arbitrary track numbers.
+            guard Set(formats).count > 1 else { continue }
+            for (index, format) in zip(indices, formats) {
+                guard let format, !labels[index].qualifiers.contains(.format(format)) else { continue }
+                labels[index].qualifiers.append(.format(format))
+            }
+        }
+        return zip(tracks, labels).map { ($0, presentation(for: $1, locale: locale)) }
+    }
+
+    private static func subtitleLabel(_ track: MediaTrack, detectedLanguages: [Int: String],
+                                      locale: Locale) -> TrackLabel {
+        TrackLabeling.subtitleLabel(
             displayTitle: track.displayTitle,
+            sourceTitle: track.sourceTitle,
             language: track.language,
             codec: track.codec,
             isForced: track.isForced,
@@ -203,7 +296,7 @@ enum TrackMenuBuilder {
             detectedLanguage: detectedLanguages[track.id],
             trackID: track.id,
             locale: locale
-        ), locale: locale)
+        )
     }
 
     /// Composes a structured ``TrackLabel`` (base + qualifiers) into the final
@@ -241,9 +334,11 @@ enum TrackMenuBuilder {
             resource = .init("SDH", comment: "Subtitle/audio track qualifier for a hearing-impaired (SDH) track.")
         case .commentary:
             resource = .init("Commentary", comment: "Audio/subtitle track qualifier for a commentary track.")
+        case .audioDescription:
+            resource = .init("Audio Description", comment: "Audio track with narration describing visual content.")
         case .autoDetected:
             resource = .init("auto", comment: "Subtitle track qualifier appended when the shown language was guessed from the file's content rather than tagged by the provider.")
-        case .format(let value), .version(let value):
+        case .format(let value), .version(let value), .title(let value):
             return .init(content: value)
         case .channelCount(let channels):
             resource = .init(

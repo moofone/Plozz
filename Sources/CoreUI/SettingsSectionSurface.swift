@@ -6,10 +6,6 @@ extension ContainerValues {
 }
 
 #if os(iOS)
-private extension EnvironmentValues {
-    @Entry var settingsUsesSignInFields = false
-}
-
 private struct SettingsSignInTextFieldStyle: TextFieldStyle {
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration
@@ -58,6 +54,9 @@ private struct SettingsRowSeparator: View {
                 .frame(height: 1 / displayScale)
                 .padding(.leading, max(MobileSettingsMetrics.rowInset, inset))
                 .frame(maxHeight: .infinity, alignment: .bottom)
+                // Keep the hairline inside the row at fractional layout boundaries.
+                .offset(y: (floor(geometry.frame(in: .global).maxY * displayScale) / displayScale)
+                    - geometry.frame(in: .global).maxY)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -83,8 +82,7 @@ public extension View {
     /// Simple credential forms keep native placeholders and persistent accessible names.
     @ViewBuilder func settingsSignInFields() -> some View {
         #if os(iOS)
-        environment(\.settingsUsesSignInFields, true)
-            .textFieldStyle(SettingsSignInTextFieldStyle())
+        textFieldStyle(SettingsSignInTextFieldStyle())
         #else
         self
         #endif
@@ -102,12 +100,30 @@ public extension View {
 
     @ViewBuilder func settingsPreviewRow() -> some View {
         #if os(iOS)
-        padding(MobileSettingsMetrics.previewGridInset)
-            .containerValue(\.settingsContentOwnsInsets, true)
+        settingsRowInsets(horizontal: MobileSettingsMetrics.previewGridInset, vertical: MobileSettingsMetrics.previewGridInset)
         #else
         self
         #endif
     }
+
+    /// Illustrations and stacked controls need the full text gutter above them,
+    /// rather than the compact vertical inset of a single-line native control.
+    @ViewBuilder func settingsIllustratedRow() -> some View {
+        #if os(iOS)
+        settingsRowInsets(horizontal: MobileSettingsMetrics.rowInset, vertical: MobileSettingsMetrics.rowInset)
+        #else
+        self
+        #endif
+    }
+
+    #if os(iOS)
+    /// Replaces the group's default insets for a row that lays out its own content.
+    func settingsRowInsets(horizontal: CGFloat, vertical: CGFloat) -> some View {
+        padding(.horizontal, horizontal)
+            .padding(.vertical, vertical)
+            .containerValue(\.settingsContentOwnsInsets, true)
+    }
+    #endif
 
     /// Use inside a control's label when it shares a row with other controls.
     @ViewBuilder func settingsControlTarget() -> some View {
@@ -158,16 +174,12 @@ public struct SettingsMenuValue: View {
     }
 }
 
-/// A persistent label for a native settings input. The surrounding group owns its surface and insets.
+/// A native settings input with a persistent accessible name and optional save status.
 public struct SettingsInputRow<Input: View>: View {
     private let title: LocalizedStringResource
     private let status: Text?
     private let axis: Axis
     private let input: Input
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    #if os(iOS)
-    @Environment(\.settingsUsesSignInFields) private var usesSignInFields
-    #endif
 
     public init(
         _ title: LocalizedStringResource, status: Text? = nil, axis: Axis = .vertical,
@@ -180,24 +192,7 @@ public struct SettingsInputRow<Input: View>: View {
     }
 
     public var body: some View {
-        #if os(iOS)
-        if usesSignInFields {
-            VStack(alignment: .leading, spacing: 4) {
-                input
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel(Text(title))
-                if let status { status.font(SettingsRowMetrics.descriptionFont) }
-            }
-        } else {
-            labeledInput
-        }
-        #else
-        labeledInput
-        #endif
-    }
-
-    @ViewBuilder private var labeledInput: some View {
-        if axis == .horizontal && !dynamicTypeSize.isAccessibilitySize {
+        if axis == .horizontal {
             LabeledContent {
                 VStack(alignment: .trailing, spacing: 4) {
                     input
@@ -216,27 +211,12 @@ public struct SettingsInputRow<Input: View>: View {
             }
             .settingsFormRowLayout()
         } else {
-            stackedInput
-        }
-    }
-
-    private var stackedInput: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title)
-                    .plozzForeground(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-                if let status {
-                    Spacer()
-                    status
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                input
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .accessibilityLabel(Text(title))
+                if let status { status.font(SettingsRowMetrics.descriptionFont) }
             }
-            .font(SettingsRowMetrics.descriptionFont)
-            input
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .accessibilityLabel(Text(title))
         }
     }
 }
@@ -297,6 +277,17 @@ public struct SettingsDisclosureLabel<Title: View, Value: View>: View {
 /// claim the cell's primary action, including taps on a sibling picker's label.
 public struct SettingsSectionGroup<Content: View, Footer: View>: View {
     @Environment(\.themePalette) private var palette
+    private var isFirstCard = true
+    private var isLastCard = true
+    #if os(iOS)
+    public func connectedCard(first: Bool, last: Bool) -> Self {
+        var group = self
+        group.isFirstCard = first
+        group.isLastCard = last
+        return group
+    }
+    #endif
+
     private let title: Text?
     private let content: Content
     private let footer: Footer
@@ -306,6 +297,9 @@ public struct SettingsSectionGroup<Content: View, Footer: View>: View {
     /// which would touch every call site in the app. A header accessory is a
     /// single small control, so the cost is irrelevant here.
     private let accessory: AnyView?
+    /// One line under the title saying what the section is for (`sectionDescription(_:)`); it reads as part of the header, so
+    /// it never looks like it belongs to the section above, as a footer can.
+    private var description: Text?
 
     /// Section header that is app COPY — the common case, so literals still work.
     public init(
@@ -387,10 +381,29 @@ public struct SettingsSectionGroup<Content: View, Footer: View>: View {
                 .padding(.top, 8)
                 #endif
             }
+            if let description {
+                description
+                    .font(SettingsRowMetrics.helperFont)
+                    .plozzForeground(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    #if os(iOS)
+                    .padding(.horizontal, horizontalInset)
+                    #endif
+                    .padding(.bottom, 6)
+            }
 
+            let cardRadii = SettingsFormMetrics.rowCornerRadii(first: isFirstCard, last: isLastCard, outer: cornerRadius)
             VStack(spacing: 0) {
                 Group(subviews: content) { subviews in
                     ForEach(subviews) { subview in
+                        #if os(iOS)
+                        let first = subview.id == subviews.first?.id
+                        let last = subview.id == subviews.last?.id
+                        let radii = RectangleCornerRadii(
+                            topLeading: first ? cardRadii.topLeading : 0, bottomLeading: last ? cardRadii.bottomLeading : 0,
+                            bottomTrailing: last ? cardRadii.bottomTrailing : 0, topTrailing: first ? cardRadii.topTrailing : 0
+                        )
+                        #endif
                         subview
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, subview.containerValues.settingsContentOwnsInsets ? 0 : horizontalInset)
@@ -400,13 +413,9 @@ public struct SettingsSectionGroup<Content: View, Footer: View>: View {
                             #endif
                             .contentShape(Rectangle())
                             #if os(iOS)
-                            .modifier(SettingsSearchRowHighlight(
-                                isFirst: subview.id == subviews.first?.id,
-                                isLast: subview.id == subviews.last?.id,
-                                cornerRadius: cornerRadius
-                            ))
+                            .modifier(SettingsSearchRowHighlight(cornerRadii: radii))
                             .overlayPreferenceValue(SettingsRowTitleAnchorKey.self) { titles in
-                                if subview.id != subviews.last?.id {
+                                if !last {
                                     SettingsRowSeparator(titles: titles)
                                 }
                             }
@@ -439,7 +448,7 @@ public struct SettingsSectionGroup<Content: View, Footer: View>: View {
             // cell's primary action, stealing taps from sibling controls.
             .pickerStyle(.menu)
             #endif
-            .settingsGroupSurface(cornerRadius: cornerRadius)
+            .settingsGroupSurface(cornerRadii: cardRadii)
 
             footer
                 .font(SettingsRowMetrics.helperFont)
@@ -454,6 +463,15 @@ public struct SettingsSectionGroup<Content: View, Footer: View>: View {
         #if !os(tvOS)
         .listRowSeparator(.hidden)
         #endif
+    }
+}
+
+public extension SettingsSectionGroup {
+    /// Adds a line under the section's title saying what the section is for.
+    func sectionDescription(_ text: Text) -> Self {
+        var copy = self
+        copy.description = text
+        return copy
     }
 }
 

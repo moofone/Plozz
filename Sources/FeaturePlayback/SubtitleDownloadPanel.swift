@@ -6,7 +6,7 @@ import CoreModels
 /// The in-player subtitle **search + download** screen, extracted from
 /// `PlayerControls`. Shows a spinner while searching, the ranked results (with
 /// Forced/SDH badges) to pick from, or a friendly empty/error state. Picking a
-/// result downloads it server-side and hot-loads it into the running player.
+/// result acquires it from the named source for the running player.
 ///
 /// Pure content: it reads `model.subtitleDownload.state` and drives
 /// `actions.downloadRemoteSubtitle`, threading the shared `@FocusState` so its
@@ -23,7 +23,6 @@ struct SubtitleDownloadScreen: View {
             subtitleDownloadStatus(
                 systemImage: "magnifyingglass",
                 title: "Searching for subtitles…",
-                detail: "Looking through your server's subtitle source.",
                 showSpinner: true
             )
         case .results(let subs):
@@ -31,8 +30,7 @@ struct SubtitleDownloadScreen: View {
         case .empty:
             subtitleDownloadStatus(
                 systemImage: "text.magnifyingglass",
-                title: "No subtitles found",
-                detail: "Nothing matched in your language. Check that a subtitle source, such as OpenSubtitles, is set up on your server."
+                title: "No matching subtitles were found."
             )
         case .downloading:
             subtitleDownloadStatus(
@@ -62,7 +60,7 @@ struct SubtitleDownloadScreen: View {
         }
     }
 
-    private func subtitleDownloadStatus(systemImage: String, title: LocalizedStringResource, detail: LocalizedStringResource, showSpinner: Bool = false) -> some View {
+    private func subtitleDownloadStatus(systemImage: String, title: LocalizedStringResource, detail: LocalizedStringResource? = nil, showSpinner: Bool = false) -> some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 if showSpinner {
@@ -72,11 +70,13 @@ struct SubtitleDownloadScreen: View {
                 }
                 Text(title).font(.callout.weight(.semibold))
             }
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(Color.primary.opacity(0.7))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Color.primary.opacity(0.7))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, 40)
         // Fill the pinned Download-screen height and centre, so the spinner /
@@ -96,7 +96,7 @@ struct SubtitleDownloadScreen: View {
                     actions.downloadRemoteSubtitle(sub)
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        MarqueeText(text: Self.remoteSubtitleTitle(sub), font: .body)
+                        MarqueeText(text: Self.remoteSubtitleTitle(sub), isFocused: focus == .row(index))
                         HStack(spacing: 8) {
                             Text(Self.remoteSubtitleDetail(sub))
                                 .font(.caption2)
@@ -131,7 +131,7 @@ struct SubtitleDownloadScreen: View {
     private static func remoteSubtitleDetail(_ sub: RemoteSubtitle) -> String {   // l10n:content — subtitle file metadata from the provider
         var parts: [String] = []
         if let provider = sub.providerName, !provider.isEmpty,
-           !provider.lowercased().replacingOccurrences(of: " ", with: "").contains("opensubtitles") {
+           sub.openSubtitlesFile != nil || !provider.lowercased().replacingOccurrences(of: " ", with: "").contains("opensubtitles") {
             parts.append(provider)
         }
         if let language = sub.language,
@@ -239,8 +239,8 @@ private struct SubtitleFileMatchPreviewFooter: View {
 
 /// The compact subtitle **timing** screen reached from the header Sync chip:
 /// nudge the primary subtitle earlier/later to line it up with the audio. A
-/// single − / value / + stepper in 50 ms steps (matching the Speed stepper's
-/// look), with a dynamic hint stating the current earlier/later result. Only
+/// single-focus settings stepper in 50 ms steps, with held Left/Right and Reset.
+/// Changes apply immediately to the subtitle timeline. Only
 /// offered when the app's overlay owns the active subtitle, so the chip that
 /// opens it is gated the same way. Extracted from `PlayerControls`; the shared
 /// `delayLabel` / `subtitleSyncHint` formatters stay on `PlayerControls` because
@@ -249,65 +249,149 @@ struct SubtitleSyncScreen: View {
     let model: PlayerControlsModel
     let actions: PlayerOptionsActions
     @FocusState.Binding var focus: PlayerControls.FocusSlot?
+    var allowsResetFocus = true
+    var onControlFocus: () -> Void = {}
+
+    var body: some View {
+        PlaybackSyncScreen(
+            value: model.subtitleDelaySeconds,
+            hint: PlayerControls.subtitleSyncHint(model.subtitleDelaySeconds),
+            range: -10...10, showsReset: true,
+            onChange: actions.setSubtitleDelay, focus: $focus,
+            allowsResetFocus: allowsResetFocus, onControlFocus: onControlFocus
+        )
+    }
+}
+
+struct PlaybackSyncScreen: View {
+    let value: TimeInterval
+    let hint: LocalizedStringResource
+    let range: ClosedRange<TimeInterval>
+    var showsReset = false
+    var step: TimeInterval = 0.05
+    let onChange: (TimeInterval) -> Void
+    @FocusState.Binding var focus: PlayerControls.FocusSlot?
+    var allowsResetFocus = true
+    var onControlFocus: () -> Void = {}
+    @State private var stepperFocusRequest = 0
+
+    private var indices: ClosedRange<Int> {
+        Int((range.lowerBound / step).rounded())...Int((range.upperBound / step).rounded())
+    }
 
     var body: some View {
         VStack(spacing: 20) {
-            delayStepper(
-                value: model.subtitleDelaySeconds,
-                minusSlot: 0,
-                plusSlot: 1,
-                step: 0.05,
-                onAdjust: { actions.setSubtitleDelay(model.subtitleDelaySeconds + $0) }
+            SettingsStepper(
+                options: Array(indices),
+                selection: Binding(
+                    get: { Int((value / step).rounded()) },
+                    set: { onChange(Double($0) * step) }
+                ),
+                compact: true,
+                onFocusChange: {
+                    if $0 {
+                        focus = .row(0)
+                        onControlFocus()
+                    }
+                },
+                verbatimTitle: { PlayerControls.delayLabel(Double($0) * step) }
             )
-            Text(PlayerControls.subtitleSyncHint(model.subtitleDelaySeconds))
+            .reservingValueWidth(for: [indices.lowerBound, indices.upperBound])
+            .swipeToAdjust()
+            .focusOnRequest(stepperFocusRequest)
+            .accessibilityLabel("Subtitle Delay")
+            .frame(maxWidth: .infinity)
+            .plozzFocusSection()
+            Text(hint)
                 .font(.callout)
                 .foregroundStyle(Color.primary.opacity(0.6))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
-                .animation(.easeInOut(duration: 0.15), value: model.subtitleDelaySeconds)
+                .animation(.easeInOut(duration: 0.15), value: value)
+            if showsReset {
+                Button("Reset") {
+                    onChange(0)
+                    stepperFocusRequest &+= 1
+                }
+                .focused($focus, equals: .row(1))
+                .disabled(value == 0 || !allowsResetFocus)
+            }
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 28)
     }
+}
 
-    /// A compact − / value / + stepper for the subtitle-sync screen. The ± are
-    /// discrete focusable chips (bound to `minusSlot` / `plusSlot`) that reuse the
-    /// Speed stepper's circular `StepperButtonStyle`; the live value sits centred
-    /// between them in ms.
-    private func delayStepper(
-        value: TimeInterval,
-        minusSlot: Int,
-        plusSlot: Int,
-        step: TimeInterval,
-        onAdjust: @escaping (TimeInterval) -> Void
-    ) -> some View {
-        HStack(spacing: 24) {
-            Button { onAdjust(-step) } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 56, height: 56)
+struct AudioSyncScreen: View {
+    let model: PlayerControlsModel
+    let actions: PlayerOptionsActions
+    @FocusState.Binding var focus: PlayerControls.FocusSlot?
+    var allowsResetFocus = true
+    var onControlFocus: () -> Void = {}
+    @State private var stepperFocusRequest = 0
+    private var adjustment: PlayerAudioSyncEditor { model.audioSyncAdjustment }
+
+    private var value: TimeInterval { adjustment.value ?? model.audioDelaySeconds }
+    private var steps: ClosedRange<Int> {
+        Int((adjustment.range.lowerBound * 100).rounded())...Int((adjustment.range.upperBound * 100).rounded())
+    }
+
+    var body: some View {
+        VStack(spacing: 20) {
+            SettingsStepper(
+                options: Array(steps),
+                selection: Binding(
+                    get: { Int((value * 100).rounded()) },
+                    set: { change(Double($0) / 100) }
+                ),
+                compact: true,
+                onFocusChange: {
+                    if $0 {
+                        focus = .row(0)
+                        onControlFocus()
+                    }
+                },
+                verbatimTitle: { PlayerControls.delayLabel(Double($0) / 100) }
+            )
+            .reservingValueWidth(for: [steps.lowerBound, steps.upperBound])
+            .onDirectionalAdjustment({ forward, repeating in
+                adjustment.nudge(from: model.audioDelaySeconds, forward: forward, repeating: repeating,
+                                 applyLive: actions.setAudioDelayLive, commit: actions.setAudioDelay)
+            }, onEditingEnded: {
+                adjustment.endEditing(cancelled: $0, commit: actions.setAudioDelay)
+            })
+            .swipeToAdjust(onEditingBegan: { adjustment.beginEditing() })
+            .focusOnRequest(stepperFocusRequest)
+            .accessibilityLabel("Audio Delay")
+            .frame(maxWidth: .infinity)
+            .plozzFocusSection()
+            Text(PlayerControlsModel.audioSyncHint(for: value))
+                .font(.callout)
+                .foregroundStyle(Color.primary.opacity(0.6))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+            Button("Reset") {
+                adjustment.cancel()
+                change(0)
+                stepperFocusRequest &+= 1
             }
-            .buttonStyle(StepperButtonStyle())
-            .focused($focus, equals: .row(minusSlot))
-
-            Text(PlayerControls.delayLabel(value))
-                .font(.title3.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(Color.primary)
-                .contentTransition(.numericText())
-                .animation(.easeOut(duration: 0.16), value: value)
-                .frame(minWidth: 104)
-
-            Button { onAdjust(step) } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 56, height: 56)
-            }
-            .buttonStyle(StepperButtonStyle())
-            .focused($focus, equals: .row(plusSlot))
+            .focused($focus, equals: .row(1))
+            .disabled(value == 0 || !allowsResetFocus)
         }
-        .padding(.vertical, 4)
+        .padding(28)
+        .onDisappear { adjustment.cancel() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            adjustment.cancel()
+        }
+        .onChange(of: model.infoCard.sourceItemID) { _, _ in adjustment.cancel() }
+        .onChange(of: model.infoCard.sourceAccountID) { _, _ in adjustment.cancel() }
+    }
+
+    private func change(_ value: TimeInterval) {
+        adjustment.change(to: value, current: model.audioDelaySeconds,
+                          applyLive: actions.setAudioDelayLive, commit: actions.setAudioDelay)
     }
 }
 #endif

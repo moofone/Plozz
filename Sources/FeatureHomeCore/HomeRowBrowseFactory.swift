@@ -15,28 +15,40 @@ enum HomeRowBrowseFactory {
     ) -> HomeRowBrowseModel {
         if let definition = row.choice.collectionSection {
             let sources = definition.availableSources(accounts: accounts, visibility: visibility)
-            let session = HomeContentPageLoader.Session(
-                accounts: accounts, visibility: visibility, recommendationScope: recommendationScope,
-                expandsRecentlyAdded: !definition.query.isDefault, identitySources: identitySources, homeSnapshot: homeSnapshot
-            )
-            let recent: HomeRowBrowseModel? = definition.query.isDefault && sources.contains(where: { $0.home == .recentlyAdded }) ? make(
+            let recent: HomeRowBrowseModel? = sources.contains(where: { $0.home == .recentlyAdded }) ? make(
                 .init(choice: .init(id: .global(.recentlyAdded), title: "", isProviderDefault: false),
                       source: .home(.init(kind: .recentlyAdded, items: []))),
                 accounts: accounts, visibility: visibility, libraries: libraries,
-                identitySources: identitySources, allowHiddenSource: true, isCurrent: isCurrent
+                identitySources: identitySources, recommendationScope: recommendationScope,
+                allowHiddenSource: true, isCurrent: isCurrent
             ) : nil
-            let pager = HomeContentPager(
-                sources: sources, serverInfo: accounts.sourceServerInfo(), identitySources: identitySources
-            ) { source, start, limit in
-                if source.home == .recentlyAdded, let recent {
-                    return try await recent.page(start: start, limit: limit)
+            func pager(expanded: Bool) -> HomeContentPager {
+                let session = HomeContentPageLoader.Session(
+                    accounts: accounts, visibility: visibility, recommendationScope: recommendationScope,
+                    expandsRecentlyAdded: expanded, identitySources: identitySources, homeSnapshot: homeSnapshot
+                )
+                return HomeContentPager(
+                    sources: sources, serverInfo: accounts.sourceServerInfo(), identitySources: identitySources
+                ) { source, start, limit in
+                    if !expanded, source.home == .recentlyAdded, let recent {
+                        return try await recent.page(start: start, limit: limit)
+                    }
+                    return try await session.load(source, start: start, limit: limit)
                 }
-                return try await session.load(source, start: start, limit: limit)
             }
             let admitted = !sources.isEmpty && visibility.isHomeRowVisible(row.choice)
+            let preview: [MediaItem]
+            if sources == definition.sources, case let .library(shelf) = row.source {
+                preview = shelf.section.items
+            } else {
+                // A merged preview cannot be attributed to just the remaining sources.
+                preview = []
+            }
             return HomeRowBrowseModel(
                 title: definition.title, localizedTitle: definition.localizedTitle, style: .poster,
-                contentPager: pager, watchlistDates: definition.usesWatchlistDates,
+                snapshot: preview, contentPager: pager(expanded: false),
+                expandedContentPager: sources.contains { $0.expandsForSavedQuery(in: accounts) } ? pager(expanded: true) : nil,
+                watchlistDates: definition.usesWatchlistDates,
                 query: definition.query, isCurrent: { admitted && isCurrent() }
             )
         }
@@ -50,6 +62,7 @@ enum HomeRowBrowseFactory {
         var isRecentlyAdded = false
         var watchlistDates = false
         var isContinueWatching = false
+        var isNextUp = false
 
         func append(
             accountID: String, libraryID: String? = nil, history: Bool = false,
@@ -80,6 +93,7 @@ enum HomeRowBrowseFactory {
             isContinueWatching = home.kind == .continueWatching
             watchlistDates = home.kind == .watchlist
             if home.kind == .recentlyAdded {
+                style = .poster.forMediaGroup(snapshot)
                 mergesSources = true
                 isRecentlyAdded = true
                 for account in accounts {
@@ -114,10 +128,14 @@ enum HomeRowBrowseFactory {
             let section = libraryRow.section
             isContinueWatching = section.id == "continueWatching"
                 || row.choice.serverRow?.section.kind == .continueWatching
+            isNextUp = section.id == "nextUp" || row.choice.serverRow?.section.kind == .nextUp
             // Collection-cover shape reflects its artwork and cover preference,
             // not the special presentation of a history or collection-member rail.
             if CollectionCoverLayout.isCollectionGroup(section.items) {
                 style = section.style
+            } else if section.id != "continueWatching" {
+                // The Home rail's explicit shape does not change its destination grid.
+                style = .poster.forMediaGroup(section.items)
             }
             title = section.title
             localizedTitle = section.localizedTitle
@@ -144,12 +162,9 @@ enum HomeRowBrowseFactory {
                     isRecentlyAdded = true
                     append(accountID: library.accountID, libraryID: library.library.id, recentlyAdded: true) {
                         provider, start, limit in
-                        let page = try await provider.items(
-                            in: library.library.id, kind: library.library.kind,
-                            page: .init(startIndex: start, limit: limit, sort: .init(field: .dateAdded, direction: .descending))
+                        try await provider.libraryRecentlyAddedPage(
+                            in: library.library.id, kind: library.library.kind, startIndex: start, limit: limit
                         )
-                        guard page.startIndex == start, page.items.count <= limit else { throw AppError.invalidResponse }
-                        return try HomeRowPage(page)
                     }
                 } else if section.id == LibraryHomeRowKind.nextUp.rawValue {
                     append(accountID: library.accountID, libraryID: library.library.id) { provider, start, limit in
@@ -169,6 +184,9 @@ enum HomeRowBrowseFactory {
                     }
                 }
             }
+        case let .releases(releases):
+            snapshot = releases.map(\.item)
+            style = .landscape
         case .liveTV:
             break
         }
@@ -177,13 +195,18 @@ enum HomeRowBrowseFactory {
         let curatesProgress = isContinueWatching
         if curatesProgress { snapshot = snapshot.filter(ContinueWatchingPolicy.admits) }
         let serverInfo = accounts.sourceServerInfo()
+        if let sourceAccount = row.choice.serverRow?.accountID ?? row.choice.library?.accountID,
+           !loaders.isEmpty, !accounts.contains(where: { $0.account.id == sourceAccount }) {
+            snapshot = []
+        }
         let isAdmitted = (allowHiddenSource || visibility.isHomeRowVisible(row.choice))
             && row.choice.library.map { visibility.isEnabled($0.key) } != false
         return HomeRowBrowseModel(
             title: title, localizedTitle: localizedTitle, titleSuffix: titleSuffix,
             style: style,
             snapshot: snapshot, loaders: loaders, snapshotProvider: snapshotProvider,
-            watchlistDates: watchlistDates, isCurrent: { isAdmitted && isCurrent() }
+            watchlistDates: watchlistDates, preservesNextUpSuggestions: isContinueWatching || isNextUp,
+            isCurrent: { isAdmitted && isCurrent() }
         ) { groups in
             let items = mergeSources ? MediaItemMerger.merge(
                 HomeAggregator.interleave(groups), serverInfo: { serverInfo[$0] }, identitySources: identitySources

@@ -62,17 +62,20 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_jellyfin._tcp</string>
+		<string>_emby._tcp</string>
 		<string>_smb._tcp</string>
 		<string>_plozz-pair._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Plozz uses the camera to scan the setup code shown on your other device.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Plozz uses your local network to discover media servers and network shares.</string>
+	<string>Plozz uses your local network to connect to your media server or network shares and to find nearby devices for setup.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Plozz uses device motion to follow your phone's landscape direction during playback.</string>
 	<key>OMDBAPIKey</key>
 	<string>$(OMDB_API_KEY)</string>
+	<key>PlozzCloudContainer</key>
+	<string>$(PLOZZ_CLOUD_CONTAINER)</string>
 	<key>PlozzDevelopmentFeature</key>
 	<string>$(PLOZZ_DEV_FEATURE)</string>
 	<key>PlozzReleaseChannel</key>
@@ -91,6 +94,8 @@
 	<string>$(TMDB_PROXY_BASE_URL)</string>
 	<key>TVDBAPIKey</key>
 	<string>$(TVDB_API_KEY)</string>
+	<key>OpenSubtitlesAPIKey</key>
+	<string>$(OPENSUBTITLES_API_KEY)</string>
 	<key>TraktClientID</key>
 	<string>$(TRAKT_CLIENT_ID)</string>
 	<key>UIAppFonts</key>

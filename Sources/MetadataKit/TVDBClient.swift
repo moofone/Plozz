@@ -407,7 +407,34 @@ public actor TVDBClient {
         } else {
             id = await resolve(title: title, year: year, isMovie: isMovie)?.tvdbID
         }
-        guard let id, let token = await ensureToken() else { return nil }
+        guard let id, let record = await artworkRecord(id: id, isMovie: isMovie) else { return nil }
+        let artworks = record.artworks ?? []
+        return prefersPortrait ? Self.bestPortraitHero(artworks) : Self.bestBackdrop(artworks)
+    }
+
+    func posterURL(
+        title: String,  // l10n:content — media title used as a TheTVDB lookup key
+        year: Int?, isMovie: Bool, tvdbID: String?, language: String
+    ) async -> URL? {
+        guard config.isConfigured else { return nil }
+        let match = tvdbID?.nonEmpty == nil ? await resolve(title: title, year: year, isMovie: isMovie) : nil
+        guard let id = tvdbID?.nonEmpty ?? match?.tvdbID,
+              let record = await artworkRecord(id: id, isMovie: isMovie) else { return match?.posterURL }
+        return Self.preferredPoster(record.artworks ?? [], isMovie: isMovie, language: language)
+            ?? record.image?.nonEmpty.flatMap(Self.imageURL) ?? match?.posterURL
+    }
+
+    static func preferredPoster(_ artworks: [Artwork], isMovie: Bool, language: String) -> URL? {
+        let code = TVDBLocale.languageIdentifier(language)
+        // TVDB distinguishes series/movie posters from season posters and character art.
+        let posters = artworks.filter { $0.type == (isMovie ? 14 : 2) && $0.image?.isEmpty == false }
+        let localized = posters.filter { $0.language == code }
+        let preferred = localized.isEmpty ? posters.filter(\.isLanguageNeutral) : localized
+        return preferred.max { $0.pixelArea < $1.pixelArea }?.image.flatMap(Self.imageURL)
+    }
+
+    private func artworkRecord(id: String, isMovie: Bool) async -> ExtendedResponse.DataField? {
+        guard let token = await ensureToken() else { return nil }
         let type = isMovie ? "movies" : "series"
         guard let url = URL(string: "\(config.apiBaseURL.absoluteString)/\(type)/\(id)/extended") else { return nil }
         let (response, reachable) = await MetadataHTTP.getWithStatus(
@@ -417,8 +444,7 @@ public actor TVDBClient {
             if !reachable { self.token = nil }   // likely-expired token; re-login next time
             return nil
         }
-        let artworks = response.data?.artworks ?? []
-        return prefersPortrait ? Self.bestPortraitHero(artworks) : Self.bestBackdrop(artworks)
+        return response.data
     }
 
     static func bestPortraitHero(_ artworks: [Artwork]) -> URL? {
@@ -549,21 +575,27 @@ public actor TVDBClient {
         // parody). If every result is such a variant, the query genuinely wants one,
         // so keep them.
         let filtered = results.filter { !Self.addsUnrequestedVariant(name: $0.name, query: query) }
-        let pool = filtered.isEmpty ? results : filtered
+        var pool = filtered.isEmpty ? results : filtered
 
         var chosen: SearchResult?
-        // An exact year match is the strongest disambiguator when a year is known.
-        if let year, let exact = pool.first(where: { Int($0.year ?? "") == year }) {
-            chosen = exact
+        if let year {
+            if isMovie {
+                chosen = pool.first { Int($0.year ?? "") == year }
+            } else {
+                pool = pool.filter { $0.year.flatMap(Int.init).map { $0 == year } ?? true }
+                let titleKey = Self.normalizedTitleKey(query)
+                chosen = pool.first { $0.matchesSeries(titleKey: titleKey, year: year) }
+            }
         }
         // Otherwise, when there's a same-name collision (>1 result) and we have
         // on-disk episode titles, pick the candidate whose episodes match ours —
         // robust even when only one season was downloaded (season count alone
         // can't tell a 1-season namesake from S1 of a long-running show).
-        if chosen == nil, !isMovie, pool.count > 1, !episodeHints.isEmpty,
+        if chosen == nil, !isMovie, (pool.count > 1 || (year != nil && !pool.isEmpty)), !episodeHints.isEmpty,
            let matched = await disambiguateByEpisodes(pool, hints: episodeHints, query: query, token: token) {
             chosen = matched
         }
+        if !isMovie, year != nil, chosen == nil { return nil }
         // Prefer a result whose name EXACTLY matches the query over TheTVDB's raw
         // relevance order. Without this, a spinoff query ("The Witcher: Blood
         // Origin") whose year is unknown falls back to relevance and picks the more
@@ -810,7 +842,7 @@ public actor TVDBClient {
 
     private struct ExtendedResponse: Decodable {
         let data: DataField?
-        struct DataField: Decodable { let artworks: [Artwork]? }
+        struct DataField: Decodable { let artworks: [Artwork]?; let image: String? }
     }
 
     /// TheTVDB v4 `/series|movies/{id}/extended` payload — the rich record we read
@@ -913,9 +945,10 @@ public actor TVDBClient {
         }
     }
 
-    private struct SearchResult: Decodable {
+    struct SearchResult: Decodable {
         let tvdb_id: String?
         let name: String?
+        let aliases: [String]?
         let overview: String?
         let image_url: String?
         let year: String?
@@ -925,6 +958,12 @@ public actor TVDBClient {
         struct RemoteID: Decodable {
             let id: String?
             let sourceName: String?
+        }
+
+        func matchesSeries(titleKey: String, year: Int) -> Bool {
+            guard self.year.flatMap(Int.init) == year else { return false }
+            return TVDBClient.namesQueriedTitle(name, query: titleKey)
+                || (aliases ?? []).contains { TVDBClient.namesQueriedTitle($0, query: titleKey) }
         }
 
         func asMetadata() -> TVDBMetadata {

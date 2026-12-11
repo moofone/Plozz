@@ -12,8 +12,66 @@ enum PlozziOSMediaLayout {
             : .touch(density: density, dynamicTypeSize: dynamicTypeSize)
     }
 
-    static func episodeWidth(metrics: PlozzMetrics, sizeClass: UserInterfaceSizeClass?) -> CGFloat {
-        metrics.usesDesktopSizing ? metrics.landscapeWidth : (sizeClass == .regular ? 360 : 300)
+    static func episodeWidth(
+        metrics: PlozzMetrics, sizeClass: UserInterfaceSizeClass?,
+        viewport: CGFloat = 0, cardStyle: CardStyle = .borderless
+    ) -> CGFloat {
+        let preferred: CGFloat = metrics.usesDesktopSizing ? metrics.landscapeWidth : (sizeClass == .regular ? 360 : 300)
+        guard viewport > 0 else { return preferred }
+        return framedTileArtworkWidth(
+            viewport: viewport, metrics: metrics, sizeClass: sizeClass, cardStyle: cardStyle,
+            preferred: metrics.usesDesktopSizing ? DesktopMediaRailLayout.landscapeMaximum * metrics.scale
+                : preferred * metrics.scale
+        )
+    }
+
+    static func libraryWidth(
+        in viewport: CGFloat, metrics: PlozzMetrics, sizeClass: UserInterfaceSizeClass?, cardStyle: CardStyle,
+        isPoster: Bool = false
+    ) -> CGFloat {
+        return framedTileArtworkWidth(
+            viewport: viewport, metrics: metrics, sizeClass: sizeClass, cardStyle: cardStyle,
+            preferred: metrics.density.iOSHomeLibraryWidth(
+                horizontalSizeClass: sizeClass, isRunningOnMac: metrics.usesDesktopSizing
+            ), isPoster: isPoster
+        )
+    }
+
+    private static func framedTileArtworkWidth(
+        viewport: CGFloat, metrics: PlozzMetrics, sizeClass: UserInterfaceSizeClass?, cardStyle: CardStyle,
+        preferred: CGFloat, isPoster: Bool = false
+    ) -> CGFloat {
+        let frame = cardStyle == .framed ? metrics.cardInset : 0
+        let inset = PlozziOSMediaRailLayout.pageInset(for: sizeClass, usesDesktopSizing: metrics.usesDesktopSizing)
+            + (metrics.usesDesktopSizing ? 0 : frame)
+        let target = isPoster ? metrics.posterWidth : max(preferred, 14 * metrics.cardTitleFontSize)
+        let gap = PlozziOSMediaRailLayout.visibleGap(metrics: metrics) + 2 * frame
+        // Desktop tiles retain the same maximum as other landscape cards.
+        return metrics.usesDesktopSizing
+            ? DesktopMediaRailLayout.width(in: viewport, maximum: target, leadingInset: inset, spacing: gap)
+            : PlozziOSMediaRailLayout.tileWidth(viewport: viewport, leadingInset: inset, preferred: target, spacing: gap)
+    }
+}
+
+struct PlozziOSEpisodeStill<Placeholder: View>: View {
+    @Environment(\.plozzArtworkPolicy) private var artworkPolicy
+    let item: MediaItem
+    let spoilers: SpoilerSettings
+    @ViewBuilder let placeholder: () -> Placeholder
+
+    var body: some View {
+        let source = EpisodeArtworkSource(
+            item: item, spoilerSettings: spoilers, policy: artworkPolicy.forArea(.episodes)
+        )
+        FallbackAsyncImage(
+            references: source.references, variant: .landscapeCard, artworkPolicy: source.policy,
+            asyncFallbackURL: source.fallbackURL, pinIdentity: source.pinIdentity,
+            content: { image in
+                ArtworkFillImage(image)
+                    .blur(radius: source.treatment == .blurred ? 28 : 0)
+            },
+            placeholder: placeholder
+        )
     }
 }
 
@@ -43,31 +101,19 @@ struct PlozziOSPosterCard: View {
     var captionHorizontalInset: CGFloat?
 
     var body: some View {
-        PosterCardView(
-            item: item ?? placeholderItem,
-            style: style,
-            artworkPolicy: artworkPolicy,
-            spoilerSettings: spoilerSettings,
-            showsSeriesArtwork: showsSeriesArtwork,
-            reservesSubtitleSpace: reservesSubtitleSpace,
-            statusCue: statusCue.map { Text($0) },
-            showsResumeChip: showsResumeChip,
-            downloadState: downloadState,
-            showsActionsMenu: showsActionsMenu,
-            isPendingRemoval: isPendingRemoval,
-            captionHorizontalInset: captionHorizontalInset,
-            action: {}
-        )
-        .redacted(reason: item == nil ? .placeholder : [])
-        .allowsHitTesting(item != nil)
-    }
-
-    private var placeholderItem: MediaItem {
-        MediaItem(
-            id: "placeholder",
-            title: "Loading…",
-            kind: .folder
-        )
+        if let item {
+            PosterCardView(
+                item: item, style: style, artworkPolicy: artworkPolicy, spoilerSettings: spoilerSettings,
+                showsSeriesArtwork: showsSeriesArtwork, reservesSubtitleSpace: reservesSubtitleSpace,
+                statusCue: statusCue.map { Text($0) }, showsResumeChip: showsResumeChip,
+                downloadState: downloadState, showsActionsMenu: showsActionsMenu,
+                isPendingRemoval: isPendingRemoval, captionHorizontalInset: captionHorizontalInset, action: {}
+            )
+        } else {
+            SkeletonCardView(style: style == .poster ? .poster : .landscape, showsSeriesArtwork: showsSeriesArtwork)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
     }
 }
 

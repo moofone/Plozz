@@ -1,6 +1,8 @@
 import CoreModels
 import FeatureHomeCore
 import Foundation
+import ProviderJellyfin
+@testable import TestSupportNetworking
 import XCTest
 
 @testable import AppRuntime
@@ -18,8 +20,23 @@ final class UpcomingFeedTests: XCTestCase {
         )
     }
 
-    func testBothBackendsIncludeCaughtUpShowsBeyondFirstPageButNotUnwatchedLibrary() async throws {
-        for kind: ProviderKind in [.jellyfin, .plex] {
+    func testScopeDescriptionMatchesTheReflectedIdentityTextUsedByExistingCacheKeys() throws {
+        let servers = try ["https://seer.example.com", "http://192.168.1.4:5055/base/", "https://Example.COM/a%20b"]
+            .map { try XCTUnwrap(SeerServerIdentity(baseURL: XCTUnwrap(URL(string: $0)))) }
+        let identities: [SeerRequestIdentity] = [.admin, .user(id: 7, server: nil), .user(id: -1, server: nil)]
+            + servers.map { .user(id: 42, server: $0) }
+        for identity in identities {
+            XCTAssertEqual(UpcomingFeedLoader.scopeDescription(identity), String(describing: identity))
+        }
+        XCTAssertEqual(UpcomingFeedLoader.scopeDescription(.admin), "admin")
+        XCTAssertEqual(
+            UpcomingFeedLoader.scopeDescription(.user(id: 42, server: servers[0])),
+            "user(id: 42, server: Optional(CoreModels.SeerServerIdentity(canonicalURL: \"\(servers[0].canonicalURL)\")))"
+        )
+    }
+
+    func testVideoSourcesIncludeCaughtUpShowsBeyondFirstPageButNotUnwatchedLibrary() async throws {
+        for kind: ProviderKind in [.jellyfin, .plex, .iptv] {
             var watched = MediaItem(id: "returning", title: "Returning", kind: .series, providerIDs: ["Tvmaze": "42"])
             watched.hasBeenPlayed = true
             let unwatched = (0..<200).map { MediaItem(id: "unwatched-\($0)", title: "Unwatched", kind: .series) }
@@ -67,6 +84,45 @@ final class UpcomingFeedTests: XCTestCase {
             filters.interests = [interest]
             XCTAssertEqual(result.releases.filter(filters.includes).count, 2)
         }
+    }
+
+    func testSourcesWithoutReleaseLibrariesDoNotLoadUnrelatedHistory() async throws {
+        let episode = Self.episode()
+        let savedShow = MediaItem(id: "saved-show", title: "Saved show", kind: .series)
+        for libraries: [MediaLibrary] in [[], [.init(id: "music", title: "Music", kind: .unknown, isMusic: true)]] {
+            for hasSavedShow in [false, true] {
+                let provider = UpcomingFixtureProvider(
+                    kind: libraries.isEmpty ? .iptv : .subsonic, items: [],
+                    failsContinuing: true, libraries: libraries
+                )
+                let result = try await UpcomingFeedLoader.load(
+                    accounts: [.init(account: Account(id: "account", from: provider.session), provider: provider)],
+                    watchlist: hasSavedShow ? [savedShow] : [], regionCode: "US", interval: Self.interval,
+                    requestedTitles: { hasSavedShow ? [savedShow] : [] }, isCurrent: { true },
+                    schedule: { _, _ in [episode] }
+                )
+                XCTAssertEqual(result.releases.map(\.item.id), hasSavedShow ? [savedShow.id] : [])
+                if hasSavedShow {
+                    XCTAssertEqual(result.releases.first?.interests, [.watchlist, .requested])
+                }
+                XCTAssertEqual(result.failedSourceCount, 0)
+                XCTAssertTrue(result.failedAccountIDs.isEmpty)
+                let historyReads = await provider.historyReads
+                XCTAssertEqual(historyReads, 0, "A live-only or music-only catalogue has no Upcoming history.")
+            }
+        }
+    }
+
+    func testFailedLibraryDiscoveryRemainsAFailureRatherThanAnEmptyCatalogue() async throws {
+        let provider = UpcomingFixtureProvider(kind: .iptv, items: [], failsLibraries: true)
+        let result = try await UpcomingFeedLoader.load(
+            accounts: [.init(account: Account(id: "account", from: provider.session), provider: provider)],
+            watchlist: [], regionCode: "US", interval: Self.interval,
+            requestedTitles: { [] }, isCurrent: { true }
+        )
+        XCTAssertTrue(result.releases.isEmpty)
+        XCTAssertEqual(result.failedSourceCount, 1)
+        XCTAssertEqual(result.failedAccountIDs, ["account"])
     }
 
     func testWatchedShowAndInProgressMovieMergeWithSavedAndRequestedInterests() async throws {
@@ -199,15 +255,147 @@ final class UpcomingFeedTests: XCTestCase {
         XCTAssertEqual(playbackReads, 0)
     }
 
+    func testJellyfinNextUpAndUpcomingHandOffWithoutWaitingForAnotherCalendarLoad() async throws {
+        let show = MediaItem(id: "show", title: "Series", kind: .series, sourceAccountID: "account")
+        var eighth = Self.episode()
+        eighth.seasonNumber = 3
+        eighth.episodeNumber = 8
+        eighth.datePrecision = .dateAndTime
+        eighth.airDate = Self.day
+        var ninth = eighth
+        ninth.episodeNumber = 9
+        ninth.airDate = eighth.airDate.addingTimeInterval(7 * 86_400)
+        let releases = UpcomingReleaseBuilder.episodes([eighth, ninth], for: show)
+        let http = RecordingHTTPClient()
+        let empty = #"{"Items":[],"TotalRecordCount":0}"#
+        http.stub(pathSuffix: "/Items/Resume", json: empty)
+        let phases: [(now: Date, next: Int?, upcoming: [Int])] = [
+            (eighth.airDate.addingTimeInterval(-60), nil, [8]),
+            (eighth.airDate, 8, []),
+            (eighth.airDate.addingTimeInterval(3600), nil, [9]),
+            (ninth.airDate, 9, []),
+            (ninth.airDate.addingTimeInterval(3600), nil, []),
+        ]
+        for phase in phases {
+            http.stub(pathSuffix: "/Shows/NextUp", json: phase.next.map {
+                #"{"Items":[{"Id":"e\#($0)","Name":"Episode","Type":"Episode","SeriesId":"show","ParentIndexNumber":3,"IndexNumber":\#($0),"LocationType":"FileSystem","UserData":{"Played":false}}],"TotalRecordCount":1}"#
+            } ?? empty)
+        }
+        let session = UpcomingFixtureProvider(kind: .jellyfin, items: []).session
+        let provider = JellyfinProvider(session: session, http: http)
+        let model = HomeViewModel(accounts: [], layoutStore: InMemoryHomeLayoutStore())
+        defer { model.invalidate() }
+        await model.upcoming.refresh(scope: "viewer", namespace: nil, isCurrent: { true }) {
+            .init(releases: releases)
+        }
+        for phase in phases {
+            let history = try await provider.continueWatching(limit: .max, includeSeriesRecency: false)
+            let content = HomeViewModel.Content(continueWatching: history.map { $0.taggingSource("account") })
+            let rows = model.presentationRows(rows: HomeRow.rows(for: content, isLibraryVisible: { _ in true }),
+                                              content: content, visibility: .default, now: phase.now)
+            let continuing = rows.flatMap { row -> [MediaItem] in
+                guard case let .home(home) = row.source, home.kind == .continueWatching else { return [] }
+                return home.items
+            }
+            let upcoming = rows.flatMap { row -> [UpcomingEpisode] in
+                guard case let .releases(entries) = row.source else { return [] }
+                return entries.flatMap(\.episodes)
+            }
+            XCTAssertEqual(continuing.compactMap(\.episodeNumber), phase.next.map { [$0] } ?? [])
+            XCTAssertEqual(upcoming.compactMap(\.episodeNumber), phase.upcoming)
+            XCTAssertEqual(model.upcoming.visibleReleases.flatMap(\.episodes), [eighth, ninth])
+            if phase.next == 8 {
+                var hiddenHistory = HomeLibraryVisibility.default
+                hiddenHistory.setGlobalRowEnabled(false, for: .continueWatching)
+                let releases = model.homeReleases(for: content, visibility: hiddenHistory, now: phase.now)
+                XCTAssertEqual(releases.upcoming.flatMap(\.episodes), [ninth])
+            }
+        }
+    }
+
+    func testHomeAdvancesPastContinuingAndCompletedEpisodesWithoutChangingTheAgenda() async throws {
+        var third = Self.episode()
+        third.seasonNumber = 1
+        third.episodeNumber = 3
+        var fourth = third
+        fourth.episodeNumber = 4
+        fourth.airDate = third.airDate.addingTimeInterval(86_400)
+        let schedule = [third, fourth]
+        var show = MediaItem(id: "show", title: "Nine to Six", kind: .series, providerIDs: ["Tvdb": "42"])
+        show.hasBeenPlayed = true
+        let season = MediaItem(id: "season", title: "Season 1", kind: .season, seasonNumber: 1)
+        let saved = MediaItem(id: "requested", title: show.title, kind: .series, providerIDs: show.providerIDs)
+
+        for kind in [ProviderKind.jellyfin, .plex, .emby, .silo, .mediaShare] {
+            for state in ["unwatched", "continuing", "watched"] {
+                var episode = MediaItem(id: "third", title: "Episode 3", kind: .episode, seasonNumber: 1, episodeNumber: 3)
+                episode.seriesID = show.id
+                episode.isPlayed = state == "watched"
+                var unrelated = episode
+                unrelated.seriesID = "another-show"
+                unrelated.isPlayed = true
+                let provider = UpcomingFixtureProvider(
+                    kind: kind, items: [show],
+                    continuing: state == "continuing" ? [episode] : [],
+                    children: [show.id: [season], season.id: [episode, unrelated]]
+                )
+                let result = try await UpcomingFeedLoader.load(
+                    accounts: [.init(account: Account(id: "account", from: provider.session), provider: provider)],
+                    watchlist: [saved], regionCode: nil, interval: Self.interval, now: third.airDate,
+                    requestedTitles: { [saved] }, isCurrent: { true }, schedule: { _, _ in schedule }
+                )
+                XCTAssertEqual(result.failedSourceCount, 0)
+                XCTAssertEqual(result.releases.flatMap(\.episodes).compactMap(\.episodeNumber), [3, 4])
+                let rows = UpcomingHomeReleases(result.releases, now: third.airDate)
+                XCTAssertEqual(rows.upcoming.flatMap(\.episodes).compactMap(\.episodeNumber),
+                               state == "unwatched" ? [3] : [4], "\(kind) \(state)")
+            }
+        }
+    }
+
+    func testEpisodeStateFailureKeepsTheLastHomeDecisionButNotAnObsoleteRelease() async throws {
+        let model = UpcomingFeedModel()
+        var series = MediaItem(id: "show", title: "Show", kind: .series)
+        series.hasBeenPlayed = true
+        let season = MediaItem(id: "season", title: "Season", kind: .season, seasonNumber: 2)
+        var watched = MediaItem(id: "played", title: "Played", kind: .episode, seasonNumber: 2, episodeNumber: 1)
+        watched.isPlayed = true
+        let first = Self.episode()
+        var later = first
+        later.episodeNumber = 2
+        later.airDate = first.airDate.addingTimeInterval(86_400)
+        let originalSchedule = [first, later]
+
+        for step in 0..<3 {
+            let provider = UpcomingFixtureProvider(
+                kind: .jellyfin, items: [series], children: [series.id: [season], season.id: step == 0 ? [watched] : []],
+                failingChildID: step == 1 ? season.id : nil
+            )
+            let account = ResolvedAccount(account: Account(id: "account", from: provider.session), provider: provider)
+            let schedule = step == 0 ? originalSchedule : [first]
+            await model.refresh(scope: "viewer", namespace: nil, force: true, isCurrent: { true }) { progress in
+                try await UpcomingFeedLoader.load(
+                    accounts: [account], watchlist: [], regionCode: nil, interval: Self.interval, now: first.airDate,
+                    requestedTitles: { [] }, isCurrent: { true }, onProgress: progress, schedule: { _, _ in schedule }
+                )
+            }
+            XCTAssertEqual(model.failedSourceCount, step == 1 ? 1 : 0)
+            XCTAssertEqual(model.releases.flatMap(\.episodes), schedule)
+            let home = UpcomingHomeReleases(model.releases, now: first.airDate)
+            XCTAssertEqual(home.comingSoon.flatMap(\.episodes), step == 2 ? [first] : [])
+            XCTAssertEqual(home.upcoming.flatMap(\.episodes), step == 0 ? [later] : step == 2 ? [first] : [])
+        }
+    }
+
     func testUpcomingOnlyHomeIsLoadedUnlessTheRowIsExplicitlyHidden() {
         var visibility = HomeLibraryVisibility()
         let release = Self.release("show")
         let state = HomePresentationRow.displayState(
-            .empty, liveTV: .empty, visibility: visibility, upcoming: [release])
+            .empty, liveTV: .empty, visibility: visibility, upcoming: .init([release], now: release.date))
         guard case .loaded = state else { return XCTFail("Upcoming alone is usable Home content") }
-        visibility.rowCustomization = .init(defaults: .combined, hidden: [.global(.comingSoon)])
+        visibility.rowCustomization = .init(defaults: .combined, hidden: [.global(.upcoming)])
         let hidden = HomePresentationRow.displayState(
-            .empty, liveTV: .empty, visibility: visibility, upcoming: [release])
+            .empty, liveTV: .empty, visibility: visibility, upcoming: .init([release], now: release.date))
         guard case .empty = hidden else { return XCTFail("A hidden Upcoming row does not replace the empty state") }
     }
 
@@ -583,16 +771,29 @@ private actor UpcomingFixtureProvider: MediaProvider {
     nonisolated let connectionLocality: SourceLocality = .remote
     private let catalog: [MediaItem]
     private let continuing: [MediaItem]
+    private let childItems: [String: [MediaItem]]
+    private let failingChildID: String?
     private let failsContinuing: Bool
+    private let availableLibraries: [MediaLibrary]
+    private let failsLibraries: Bool
     private(set) var pages: [Int] = []
     private(set) var libraryReads = 0
     private(set) var playbackReads = 0
+    private(set) var historyReads = 0
 
-    init(kind: ProviderKind, items: [MediaItem], continuing: [MediaItem] = [], failsContinuing: Bool = false) {
+    init(
+        kind: ProviderKind, items: [MediaItem], continuing: [MediaItem] = [], failsContinuing: Bool = false,
+        libraries: [MediaLibrary] = [.init(id: "shows", title: "Shows", kind: .series)],
+        failsLibraries: Bool = false, children: [String: [MediaItem]] = [:], failingChildID: String? = nil
+    ) {
         self.kind = kind
         catalog = items
         self.continuing = continuing
+        childItems = children
+        self.failingChildID = failingChildID
         self.failsContinuing = failsContinuing
+        availableLibraries = libraries
+        self.failsLibraries = failsLibraries
         session = UserSession(
             server: .init(
                 id: "server", name: "Fixture", baseURL: URL(string: "https://example.invalid")!, provider: kind),
@@ -601,7 +802,8 @@ private actor UpcomingFixtureProvider: MediaProvider {
     }
     func libraries() async throws -> [MediaLibrary] {
         libraryReads += 1
-        return [.init(id: "shows", title: "Shows", kind: .series)]
+        if failsLibraries { throw AppError.invalidResponse }
+        return availableLibraries
     }
     func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
         pages.append(page.startIndex)
@@ -615,11 +817,15 @@ private actor UpcomingFixtureProvider: MediaProvider {
         return item
     }
     func continueWatching(limit: Int) async throws -> [MediaItem] {
+        historyReads += 1
         if failsContinuing { throw AppError.invalidResponse }
         return continuing
     }
     func latest(limit: Int) async throws -> [MediaItem] { [] }
-    func children(of itemID: String) async throws -> [MediaItem] { [] }
+    func children(of itemID: String) async throws -> [MediaItem] {
+        if itemID == failingChildID { throw AppError.invalidResponse }
+        return childItems[itemID] ?? []
+    }
     func search(query: String, limit: Int) async throws -> [MediaItem] { [] }
     func playbackInfo(for itemID: String) async throws -> PlaybackRequest {
         playbackReads += 1

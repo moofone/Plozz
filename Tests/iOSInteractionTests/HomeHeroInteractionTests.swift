@@ -24,6 +24,34 @@ final class HomeHeroInteractionTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testPlayPassesTheHydratedLibraryMovieToPlayback() {
+        app.terminate()
+        app.launchArguments += ["--hero-hydrated-play"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Hydrated Movie"].firstMatch.waitForExistence(timeout: 15))
+        let play = app.buttons["home-hero-play"]
+        XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        play.tap()
+        XCTAssertTrue(app.staticTexts["hero-play-payload"].wait(
+            for: \.label, toEqual: "jellyfin/movie:Hydrated Movie", timeout: 5
+        ))
+        XCTAssertEqual(app.staticTexts["hero-play-detail-reads"].label, "1")
+    }
+
+    func testPlayPassesTheHydratedLibraryEpisodeToPlayback() {
+        app.terminate()
+        app.launchArguments += ["--hero-hydrated-episode"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Hero Series"].firstMatch.waitForExistence(timeout: 15))
+        let play = app.buttons["home-hero-play"]
+        XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        play.tap()
+        XCTAssertTrue(app.staticTexts["hero-play-payload"].wait(
+            for: \.label, toEqual: "emby/episode:Hydrated Episode", timeout: 5
+        ))
+        XCTAssertEqual(app.staticTexts["hero-play-detail-reads"].label, "1")
+    }
+
     func testArtworkTapOpensCurrentItemAndAccountAfterPaging() {
         let artwork = app.buttons["home-hero-artwork-detail"]
         XCTAssertTrue(artwork.waitForExistence(timeout: 15), app.debugDescription)
@@ -59,6 +87,35 @@ final class HomeHeroInteractionTests: XCTestCase {
         capture("series-artwork-during-resolution")
         app.buttons["hero-complete-series-lookup"].tap()
         assertDetail("Details for series from emby")
+    }
+
+    func testPartialHeroSwipesWithTwoTitles() {
+        checkPartialHeroSwipes(count: 2)
+    }
+
+    func testPartialHeroSwipesWithThreeTitles() {
+        checkPartialHeroSwipes(count: 3)
+    }
+
+    private func checkPartialHeroSwipes(count: Int) {
+        app.terminate()
+        app.launchArguments += ["--hero-native-chrome", "--hero-paging-artwork"]
+        if count == 3 { app.launchArguments.append("--hero-third-slide") }
+        app.launch()
+        let indicator = app.otherElements["Hero item"]
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        for (startX, endX, hold, page) in [
+            (0.50, 0.37, 0.5, 1), // Below the page threshold: return.
+            (0.65, 0.34, 0.5, 2),
+            (0.35, 0.66, 0.5, 1), // With two slides, next and previous share an ID.
+            (0.65, 0.34, 0.0, 2)  // Flick without pausing before lift.
+        ] {
+            let start = app.coordinate(withNormalizedOffset: .init(dx: startX, dy: 0.3))
+            let end = app.coordinate(withNormalizedOffset: .init(dx: endX, dy: 0.3))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: hold > 0 ? .slow : .fast, thenHoldForDuration: hold)
+            let paged = expectation(for: NSPredicate(format: "value == %@", "\(page) of \(count)"), evaluatedWith: indicator)
+            wait(for: [paged], timeout: 4)
+        }
     }
 
     func testFailedShowLookupStillOffersRetryFromSeededDetail() throws {
@@ -104,6 +161,60 @@ final class HomeHeroInteractionTests: XCTestCase {
         XCTAssertEqual(artwork.value as? String, "Hero Movie", "Vertical scrolling must not page the carousel.")
     }
 
+    func testVerticalRailDetailPlayRestsAboveWindowBottomAndScrollsWithThePage() throws {
+        try checkVerticalRailHeroLayout(unfolded: false)
+    }
+
+    func testUnfoldedHomeShowsPagingDotsAndDetailPlayRestsAboveWindowBottom() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        try checkVerticalRailHeroLayout(unfolded: true)
+    }
+
+    private func checkVerticalRailHeroLayout(unfolded: Bool) throws {
+        app.terminate()
+        app.launchArguments += ["--hero-native-chrome"]
+        app.launch()
+        let home = app.buttons["Home"].firstMatch
+        let search = app.buttons["Search"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        XCTAssertTrue(search.exists)
+        try XCTSkipUnless(abs(home.frame.midX - search.frame.midX) < 4
+                          && abs(home.frame.midY - search.frame.midY) > 30,
+                          "Requires a native vertical tab rail.")
+        let artwork = app.buttons["home-hero-artwork-detail"]
+        XCTAssertTrue(artwork.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let contentFrame = artwork.frame
+        let viewport = app.windows.firstMatch.frame
+        if unfolded {
+            try XCTSkipUnless(viewport.width > viewport.height && viewport.height > 600,
+                              "Requires an unfolded Duo in landscape.")
+            let dots = app.otherElements["Hero item"]
+            XCTAssertTrue(dots.exists)
+            XCTAssertTrue(viewport.contains(dots.frame), "Paging dots \(dots.frame) outside \(viewport)")
+            captureScreens("unfolded-home-hero")
+        }
+        artwork.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        let detail = app.buttons["detail-hero-play"]
+        XCTAssertTrue(detail.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let restingBottom = detail.frame.maxY
+        XCTAssertEqual(viewport.maxY - restingBottom, 24, accuracy: 2)
+        XCTAssertTrue(app.staticTexts["Details for movie from jellyfin"].firstMatch.exists)
+        if unfolded {
+            let starring = app.staticTexts["Starring Alex Montgomery"]
+            let director = app.staticTexts["Director Jo Lee"]
+            XCTAssertTrue(starring.waitForExistence(timeout: 5))
+            XCTAssertTrue(director.exists)
+            XCTAssertEqual(director.frame.minX, starring.frame.minX, accuracy: 2)
+            let leadingInset = detail.frame.minX - contentFrame.minX
+            XCTAssertEqual(contentFrame.maxX - starring.frame.maxX, leadingInset, accuracy: 2)
+            captureScreens("unfolded-detail-hero")
+        } else {
+            capture("vertical-rail-detail-hero")
+        }
+        app.scrollViews.firstMatch.swipeUp()
+        XCTAssertTrue(!detail.isHittable || detail.frame.maxY < restingBottom - 24)
+    }
+
     func testNativeHeroChromePreservesActionsAndTabNavigation() {
         app.terminate()
         app.launchArguments += ["--hero-native-chrome"]
@@ -115,12 +226,8 @@ final class HomeHeroInteractionTests: XCTestCase {
         let profile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settings for ")).firstMatch
         XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
         capture("native-home-hero")
-        for (index, screen) in XCUIScreen.screens.enumerated() {
-            let attachment = XCTAttachment(screenshot: screen.screenshot())
-            attachment.name = "native-home-hero-screen-\(index)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
+        captureScreens("native-home-hero")
+
         play.tap()
         XCTAssertTrue(app.staticTexts["hero-play-count"].wait(for: \.label, toEqual: "1", timeout: 5))
         app.buttons["Add to Watchlist"].tap()
@@ -133,17 +240,54 @@ final class HomeHeroInteractionTests: XCTestCase {
         XCTAssertTrue(artwork.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
+    private func captureScreens(_ name: String) {
+        for (index, screen) in XCUIScreen.screens.enumerated() {
+            let attachment = XCTAttachment(screenshot: screen.screenshot())
+            attachment.name = "\(name)-screen-\(index)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+    }
+
+    func testReturningFromPlayingTrailerKeepsMovieAndResumeAction() {
+        app.terminate()
+        app.launchArguments += ["--hero-native-chrome", "--hero-logo", "--hero-detail-trailer"]
+        app.launch()
+        let artwork = app.buttons["home-hero-artwork-detail"]
+        let play = app.buttons["home-hero-play"]
+        XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        let originalLabel = play.label
+        artwork.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        let mute = app.buttons["Unmute trailer"]
+        XCTAssertTrue(mute.wait(for: \.isHittable, toEqual: true, timeout: 20), app.debugDescription)
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.004, dy: 0.48))
+        let partial = app.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.48))
+        edge.press(forDuration: 0.1, thenDragTo: partial, withVelocity: .slow, thenHoldForDuration: 0.8)
+        XCTAssertTrue(mute.isHittable, "Cancelling must leave the detail trailer playing.")
+        let finish = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.48))
+        edge.press(forDuration: 0.1, thenDragTo: finish, withVelocity: .slow, thenHoldForDuration: 0.8)
+        XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(artwork.value as? String, "Hero Movie")
+        XCTAssertEqual(play.label, originalLabel)
+        XCTAssertFalse(mute.exists, "The detail-only trailer must not appear on Home.")
+    }
+
     func testCompactHomeActionsScrollAwayAndRemainUsableWithOrWithoutHero() {
         for heroEnabled in [true, false] {
             app.terminate()
             app.launchArguments = [
-                "--home-hero-fixture", "--hero-native-chrome", "--hero-header-audio"
+                "--home-hero-fixture", "--hero-native-chrome", "--hero-header-audio", "--back-interaction"
             ] + (heroEnabled ? [] : ["--hero-disabled"])
             app.launch()
             let profile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settings for ")).firstMatch
             XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
-            XCTAssertEqual(app.navigationBars.count, 0,
-                           "Compact horizontal Home must not reserve a navigation row for its actions.")
+            XCTAssertFalse(app.navigationBars.buttons.firstMatch.exists,
+                           "Profile and mute must be in the scroll view, not pinned in the navigation bar.")
+            if heroEnabled {
+                XCTAssertEqual(app.buttons["home-hero-artwork-detail"].frame.minY, app.frame.minY, accuracy: 1,
+                               "Sharing the native bar must not reserve a row above the hero.")
+            }
             let initialFrame = profile.frame
             XCTAssertEqual(initialFrame.width, 44, accuracy: 1)
             XCTAssertEqual(initialFrame.height, 44, accuracy: 1)
@@ -179,8 +323,18 @@ final class HomeHeroInteractionTests: XCTestCase {
             capture("home-hero-glass")
             text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             assertDetail("Details for movie from jellyfin")
+            let play = app.buttons["detail-hero-play"]
+            XCTAssertTrue(play.isHittable)
+            XCTAssertLessThan(play.frame.width, 130, "Plain movie Play should fit its icon and label.")
+            XCTAssertGreaterThanOrEqual(play.frame.height, 44)
             capture("detail-hero-glass")
-            app.navigationBars.buttons.firstMatch.tap()
+            let back = app.navigationBars.buttons.firstMatch
+            let backFrame = back.frame
+            app.scrollViews.firstMatch.swipeUp()
+            XCTAssertTrue(back.isHittable)
+            XCTAssertEqual(back.frame.minY, backFrame.minY, accuracy: 1)
+            XCTAssertEqual(back.frame.minX, backFrame.minX, accuracy: 1)
+            back.tap()
             XCTAssertTrue(artwork.wait(for: \.isHittable, toEqual: true, timeout: 5))
         }
     }

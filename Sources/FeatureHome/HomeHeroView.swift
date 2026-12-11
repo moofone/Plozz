@@ -26,8 +26,9 @@ import MetadataKit
 /// change here (`index` + `lastPageForward`); the backdrop reacts to the fronted
 /// slide's id/URLs and entering direction on its own.
 struct HomeHeroView: View {
-    @Environment(\.plozzAppTextScale) private var appTextScale
+    @Environment(\.plozzHeroBaseTextScale) private var appTextScale
     private var textScale: CGFloat { PlozzTypography.scale(local: settings.textSize.scale, app: appTextScale) }
+    private var metadataScale: CGFloat { PlozzTypography.heroMetadataScale(local: settings.textSize.scale, app: appTextScale) }
     let items: [MediaItem]
     let settings: HeroSettings
     let backgroundSettings: HeroBackgroundSettings
@@ -52,7 +53,7 @@ struct HomeHeroView: View {
     /// scope so initial focus lands on the hero — not a Continue Watching card —
     /// without the hero having to programmatically grab (and visibly steal) it.
     var focusScope: Namespace.ID
-    let onSelect: (MediaItem) -> Void
+    let onSelect: (HomeDetailSelection) -> Void
     let onPlay: (MediaItem) -> Void
     /// Whether Seerr is currently connected. Gates the featured **Request** CTA:
     /// a not-owned featured title only offers Request (or a request/download
@@ -202,9 +203,7 @@ struct HomeHeroView: View {
     /// restarts it to sleep for the remaining dwell. Slide changes / manual pages
     /// go through `advanceToken`; this is purely the pause/resume lifecycle.
     @State private var runEpoch = 0
-    /// Resolved fast trailer for the fronted item. `nil` keeps today's static
-    /// image/timer behavior.
-    @State private var activeTrailerSource: HeroTrailerSource?
+    @State private var hasActiveTrailerSource = false
     @State private var activeTrailerDuration: TimeInterval = 0
     /// Trailer reached its end while interaction/recede blocked automatic paging.
     /// The video and gauge are allowed to finish; paging occurs once interaction
@@ -213,11 +212,9 @@ struct HomeHeroView: View {
     /// Separate from interaction `pausedAt`: only transport-level pauses (recede
     /// or full-screen playback) freeze trailer/static progress.
     @State private var trailerPausedAt: Date?
-    /// Per-carousel memo so wrapping back to a slide never re-runs provider
-    /// trailer/playback resolution. Bounded by the curated item set (max 20).
+    /// Only reusable URLs survive a trip around the carousel (max 20 items).
     @State private var trailerSourceCache: [String: HeroTrailerSource] = [:]
     @State private var noFastTrailerIDs: Set<String> = []
-    /// Drives the first-appearance fade-in, matching the detail hero's polish.
     /// Air-schedule badges for the hero's series slides. Populated cache-first, so
     /// a returning viewer sees them on the first frame and only the slide actually
     /// on screen ever costs a request.
@@ -532,7 +529,6 @@ struct HomeHeroView: View {
             }
         }
         .environment(\.plozzArtworkArea, artworkPolicy.heroPolicy.area)
-        .opacity(heroVisible || showsTrailer ? 1 : 0)
         .trackHeroExposure(
             item: current,
             isVisible: isFrontmost && !pausedForRows && heroVisible && metadataVisible
@@ -563,8 +559,9 @@ struct HomeHeroView: View {
             // Start the first dwell from appearance so the initial slide's gauge
             // and auto-advance are anchored to now, not to view construction.
             restartDwell()
-            guard !heroVisible else { return }
-            withAnimation(.easeInOut(duration: 0.35)) { heroVisible = true }
+            // The loaded controls must already be focusable when the skeleton disappears.
+            // Gate trailer work and exposure on appearance, not the whole hero's opacity.
+            heroVisible = true
         }
         .onDisappear {
             guard !trailerController.isFullScreen else { return }
@@ -580,9 +577,8 @@ struct HomeHeroView: View {
             onTrailerReturnItemChanged(itemID)
         }
         // Re-seat the fronted slide when the curated *set* changes under us — not
-        // just when it shrinks. `HomeView` seeds the hero synchronously (Continue
-        // Watching + Watchlist) and then swaps in the async curated set (which
-        // also includes Featured/Random); the counts often match, so keying on
+        // just when it shrinks. The new lineup can replace or extend a launch
+        // seed without changing which title the viewer sees. Keying on
         // `count` alone would leave `index` pointing at a *different* show —
         // fronted with no slide and stale art (the "wrong image / instant appear"
         // bug). Key on identity: preserve the fronted item if it survived the
@@ -756,7 +752,7 @@ struct HomeHeroView: View {
                 source = await trailerResolver(item)
                 guard !Task.isCancelled, current?.id == item.id else { return }
                 if let source {
-                    trailerSourceCache[item.id] = source
+                    if source.isCacheable { trailerSourceCache[item.id] = source }
                 } else {
                     noFastTrailerIDs.insert(item.id)
                 }
@@ -764,12 +760,12 @@ struct HomeHeroView: View {
             guard let source,
                   !Task.isCancelled,
                   current?.id == item.id else { return }
-            activeTrailerSource = source
-            trailerController.prepare(
+            guard trailerController.prepare(
                 itemID: item.id,
-                resolvedURL: source.url,
+                source: source,
                 muted: backgroundSettings.homeTrailerMuted
-            )
+            ) else { return }
+            hasActiveTrailerSource = true
             trailerController.claimSurface(.home, itemID: item.id)
             // Loading and failed trailers keep the normal artwork dwell. Only a
             // playable item earns the longer trailer timeline.
@@ -777,7 +773,7 @@ struct HomeHeroView: View {
                 guard try await trailerController.waitUntilReady(itemID: item.id) else {
                     guard !Task.isCancelled, current?.id == item.id else { return }
                     trailerSourceCache[item.id] = nil
-                    noFastTrailerIDs.insert(item.id)
+                    if source.isCacheable { noFastTrailerIDs.insert(item.id) }
                     resetTrailer(stopPlayer: false)
                     return
                 }
@@ -808,7 +804,7 @@ struct HomeHeroView: View {
             trailerController.startPrepared()
         }
         .onChange(of: trailerController.currentItemID) { _, itemID in
-            guard itemID == nil, isFrontmost, activeTrailerSource != nil else { return }
+            guard itemID == nil, isFrontmost, hasActiveTrailerSource, !pendingTrailerAdvance else { return }
             resetTrailer(stopPlayer: false)
         }
         .onChange(of: trailerController.isPaused) { _, paused in
@@ -1069,7 +1065,7 @@ struct HomeHeroView: View {
                 .padding(.bottom, 14)
 
                 metadataLine(for: item)
-                    .frame(maxWidth: textWidth, alignment: .leading)
+                    .frame(maxWidth: textWidth * max(1, metadataScale), alignment: .leading)
                     .modifier(HeroTextLegibilityShadow(colorScheme: colorScheme))
 
                 if let heroText = HeroContentPolicy.homeDescription(
@@ -1105,7 +1101,7 @@ struct HomeHeroView: View {
                         .contentTransition(.opacity)
                 }
             }
-            .environment(\.metadataTextScale, textScale)
+            .environment(\.metadataTextScale, metadataScale)
             .opacity(metadataVisible ? 1 : 0)
             // Snap the metadata *hide* instantly (so the outgoing text vanishes as
             // the wipe starts instead of fading out over the incoming art) while
@@ -1438,7 +1434,7 @@ struct HomeHeroView: View {
             // Opens the SHOW, not the episode. "More info" about episode 4 of a
             // series the viewer is midway through is the series — that is where
             // the seasons, the cast and the rest of it live.
-            case .moreInfo: return ("More Info", { onSelect(item.watchlistSubject) })
+            case .moreInfo: return ("More Info", { onSelect(HomeDetailSelection(carouselItem: item)) })
             case .watchlist:
                 let fav = isWatchlistedForHero(item)
                 return (fav ? "Remove from Watchlist" : "Add to Watchlist", { performWatchlist(for: item) })
@@ -1800,7 +1796,7 @@ struct HomeHeroView: View {
         case .request: performRequest(for: item)
         case .downloadStatus: break // informational status pill — no action
         // Same destination as the SwiftUI pill path above: the show.
-        case .moreInfo: onSelect(item.watchlistSubject)
+        case .moreInfo: onSelect(HomeDetailSelection(carouselItem: item))
         case .watchlist: performWatchlist(for: item)
         case .next: advanceForward()
         }
@@ -2035,13 +2031,13 @@ struct HomeHeroView: View {
                 Text("\(Int((progress * 100).rounded()))%")
                     .lineLimit(1)
             }
-            .font(.system(size: 28, weight: .semibold))
+            .font(.body)
         default:
             Label(
                 heroCTA(for: item).requestStatusTitle,
                 systemImage: heroCTA(for: item).requestStatusSystemImage
             )
-                .font(.system(size: 28, weight: .semibold))
+                .font(.body)
         }
     }
 
@@ -2100,12 +2096,12 @@ struct HomeHeroView: View {
                     separatesEpisodeText: item.startsWatching,
                     systemImage: item.opensExternalSource ? "arrow.up.forward.app" : "play.fill"
                 )
-                .font(.system(size: 28, weight: .semibold))
+                .font(.body)
             }
         case .request:
             heroPill(selected: selected, prominent: isProminentPrimary(.request, for: item)) {
                 Label(requestTitle(for: item), systemImage: requestSystemImage(for: item))
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.body)
             }
         case .downloadStatus:
             heroPill(selected: selected, prominent: isProminentPrimary(.downloadStatus, for: item)) {
@@ -2116,7 +2112,7 @@ struct HomeHeroView: View {
             heroPill(selected: selected, prominent: prominent) {
                 if prominent {
                     Label("More Info", systemImage: "info.circle")
-                        .font(.system(size: 28, weight: .semibold))
+                        .font(.body)
                 } else {
                     Image(systemName: "info.circle")
                         .font(.system(size: 28, weight: .semibold))
@@ -2176,7 +2172,8 @@ struct HomeHeroView: View {
             .foregroundStyle(bright ? Color.black : idleTint)
             .transaction { $0.animation = nil }
             .padding(.horizontal, 30)
-            .padding(.vertical, 18)
+            .padding(.vertical, HeroForegroundPillView.labelVerticalInset)
+            .frame(minHeight: HeroForegroundPillView.minimumHeight)
             .background {
                 ZStack {
                     heroPillIdleBackground(shape: shape)
@@ -2277,7 +2274,7 @@ struct HomeHeroView: View {
 
     private func resetTrailer(stopPlayer: Bool) {
         activeTrailerDuration = 0
-        activeTrailerSource = nil
+        hasActiveTrailerSource = false
         pendingTrailerAdvance = false
         trailerPausedAt = nil
         trailerController.clearEndHandler(ownerID: "home-hero")
@@ -2580,7 +2577,8 @@ struct HeroMetadataLine: View {
                     Text(metadata.joined(separator: "  ·  "))
                         .font(.system(size: PlozzTypography.heroMetadata.scaled(by: textScale).pointSize, weight: .medium))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(textScale > 1 ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .contentTransition(.opacity)
                 }
             }

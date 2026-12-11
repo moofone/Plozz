@@ -9,6 +9,7 @@ public struct ProfileSeerrSetupView: View {
     private let seer: SeerService
     private let profile: Profile
     private let onContinue: () -> Void
+    private let onSetupBack: (() -> Void)?
     @Environment(\.themePalette) private var palette
     @State private var changingAccount = false
     @State private var statusRetryID = UUID()
@@ -17,11 +18,13 @@ public struct ProfileSeerrSetupView: View {
     public init(
         seer: SeerService, profile: Profile,
         onSelect: @escaping (SeerUser?) -> Void,
-        onContinue: @escaping () -> Void
+        onContinue: @escaping () -> Void,
+        onSetupBack: (() -> Void)? = nil
     ) {
         self.seer = seer
         self.profile = profile
         self.onContinue = onContinue
+        self.onSetupBack = onSetupBack
     }
 
     public var body: some View {
@@ -51,6 +54,7 @@ public struct ProfileSeerrSetupView: View {
                                 Button("Review account") { reviewing = connection }.settingsActionRow()
                             }
                         }
+                        .settingsSearchAnchor("seerr-profile-user")
                         if case let .failed(message) = seer.phase {
                             Text(message).foregroundStyle(.red)
                             Button("Try again") { statusRetryID = UUID() }
@@ -65,6 +69,7 @@ public struct ProfileSeerrSetupView: View {
                             seer: seer,
                             replacing: changingAccount ? seer.profileConnections.selected?.id : nil,
                             suggestsSetup: !changingAccount,
+                            onSetupBack: backAction,
                             onConnected: onContinue
                         )
                         Divider()
@@ -91,6 +96,9 @@ public struct ProfileSeerrSetupView: View {
             .scrollClipDisabled()
         }
         .background { AppBackground(palette: palette) }
+        #if os(tvOS)
+        .onExitCommand(perform: backAction)
+        #endif
         .sheet(item: $reviewing) { connection in
             SeerConnectionDetail(seer: seer, connectionID: connection.id)
         }
@@ -107,6 +115,13 @@ public struct ProfileSeerrSetupView: View {
             Text("Continue").frame(maxWidth: .infinity).plozzPageActionLabel()
         }
         .plozzPageActionButton()
+    }
+
+    private var backAction: (() -> Void)? {
+        guard let onSetupBack else { return nil }
+        return {
+            if changingAccount { changingAccount = false } else { onSetupBack() }
+        }
     }
 }
 #endif

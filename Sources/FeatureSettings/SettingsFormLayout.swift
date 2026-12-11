@@ -157,16 +157,31 @@ struct SettingsFormGroup<Content: View>: View {
     }
 }
 
+extension SettingsSplitRow {
+    @ViewBuilder var detailWithInlineDescription: some View {
+        if let description {
+            SettingsDescribedControl(control: detail) {
+                if let descriptionAccessory {
+                    SettingsRowDescription(text: description, accessory: descriptionAccessory)
+                } else {
+                    description
+                }
+            }
+        } else {
+            detail()
+        }
+    }
+}
+
 struct SettingsControlGroup<Content: View>: View {
     var illustrated = false
     var dividerLeadingInset: CGFloat? = nil
-    var cornerRadii = RectangleCornerRadii(
-        topLeading: SettingsFormMetrics.groupCornerRadius,
-        bottomLeading: SettingsFormMetrics.groupCornerRadius,
-        bottomTrailing: SettingsFormMetrics.groupCornerRadius,
-        topTrailing: SettingsFormMetrics.groupCornerRadius
-    )
+    var cornerRadii: RectangleCornerRadii?
     @ViewBuilder var content: () -> Content
+
+    private var containedRadius: CGFloat {
+        illustrated ? PlozzTheme.Metrics.Radius.panel : SettingsRowMetrics.formRowCornerRadius
+    }
 
     var body: some View {
         SettingsControlRows(dividerLeadingInset: dividerLeadingInset) {
@@ -177,8 +192,11 @@ struct SettingsControlGroup<Content: View>: View {
             }
         }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(SettingsFormMetrics.groupInset)
-            .settingsGroupSurface(cornerRadii: cornerRadii)
+            .settingsControlGroupPadding()
+            .settingsGroupSurface(cornerRadii: cornerRadii ?? SettingsFormMetrics.rowCornerRadii(
+                first: true, last: true, outer: containedRadius + SettingsFormMetrics.groupInset
+            ))
+            .environment(\.settingsContainedCornerRadius, containedRadius)
             .toggleStyle(SettingsSwitchToggleStyle(flushLeading: false))
             .environment(\.settingsFormRowsFlushLeading, false)
             .environment(\.settingsFormTextInset, SettingsRowMetrics.horizontalPadding)
@@ -192,15 +210,9 @@ struct SettingsConnectedControlGroups<Content: View>: View {
         VStack(alignment: .leading, spacing: SettingsFormMetrics.connectedGroupSpacing) {
             Group(subviews: content()) { groups in
                 ForEach(groups) { group in
-                    SettingsControlGroup(cornerRadii: .init(
-                        topLeading: group.id == groups.first?.id
-                            ? SettingsFormMetrics.groupCornerRadius : SettingsFormMetrics.connectedGroupInnerCornerRadius,
-                        bottomLeading: group.id == groups.last?.id
-                            ? SettingsFormMetrics.groupCornerRadius : SettingsFormMetrics.connectedGroupInnerCornerRadius,
-                        bottomTrailing: group.id == groups.last?.id
-                            ? SettingsFormMetrics.groupCornerRadius : SettingsFormMetrics.connectedGroupInnerCornerRadius,
-                        topTrailing: group.id == groups.first?.id
-                            ? SettingsFormMetrics.groupCornerRadius : SettingsFormMetrics.connectedGroupInnerCornerRadius
+                    SettingsControlGroup(cornerRadii: SettingsFormMetrics.rowCornerRadii(
+                        first: group.id == groups.first?.id, last: group.id == groups.last?.id,
+                        outer: SettingsFormMetrics.groupCornerRadius
                     )) {
                         group
                     }

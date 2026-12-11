@@ -2,6 +2,8 @@ import Foundation
 
 public enum LiveTVGuideSection: String, Hashable, Sendable {
     case recent, favorites, channels
+    /// A search's guide: channels airing a programme the search names (`LiveTVSearchGuide`), above the name matches.
+    case airing
 }
 
 public struct LiveTVGuideRowID: Hashable, Sendable {
@@ -22,7 +24,7 @@ public struct LiveTVGuideChannel: Identifiable, Equatable, Sendable {
 }
 
 /// Keep transport order stable while successful watching reorders Recents.
-public struct LiveTVChannelSequence {
+public struct LiveTVChannelSequence: Sendable {
     private let ids: [String]
     /// Event slots with no event: channel up/down never lands on them.
     private let idleSlotIDs: Set<String>

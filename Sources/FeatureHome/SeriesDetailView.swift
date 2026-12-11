@@ -201,6 +201,11 @@ struct SeriesDetailView: View {
         self.onSelectServer = onSelectServer
         self.onSelectRelated = onSelectRelated
         self.initialSeasonID = initialSeasonID
+        var initialEpisode = initialEpisode
+        let isLocalEpisode = initialEpisode?.sourceAccountID == series.sourceAccountID
+            && initialEpisode?.seriesID == series.id
+        // A different copy of the show can share numbering, not provider-local IDs.
+        if !isLocalEpisode { initialEpisode?.seasonID = nil }
         self.initialEpisode = initialEpisode
         self.capabilities = capabilities
         self.versionPreferences = versionPreferences
@@ -221,7 +226,7 @@ struct SeriesDetailView: View {
             )
                 ?? initialSeason ?? series
         )
-        _railTargetID = State(initialValue: initialEpisode?.id)
+        _railTargetID = State(initialValue: isLocalEpisode ? initialEpisode?.id : nil)
     }
 
     /// Scroll anchor for the hero, used to keep the page pinned to the top while
@@ -502,6 +507,7 @@ struct SeriesDetailView: View {
                     // closures otherwise made it compare unequal every time — so
                     // it rebuilt while masked out behind the episode browser.
                     .equatable()
+                    .environment(\.plozzArtworkSourceReady, viewModel.artworkSourceIsReady)
                     .id(Self.topAnchorID)
                     .task(id: viewModel.episodeBadgeEnrichmentKey(for: playTarget)) {
                         guard let target = playTarget else { return }
@@ -537,7 +543,11 @@ struct SeriesDetailView: View {
                             }
                         },
                         episodeContent: {
+                            let overviewRequest = viewModel.seasonOverviewRequest(for: selectedSeasonID)
                             episodeRail { revealBrowser(using: proxy) }
+                                .task(id: overviewRequest) {
+                                    await viewModel.fillSeasonOverviews(overviewRequest)
+                                }
                         }
                     )
                     .detailEntranceStage(.episodes)
@@ -591,7 +601,7 @@ struct SeriesDetailView: View {
                         // truthful for the focus engine at both ends. Resting it
                         // parks the extras below the fold (a show with no cast
                         // would otherwise expose its About block over the hero);
-                        // browsing it closes up so Related peeks directly under
+                        // browsing it closes up so the first lower row peeks under
                         // the episode rail. Neither the season bar nor the rail
                         // moves, so no reveal scroll is provoked either way.
                         .padding(.top, SeriesEpisodeBrowserLayout.extrasBrowsingGap)
@@ -1121,7 +1131,8 @@ struct SeriesDetailView: View {
     private func episodeRail(onFocusEntered: @escaping () -> Void) -> some View {
         // Owned episodes first, then the season's not-yet-aired ones so a viewer can
         // see (and read about) the rest of the run without leaving the page.
-        let episodes = currentEpisodes + upcomingPlaceholders
+        let library = currentEpisodes
+        let episodes = library + upcomingPlaceholders
         // The episode focus should land on when entering the rail / where it
         // pre-scrolls. We use the STABLE `railTargetID` (updated only on open,
         // season change, or a cross-server switch) rather than the live
@@ -1137,10 +1148,11 @@ struct SeriesDetailView: View {
         // 50 when the id arrived — the apparent post-arrival "renegotiation".
         // Resolve the same fallback synchronously from the final episode pool so
         // the rail's very first frame already uses its permanent target.
-        let target = episodeEntryTarget(in: currentEpisodes)
+        let target = episodeEntryTarget(in: library)
         return SeriesEpisodeRailContent(
             title: railTitle,
             episodes: episodes,
+            diagnosticList: viewModel.episodeRailEvidence(for: series, seasonID: selectedSeasonID),
             spoilerSettings: spoilerSettings,
             targetID: target,
             focusResetToken: episodeRailResetToken,
@@ -1148,7 +1160,7 @@ struct SeriesDetailView: View {
             precedingContainerIDs: precedingSeasonIDs,
             episodeEntry: MediaRowEpisodeEntry(
                 phase: episodeEntryPhase,
-                // Returning through a different Related column must not replace
+                // Returning through a different lower-row column must not replace
                 // the browsed episode with the geometrically nearest card.
                 isActive: browserEntry == .hero || seasonBarEngaged || !browserHoldsFocus,
                 isEnabled: !holdsHeroFocusDuringEntrance,
@@ -1632,11 +1644,10 @@ struct SeriesDetailView: View {
     /// *every* entry point (they all reach this via `prepareInitialSeason`). The
     /// entry points only differ in which hint they hand `SeriesDetailView`:
     ///
-    ///   • a tapped **episode** card (Continue Watching / Recently Added) →
-    ///     `EpisodeContextRoute` → `initialEpisode`;
+    ///   • More Info for a carousel **episode** → `initialEpisode`;
     ///   • a tapped **season** card / "Go to Season" → `SeasonContextRoute` /
     ///     `viewModel.preselectedSeasonID` → `initialSeasonID`;
-    ///   • a plain **series tile** (Library / Home / Search) → no season hint.
+    ///   • ordinary series or episode browsing → current provider resume, no explicit hint.
     ///
     /// Resolution order, most-specific first:
     ///   1. an already-settled selection (e.g. after a season-tab focus);
@@ -1690,9 +1701,7 @@ struct SeriesDetailView: View {
     /// there is not — either because nothing has been watched, or because all of
     /// it has and the pointer is stale.
     ///
-    /// A tapped episode outranks that. Arriving from Continue Watching is an
-    /// explicit request for *that* episode, so it is fronted even if the resume
-    /// point has since moved.
+    /// Explicit episode entry from a carousel slide outranks that resume point.
     ///
     /// Only ever resolves from an **authoritative** pool. A failed fetch caches an
     /// empty list, and acting on that would pin the show fallback with no playable
@@ -1758,6 +1767,7 @@ struct SeriesDetailView: View {
 private struct SeriesEpisodeRailContent: View {
     let title: Text?
     let episodes: [MediaItem]
+    let diagnosticList: EpisodeRailDiagnostic.List?
     let spoilerSettings: SpoilerSettings
     let targetID: String?
     let focusResetToken: Int
@@ -1768,8 +1778,16 @@ private struct SeriesEpisodeRailContent: View {
     let onFocusEntered: () -> Void
     let onSelect: (MediaItem) -> Void
 
+    private struct Evidence: Equatable {
+        let list: EpisodeRailDiagnostic.List
+        let library: Int
+        let upcoming: Int
+    }
+    @Environment(\.episodeRailDiagnostics) private var diagnostics
+    @State private var renderedEvidence: Evidence?
+
     var body: some View {
-        MediaRowView(
+        let row = MediaRowView(
             title: title,
             items: episodes,
             presentation: .episodeColumn,
@@ -1782,8 +1800,20 @@ private struct SeriesEpisodeRailContent: View {
             leadingInset: PlozzTheme.Metrics.heroLeadingPadding,
             onFocusEntered: onFocusEntered,
             episodeEntry: episodeEntry,
-            onSelect: onSelect
+            onSelect: { item in
+                diagnostics?.record(renderedEvidence.map {
+                    EpisodeRailDiagnostic(list: $0.list, libraryCards: $0.library, upcomingCards: $0.upcoming, selected: item)
+                })
+                onSelect(item)
+            }
         )
+        let evidence = diagnosticList.map { list in
+            let upcoming = row.items.lazy.filter(\.isUpcomingUnaired).count
+            return Evidence(list: list, library: row.items.count - upcoming, upcoming: upcoming)
+        }
+        // Equatable episode cards retain their action when only the surrounding rail changes.
+        return row
+        .onChange(of: evidence, initial: true) { _, value in renderedEvidence = value }
         .environment(\.plozzCardCaptionView, .episodes)
         .environment(\.plozzArtworkArea, .episodes)
         .mediaItemActionContext(

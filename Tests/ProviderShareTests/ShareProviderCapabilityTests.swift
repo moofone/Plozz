@@ -19,6 +19,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
     /// values; there is no SQLite store behind it.
     private final class FakeCatalogReader: ShareCatalogReading, @unchecked Sendable {
         var latestItems: [MediaItem] = []
+        var latestReadSizes: [Int] = []
         var searchItems: [MediaItem] = []
         var movieItems: [MediaItem] = []
         var seriesItems: [MediaItem] = []
@@ -33,11 +34,23 @@ final class ShareProviderCapabilityTests: XCTestCase {
         var movieSortRequests: [CoreModels.SortDescriptor] = []
         var sortedSeriesItems: [SortField: [MediaItem]] = [:]
         var seriesSortRequests: [CoreModels.SortDescriptor] = []
+        var watchIdentities: [(season: Int, logicalKey: String, fileID: String)] = []
+        var watchIdentityRequests: [String] = []
 
         func libraryCounts() async -> (movies: Int, tvSeries: Int, animeSeries: Int) {
             (movieItems.count, seriesItems.count, animeSeriesCount)
         }
-        func latest(limit: Int) async -> [MediaItem] { Array(latestItems.prefix(limit)) }
+        func latest(limit: Int) async -> [MediaItem] {
+            let items = Array(latestItems.prefix(limit))
+            latestReadSizes.append(items.count)
+            return items
+        }
+        func latestSnapshot(in libraries: Set<CatalogLibrary>) async throws -> [MediaItem] {
+            let allowed = libraries.map(ShareCatalogID.library)
+            let items = latestItems.filter { $0.libraryID.map(allowed.contains) == true }
+            latestReadSizes.append(items.count)
+            return items
+        }
         func search(query: String, limit: Int) async -> [MediaItem] { Array(searchItems.prefix(limit)) }
         func movies(offset: Int, limit: Int) async -> [MediaItem] {
             Self.page(movieItems, offset: offset, limit: limit)
@@ -76,8 +89,14 @@ final class ShareProviderCapabilityTests: XCTestCase {
         func episodes(seriesKey: String, season: Int) async -> [MediaItem] { [] }
         func episodeWatchIdentities(
             seriesKey: String
-        ) async -> [(season: Int, logicalKey: String, fileID: String)] { [] }
+        ) async -> [(season: Int, logicalKey: String, fileID: String)] {
+            watchIdentityRequests.append(seriesKey)
+            return watchIdentities
+        }
         func item(id: String) async -> MediaItem? { indexedItem[id] }
+        func seriesKeys(containingFiles ids: [String]) async -> Set<String> {
+            Set(ids.compactMap { indexedItem[$0]?.seriesID.flatMap(ShareCatalogID.seriesKey(forSeriesID:)) })
+        }
         func defaultMovieRelPath(forKey key: String) async -> String? {
             defaultMoviePaths[key]
         }
@@ -108,6 +127,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
     private final class FakeCatalogCoordinator: ShareCatalogCoordinating, @unchecked Sendable {
         let reader: FakeCatalogReader
         private(set) var catalogReaderRequests: [String] = []
+        private(set) var catalogScanRequests: [Bool] = []
         private(set) var rescans: [String] = []
         private(set) var enrichCalls: [String] = []
         private(set) var activityCalls: [String] = []
@@ -119,9 +139,11 @@ final class ShareProviderCapabilityTests: XCTestCase {
             displayName: String,
             credentialRevision: CredentialRevision,
             libraryConfiguration: MediaShareLibraryConfiguration?,
+            scheduleScan: Bool,
             sessionFactory: @escaping ShareTransportSessionFactory
         ) async -> any ShareCatalogReading {
             catalogReaderRequests.append(accountKey)
+            catalogScanRequests.append(scheduleScan)
             return reader
         }
         func rescan(accountKey: String) async { rescans.append(accountKey) }
@@ -180,6 +202,28 @@ final class ShareProviderCapabilityTests: XCTestCase {
         XCTAssertTrue(libraries.contains { $0.id == ShareCatalogID.moviesLibrary && $0.kind == .movie })
         XCTAssertTrue(libraries.contains { $0.id == ShareCatalogID.animeLibrary && $0.kind == .series })
         XCTAssertFalse(libraries.contains { $0.id == ShareCatalogID.tvLibrary })
+    }
+
+    func testStudioLookupNeverStartsScanOrReadsHiddenMovieCatalog() async throws {
+        let coordinator = FakeCatalogCoordinator(reader: FakeCatalogReader())
+        let movies = ShareCatalogID.moviesLibrary
+        let studio = LibraryStudio(id: "Pixar", name: "Pixar")
+        for type: MediaShareLibraryConfiguration.ContentType in [.tvShows, .personalVideos, .movies] {
+            let provider = ShareProvider(session: makeSession(configuration: .init(name: "NAS", contentType: type)),
+                                         catalogCoordinator: coordinator)
+            let scope = type == .movies ? ShareCatalogID.tvLibrary : movies
+            let studios = try await provider.movieStudios(matching: "Pix", in: scope)
+            let page = try await provider.studioMovies(studio, in: scope, page: .init(startIndex: 2))
+            XCTAssertTrue(studios.isEmpty)
+            XCTAssertEqual(page, MediaPage(items: [], startIndex: 2, totalCount: 0))
+        }
+        XCTAssertTrue(coordinator.catalogReaderRequests.isEmpty)
+        let provider = ShareProvider(session: makeSession(configuration: .init(name: "NAS", contentType: .movies)),
+                                     catalogCoordinator: coordinator)
+        let available = try await provider.studioLibraries()
+        XCTAssertEqual(available.map(\.id), [movies])
+        _ = try await provider.movieStudios(matching: "Pix", in: movies)
+        XCTAssertEqual(coordinator.catalogScanRequests, [false])
     }
 
     func testAnimeWorkScopeRequiresAnEnabledMovieOrAnimeLibrary() {
@@ -398,7 +442,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
                                   (ShareCatalogID.library(.anime), .series)] {
             XCTAssertEqual(provider.supportedSortFields(in: container, kind: kind),
                            [.name, .year, .releaseDate, .communityRating, .runtime,
-                            .progress, .lastPlayed, .dateAdded, .random])
+                            .progress, .lastPlayed, .dateAdded] + (kind == .series ? [.lastEpisodeDateAdded] : []) + [.random])
         }
     }
 
@@ -567,6 +611,9 @@ final class ShareProviderCapabilityTests: XCTestCase {
 
         XCTAssertEqual(page.items.map(\.id), ["series:long"])
         XCTAssertEqual(reader.seriesSortRequests, [sort])
+        let latest = CoreModels.SortDescriptor(field: .lastEpisodeDateAdded, direction: .descending)
+        _ = try await provider.items(in: ShareCatalogID.tvLibrary, kind: .series, page: .init(limit: 1, sort: latest))
+        XCTAssertEqual(reader.seriesSortRequests.last, latest)
     }
 
     func testMediaAwareBrowseProjectsWholeDirectoryBeforeSortingAndPaging() async throws {
@@ -797,6 +844,9 @@ final class ShareProviderCapabilityTests: XCTestCase {
                     )
                 )
                 XCTAssertEqual(page.totalCount, expected.count)
+                if let item = page.items.first, item.id == "movie:newer-2001" {
+                    XCTAssertEqual(item.librarySortValues?.dateAdded, Date(timeIntervalSince1970: 300))
+                }
                 pagedIDs.append(contentsOf: page.items.map(\.id))
             }
             XCTAssertEqual(pagedIDs, expected)
@@ -931,6 +981,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
         let coordinator = FakeCatalogCoordinator(reader: reader)
         let fileSystem = CapabilityFakeFileSystem(entries: [
             try RemoteFileEntry(relativePath: "Birthday 2026.mkv", kind: .file),
+            try RemoteFileEntry(relativePath: "Trip SE2.EP03 [tmdb-1998].mov", kind: .file),
         ])
         let provider = ShareProvider(
             session: makeSession(
@@ -948,9 +999,10 @@ final class ShareProviderCapabilityTests: XCTestCase {
         let items = try await provider.children(of: ShareLibraryStore.rootLibraryID)
 
         XCTAssertTrue(reader.browseInputs.isEmpty)
-        XCTAssertEqual(items.map(\.id), ["f:Birthday 2026.mkv"])
-        XCTAssertEqual(items.map(\.kind), [.video])
-        XCTAssertEqual(items.map(\.allowsTitleBasedMetadataMatching), [false])
+        XCTAssertEqual(items.map(\.id), ["f:Birthday 2026.mkv", "f:Trip SE2.EP03 [tmdb-1998].mov"])
+        XCTAssertEqual(items.map(\.title), ["Birthday 2026", "Trip SE2.EP03 [tmdb-1998]"])
+        XCTAssertEqual(items.map(\.kind), [.video, .video])
+        XCTAssertEqual(items.map(\.allowsTitleBasedMetadataMatching), [false, false])
     }
 
     func testPersonalVideoItemIgnoresStaleCatalogMatch() async throws {
@@ -1077,6 +1129,60 @@ final class ShareProviderCapabilityTests: XCTestCase {
         XCTAssertTrue(coordinator.catalogReaderRequests.allSatisfy { $0 == "share:nas.local/Media" })
     }
 
+    func testPersonalRowRetriesCancelledListingAndKeepsInventoryLocalToTraversal() async throws {
+        let session = makeSession(configuration: .init(name: "Family", contentType: .personalVideos))
+        let fs = CapabilityFakeFileSystem(entries: try ["One.mp4", "Two.mp4"].map {
+            try .init(relativePath: $0, kind: .file)
+        })
+        let provider = ShareProvider(session: session, sessionFactory: { try CapabilityFakeSession(fileSystem: fs, role: $0) },
+                                     catalogStore: FakeCatalogReader())
+        let source = HomeContentSource(feed: .library(.folder), accountID: "a", serverUserID: session.userID,
+                                       libraryID: ShareLibraryStore.rootLibraryID, title: "Family")
+        func traversal() -> HomeContentPageLoader.Session {
+            .init(accounts: [.init(account: .init(id: "a", from: session), provider: provider)], visibility: .default) { _ in [] }
+        }
+        let loader = traversal()
+        await fs.cancelNextListing()
+        do {
+            _ = try await loader.load(source, start: 0, limit: 1)
+            XCTFail("Cancelled membership must remain retryable")
+        } catch is CancellationError {}
+        let first = try await loader.load(source, start: 0, limit: 1)
+        let second = try await loader.load(source, start: 1, limit: 1)
+        XCTAssertEqual((first.items + second.items).map(\.id), ["f:One.mp4", "f:Two.mp4"])
+        var listings = await fs.listingCount
+        XCTAssertEqual(listings, 2)
+        _ = try await traversal().load(source, start: 0, limit: 1)
+        listings = await fs.listingCount
+        XCTAssertEqual(listings, 3)
+    }
+
+    func testDateSortedRecentlyAddedPreviewReadsShareCatalogOnce() async throws {
+        let reader = FakeCatalogReader()
+        reader.latestItems = (0..<430).map { index in
+            MediaItem(
+                id: "movie:\(index)", title: "Movie \(index)", kind: .movie,
+                libraryID: ShareCatalogID.moviesLibrary,
+                librarySortValues: .init(dateAdded: Date(timeIntervalSince1970: Double(index)))
+            )
+        }
+        let session = makeSession(configuration: .init(name: "Movies", contentType: .movies))
+        let provider = ShareProvider(session: session, catalogCoordinator: FakeCatalogCoordinator(reader: reader))
+        let loader = HomeContentPageLoader.Session(
+            accounts: [.init(account: .init(id: "account", from: session), provider: provider)],
+            visibility: .default, expandsRecentlyAdded: true
+        ) { _ in
+            XCTFail("An explicit sort needs the complete feed, not the Home preview")
+            return []
+        }
+        let pager = HomeContentPager(sources: [.init(home: .recentlyAdded)]) {
+            try await loader.load($0, start: $1, limit: $2)
+        }
+        let result = try await pager.load(limit: 20, query: .init(sort: .init(field: .dateAdded, direction: .descending)))
+        XCTAssertEqual(result.items.prefix(20).map(\.id), (410..<430).reversed().map { "movie:\($0)" })
+        XCTAssertEqual(reader.latestReadSizes, [430])
+    }
+
     func testProviderSearchRoutesThroughReadCapability() async throws {
         let reader = FakeCatalogReader()
         reader.searchItems = [MediaItem(id: "f:c.mkv", title: "Gamma", kind: .movie)]
@@ -1086,6 +1192,8 @@ final class ShareProviderCapabilityTests: XCTestCase {
         let hits = try await provider.search(query: "gam", limit: 5)
 
         XCTAssertEqual(hits.map(\.title), ["Gamma"])
+        XCTAssertFalse(coordinator.catalogScanRequests.isEmpty)
+        XCTAssertFalse(coordinator.catalogScanRequests.contains(true), "Typing must not schedule a share scan.")
     }
 
     /// `rescan()` touches the catalog (registering the reader) and then routes to
@@ -1140,9 +1248,91 @@ final class ShareProviderCapabilityTests: XCTestCase {
         XCTAssertFalse(stamped.isPlayed)
     }
 
-    /// Containers (series/season/folder/collection) carry no watch record, so
-    /// stamping must not mutate them (and must not query the catalog).
-    func testWatchStateServiceSkipsContainers() async throws {
+    @MainActor
+    func testTrackerResumeRequiresMeasurementOfCurrentUnambiguousFile() async throws {
+        let session = makeSession()
+        let account = Account(id: session.server.id, from: session)
+        let scope = WatchMutationServerScope(profile: .init(id: "profile", name: "Test"), accounts: [account])
+        let path = "movie.mkv"
+        var movie = MediaItem(id: "movie:test", title: "Movie", kind: .movie, runtime: 600,
+                              providerIDs: ["Tmdb": "550"], versions: [MediaVersion(id: path)])
+        let reader = FakeCatalogReader()
+        reader.indexedItem[movie.id] = movie
+        reader.defaultMoviePaths["test"] = path
+        let fs = CapabilityFakeFileSystem(entries: [])
+        func entry(_ changeToken: String?) throws -> RemoteFileEntry {
+            try .init(relativePath: path, kind: .file, size: 4096,
+                      modifiedAt: Date(timeIntervalSince1970: 10), changeToken: changeToken)
+        }
+        await fs.setStatEntry(try entry("original"))
+        let provider = ShareProvider(
+            session: session, sessionFactory: { try CapabilityFakeSession(fileSystem: fs, role: $0) },
+            catalogCoordinator: FakeCatalogCoordinator(reader: reader)
+        )
+        let source = TrackerServerHistorySource(
+            scope: scope, accounts: [], resolveProvider: { _ in provider }, isAuthorized: { true },
+            isPlaying: { _, _ in false }
+        )
+        let snapshot = try TrackerHistorySnapshot(trackerID: "test", connectionID: "c", observations: [
+            try TrackerHistoryObservation(recordID: "resume", kind: .movie, identities: [.external(source: "tmdb", value: "550")],
+                                          fact: .resume(seconds: 120, runtime: 596.48, updatedAt: nil))
+        ], expectedCount: 1)
+        func compare() async throws -> TrackerHistoryImportPlan.Comparison? {
+            let item = try await source.item(accountID: account.id, itemID: movie.id)
+            return TrackerHistoryImportPlan(snapshot: snapshot, serverScope: scope, candidates: [
+                .init(accountID: account.id, item: item, canWriteWatched: true, canWriteResume: true, isPlaying: false)
+            ]).rows.first?.comparison
+        }
+
+        let request = try await provider.playbackInfo(for: movie.id)
+        let revision = try XCTUnwrap(request.sourceMetadata?.sourceRevision)
+        try await provider.reportPlayback(.init(itemID: movie.id, playSessionID: nil, positionSeconds: 120,
+                                               isPaused: true, durationSeconds: 596.48, measuredFileRevision: revision),
+                                          event: .pause)
+        try await provider.setResumePosition(0, itemID: movie.id, capturedAt: Date())
+        let sameFile = try await compare()
+        XCTAssertEqual(sameFile, .ready, "Measured 596.48 supersedes the same file's rounded NFO of 600")
+
+        await fs.setStatEntry(try entry("replacement"))
+        let replaced = try await compare()
+        XCTAssertEqual(replaced, .incompatibleRuntime, "Same canonical ID, path, size and mtime; different file revision")
+        let detail = try await provider.item(id: movie.id)
+        XCTAssertEqual(detail.runtime, 600)
+
+        await fs.setStatEntry(try entry(nil))
+        let unavailable = try await compare()
+        XCTAssertEqual(unavailable, .incompatibleRuntime)
+        await fs.setStatEntry(try entry("original"))
+        movie.versions.append(MediaVersion(id: "extended.mkv"))
+        reader.indexedItem[movie.id] = movie
+        let ambiguous = try await compare()
+        XCTAssertEqual(ambiguous, .incompatibleRuntime)
+    }
+
+    func testUnboundLegacyDurationStillDrivesUIButNotTrackerEvidence() async throws {
+        let service = ShareWatchStateService(watchStore: makeWatchStore(), accountID: "acct", catalog: { FakeCatalogReader() })
+        let item = MediaItem(id: "f:m.mkv", title: "Movie", kind: .movie)
+        await service.recordPlayback(.init(itemID: item.id, playSessionID: nil, positionSeconds: 120,
+                                           isPaused: true, durationSeconds: 596.48), event: .pause)
+        let detail = await service.stamp(item)
+        let tracker = try await service.stampForTracker(item) { _ in "current" }
+        XCTAssertEqual(detail.runtime, 596.48)
+        XCTAssertEqual(detail.resumePosition, 120)
+        XCTAssertNil(tracker.runtime)
+    }
+
+    func testInvalidPlaybackDurationDoesNotReplaceCatalogRuntime() {
+        var movie = MediaItem(id: "movie:test", title: "Movie", kind: .movie)
+        movie.runtime = 600
+        for duration: TimeInterval in [.infinity, .nan, 0, -1] {
+            let record = ShareWatchStore.Record(position: 120, played: false, updatedAt: Date(), duration: duration)
+            let stamped = ShareWatchStateService.stamped(movie, with: record)
+            XCTAssertEqual(stamped.runtime, 600)
+            XCTAssertNil(stamped.playedPercentage)
+        }
+    }
+
+    func testWatchStateServiceLeavesEmptySeriesUnwatched() async throws {
         let reader = FakeCatalogReader()
         let service = ShareWatchStateService(
             watchStore: makeWatchStore(),
@@ -1155,6 +1345,25 @@ final class ShareProviderCapabilityTests: XCTestCase {
 
         XCTAssertNil(stamped.resumePosition)
         XCTAssertFalse(stamped.isPlayed)
+    }
+
+    func testContainerPageReadsEpisodeIdentitiesOncePerSeries() async throws {
+        let reader = FakeCatalogReader()
+        reader.watchIdentities = [
+            (season: 1, logicalKey: "1", fileID: "f:first.mkv"),
+            (season: 2, logicalKey: "1", fileID: "f:second.mkv"),
+        ]
+        let watch = makeWatchStore()
+        await watch.setPlayed(true, itemID: "f:first.mkv", capturedAt: Date())
+        let service = ShareWatchStateService(watchStore: watch, accountID: "acct", catalog: { reader })
+        let page = await service.stamp([
+            MediaItem(id: "series:x", title: "Series", kind: .series),
+            MediaItem(id: "season:x:1", title: "First", kind: .season),
+            MediaItem(id: "season:x:2", title: "Second", kind: .season),
+        ])
+        XCTAssertEqual(reader.watchIdentityRequests, ["x"])
+        XCTAssertEqual(page.map(\.unwatchedEpisodeCount), [1, 0, 1])
+        XCTAssertEqual(page.map(\.isPlayed), [false, true, false])
     }
 
     /// Continue Watching folds several legacy per-file records onto one canonical
@@ -1239,7 +1448,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
     }
 }
 
-private final class CapabilityFakeSession: MediaTransportSession, @unchecked Sendable {
+final class CapabilityFakeSession: MediaTransportSession, @unchecked Sendable {
     let key: MediaTransportSessionKey
     let fileSystem: any MediaTransportFileSystem
 
@@ -1265,7 +1474,11 @@ private final class CapabilityFakeSession: MediaTransportSession, @unchecked Sen
     func isHealthy() async -> Bool { true }
 }
 
-private final class CapabilityFakeFileSystem: MediaTransportFileSystem, @unchecked Sendable {
+actor CapabilityFakeFileSystem: MediaTransportFileSystem {
+    private var statEntry: RemoteFileEntry?
+    private(set) var listingCount = 0
+    private var cancelsListing = false
+    func cancelNextListing() { cancelsListing = true }
     private let entries: [RemoteFileEntry]
     private let directories: [String: [RemoteFileEntry]]
 
@@ -1290,10 +1503,18 @@ private final class CapabilityFakeFileSystem: MediaTransportFileSystem, @uncheck
     }
 
     func list(relativePath: String) async throws -> [RemoteFileEntry] {
-        relativePath.isEmpty ? entries : directories[relativePath] ?? []
+        listingCount += 1
+        if cancelsListing {
+            cancelsListing = false
+            throw CancellationError()
+        }
+        return relativePath.isEmpty ? entries : directories[relativePath] ?? []
     }
 
+    func setStatEntry(_ entry: RemoteFileEntry) { statEntry = entry }
+
     func stat(relativePath: String) async throws -> RemoteFileEntry {
+        if let statEntry, statEntry.relativePath == relativePath { return statEntry }
         throw MediaTransportError.unsupportedCapability("stat")
     }
 

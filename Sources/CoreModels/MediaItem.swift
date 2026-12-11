@@ -8,6 +8,8 @@ public enum MediaItemKind: String, Codable, Sendable {
     case episode
     case video
     case folder
+    /// A library root whose title inventory includes both movies and series.
+    case mixedLibrary
     case collection
     case playlist
     case unknown
@@ -229,6 +231,8 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     /// Explicit provider/presentation classification, never inferred from a title.
     public var isTrailer: Bool = false
     public var isExtra: Bool = false
+    /// A provider's personal video, not a catalog title with a similar name.
+    public var isPersonalVideo: Bool = false
     public var overview: String?
     /// Authenticated parent-series text for Home heroes, never an episode synopsis.
     public var seriesSynopsis: MediaSeriesSynopsis?
@@ -371,6 +375,12 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     /// alone never upgrades it.
     public var locallyValidatedPlayableSource: Bool
 
+    /// A library listing can contain episode metadata without a playable item.
+    /// Container records do not need a media source of their own.
+    public var isMetadataOnlyEpisode: Bool {
+        kind == .episode && !locallyValidatedPlayableSource
+    }
+
     /// When this episode is expected to air, for an episode that has **not aired
     /// yet** and therefore exists nowhere in the user's library.
     ///
@@ -403,6 +413,14 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     /// stream metadata (e.g. rows/cards) and for containers (series/season) that
     /// have no single media file.
     public var mediaInfo: MediaSourceMetadata?
+
+    /// A catalog read can omit file choices. Only a matching viewer/item revision
+    /// can reuse previously resolved choices for display, never to authorize Play.
+    public enum FilePresentationEvidence: Codable, Hashable, Sendable {
+        case catalog(String)
+        case resolved(String)
+    }
+    public var filePresentationEvidence: FilePresentationEvidence?
 
     /// The `Account.id` this item was fetched from, stamped by the Home/Search
     /// aggregator when content from several providers is merged into one row.
@@ -556,6 +574,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         kind: MediaItemKind,
         isTrailer: Bool = false,
         isExtra: Bool = false,
+        isPersonalVideo: Bool = false,
         watchlistAliasID: MediaAliasID? = nil,
         watchlistAddedAt: Date? = nil,
         fileBrowserContainerID: String? = nil,
@@ -638,6 +657,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         self.kind = kind
         self.isTrailer = isTrailer
         self.isExtra = isExtra || isTrailer
+        self.isPersonalVideo = isPersonalVideo
         self.overview = overview
         self.parentTitle = parentTitle
         self.seasonNumber = seasonNumber
@@ -674,7 +694,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         self.providerIDs = providerIDs
         self.discoverySources = HeroDiscoverySource.normalized(discoverySources)
         self.discoveryURLs = HeroDiscoverySource.validatedURLs(discoveryURLs)
-        self.allowsTitleBasedMetadataMatching = allowsTitleBasedMetadataMatching
+        self.allowsTitleBasedMetadataMatching = allowsTitleBasedMetadataMatching && !isPersonalVideo
         self.metadataProvenance = metadataProvenance
         self.artworkSelections = artworkSelections
         self.availability = availability
@@ -722,6 +742,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         case originalLanguage, seriesStatus, catalogSeasonCount, catalogEpisodeCount
         case isTrailer
         case isExtra
+        case isPersonalVideo
         case productionYear, releaseDate, officialRating, genres, people, studios, tags, taglines
         case librarySortValues
         case familyGuidance
@@ -732,7 +753,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         case discoverySources
         case discoveryURLs
         case allowsTitleBasedMetadataMatching
-        case artworkSelections, mediaInfo
+        case artworkSelections, mediaInfo, filePresentationEvidence
         case availability, locallyValidatedPlayableSource
         case downloadProgress, hasRequestDownloadActivity
         case sourceAccountID, artworkSourceAccountIDsByURL, artworkMetadataSourcesByURL
@@ -766,6 +787,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         kind = try container.decode(MediaItemKind.self, forKey: .kind)
         isTrailer = try container.decodeIfPresent(Bool.self, forKey: .isTrailer) ?? false
         isExtra = (try container.decodeIfPresent(Bool.self, forKey: .isExtra) ?? false) || isTrailer
+        isPersonalVideo = try container.decodeIfPresent(Bool.self, forKey: .isPersonalVideo) ?? false
         overview = try container.decodeIfPresent(String.self, forKey: .overview)
         seriesSynopsis = try container.decodeIfPresent(MediaSeriesSynopsis.self, forKey: .seriesSynopsis)
         parentTitle = try container.decodeIfPresent(String.self, forKey: .parentTitle)
@@ -864,6 +886,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         downloadProgress = try container.decodeIfPresent(Double.self, forKey: .downloadProgress)
         hasRequestDownloadActivity = try container.decodeIfPresent(Bool.self, forKey: .hasRequestDownloadActivity)
         mediaInfo = try container.decodeIfPresent(MediaSourceMetadata.self, forKey: .mediaInfo)
+        filePresentationEvidence = try container.decodeIfPresent(FilePresentationEvidence.self, forKey: .filePresentationEvidence)
         sourceAccountID = try container.decodeIfPresent(String.self, forKey: .sourceAccountID)
         artworkLookupSubject = try container.decodeIfPresent(ArtworkLookupSubject.self, forKey: .artworkLookupSubject)
         artworkSourceAccountIDsByURL = try container.decodeIfPresent(
@@ -966,9 +989,10 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var supportsExternalArtworkLookup: Bool {
-        switch kind {
+        guard !isPersonalVideo else { return false }
+        return switch kind {
         case .folder: artworkLookupSubject?.isSupported == true
-        case .collection, .unknown: false
+        case .mixedLibrary, .collection, .unknown: false
         default: true
         }
     }
@@ -1270,6 +1294,8 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
             return self
         }
         var copy = self
+        let sameItem = source.accountID == sourceAccountID && source.itemID == id
+        copy.libraryID = sameItem ? (libraryID ?? source.libraryID) : source.libraryID
         copy.id = source.itemID
         copy.sourceAccountID = source.accountID
         copy.selectedSourceAccountID = source.accountID
@@ -1625,6 +1651,10 @@ public struct MediaLibrary: Codable, Hashable, Identifiable, Sendable {
     /// A Plozz-created server-wide directory, not a source of playable library media.
     public var isServerCollectionDirectory: Bool {
         kind == .collection && synthesizedName == .collections && collectionSourceTitle == nil
+    }
+
+    public var supportsUpcomingReleases: Bool {
+        !isMusic && [.movie, .series, .mixedLibrary, .folder, .unknown].contains(kind)
     }
 
     public var localizedTitle: LocalizedStringResource? {

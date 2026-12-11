@@ -15,6 +15,11 @@ public struct PlayerTouchGestureSurface: UIViewRepresentable {
     let canSeek: Bool
     let canBoost: Bool
     let canZoom: Bool
+    /// A native control's frame, in this surface's coordinate space. Taps that
+    /// land inside it belong to that control, so they never count as a shortcut
+    /// touch or pair into a double-tap. Playback shortcuts stay live everywhere
+    /// else — a double-tap next to a visible Skip Intro button still skips.
+    let shortcutExclusion: CGRect?
     let onTap: () -> Void
     let onSkip: (PlayerTouchSkipDirection) -> Void
     let onBoostChanged: (Bool) -> Void
@@ -25,6 +30,7 @@ public struct PlayerTouchGestureSurface: UIViewRepresentable {
         state: PlayerTouchGestureState, shortcutsEnabled: Bool,
         levelsEnabled: Bool = false, isActive: Bool = true,
         canSeek: Bool, canBoost: Bool, canZoom: Bool,
+        shortcutExclusion: CGRect? = nil,
         onTap: @escaping () -> Void,
         onSkip: @escaping (PlayerTouchSkipDirection) -> Void,
         onBoostChanged: @escaping (Bool) -> Void,
@@ -38,6 +44,7 @@ public struct PlayerTouchGestureSurface: UIViewRepresentable {
         self.canSeek = canSeek
         self.canBoost = canBoost
         self.canZoom = canZoom
+        self.shortcutExclusion = shortcutExclusion
         self.onTap = onTap
         self.onSkip = onSkip
         self.onBoostChanged = onBoostChanged
@@ -149,7 +156,16 @@ public struct PlayerTouchGestureSurface: UIViewRepresentable {
         @objc private func tapped(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
             owner.state.clearLevel()
-            let x = gesture.location(in: view).x
+            let location = gesture.location(in: view)
+            if let exclusion = owner.shortcutExclusion, !exclusion.isEmpty,
+               exclusion.insetBy(dx: -6, dy: -6).contains(location) {
+                // Owned by a native control on top of the surface. Drop any tap
+                // awaiting a partner so it can't become a double-tap, and leave
+                // the control's own action untouched.
+                cancelPendingTap()
+                return
+            }
+            let x = location.x
             let direction: PlayerTouchSkipDirection? = x < view.bounds.width * 0.35
                 ? .backward : (x > view.bounds.width * 0.65 ? .forward : nil)
             guard owner.shortcutsEnabled, owner.canSeek,
@@ -365,8 +381,12 @@ public struct PlayerTouchGestureFeedbackView: View {
     public init(state: PlayerTouchGestureState) { self.state = state }
 
     public var body: some View {
+        // Keep the meter's layout while idle so its exit doesn't jump inwards.
+        let meterLayout = state.skip == nil && state.boostRate == nil
+            && (state.level == nil || state.level?.value != nil)
         PlayerTouchGestureFeedbackContent(state: state, reduceMotion: reduceMotion)
-            .modifier(WindowSafeAreaPadding())
+            .modifier(WindowSafeAreaPadding(centeredControlHeight: meterLayout
+                ? PlayerTouchLevelMeter.height + 2 * PlayerTouchLevelMeter.maximumStretch : nil))
     }
 }
 
@@ -454,6 +474,8 @@ struct PlayerTouchGestureFeedbackContent: View {
 }
 
 private struct PlayerTouchLevelMeter: View {
+    static let height: CGFloat = 156
+    static let maximumStretch: CGFloat = 20
     let kind: PlayerTouchLevel
     let value: Double
     let overshoot: Double
@@ -463,8 +485,8 @@ private struct PlayerTouchLevelMeter: View {
     let onFrameChange: (CGRect) -> Void
 
     var body: some View {
-        let stretch = reduceMotion ? 0 : 20 * (overshoot / (abs(overshoot) + 80))
-        let height = 156 + abs(stretch)
+        let stretch = reduceMotion ? 0 : Self.maximumStretch * (overshoot / (abs(overshoot) + 80))
+        let height = Self.height + abs(stretch)
         let width: Double = isDirectInteraction ? 44 : 32
         ZStack(alignment: .bottom) {
             PlayerScrubTrackSurface(height: height)
@@ -476,11 +498,11 @@ private struct PlayerTouchLevelMeter: View {
                     Rectangle().frame(height: height * value)
                 }
         }
-        .frame(width: width * 156 / height, height: height)
+        .frame(width: width * Self.height / height, height: height)
         .clipShape(Capsule())
         .offset(y: -stretch / 2)
-        .frame(width: width, height: 156)
-        .frame(width: 44, height: 156, alignment: kind == .brightness ? .leading : .trailing)
+        .frame(width: width, height: Self.height)
+        .frame(width: 44, height: Self.height, alignment: kind == .brightness ? .leading : .trailing)
         .animation(
             .spring(response: 0.35, dampingFraction: 0.72),
             value: animationPhase

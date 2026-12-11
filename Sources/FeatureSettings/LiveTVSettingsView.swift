@@ -42,15 +42,15 @@ public struct LiveTVSettingsView: View {
 
     @ViewBuilder private var content: some View {
         if searchPage == .liveTVGuide {
-            LiveTVPreferencesPage(title: "Guide preferences") {
+            GroupedSettingsPage(title: "Guide preferences") {
                 LiveTVGuidePreferences(settings: $settings)
             }
         } else if searchPage == .liveTVVisibility {
-            LiveTVPreferencesPage(title: "Channel visibility") {
+            GroupedSettingsPage(title: "Channel visibility") {
                 LiveTVChannelVisibilitySettings(settings: $settings, hiddenChannels: hiddenChannelsModel)
             }
         } else {
-        LiveTVPreferencesPage(title: "Live TV") {
+        GroupedSettingsPage(title: "Live TV") {
             let preferences = AnyView(LiveTVBrowsingSettingsSections(
                 settings: $settings, hiddenChannels: hiddenChannelsModel,
                 schedulesDirectNamespace: schedulesDirectNamespace
@@ -61,6 +61,8 @@ public struct LiveTVSettingsView: View {
                 preferences
             }
         }
+        // Set Up My Channels (in the sources pane) lists hidden channels too.
+        .environment(\.liveTVHiddenChannelsRow, AnyView(LiveTVHiddenChannelsLink(hiddenChannels: hiddenChannelsModel)))
         }
     }
 }
@@ -70,7 +72,40 @@ private struct LiveTVBrowsingSettingsSections: View {
     let hiddenChannels: LiveTVHiddenChannelsSettingsModel
     let schedulesDirectNamespace: String?
 
+    @Environment(\.liveTVGuideSourcesRow) private var guideSourcesRow
+
+    private var schedulesDirectPage: AnyView? {
+        guard RuntimeFeatureFlags.buildDefault.isEnabled(.schedulesDirect) else { return nil }
+        return AnyView(SchedulesDirectSettingsView(service: .standard(namespace: schedulesDirectNamespace)))
+    }
+
+    /// Apple TV lists Schedules Direct under Guide sources > Add a guide whenever that row exists.
+    private var showsSchedulesDirectInGuideSources: Bool {
+        #if os(tvOS)
+        guideSourcesRow != nil
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
+        #if os(tvOS)
+        // Apple TV: My Channels (from the sources pane) comes first; then what the guide offers and how it is made. What
+        // the glass guide never uses (its opening view, previews, Recently watched) is not shown.
+        SettingsSectionGroup("Smart Guides") {
+            channelFilterStyle
+        }
+        .sectionDescription(Text("Build guides for exactly what you want."))
+        SettingsSectionGroup("Guide") {
+            channelOrder
+            guideDensity
+            LiveTVGuideRefreshRows(settings: $settings)
+            if let guideSourcesRow {
+                // Schedules Direct is a guide type there, beside XMLTV, not a section of its own.
+                guideSourcesRow.environment(\.liveTVSchedulesDirectPage, schedulesDirectPage)
+            }
+        }
+        #else
         SettingsSectionGroup("Guide & browsing") {
             SettingsMenuRow(
                 title: "Live TV opens to",
@@ -83,22 +118,10 @@ private struct LiveTVBrowsingSettingsSections: View {
             }
             .accessibilityIdentifier("live-tv-start-view")
             .settingsSearchAnchor("live-start")
-            SettingsMenuRow(
-                title: "Channel order",
-                value: Text(settings.sortByName ? LocalizedStringResource("Name") : "Channel number")
-            ) {
-                Picker("Channel order", selection: $settings.sortByName) {
-                    Text("Channel number").tag(false)
-                    Text("Name").tag(true)
-                }
-            }
-            .accessibilityIdentifier("live-tv-channel-order")
-            .settingsSearchAnchor("channel-order")
-            Toggle("Show Channel Numbers", isOn: $settings.showsChannelNumbers)
-                .accessibilityIdentifier("live-tv-show-channel-numbers")
-                .settingsSearchAnchor("live-show-channel-numbers")
+            channelOrder
+            channelFilterStyle
             SettingsPageLink {
-                LiveTVPreferencesPage(title: "Guide preferences") {
+                GroupedSettingsPage(title: "Guide preferences") {
                     LiveTVGuidePreferences(settings: $settings)
                 }
             } label: {
@@ -108,7 +131,7 @@ private struct LiveTVBrowsingSettingsSections: View {
             .accessibilityIdentifier("live-tv-guide-preferences")
             .settingsSearchAnchor("guide-preferences")
             SettingsPageLink {
-                LiveTVPreferencesPage(title: "Channel visibility") {
+                GroupedSettingsPage(title: "Channel visibility") {
                     LiveTVChannelVisibilitySettings(settings: $settings, hiddenChannels: hiddenChannels)
                 }
             } label: {
@@ -118,11 +141,11 @@ private struct LiveTVBrowsingSettingsSections: View {
             .accessibilityIdentifier("live-tv-channel-visibility")
             .settingsSearchAnchor("channel-visibility")
         }
-        LiveTVChannelNameSettings(settings: $settings)
-        if RuntimeFeatureFlags.buildDefault.isEnabled(.schedulesDirect) {
+        #endif
+        if let schedulesDirectPage, !showsSchedulesDirectInGuideSources {
             SettingsSectionGroup("Guide Data") {
                 SettingsPageLink {
-                    SchedulesDirectSettingsView(service: .standard(namespace: schedulesDirectNamespace))
+                    schedulesDirectPage
                 } label: {
                     SettingsDisclosureLabel { Label("Schedules Direct", systemImage: "calendar.badge.clock") }
                 }
@@ -141,87 +164,85 @@ private struct LiveTVBrowsingSettingsSections: View {
     }
 }
 
-struct LiveTVChannelNameSettings: View {
+private extension LiveTVBrowsingSettingsSections {
+    var channelOrder: some View {
+        SettingsMenuRow(
+            title: "Channel order",
+            value: Text(settings.sortByName ? LocalizedStringResource("Name") : "Channel number")
+        ) {
+            Picker("Channel order", selection: $settings.sortByName) {
+                Text("Channel number").tag(false)
+                Text("Name").tag(true)
+            }
+        }
+        .accessibilityIdentifier("live-tv-channel-order")
+        .settingsSearchAnchor("channel-order")
+    }
+
+    var channelFilterStyle: some View {
+        SettingsMenuRow(
+            title: "Filter channels by",
+            value: Text(settings.channelFilterStyle == .providerGroups
+                ? LocalizedStringResource("Provider Groups (Legacy)") : "Smart Guides")
+        ) {
+            Picker("Filter channels by", selection: $settings.channelFilterStyle) {
+                Text("Smart Guides").tag(LiveTVChannelFilterStyle.favouriteFilters)
+                Text("Provider Groups (Legacy)").tag(LiveTVChannelFilterStyle.providerGroups)
+            }
+        }
+        .accessibilityIdentifier("live-tv-channel-filter-style")
+        .settingsSearchAnchor("channel-filter-style")
+    }
+
+    /// Apple TV only: the glass guide's programme cells.
+    var guideDensity: some View {
+        SettingsMenuRow(
+            title: "Guide density",
+            value: Text(settings.guideDensity == .dense ? LocalizedStringResource("Dense") : "Normal")
+        ) {
+            Picker("Guide density", selection: $settings.guideDensity) {
+                Text("Normal").tag(LiveTVGuideDensity.normal)
+                Text("Dense").tag(LiveTVGuideDensity.dense)
+            }
+        }
+        .accessibilityIdentifier("live-tv-guide-density")
+        .settingsSearchAnchor("guide-density")
+    }
+}
+
+/// Refresh while open. Refreshing the guides now is Tools > Refresh sources, which also refreshes every saved guide.
+private struct LiveTVGuideRefreshRows: View {
     @Binding var settings: LiveTVViewSettings
-    @Environment(\.liveTVChannelNamePreviewSamples) private var samples
-    private let example = "## UK|NOW TV SPORT U H D 3840P ##"
 
     var body: some View {
-        SettingsSectionGroup("Channel names") {
-            Toggle("Clean channel names", isOn: $settings.cleanChannelNames)
-                .accessibilityIdentifier("live-tv-clean-channel-names")
-                .settingsSearchAnchor("live-clean-channel-names")
-            VStack(alignment: .leading, spacing: 8) {
-                Text(samples.isEmpty ? LocalizedStringResource("Example") : "Preview")
-                    .font(.caption).settingsRowSecondary()
-                ForEach(Array((samples.isEmpty ? [example] : samples).enumerated()), id: \.offset) { index, name in
-                    Text(verbatim: settings.cleanChannelNames ? IPTVChannelName.split(name).name : name)
-                        .lineLimit(1)
-                        .accessibilityIdentifier(index == 0
-                            ? "live-tv-channel-name-preview" : "live-tv-channel-name-preview-\(index)")
-                }
+        SettingsMenuRow(title: "Refresh while open", value: Text(LiveTVGuidePreferences.label(settings.guideUpdateInterval))) {
+            Picker("Refresh while open", selection: $settings.guideUpdateInterval) {
+                ForEach(LiveTVGuideUpdateInterval.allCases, id: \.self) { Text(LiveTVGuidePreferences.label($0)).tag($0) }
             }
-        } footer: {
-            Text(
-                "Cleans up extra symbols and spacing. Names you've edited stay the same.",
-                comment: "IPTV channel-name formatting footer. User-renamed channels are not changed."
-            )
         }
+        .accessibilityIdentifier("live-tv-guide-update")
+        .settingsSearchAnchor("live-guide-update")
     }
 }
 
 private struct LiveTVGuidePreferences: View {
     @Binding var settings: LiveTVViewSettings
-    @Environment(\.savedGuideRefresh) private var guideRefresh
-
     var body: some View {
-        #if os(tvOS)
+        #if !os(tvOS)
         SettingsSectionGroup {
-            Toggle("Auto preview", isOn: Binding(
-                get: { settings.allowsAutomaticPreview },
-                set: { settings.chooseAutoPreview($0) }
-            ))
-            .settingsSearchAnchor(
-                "live-auto-preview", fallbackFor: settings.autoPreview ? [] : ["live-keep-watching"]
-            )
+            Toggle("Recently watched", isOn: $settings.showsRecentChannels).settingsSearchAnchor("live-recent")
         } footer: {
-            Text("Preview the focused channel as you browse.")
-        }
-        SettingsSectionGroup {
-            Toggle("Keep watching while browsing", isOn: $settings.keepWatchingWhileBrowsing)
-                .disabled(!settings.autoPreview)
-                .settingsSearchAnchor(settings.autoPreview ? "live-keep-watching" : "live-keep-watching-disabled")
-        } footer: {
-            Text("Keep the watched channel playing instead of previewing other channels.")
+            Text("Shows the channels you watched last at the top of the guide.")
         }
         #endif
         SettingsSectionGroup {
-            Toggle("Preview after watching", isOn: $settings.previewAfterWatching).settingsSearchAnchor("live-preview-after")
-            Toggle("Recently watched", isOn: $settings.showsRecentChannels).settingsSearchAnchor("live-recent")
+            LiveTVGuideRefreshRows(settings: $settings)
         } footer: {
-            Text("Preview after watching keeps the channel playing behind the guide when you leave full screen. Recently watched shows the channels you watched last at the top of the guide.")
-        }
-        SettingsSectionGroup {
-            SettingsMenuRow(title: "Update guide automatically", value: Text(Self.label(settings.guideUpdateInterval))) {
-                Picker("Update guide automatically", selection: $settings.guideUpdateInterval) {
-                    ForEach(LiveTVGuideUpdateInterval.allCases, id: \.self) { Text(Self.label($0)).tag($0) }
-                }
-            }
-            .accessibilityIdentifier("live-tv-guide-update")
-            .settingsSearchAnchor("live-guide-update")
-            if let guideRefresh {
-                // Validates the saved guide now, through the same refresh the timer uses; it changes neither
-                // the interval nor the timer's schedule, and works with automatic updates off.
-                Button("Sync Now") { guideRefresh.requestManualRefresh() }
-                    .disabled(!guideRefresh.isAvailable || guideRefresh.isRefreshing)
-                    .accessibilityIdentifier("live-tv-guide-sync-now")
-            }
-        } footer: {
-            Text("Keeps the channel list and a downloaded programme guide up to date while Plozz is open. When off, they update only when you open Live TV.")
+            Text("Updates saved channel lists and guides while Plozz is open. When off, they still update when you use Live TV.")
         }
     }
 
-    private static func label(_ interval: LiveTVGuideUpdateInterval) -> LocalizedStringResource {
+    static func label(_ interval: LiveTVGuideUpdateInterval) -> LocalizedStringResource {
         switch interval {
         case .off: "Off"
         case .hourly: "Every hour"
@@ -238,28 +259,45 @@ private struct LiveTVChannelVisibilitySettings: View {
     let hiddenChannels: LiveTVHiddenChannelsSettingsModel
 
     var body: some View {
-        SettingsSectionGroup("Filters") {
-            Toggle("Favorites only", isOn: $settings.favoritesOnly).settingsSearchAnchor("live-favorites-only")
-            Toggle("With guide listings", isOn: $settings.guideOnly).settingsSearchAnchor("live-guide-only")
-        }
         SettingsSectionGroup {
-            SettingsPageLink {
-                LiveTVPreferencesPage(title: "Hidden channels") {
-                    LiveTVHiddenChannelsListContent(model: hiddenChannels)
-                }
-                .onAppear { hiddenChannels.reload() }
-            } label: {
-                HiddenChannelsNavigationLabel(count: hiddenChannels.hiddenChannels.count)
-            }
-            .buttonStyle(SettingsFormButtonStyle())
-            .accessibilityIdentifier("live-tv-hidden-channels")
+            LiveTVHiddenChannelsLink(hiddenChannels: hiddenChannels)
         }
     }
 }
 
-struct LiveTVPreferencesPage<Content: View>: View {
-    let title: LocalizedStringResource
+/// Hidden Channels: opens the channels hidden one by one, to show them again.
+private struct LiveTVHiddenChannelsLink: View {
+    let hiddenChannels: LiveTVHiddenChannelsSettingsModel
+
+    var body: some View {
+        SettingsPageLink {
+            GroupedSettingsPage(title: "Hidden Channels") {
+                LiveTVHiddenChannelsListContent(model: hiddenChannels)
+            }
+            .onAppear { hiddenChannels.reload() }
+        } label: {
+            HiddenChannelsNavigationLabel(count: hiddenChannels.hiddenChannels.count)
+        }
+        .buttonStyle(SettingsFormButtonStyle())
+        .accessibilityIdentifier("live-tv-hidden-channels")
+    }
+}
+
+struct GroupedSettingsPage<Content: View>: View {
+    let title: Text
+    let backIdentifier: String
     @ViewBuilder let content: () -> Content
+    init(title: LocalizedStringResource, backIdentifier: String = "live-tv-settings-back", @ViewBuilder content: @escaping () -> Content) {
+        self.title = Text(title)
+        self.backIdentifier = backIdentifier
+        self.content = content
+    }
+
+    init(verbatim title: String, backIdentifier: String, @ViewBuilder content: @escaping () -> Content) { // l10n:content — provider or user-supplied title
+        self.title = Text(verbatim: title)
+        self.backIdentifier = backIdentifier
+        self.content = content
+    }
     #if os(tvOS)
     @SettingsPageDismiss private var dismiss
     @Environment(\.settingsInWorkspace) private var inWorkspace
@@ -272,7 +310,7 @@ struct LiveTVPreferencesPage<Content: View>: View {
                 SettingsPageHeader(title)
                     .environment(\.settingsPageBackButton, inWorkspace ? AnyView(
                         SettingsBackButton { dismiss() }
-                            .accessibilityIdentifier("live-tv-settings-back")
+                            .accessibilityIdentifier(backIdentifier)
                     ) : nil)
                 content()
                     .settingsPageEntryFocus()
@@ -285,7 +323,7 @@ struct LiveTVPreferencesPage<Content: View>: View {
         .background { SettingsPageBackground() }
         #else
         SettingsPageScroll(content: content)
-            .navigationTitle(Text(title))
+            .navigationTitle(title)
         #endif
     }
 }
@@ -295,7 +333,7 @@ private struct HiddenChannelsNavigationLabel: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            Label("Hidden channels", systemImage: "eye.slash")
+            Label("Hidden Channels", systemImage: "eye.slash")
             Spacer()
             if count > 0 {
                 Text(count, format: .number)
@@ -332,7 +370,7 @@ private struct LiveTVHiddenChannelsListContent: View {
         } else {
             if model.hasVisibilityRules {
                 SettingsSectionGroup {
-                    Text("Category and regional filtering is active. Review filtered channels in Live TV > Manage channels > Hidden channels.")
+                    Text("Category and regional filtering is active. Review filtered channels in Live TV > Show Hidden Channels.")
                     Button("Reset category and region visibility") {
                         model.resetVisibility()
                     }

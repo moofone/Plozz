@@ -27,6 +27,15 @@ See [Apple's external-testing guidance](https://developer.apple.com/help/app-sto
 An App Store release may require a new Apple version even when a TestFlight
 update does not.
 
+A TestFlight archive can ship unchanged on the App Store. `PlozzReleaseChannel`
+identifies the archive lane, not the install. On iOS/iPadOS and tvOS, Plozz
+uses the installed receipt, or, for a distribution archive without a recognized
+receipt, the environment of a verified StoreKit app transaction. If StoreKit
+cannot establish the channel within one second, that launch uses production
+behavior, including on an offline tester's device. The app never requests a
+receipt refresh or carries a previous install's channel into a new launch.
+Changing channels does not change the user's crash-reporting consent.
+
 ## Prepare an explicitly selected release
 
 `App/Resources/ReleaseNotes.json` owns release identity and approved notes.
@@ -169,3 +178,13 @@ use the public date and build. Inspect `.build/testflight-uploads/` and both pla
 actual App Store Connect availability before reporting success. After partial
 success, never blindly rerun `beta`, increment the build, or reupload: reconcile
 the recorded per-platform outcomes first.
+
+GitHub **Latest** follows what is public on the App Store, not uploads or beta
+review. An App Store upload reuses its release or creates a prerelease. The
+hourly **Sync App Store releases** workflow also catches publication directly
+in App Store Connect. It reads the live version and linked build separately
+for Apple TV and iPhone/iPad and verifies each tag's release catalog. When
+platforms differ, both live tags are stable and the newest Apple version/build
+is Latest. TestFlight-only releases remain prereleases. The sync preserves
+release assets and existing notes and won't publish a draft or infer a missing
+source tag. Use the workflow's manual dispatch to reconcile sooner.

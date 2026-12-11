@@ -88,7 +88,12 @@ public struct ItemDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.seasonRequestContextID) private var seasonRequestContextID
+    @Environment(\.mediaRequestAudio) private var requestAudioActions
     @FocusState private var emptyBackFocused: Bool
+    /// The Seerr audio choice for a discovery movie, reloaded after each
+    /// request or switch. `nil` hides it.
+    @State private var requestAudio: MediaRequestAudioState?
+    @State private var requestAudioReload = 0
 
     /// This device's capabilities, used only as a conservative ordering hint for
     /// the smart default version/server. Actual delivery is resolved at play time.
@@ -99,6 +104,7 @@ public struct ItemDetailView: View {
     /// The user's explicit version override for this visit. `nil` means "use the
     /// remembered preference, else the smart recommended default".
     @State private var versionOverride: String?
+    @State private var linkedPlaybackItem: MediaItem?
     /// The user's explicit server override for this visit (an `Account.id`). `nil`
     /// means "use the cross-server best-source default". Cleared sources reset it.
     @State private var sourceOverride: String?
@@ -155,6 +161,7 @@ public struct ItemDetailView: View {
         preservesHeroTrailerOnDisappear: @escaping @MainActor (String) -> Bool = { _ in false },
         initialSeasonID: String? = nil,
         initialEpisode: MediaItem? = nil,
+        linkedPlaybackItem: MediaItem? = nil,
         seerConnected: Bool = false,
         onRequest: ((MediaItem) async -> MediaRequestActionResult)? = nil,
         requestAvailabilityRefresh: (@Sendable (MediaItem) async -> MediaRequestAvailability?)? = nil,
@@ -175,6 +182,8 @@ public struct ItemDetailView: View {
         self.preservesHeroTrailerOnDisappear = preservesHeroTrailerOnDisappear
         self.initialSeasonID = initialSeasonID
         self.initialEpisode = initialEpisode
+        _linkedPlaybackItem = State(initialValue: linkedPlaybackItem)
+        _versionOverride = State(initialValue: linkedPlaybackItem?.selectedVersionID)
         self.seerConnected = seerConnected
         self.onRequest = onRequest
         self.requestAvailabilityRefresh = requestAvailabilityRefresh
@@ -240,7 +249,7 @@ public struct ItemDetailView: View {
                         switchPreparationSource(source.accountID)
                     },
                     onSelectRelated: onSelectChild,
-                    initialSeasonID: initialSeasonID ?? viewModel.preselectedSeasonID ?? initialEpisode?.seasonID,
+                    initialSeasonID: initialSeasonID ?? viewModel.preselectedSeasonID,
                     initialEpisode: initialEpisode,
                     capabilities: capabilities,
                     versionPreferences: versionPreferences
@@ -278,14 +287,11 @@ public struct ItemDetailView: View {
                 || viewModel.state.value?.item.kind == .series
                 || viewModel.state.value?.item.kind == .season
         )
-        // Always run load(), even when the page was seeded with the tapped list
-        // item for instant first paint. The seed only paints a hero; load() must
-        // still fetch the full detail AND its children (seasons/episodes). Skipping
-        // it for seeded opens stranded series pages with no seasons/episodes/Play
-        // button. load() guards against flashing `.loading` over a seeded hero.
+        // A seeded page only paints the hero, so it is not finished: loadIfNeeded
+        // still fetches its detail and children (seasons/episodes).
         .task(id: locale.identifier) {
             viewModel.updateMetadataLanguage(locale.identifier)
-            await viewModel.load()
+            await viewModel.loadIfNeeded()
         }
         .contentRefreshSurface(
             id: contentRefreshSurfaceID,
@@ -329,6 +335,9 @@ public struct ItemDetailView: View {
             MainThreadStallProbe.context = "detail"
             viewModel.resumeEnrichmentIfNeeded()
         }
+        .onChange(of: viewModel.relatedTitlesLoader?.libraryScope) { _, _ in
+            if isPageVisible { viewModel.refreshRelatedLibraryScope() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .mediaItemDidMutate)) { note in
             if let mutation = MediaItemMutation.from(note) {
                 viewModel.applyWatchedState(mutation)
@@ -338,6 +347,14 @@ public struct ItemDetailView: View {
         }
         .task(id: seasonRequestRefreshKey) {
             await refreshVisibleSeasonRequests()
+        }
+        .task(id: requestAudioKey) {
+            guard let requestAudioActions, seerConnected, isDiscoveryItem,
+                  let item = viewModel.state.value?.item, item.kind == .movie || item.kind == .series
+            else { requestAudio = nil; return }
+            let state = await requestAudioActions.state(item)
+            guard !Task.isCancelled else { return }
+            requestAudio = state
         }
         .task(id: heroBackground.settings.trailerSources) {
             await viewModel.refreshTrailerPolicy()
@@ -385,7 +402,7 @@ public struct ItemDetailView: View {
                   viewModel.state.value?.item.id == item.id else { return }
             heroTrailerController.play(
                 itemID: item.id,
-                resolvedURL: source.url,
+                source: source,
                 muted: heroBackground.settings.detailTrailerMuted
             )
             heroTrailerController.claimSurface(.detail, itemID: item.id)
@@ -495,6 +512,10 @@ public struct ItemDetailView: View {
         requestOverride = .pending
         Task {
             let result = await onRequest(intent.item)
+            // The optimistic override already changed the key while the request
+            // was in flight; reload once it has landed so the pill names the
+            // audio Seerr actually recorded.
+            defer { requestAudioReload &+= 1 }
             if let status = result.status {
                 requestOverride = status
             } else {
@@ -505,6 +526,40 @@ public struct ItemDetailView: View {
                     requestFailure = RequestFailureAlert(title: Text(title), message: result.failureMessage)
                 }
             }
+        }
+    }
+
+    private var requestAudioKey: String {
+        let item = viewModel.state.value?.item
+        return "\(item?.id ?? "")|\(String(describing: requestOverride))|\(seasonRequestContextID)|\(requestAudioReload)"
+    }
+
+    private func selectRequestAudio(_ audio: MediaRequestAudio, for item: MediaItem) {
+        requestAudioActions?.select(audio, item)
+        requestAudio?.selected = audio
+    }
+
+    /// Picks the resolution; an audio pick without a profile at it falls back
+    /// to Best Available so Request never asks for a missing profile.
+    private func selectRequestVideo(_ video: MediaRequestVideo, for item: MediaItem) {
+        guard let requestAudioActions, var state = requestAudio else { return }
+        requestAudioActions.selectVideo(video, item)
+        let previous = state.selected
+        let audio = state.selectVideo(video)
+        if audio != previous, item.kind == .movie { requestAudioActions.select(audio, item) }
+        requestAudio = state
+    }
+
+    /// Moves the open request to Best Available, then reloads the choice.
+    private func switchToBestAvailable(_ item: MediaItem) {
+        guard let requestAudioActions else { return }
+        Task {
+            let result = await requestAudioActions.switchToBestAvailable(item)
+            if let status = result.status { requestOverride = status }
+            if let title = result.failureTitle {
+                requestFailure = RequestFailureAlert(title: Text(title), message: result.failureMessage)
+            }
+            requestAudioReload &+= 1
         }
     }
 
@@ -521,6 +576,8 @@ public struct ItemDetailView: View {
         Task {
             let result = await onRequestSeasons(item, selected)
             guard seasonRequestScope == scope else { return }
+            // A sent request clears the one-time resolution pick; show the default again.
+            requestAudioReload &+= 1
             if result.status != nil { seasonRequestState.accept(selected) }
             isSeasonRequestInFlight = false
             seasonRequestRetryToken += 1
@@ -674,7 +731,9 @@ public struct ItemDetailView: View {
         let effectiveSource = selection.source
         let effectiveVersions = selection.versions
         let effectiveVersionID = selection.selectedVersionID
-        let selectedPlayItem = selection.playItem
+        let selectedPlayItem = linkedPlaybackItem.map {
+            DetailPlaybackSelection.applyingResumeItem(detail.item, to: $0)
+        } ?? selection.playItem
         // A not-in-library Plex Discover title (a Watchlist movie the user doesn't
         // own on any server) resolves to a global Discover stub with nothing to
         // play — so it must NOT offer a dead Play button. The body (overview/cast/
@@ -798,6 +857,10 @@ public struct ItemDetailView: View {
                                 && onRequest != nil
                                 && requestCTA == .request
                         ) ? { requestTapped(detail.item) } : nil,
+                        requestAudio: usesExternalDetail ? requestAudio : nil,
+                        onSelectRequestAudio: { audio in selectRequestAudio(audio, for: detail.item) },
+                        onSelectRequestVideo: { video in selectRequestVideo(video, for: detail.item) },
+                        onSwitchToBestAvailable: { switchToBestAvailable(detail.item) },
                         seasonRequestAvailability:
                             usesExternalDetail && detail.item.kind == .series
                                 ? seasonRequestAvailability
@@ -820,6 +883,7 @@ public struct ItemDetailView: View {
                             ? { seasonRequestRetryToken &+= 1 }
                             : nil
                     )
+                    .environment(\.plozzArtworkSourceReady, viewModel.artworkSourceIsReady)
                     .id(Self.topAnchorID)
                     if !detail.children.isEmpty {
                         MediaRowView(
@@ -1011,7 +1075,10 @@ public struct ItemDetailView: View {
     }
 
     private func currentPlayItem(for item: MediaItem) -> MediaItem {
-        playbackSelection(for: item).playItem
+        if let linkedPlaybackItem {
+            return DetailPlaybackSelection.applyingResumeItem(viewModel.state.value?.item ?? item, to: linkedPlaybackItem)
+        }
+        return playbackSelection(for: item).playItem
     }
 
     /// Records the user's server choice for this visit and clears the version
@@ -1019,6 +1086,7 @@ public struct ItemDetailView: View {
     private func selectSource(_ accountID: String) {
         playbackPreparation.invalidate()
         sourceOverride = accountID
+        linkedPlaybackItem = nil
         versionOverride = nil
         switchPreparationSource(accountID)
     }
@@ -1038,6 +1106,7 @@ public struct ItemDetailView: View {
     /// time, keyed per title (per series for an episode).
     private func selectVersion(_ id: String, for item: MediaItem) {
         playbackPreparation.invalidate()
+        linkedPlaybackItem = nil
         versionOverride = id
         guard versionPreferences.shouldRememberVersion(for: item) else { return }
         let key = versionPreferenceKey(for: item)

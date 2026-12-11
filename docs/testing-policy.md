@@ -12,6 +12,11 @@ workloads once, keeps five measured repetitions, checks work-count invariants,
 and compares source-identified baseline/candidate evidence without hardware
 deployment or automatic retries. Normal suites skip those opt-in probes.
 
+When available, supplement fixtures with an automated run on physical hardware
+using representative media or an authorized real provider. This is optional,
+not a merge gate. Record the device model, data source, and what was observable;
+keep device identifiers, credentials, and private media URLs out of shared results.
+
 State/lifecycle coordination follows [state management](state-management.md).
 Drive it with a deterministic harness (fake clock and synthetic foreground/
 surface transitions), not UI timing. Run the same scenario matrix for each
@@ -77,6 +82,12 @@ is not proof that cold-encoder buffering has finished. The server's returned
 range is recorded rather than assumed to be SDR from a request parameter.
 Each owned encoding session and test login is released, including on failure.
 
+The mid-title quality-switch regression uses `PLOZZ_LIVE_EMBY_SWITCH_CONFIGURATION`
+with the same JSON shape, but exactly one disposable 1080p title longer than
+26:40. It starts at 25:09 and switches through the player's 720p and 480p
+controls, checking resume position and decoded-frame continuity for 20 seconds
+at each quality. It restores the test user's item data before logging out.
+
 The native presenting layer must be ready and attached to the active player.
 Where the OS supports PiP, the test also starts and stops the real controller.
 Where it does not, the evidence explicitly records that limitation; layer
@@ -110,6 +121,23 @@ environment variables, command arguments, configuration files or attachments.
 The broker endpoint must use an unguessable run-specific path and bind only to
 `127.0.0.1`; never publish it as a preview or expose it to the LAN.
 
+### Playback before and after signing in again
+
+The iOS presentation tests `testJellyfinAutomatic720pAcrossSignIn` and
+`testEmbyAutomatic720pAcrossSignIn` use `PLOZZ_PLAYBACK_SIGNIN_BROKER` with the
+same loopback and credential protections. `GET /<provider>` supplies an existing
+dedicated test login, exactly one `itemIDs` entry and its nonempty `mediaSourceID`.
+Only after the first playback attempt and encoding cleanup, `POST /<provider>/reauth`
+signs the same test user in again and returns the same server, device, item and
+version. The broker owns both sessions; never log out a household or tester session.
+
+Both attempts request Automatic codec at 720p / 2 Mbps without forcing a codec
+or changing the saved quality. Each records negotiation time, delivery mode and
+time from request to the first video frame on a muted native surface. Choose
+an above-limit source to exercise conversion. Record whether the first token
+was long-lived or created for the experiment: a successful fresh-login pair
+cannot establish why signing in again helped a particular tester.
+
 ### Plex Live TV
 
 `ServerLiveTranscodingTests.testPlexLiveTVChannelSwitchAndReopenRealPlayback`
@@ -127,6 +155,49 @@ The test closes each lease on success or failure.
 The operator owns provisioning and removal of the temporary tuner/guide and must
 stop its synthetic streams and broker after testing. Virtual tuners exercise
 Plex's real DVR APIs but do not establish hardware-specific HDHomeRun behavior.
+
+### Live channel tune timing (tvOS)
+
+`LiveTuneTimingHostedTests` runs cold, muted player sessions against a fresh
+authenticated IPTV lease for raw TS, rolling TS HLS and fragmented-MP4 HLS.
+The TS HLS master-playlist case adds 80 ms to each rendition response; compare
+it separately from the direct media-playlist case. The corresponding continuity
+test counts upstream rendition reads before the first media request.
+The timer starts just before `openLiveTVChannel` on an already discovered
+channel, not at sign-in or on a simulated remote press. It includes the
+committed lease's preconnect, which overlaps player startup. The first picture is
+sampled from the render surface. The next four seconds measure changing images
+and the longest gap, including the tail. The raw fixture delivers media in
+two-second bursts: its absolute times are not predictions for real providers.
+
+Select `-only-testing:PlozzFocusTests/LiveTuneTimingHostedTests` in the hosted
+runner. Set `TEST_RUNNER_PLOZZ_TUNE_PAIRS` (1–30) to enable the probe and choose
+the number of rewind-on/off pairs per format; `TEST_RUNNER_PLOZZ_TUNE_FIRST_PAIR` can split
+a long run into blocks. Pair order alternates. Set
+`TEST_RUNNER_PLOZZ_TUNE_PREVIEWS=1` to measure guide preview startup instead
+of fullscreen when testing a preview change. Neither arm records local history
+while previewing; the rewind-on arm prepares for an in-place expansion.
+For cross-version comparisons, use the same optimized probe, fixture bytes and
+destination; keep simulator and physical Apple TV results separate. Rotate revision order across blocks and
+exclude pilots. Compare median and p95 startup,
+paired differences, failures, and gaps per format. A fast first still image
+doesn't establish smooth playback or working rewind. `IPTVContinuityHostedTests`
+separately verifies replay of previously seen frames, Go Live, provider
+eviction, and reconnects.
+
+For an already playing behind-guide channel, run the
+`LiveTVPlaybackEntryHostedTests/testPlayingBehindGuideChannelKeepsItsItemAndMotion`
+cases (default rewind and rewind off) and the corresponding master-playlist
+case with default rewind. They measure frame gaps across Select on
+the original player item and check for loading and a visible fullscreen spinner.
+A faster warm Select is not evidence that a cold tune got faster.
+
+`InternalLiveTuneHostedTests` takes the same private `PLOZZ_LIVE_TV_BROKER`
+contract as above, at `/jellyfin`, with one or two authorized video channel
+IDs. It tunes each channel four times per rewind setting, with twelve seconds
+of frame observation per tune, using the production provider and resolver.
+The operator must close the temporary login and broker. Do not mix these
+samples with the synthetic distribution; missing live sources are not passes.
 
 ## Live watch-state verification
 
@@ -154,6 +225,17 @@ file-share coverage. Fresh Silo credentials must outlive the bounded run; an
 unexpected rotation fails rather than changing the broker-owned login.
 The broker owns temporary logins and must close and revoke them after the run.
 
+The separate `PLOZZ_LIVE_DISCOVER_BROKER` opt-in exercises Search and Discover
+on the four video servers, individually and combined. Use the same private
+broker safeguards and per-provider routes; `/catalog` supplies a TMDb read
+credential as a JSON string and `/seerr` a non-admin viewer's `baseURL`,
+`userID`, `permissions` and in-memory session `cookie`. Never log these
+responses. Discover compares ordered titles and scoped playback targets for
+split and unsplit pages, including known-positive and hidden-library controls.
+Search checks an actor surname against real title mentions, the native credits,
+and Seerr's known-for results; it also checks the explicit documentary title.
+Missing required data is not a pass.
+
 The opt-in performance scenarios `home-live-{jellyfin,emby,plex,silo,combined}-queries`
 use that same broker via `PLOZZ_LIVE_HOME_BROKER`. Each sample starts a fresh
 production provider/pager, completes one movie and one TV library per account,
@@ -164,6 +246,18 @@ cancelled query replacement and zero warm page refetches. Timings distinguish
 fresh client inventory loading from eight warm query projections; the server's
 own caches are not cleared. Main-actor wake-up gaps are simulator scheduling
 observations, not rendered-frame or physical-iPhone evidence.
+
+`home-live-{jellyfin,emby,plex}-row-filters` checks each source separately,
+including library Recently Added, expanded global Recently Added and, on
+Jellyfin/Emby, TV Next Up. Every row is loaded with Date Added descending, then
+checked in source order and both directions of all four sorts for each of the
+nine media/watch filter pairs. Scoped rows also get a separate default preview
+with a fresh pager. The workload compares paged Jellyfin/Emby library Recently
+Added membership and order with a single native shelf response (up to 6,000
+items). Each sample allows at most 600 client GETs, including discovery and
+reference reads; warm projections must use none. An empty Next Up is valid,
+but is not evidence for populated Next Up. See the [performance lab](performance-lab.md#live-server-row-filters)
+for timings and coverage limits.
 
 `LiveWatchProgressTests` in `AppRuntimeTests` exercises production Jellyfin,
 Emby and Plex resume writers, metadata reads, Continue Watching feeds and the
@@ -418,7 +512,9 @@ build lease through remaining delivery and retain exact artifacts as usual.
 
 For hosted UI speed, replace setup sleeps only with observable readiness.
 `waitForHostedLayout` bounds waits for stable layer geometry and completed
-animations in static library/multiview matrices. Keep loading/shimmer waits and
+animations in static library/multiview matrices. Stable geometry does not mean
+tvOS has assigned focus: the PIN keypad fixture waits for native focus inside
+its host before settling the layout and capturing each appearance. Keep loading/shimmer waits and
 negative focus-observation windows intact; continuously animated fixtures are
 not candidates for this helper. Viewport, Dynamic Type, OCR, and pixel assertions
 must remain unchanged. Record actual timings rather than assuming a shorter
@@ -526,6 +622,8 @@ Set `PLOZZ_VERDICT_GRACE=0` to check results as soon as the bundles report.
 last bundle reports, allowing Xcode's 600-second simulator diagnostic collection
 to finish. This is a ceiling, not a fixed wait. A readable result bundle is
 always required; reaching the grace period alone never interrupts its writer.
+After the writer exits, the final summary read has a separate 180-second limit
+for large package shards. A timeout or unreadable summary still fails the run.
 If finalization or the no-progress watchdog times out, the run fails even if a
 later summary becomes readable after termination.
 
@@ -550,9 +648,14 @@ On iOS, Settings can be hidden from the tab bar because page-header controls
 remain available. The default tvOS policy still keeps Settings visible.
 `NavigationStyleSettingsStoreTests` covers cross-platform persistence, the
 last-destination safeguard, and iPhone overflow labels when six tabs are enabled.
-On iPhone and compact iPad layouts, overflow uses four direct native tabs plus a
-Plozz More destination with themed shortcut rows. Overflow destinations share
-that tab's navigation stack; Settings opens its existing sheet directly.
+On compact layouts with overflow, UIKit's More list pushes the existing tab
+stacks. Check placement before selecting a row: Search should already use its
+subpage header, and the same placement should survive the push and return.
+A pending More row selection must not push another page once the list has left
+or while it is returning. After Back settles, the same row must open again.
+More uses the same page background as Search, including the flat fill when
+Gradient Backgrounds is off, both on entry and after returning from a row.
+Settings opens its existing sheet directly.
 Returning to More stops the hidden Live TV preview, and changing the enabled
 order re-resolves the current destination. Regular-width iPad tabs remain native.
 
@@ -585,7 +688,58 @@ the normal isolated retry only after every requested bundle reported.
 Runner verdict regressions use the existing host-side unittest runner:
 `python3 -m unittest discover -s tools/tests -p 'test_xcresult_summary.py'`.
 
+### Opt-in tracker acceptance
+
+`PlozzTrackerConnectionTests` and `PlozziOSTrackerConnectionTests` drive an
+already-installed normal app on an explicitly selected owned simulator.
+`PlozzTrackerStateTests` and `PlozziOSTrackerStateTests` provide independent,
+read-only share-history observation inside that app's normal signed host.
+The observer requires one explicit profile and share, preserves the existing
+Keychain access groups, and accepts only item-not-found as absent history.
+On tvOS it uses the production user-independent Keychain namespace, with no
+per-system-user fallback; omitting that query attribute reads a different store.
+Use these alongside real native actions and source/build provenance; a passing
+readback alone does not establish that the expected history was present.
+SMB source-selection drivers require the exact declared fixture before changing
+any switches. The Emby-only methods are separate from the Emby/Silo/NFS methods;
+missing sources must not silently reduce the scope of an acceptance run.
+Native share watch-state actions also require the declared share account and
+content type. Revocation checks should use a fresh remote change against an
+eligible local state, not a conflict that would already prevent delivery.
+Tracker snapshot changes reject imports before dispatch with a page-level error;
+destination changes detected during dispatch have per-row outcomes. Native race
+checks must assert the appropriate rejection and independently verify that the
+destination history stayed unchanged.
+Label controlled runtime edits separately from authentic playback evidence.
+Compatibility checks should cover the inclusive limit and the next representable
+value outside it, not just a large mismatch.
+Use exact real tracker identities for unmatched-library checks. Distinguish
+discarding an unconfirmed selection on relaunch from cancelling an in-flight
+delivery; the former is not evidence of queued-mutation recovery.
+For active-playback checks, correlate sync diagnostics with native player
+open/close times and independently compare saved progress with the real player's
+position. Calibrate capture with an observed attempt and respect the automatic
+interval. If foreground admission postpones the attempt until player dismissal,
+record that separately from a per-item playback skip; only the skip diagnostic
+proves that guard ran. Unchanged history alone proves neither.
+
+When pausing an acceptance campaign, preserve its task/dependency ledger, exact
+source identity, uncommitted test changes, independent state snapshots, raw
+results and attachments outside any removable worktree or session directory.
+Keep credentials and private evidence out of Git. Separate reproducible build
+products from historical evidence: use reusable incremental build directories
+and immutable per-run result directories. Restoring evidence does not restore
+simulator state, credentials or runnable manifests. Rebuild the required current
+driver, recheck external state and rerun affected scenarios; never promote an
+old result or an incomplete task to a fresh pass.
+
 ## App-hosted focus integration
+
+The guide’s elapsed-time boundary test runs in the app-hosted targets: tvOS’s
+native button labels and scroll views need a scene-backed capture. It samples
+both sides of the time line for an empty row and a gap before a later listing.
+The pinned-rail fixture measures the hero through loading and the page bounds
+through native guide entry, when the category pane intentionally collapses.
 
 Episode-panel fixtures activate native window focus before reissuing their
 SwiftUI Browse entry request. Repeated window handoffs must start on Browse and
@@ -682,6 +836,32 @@ variables need the `TEST_RUNNER_` prefix when forwarded through `xcodebuild`.
 Its separate status-inspection method uses `PLOZZ_CAPTURE_INSPECT_STATUS=1`
 and `PLOZZ_CAPTURE_BUNDLE_ID` to retain the actual TV badge screenshot and
 accessibility tree without sending input.
+
+For iPhone Duo captures, build the host with the **iOS 27.1 SDK or newer**.
+Selecting a 27.1 simulator alone is not enough: a 27.0-linked host runs in a
+678 × 386 pt compatibility window on the folded 678 × 466 pt landscape display.
+Select Xcode per command with `DEVELOPER_DIR`; verify the installed host's
+`DTSDKName`. Do not change the deployment target or compensate with player insets.
+Launch `PlozziOSPresentationHost` with `--player-layout-fixture --live-player --video --capture-player-landscape`
+for a repeatable live-controls capture; use `--capture-player-landscape-left`
+instead of `--capture-player-landscape` for the opposite camera corner.
+`PlayerLayoutInteractionTests.testLandscapePlayerCaptureFillsPhoneDisplay`
+compares the app frame with the raw display before any screenshot resizing.
+`testLandscapePlayerMarginsInBothRotations` checks the main and behind-live
+controls against both edges and the folded Duo's reserved camera corner,
+including both time-label edges, their alignment with the ellipsis, and clearance
+for the full 44-point hit area. Use its AX frames for measurements.
+`testCompactLivePresentationRowDropsFullscreenCameraClearance` collapses the
+same Live player with its presentation-controls row over the upper-left corner.
+The fullscreen row must clear the camera; the compact row must use only its
+preview-local spacing.
+For visual evidence capture the whole folded display with
+`xcrun simctl io "$PLOZZ_SIM_ID" screenshot --display=1 player.png`, not an
+XCTest app crop. For the Big Buck Bunny footage capture, place a rights-cleared
+excerpt of the [Blender Foundation trailer](https://download.blender.org/peach/trailer/)
+in the test host's `Documents/player-capture.mp4` and add `--capture-open-movie`
+to `--video`. Omit `--live-player` for the main player. Credit the film and
+its [CC BY 3.0 license](https://creativecommons.org/licenses/by/3.0/) with the captures.
 
 The `PlozziOSPresentationTests` scheme supplies a separate iOS app scene for
 native Form/picker and sheet rendering. Run it on an explicitly owned iOS
@@ -1198,6 +1378,21 @@ spacing. `NativeFocusRequestHostedTests` compares artwork sizes and gaps in
 production `MediaRowView` rows against the pre-caption-separation adapter for
 portrait, landscape, and Continue Watching layouts. It also checks caption
 animation interruption, unchanged layout height, and Reduce Motion.
+`ProductionHomeNavigationTests` exercises Continue Watching press-and-hold with
+actual remote input across System/Highlight/Outline focus and Posters/Cards.
+Movie cards and portrait/landscape episode cards must open the watched-state
+and removal actions at both 0.6- and 1.2-second holds, without playing or
+navigating; dismissing must restore focus, and ordinary Select must still play.
+`LiveJellyfinHomeRemoteTests.testContinueWatchingMenusWithRealPlexLibrary` is an
+opt-in, read-only counterpart using the production Plex provider and action
+coordinator across focus styles and episode layouts. Supply
+`TEST_RUNNER_PLOZZ_JELLYFIN_HOME_BROKER` using the private loopback broker
+protections above, with a `/plex` response and an authorized internal account
+whose first Continue Watching item has a resume point. It opens and dismisses
+menus without selecting actions or starting playback. Simulator success does
+not establish physical Siri Remote behavior. Repeated live-Plex runs have also
+shown intermittent missing menus alongside multi-second simulator rendering
+stalls, so a failed run alone does not establish a physical-device regression.
 `NativeInformationCardHostedTests` covers
 the actual information grid with a long synopsis and four ratings, checking
 bounded, stable card dimensions. `NativeFocusRequestHostedTests` compares the
@@ -1288,15 +1483,17 @@ Nine-move native-focus bursts at 0, 30, 80, 150, and 300ms intervals end on each
 row, across all three focus styles. The final focused item must be fully visible,
 its page destination correct, and scrolling enabled. These exact-target bursts
 exercise animation races, not directional candidate selection.
-`DetailReturnFocusRemoteTests.testEpisodeRelatedDirectionsRevealTheFocusedRow`
-separately uses actual remote Up/Down on the production series detail. Remote
-calls may wait for idle; the hosted burst matrix supplies the rapid timing.
+`DetailReturnFocusRemoteTests.testEpisodeCastDirectionsRevealTheFocusedRow`
+separately uses actual remote Up/Down on the production series detail. First
+entry must focus the first cast member; after one Right, re-entry must focus
+the second. Remote calls may wait for idle; the hosted burst matrix supplies
+the rapid timing.
 Its sparse-row cases use real remote directions from left, middle, right, and
-horizontally scrolled episode positions with one or three Related cards and a
-competing Cast row. Every populated Related row must receive focus before Cast;
-an empty Related row must allow direct Cast entry. Both directions and all card
-focus styles are covered.
-`testRapidPassThroughEpisodesPreservesTheBrowsedEpisode` moves among Related
+horizontally scrolled episode positions. A single cast member must receive
+focus before Related; without cast, a single Related card must be reachable.
+An empty Related row must not block Cast. Both directions and all card focus
+styles are covered.
+`testRapidPassThroughEpisodesPreservesTheBrowsedEpisode` moves among Cast
 columns, immediately sends three Up presses through Episodes and Seasons to the
 hero, then returns Down. Across every focus style, actual native focus must
 return to Episode 1 (then a deliberately browsed Episode 4), rather than
@@ -1660,8 +1857,11 @@ instead of choosing an older installed runtime. The full package matrix has a
 Run `39888935447` spent about 23 minutes on setup and compilation, then passed
 41 complete test bundles before the former 40-minute limit interrupted the
 still-progressing CoreModels bundle. The longer total budget preserves the
-runner's existing no-progress watchdog and result-finalization checks, with
-outer headroom for setup, termination, and retained diagnostic uploads.
+runner's result-finalization checks and leaves outer headroom for setup,
+termination, and retained diagnostic uploads. Cold Swift batch compilation has
+a ten-minute no-output limit. When the built test manifest starts executing,
+the silence clock resets and the three-minute test limit applies. Neither
+phase gets more time on the combined shard deadline.
 Hosted integration builds once with
 `build-for-testing`, then runs `test-without-building`, with separate build/test
 deadlines and retained build/test logs and result bundles. It uses optimized

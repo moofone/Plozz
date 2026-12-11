@@ -70,18 +70,17 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertEqual(PrototypeGuideTone(program: nil, now: now), .noData)
     }
 
-    /// Plozz-like: the dark palette's fill (11%) and fillSubtle (6%), its secondary-less title tiers and the 36% tertiary of a finished cell.
+    /// The cells are a touch lighter than the dark palette's fill (11%) and fillSubtle (6%), so they read as glass; the title tiers
+    /// keep the palette's, with the 36% tertiary for a finished cell.
     func testToneFillAndInkOpacities() {
-        XCTAssertEqual(PrototypeGuideTone.upcoming.fillOpacity, 0.11)
-        XCTAssertEqual(PrototypeGuideTone.onNow.fillOpacity, 0.11)
-        XCTAssertEqual(PrototypeGuideTone.ended.fillOpacity, 0.06)
-        XCTAssertEqual(PrototypeGuideTone.noData.fillOpacity, 0.06)
+        XCTAssertEqual(PrototypeGuideTone.upcoming.fillOpacity, 0.13)
+        XCTAssertEqual(PrototypeGuideTone.onNow.fillOpacity, 0.13)
+        XCTAssertEqual(PrototypeGuideTone.ended.fillOpacity, 0.07)
+        XCTAssertEqual(PrototypeGuideTone.noData.fillOpacity, 0.07)
         XCTAssertEqual(PrototypeGuideTone.upcoming.inkOpacity, 1)
         XCTAssertEqual(PrototypeGuideTone.onNow.inkOpacity, 0.8)
         XCTAssertEqual(PrototypeGuideTone.ended.inkOpacity, 0.36)
         XCTAssertEqual(PrototypeGuideTone.noData.inkOpacity, 0.36)
-        XCTAssertEqual(ThemePalette.dark.fill, Color.white.opacity(PrototypeGuideTone.upcoming.fillOpacity), "ThemePalette.dark.fill")
-        XCTAssertEqual(ThemePalette.dark.fillSubtle, Color.white.opacity(PrototypeGuideTone.ended.fillOpacity), "ThemePalette.dark.fillSubtle")
         XCTAssertEqual(ThemePalette.dark.tertiaryText, Color.white.opacity(PrototypeGuideTone.ended.inkOpacity), "ThemePalette.dark.tertiaryText")
         XCTAssertEqual(ThemePalette.dark.secondaryText, Color.white.opacity(PrototypePlayingGlass.rulerInkOpacity), "ThemePalette.dark.secondaryText")
     }
@@ -113,6 +112,50 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertFalse(uses(sdk: false), "older systems keep their fallback")
     }
 
+    func testIdleBackdropDisappearsForPlaybackAndChannelHandoffs() {
+        func shows(visible: Bool = true, mounted: Bool = false, retained: Bool = false) -> Bool {
+            PrototypePlayingGlass.showsIdleBackdrop(
+                guideVisible: visible, hasMountedPicture: mounted, retainingPicture: retained)
+        }
+        XCTAssertTrue(shows())
+        XCTAssertFalse(shows(visible: false))
+        XCTAssertFalse(shows(mounted: true))
+        XCTAssertFalse(shows(retained: true))
+    }
+
+    /// The rows sit on the frosted sheet with or without a picture; Multiview, Reduce Transparency and increased contrast keep the
+    /// plain look.
+    func testGuideFrostShowsWithOrWithoutAPictureUnlessTransparencyIsReduced() {
+        func shows(multiview: Bool = false, reduce: Bool = false, contrast: Bool = false) -> Bool {
+            PrototypePlayingGlass.showsGuideFrost(isMultiview: multiview, reduceTransparency: reduce, increasedContrast: contrast)
+        }
+        XCTAssertTrue(shows())
+        XCTAssertFalse(shows(multiview: true))
+        XCTAssertFalse(shows(reduce: true))
+        XCTAssertFalse(shows(contrast: true))
+    }
+
+    /// The lighter look: the sheet's frost and rim follow the mockup's `.guideglass`, and the resting cells are a touch lighter
+    /// than the player chrome's fills, with a faint glass edge, while the white focus card stays the brightest thing.
+    func testGuideGlassIsLighterAndCellsHaveAGlassEdge() {
+        XCTAssertEqual(PrototypePlayingGlass.guideFrost.map(\.opacity), [0.14, 0.07, 0.06])
+        XCTAssertEqual(PrototypePlayingGlass.guideFrost.map(\.location), [0, 0.4, 1])
+        XCTAssertEqual(PrototypePlayingGlass.guideRimOpacity, 0.24)
+        XCTAssertGreaterThan(PrototypePlayingGlass.cellFillOpacity, 0.11)
+        XCTAssertLessThan(PrototypePlayingGlass.quietCellFillOpacity, PrototypePlayingGlass.cellFillOpacity)
+        XCTAssertGreaterThan(PrototypePlayingGlass.cellRimOpacity, 0)
+        XCTAssertLessThan(PrototypePlayingGlass.cellRimOpacity, PrototypePlayingGlass.cellFillOpacity)
+    }
+
+    /// Over a picture the guide sheet is the full-screen player's panel glass (PanelGlassBackground on tvOS: untinted `.regular`
+    /// and a 12% rim); with nothing playing it is the frost and the brighter rim.
+    func testGuideSheetOverAPictureIsThePlayersPanelGlass() {
+        XCTAssertEqual(PrototypePlayingGlass.guideSheetStyle(overPicture: true),
+                       .init(systemGlass: true, frost: false, rimOpacity: 0.12))
+        XCTAssertEqual(PrototypePlayingGlass.guideSheetStyle(overPicture: false),
+                       .init(systemGlass: false, frost: true, rimOpacity: 0.24))
+    }
+
     /// The Plozz-like values of the mockup's `.screen.pz` (template.html): tint 40%, rim 12%, the 20 px gap, focus and ink tiers.
     func testPlayingGlassValuesFollowTheMockup() {
         XCTAssertEqual(PrototypePlayingGlass.panelTintOpacity, 0.4)
@@ -126,11 +169,11 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertEqual(PrototypePlayingGlass.heroDescriptionOpacity, 0.82)
     }
 
-    /// FeaturePlayback's own scrim (LiveChannelTransport.scrim): 55% from the top over a quarter of the height (at most 220), 70% from the
-    /// bottom over 55% (at least 420).
-    func testPlayingScrimMatchesTheLivePlayersScrim() {
-        XCTAssertEqual(PrototypePlayingGlass.scrimTopOpacity, 0.55)
-        XCTAssertEqual(PrototypePlayingGlass.scrimBottomOpacity, 0.7)
+    /// Shaped like FeaturePlayback's scrim (LiveChannelTransport.scrim), lighter: 40% from the top over a quarter of the height (at
+    /// most 220), 50% from the bottom over 55% (at least 420). The guide's own glass is lighter than the panels'.
+    func testPlayingScrimIsTheLivePlayersShapeLighter() {
+        XCTAssertEqual(PrototypePlayingGlass.scrimTopOpacity, 0.4)
+        XCTAssertEqual(PrototypePlayingGlass.scrimBottomOpacity, 0.5)
         XCTAssertEqual(PrototypePlayingGlass.scrimTopHeight(canvasHeight: 1_080), 220, "20% of 1080 is 216; the player caps at 220")
         XCTAssertEqual(PrototypePlayingGlass.scrimTopHeight(canvasHeight: 600), 150)
         XCTAssertEqual(PrototypePlayingGlass.scrimBottomHeight(canvasHeight: 1_080), 594, accuracy: 0.001)
@@ -161,14 +204,20 @@ final class PrototypeGuideGlassTests: XCTestCase {
     #endif
 
     #if os(tvOS)
-    /// The narrowed column keeps the full logo box with numbers hidden, and shrinks the logo's cell to the zone when they show.
-    func testLogoReferenceCellFitsTheNarrowedLogoZone() {
-        let zoneWithoutNumbers = PrototypeLayout.stationColumnWidth - PrototypeLayout.plateLeadingInset - PrototypeLayout.plateLogoTrailingInset
-        XCTAssertGreaterThanOrEqual(zoneWithoutNumbers, 164)
-        XCTAssertEqual(PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: zoneWithoutNumbers, scale: 1), 252)
-        let zoneWithNumbers = zoneWithoutNumbers - PrototypeLayout.plateNumberWidth
-        let reference = PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: zoneWithNumbers, scale: 1)
-        XCTAssertEqual(reference * 164 / 252, zoneWithNumbers, accuracy: 0.001, "the logo box is exactly the zone")
+    /// Logos draw `logoScale` larger than the reference box, never wider than the zone: the box is the zone when it is narrower.
+    func testLogoReferenceCellIsLargerAndFitsTheLogoZone() {
+        let k = PrototypeGuidePlateContent.logoScale
+        XCTAssertGreaterThan(k, 1)
+        XCTAssertEqual(PrototypeGuidePlateContent.logoCellHeight(rowHeight: 82), 82 * k, accuracy: 0.001)
+        // A zone wider than the scaled box keeps all of it.
+        XCTAssertEqual(PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: 400, scale: 1), 252 * k, accuracy: 0.001)
+        let fullZone = PrototypeLayout.stationColumnWidth - PrototypeLayout.plateLeadingInset - PrototypeLayout.plateLogoTrailingInset
+        XCTAssertGreaterThanOrEqual(fullZone, 164)
+        for zone in [fullZone, 120] {
+            let reference = PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: zone, scale: 1)
+            XCTAssertLessThanOrEqual(reference * 164 / 252, zone + 0.001, "the logo box never runs past the zone")
+            XCTAssertEqual(reference * 164 / 252, min(zone, 164 * k), accuracy: 0.001)
+        }
     }
 
     func testLiquidGlassGuideMetrics() {

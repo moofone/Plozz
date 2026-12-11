@@ -166,6 +166,71 @@ final class LiveTVIndexedCacheTests: XCTestCase {
         XCTAssertEqual(found.map(\.title), ["Needle 300"], "Unknown cached IDs must not consume the result budget.")
     }
 
+    /// Every programme field is searchable; title and subtitle matches rank above details-only matches, and a dictated
+    /// request ("find channels with pokemon") searches the name it asks for.
+    @MainActor
+    func testSearchProgramsRanksTitleBeforeDescription() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let guideURL = try XCTUnwrap(URL(string: "https://example.test/guide.xml"))
+        let source = LiveTVPlaylistSource(
+            id: "source", name: "Source",
+            playlistURL: try XCTUnwrap(URL(string: "https://example.test/source.m3u")),
+            guideURLs: [guideURL]
+        )
+        let guideID = try XCTUnwrap(source.guideSourceIDs.first)
+        let resolved = try await fixture.cache.reconcile(playlist([channel(0), channel(1)]), sourceID: source.id)
+        try await fixture.cache.storePlaylist(resolved.playlist, source: source, now: now)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMddHHmmss Z"
+        func time(_ minutes: Double) -> String { formatter.string(from: now.addingTimeInterval(minutes * 60)) }
+        let xml = """
+        <tv><channel id="g0"><display-name>Zero</display-name></channel><channel id="g1"><display-name>One</display-name></channel>
+        <programme channel="g0" start="\(time(0))" stop="\(time(30))"><title>Cartoon Hour</title><desc>Starring Pokémon.</desc></programme>
+        <programme channel="g1" start="\(time(10))" stop="\(time(40))"><title>Kids Mix</title><category>Pokemon</category></programme>
+        <programme channel="g1" start="\(time(60))" stop="\(time(90))"><title>Pokémon Journeys</title></programme>
+        <programme channel="g0" start="\(time(70))" stop="\(time(100))"><title>News</title><sub-title>Grey's Pokemon Report</sub-title></programme>
+        <programme channel="g0" start="\(time(80))" stop="\(time(110))"><title>Weather</title></programme>
+        </tv>
+        """
+        _ = try await fixture.cache.importGuide(
+            data: Data(xml.utf8), sourceID: guideID, channels: resolved.playlist.channels,
+            provider: nil, now: now, sourceURL: guideURL
+        )
+        let range = DateInterval(start: now, duration: 8 * 3_600)
+        let found = try await fixture.cache.searchPrograms(
+            query: "pokemon", sourceIDs: [guideID], range: range, sourceURLs: [guideID: guideURL]
+        )
+        XCTAssertEqual(found.map(\.title), ["Pokémon Journeys", "News", "Cartoon Hour", "Kids Mix"])
+        let limited = try await fixture.cache.searchPrograms(
+            query: "pokemon", sourceIDs: [guideID], range: range, limit: 3, sourceURLs: [guideID: guideURL]
+        )
+        XCTAssertEqual(limited.map(\.title), ["Pokémon Journeys", "News", "Cartoon Hour"],
+                       "Details-only matches fill the page after every name match.")
+        let apostrophe = try await fixture.cache.searchPrograms(
+            query: "greys", sourceIDs: [guideID], range: range, sourceURLs: [guideID: guideURL]
+        )
+        XCTAssertEqual(apostrophe.map(\.title), ["News"])
+
+        let imports = LiveTVPrototypeImportModel(
+            configuration: .init(playlists: [source]), loader: IndexedImportFixtureLoader(now: now), cache: fixture.cache
+        )
+        let catalog = LiveTVPrototypeModel(now: now, channels: [])
+        await imports.restoreCachedCatalog(into: catalog, now: now)
+        let dictated = try await imports.searchPrograms(
+            query: "find channels with Pokémon", range: range, catalog: catalog
+        )
+        XCTAssertEqual(dictated.map(\.title), ["Pokémon Journeys", "News", "Cartoon Hour", "Kids Mix"])
+
+        try await fixture.cache.removeDownloadedGuide(sourceID: guideID, sourceURL: guideURL)
+        let removed = try await fixture.cache.searchPrograms(
+            query: "pokemon", sourceIDs: [guideID], range: range, sourceURLs: [guideID: guideURL]
+        )
+        XCTAssertTrue(removed.isEmpty)
+    }
+
     @MainActor
     func testStandaloneSourcesRestoresWithoutNetworkingAndCanSaveGuideCorrections() async throws {
         let fixture = try SourcesCatalogFixture()
@@ -1272,14 +1337,16 @@ struct CacheFixture {
     let directory: URL
     let secure = IndexedCacheSecureStore()
     let cache: LiveTVIndexedCache
+    let lifecycle: ApplicationStorageLifecycle
 
-    init() throws {
+    init(lifecycle: ApplicationStorageLifecycle = .shared) throws {
+        self.lifecycle = lifecycle
         let root = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         directory = root.appendingPathComponent("LiveTVIndexedCacheTests-" + UUID().uuidString, isDirectory: true)
         cache = LiveTVIndexedCache(
             url: directory.appendingPathComponent("catalog.sqlite"), namespace: "profile-a",
             authorizationScope: "iptv-catalog-v1", secureStore: secure,
-            importedFilesURL: directory.appendingPathComponent("imported", isDirectory: true)
+            importedFilesURL: directory.appendingPathComponent("imported", isDirectory: true), storageLifecycle: lifecycle
         )
     }
 
@@ -1287,7 +1354,7 @@ struct CacheFixture {
         LiveTVIndexedCache(
             url: directory.appendingPathComponent("catalog.sqlite"), namespace: "profile-a",
             authorizationScope: authorization, secureStore: secure,
-            importedFilesURL: directory.appendingPathComponent("imported", isDirectory: true)
+            importedFilesURL: directory.appendingPathComponent("imported", isDirectory: true), storageLifecycle: lifecycle
         )
     }
 

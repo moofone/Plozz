@@ -12,6 +12,15 @@ public enum HomeRowKind: String, Hashable, Sendable, CaseIterable {
     case recentlyAdded
     case libraries
 
+    public var rowID: HomeRowID {
+        switch self {
+        case .continueWatching: .global(.continueWatching)
+        case .watchlist: .global(.watchlist)
+        case .recentlyAdded: .global(.recentlyAdded)
+        case .libraries: .libraries
+        }
+    }
+
     /// The row's display heading.
     public var title: LocalizedStringResource {
         switch self {
@@ -93,6 +102,7 @@ public struct HomeRow: Identifiable, Equatable, Sendable {
     public var failure: AppError?
     public var hasMore = false
     public var customTitle: String?
+    public var layoutOverride: CollectionSection.CardStyle?
 
     /// True when this row would draw nothing on Home. A row survives the
     /// visibility filter as an empty shell, so "are there any rows" is not the
@@ -105,12 +115,20 @@ public struct HomeRow: Identifiable, Equatable, Sendable {
     public var id: HomeRowKind { kind }
     public var title: LocalizedStringResource { kind.title }
 
-    /// Continue Watching shows wide landscape stills (resume artwork); every other
-    /// media row shows portrait posters.
-    public var style: HomeRowStyle { kind == .continueWatching ? .landscape : .poster }
+    public var style: HomeRowStyle {
+        if let layoutOverride { return layoutOverride == .landscape ? .landscape : .poster }
+        return kind == .continueWatching || (kind == .recentlyAdded && LibrarySection.Style.poster.forMediaGroup(items) == .landscape)
+            ? .landscape : .poster
+    }
 
     public func playsOnSelect(continueWatchingAction: ContinueWatchingAction) -> Bool {
         kind == .continueWatching && continueWatchingAction == .play
+    }
+
+    @MainActor
+    public func pendingRemovalIDs(handler: (any MediaItemActionHandling)?, revision _: Int) -> Set<String> {
+        guard kind == .watchlist, let handler else { return [] }
+        return Set(items.lazy.filter { handler.isActivelyRemovingFromWatchlist($0) }.map(\.stablePresentationID))
     }
 
     /// The number of cards this row renders — its media `items` for a media row,

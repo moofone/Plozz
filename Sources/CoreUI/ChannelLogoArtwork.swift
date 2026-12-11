@@ -25,6 +25,8 @@ public struct ChannelLogoArtwork: View {
     private let size: CGSize
     private let cornerRadius: CGFloat
     private let artworkInset: CGFloat
+    private let horizontalArtworkInset: CGFloat?
+    private let usesControlBackground: Bool
     private let plozzChannelID: String?
     private let plozzChannelMood: LibraryChannelArtworkMood?
     private let style: ChannelLogoStyle
@@ -42,14 +44,17 @@ public struct ChannelLogoArtwork: View {
     /// Steers the plate: light themes default to light backing, dark to dark.
     @Environment(\.themePalette) private var palette
 
+    /// Native controls illuminate the existing artwork plate on focus; standalone artwork stays opaque.
     public init(
         name: String,
         logoURL: URL?,
         size: CGSize,
         cornerRadius: CGFloat,
         artworkInset: CGFloat? = nil,
+        horizontalArtworkInset: CGFloat? = nil,
         plozzChannelID: String? = nil,
         plozzChannelMood: LibraryChannelArtworkMood? = nil,
+        usesControlBackground: Bool = false,
         style: ChannelLogoStyle = .plate,
         logoNeedsDarkBackground: Bool = false,
         placeholderScreeningKey: String? = nil,
@@ -64,6 +69,8 @@ public struct ChannelLogoArtwork: View {
         self.size = size
         self.cornerRadius = cornerRadius
         self.artworkInset = artworkInset ?? size.height * 20 / 128
+        self.horizontalArtworkInset = horizontalArtworkInset
+        self.usesControlBackground = usesControlBackground
         self.plozzChannelID = plozzChannelID
         self.plozzChannelMood = plozzChannelMood
         self.style = style
@@ -114,7 +121,7 @@ public struct ChannelLogoArtwork: View {
             if plozzChannelID != nil, logoURL == nil {
                 PlozzChannelWordmark(
                     name: name, mood: plozzChannelMood ?? .neutral,
-                    size: size, cornerRadius: cornerRadius
+                    size: size, cornerRadius: cornerRadius, usesControlBackground: usesControlBackground
                 )
             } else {
                 ChannelLogoPlateContent(
@@ -122,7 +129,10 @@ public struct ChannelLogoArtwork: View {
                     plate: ChannelLogoPlate(tone: current?.tone, prefersLight: palette.isLight),
                     size: size, cornerRadius: cornerRadius, artworkInset: artworkInset,
                     rendersInkLight: ChannelLogoPlate.rendersInkLight(current?.tone, prefersLight: palette.isLight),
-                    isTile: ChannelLogoPlate.showsAsTile(current?.tone)
+                    isTile: ChannelLogoPlate.showsAsTile(current?.tone),
+                    hasSourcePlate: current?.tone?.backgroundPlate != nil,
+                    usesControlBackground: usesControlBackground,
+                    horizontalArtworkInset: horizontalArtworkInset
                 )
             }
         }
@@ -474,12 +484,27 @@ struct ChannelLogoPlateContent: View {
     var rendersInkLight = false
     /// Boxed logos fill more of the plate; playback preserves their source corners.
     var isTile = false
+    var hasSourcePlate = false
+    var usesControlBackground = false
+    var horizontalArtworkInset: CGFloat?
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.channelLogoPreservesSourceCorners) private var preservesSourceCorners
 
     /// A tile hugs the plate more closely than ink does.
     private var inset: CGFloat {
-        isTile ? min(artworkInset, max(4, size.height * 8 / 128)) : artworkInset
+        if horizontalArtworkInset != nil, hasSourcePlate, let image,
+           image.size.width <= image.size.height * 1.1 {
+            return max(artworkInset, size.height / 6)
+        }
+        return isTile ? min(artworkInset, max(4, size.height * 8 / 128)) : artworkInset
+    }
+
+    private var fittedWidth: CGFloat {
+        let width = max(1, size.width - (horizontalArtworkInset ?? inset) * 2)
+        guard horizontalArtworkInset != nil, let image, image.size.height > 0 else { return width }
+        // Keep a stacked wordmark's fitted area within that of a square mark.
+        let aspect = image.size.width / image.size.height
+        return min(width, max(1, size.height - inset * 2) * max(1, aspect).squareRoot())
     }
 
     /// Proportional to the tile itself, not concentric with the plate: a square
@@ -520,20 +545,24 @@ struct ChannelLogoPlateContent: View {
             }
         }
         .frame(
-            width: max(1, size.width - inset * 2),
+            width: fittedWidth,
             height: max(1, size.height - inset * 2)
         )
         .frame(width: size.width, height: size.height)
-        .background(plate.color)
+        .background {
+            plate.color.modifier(ChannelLogoNativeBackdrop(enabled: usesControlBackground))
+        }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    (plate.isLight ? Color.black : Color.white)
-                        .opacity(contrast == .increased ? 0.4 : 0.14),
-                    lineWidth: contrast == .increased ? 2 : 1
-                )
-                .allowsHitTesting(false)
+            if !usesControlBackground {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        (plate.isLight ? Color.black : Color.white)
+                            .opacity(contrast == .increased ? 0.4 : 0.14),
+                        lineWidth: contrast == .increased ? 2 : 1
+                    )
+                    .allowsHitTesting(false)
+            }
         }
     }
 }
@@ -547,6 +576,74 @@ public extension EnvironmentValues {
     var channelLogoPreservesSourceCorners: Bool {
         get { self[ChannelLogoPreservesSourceCornersKey.self] }
         set { self[ChannelLogoPreservesSourceCornersKey.self] = newValue }
+    }
+}
+
+/// Plate backing colors resolved by the shared ``ChannelLogoArtwork`` tone rules,
+/// exposed for imperative UIKit guide tiles so tvOS and iOS render identical plates.
+public struct ChannelLogoPlateColors: Equatable, Sendable {
+    public let red: Double
+    public let green: Double
+    public let blue: Double
+
+    public var uiColor: UIColor {
+        UIColor(red: red, green: green, blue: blue, alpha: 1)
+    }
+
+    public var isLight: Bool {
+        0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.55
+    }
+
+    fileprivate init(_ plate: ChannelLogoPlate) {
+        self.red = plate.red
+        self.green = plate.green
+        self.blue = plate.blue
+    }
+}
+
+/// A prepared and tone-analysed channel logo ready for UIKit station cells.
+public struct ChannelLogoResolvedArtwork: @unchecked Sendable {
+    public let image: UIImage
+    public let plate: ChannelLogoPlateColors
+    public let rendersInkLight: Bool
+    public let isTile: Bool
+    public let hasSourcePlate: Bool
+}
+
+/// Shared UIKit entrypoint for ``ChannelLogoArtwork``'s caching and tone pipeline
+/// (`HeroLogoMemo` + `HeroLogoPipeline` + `HeroLogoAnalysis`), avoiding a parallel loader.
+@MainActor
+public enum ChannelLogoUIKitLoader {
+    public static func defaultPlate(prefersLight: Bool) -> ChannelLogoPlateColors {
+        ChannelLogoPlateColors(ChannelLogoPlate(tone: nil, prefersLight: prefersLight))
+    }
+
+    public static func cached(for url: URL, prefersLight: Bool) -> ChannelLogoResolvedArtwork? {
+        guard let processed = HeroLogoMemo.value(for: HeroLogoMemo.key(for: [.remote(url)])) else {
+            return nil
+        }
+        return resolved(from: processed, prefersLight: prefersLight)
+    }
+
+    public static func load(for url: URL, prefersLight: Bool) async -> ChannelLogoResolvedArtwork? {
+        if let hit = cached(for: url, prefersLight: prefersLight) { return hit }
+        guard let prepared = await HeroLogoPipeline.shared.preparedLogo(for: .remote(url)) else {
+            return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        let processed = HeroLogoAnalysis.analyze(prepared, backgroundSample: nil)
+        HeroLogoMemo.store(processed, for: HeroLogoMemo.key(for: [.remote(url)]))
+        return resolved(from: processed, prefersLight: prefersLight)
+    }
+
+    private static func resolved(from processed: ProcessedLogo, prefersLight: Bool) -> ChannelLogoResolvedArtwork {
+        ChannelLogoResolvedArtwork(
+            image: processed.image,
+            plate: ChannelLogoPlateColors(ChannelLogoPlate(tone: processed.tone, prefersLight: prefersLight)),
+            rendersInkLight: ChannelLogoPlate.rendersInkLight(processed.tone, prefersLight: prefersLight),
+            isTile: ChannelLogoPlate.showsAsTile(processed.tone),
+            hasSourcePlate: processed.tone.backgroundPlate != nil
+        )
     }
 }
 #endif

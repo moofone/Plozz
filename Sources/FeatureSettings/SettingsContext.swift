@@ -105,6 +105,7 @@ public enum SettingsRoute: Hashable {
     case about
     case artwork
     case navigationLayout
+    case searchScreen
     case profile
     case liveTV
     /// Per-profile settings page (Everyone › Profiles › <name>).
@@ -124,6 +125,10 @@ public enum SettingsRoute: Hashable {
     /// The household's Parental PIN settings (Everyone › Parental PIN).
     case parentalPIN
     case topShelf
+    /// Features still being tested (Manage Plozz › Experimental).
+    case experimental
+    /// Experimental › Sonos: the Sonos speaker's sound profiles.
+    case sonos
     case servers
     case myLibraries
     case appearance
@@ -168,7 +173,7 @@ extension SettingsRoute {
             return SettingsSearchCatalog.entry(id: id).map {
                 $0.page == .subtitleStyle || $0.page == .liveSubtitleStyle || $0.page == .profileAppearance
             } == true
-        case .subtitleStyle, .profileAppearance, .profileLockSetup, .parentalPINSetup:
+        case .subtitleStyle, .profileAppearance, .profileLockSetup, .parentalPINSetup, .sonos:
             return true
         default:
             return false
@@ -182,7 +187,7 @@ extension SettingsRoute {
             guard let entry = SettingsSearchCatalog.entry(id: id) else { return .allowed }
             if entry.requiresAdultProfile { return .adultProfile }
             return entry.page.requiresParentalAuthorization && isParentalSealed ? .parentalPIN : .allowed
-        case .profile, .servers, .server, .parentalPIN, .topShelf,
+        case .profile, .servers, .server, .parentalPIN, .topShelf, .experimental, .sonos, .searchScreen,
              .metadata, .metadataDiagnostics, .seerr, .seerUserPicker,
              .syncSetup, .syncTroubleshooting:
             return .adultProfile
@@ -257,17 +262,19 @@ public final class SettingsNavigationModel {
         enterDetail()
     }
 
-    func openMetadataProviders() {
-        reveal(.metadata)
-    }
-
     public func openHomeCustomization() {
         #if os(tvOS)
         searchQuery = ""
         isSearching = false
         #endif
         resetPages()
+        #if os(tvOS)
+        select(.screensNavigation)
+        pages.push(.customizeHome)
+        enterDetail()
+        #else
         reveal(.customizeHome)
+        #endif
     }
 
     private func reveal(_ route: SettingsRoute) {
@@ -537,18 +544,7 @@ struct AccountAvatar: View {
     var body: some View {
         Group {
             if let imageURL {
-                AsyncImage(url: imageURL) { phase in
-                    switch phase {
-                    case let .success(image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    case .empty, .failure:
-                        placeholder
-                    @unknown default:
-                        placeholder
-                    }
-                }
+                FallbackAsyncImage(urls: [imageURL], variant: .musicThumbnail) { placeholder }
             } else {
                 placeholder
             }
@@ -576,15 +572,4 @@ struct AccountAvatar: View {
     }
 }
 
-/// Builds the Jellyfin/Emby avatar URL fallback when `avatarURL` is nil.
-func resolvedAvatarURL(for account: Account) -> URL? {
-    if let avatarURL = account.avatarURL { return avatarURL }
-    guard account.server.provider.usesMediaBrowserAPI,
-          var components = URLComponents(url: account.server.baseURL, resolvingAgainstBaseURL: false) else {
-        return nil
-    }
-    let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
-    components.path = basePath + "/Users/\(account.userID)/Images/Primary"
-    return components.url
-}
 #endif

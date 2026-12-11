@@ -20,7 +20,7 @@ public struct LiveTVLogoTarget: Equatable, Sendable {
 /// Where a logo candidate came from, in the order sources are preferred. The playlist provider's own logo is never a source:
 /// Live TV draws the channel's name when nothing better is known.
 public enum LiveTVLogoSource: Int, Comparable, Sendable {
-    case override, curated, tmdb, wikidata, xmltv
+    case override, curated, tmdb, wikidata, xmltv, iptvOrg
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 

@@ -4,6 +4,23 @@ import XCTest
 @testable import ProviderSilo
 
 extension SiloProviderTests {
+    func testLibraryRecentlyAddedUsesScopedSectionAndPreservesCardIdentityAcrossPages() async throws {
+        let raw = try credential().encoded()
+        let path = "/api/v2/library/42/sections"
+        let http = SiloHTTPStub([path: """
+          {"sections":[{"id":"7","section_type":"recently_added","items":[
+          {"content_id":"episode:1","type":"episode","title":"First","series_id":"series:2"},
+          {"content_id":"series:2","type":"series","title":"Second","play_content_id":"episode:3"}]}]}
+          """])
+        let provider = try SiloProvider(context: context(raw), credentials: SiloCredentialStub(raw), http: http)
+        let first = try await provider.libraryRecentlyAddedPage(in: "42", kind: .series, startIndex: 0, limit: 1)
+        let next = try await provider.libraryRecentlyAddedPage(in: "42", kind: .series, startIndex: XCTUnwrap(first.nextOffset), limit: 1)
+        XCTAssertEqual(first.items.map(\.id), ["episode:1"])
+        XCTAssertEqual(next.items.map(\.id), ["series:2"])
+        XCTAssertEqual(next.items.first?.libraryID, "42")
+        XCTAssertNil(next.nextOffset)
+    }
+
     private var nativeHome: String {
         """
         {"sections":[
@@ -223,7 +240,7 @@ extension SiloProviderTests {
               {"id":"a","section_type":"next_up","items":[
                 {"content_id":"series:1","type":"series","title":"Show","play_content_id":"episode:1","position_seconds":12}]},
               {"id":"b","section_type":"next_up","items":[
-                {"content_id":"series:1","type":"series","title":"Show","play_content_id":"episode:1","position_seconds":34}]}]}
+                {"content_id":"series:1","type":"series","title":"Show","play_content_id":"episode:1","position_seconds":134}]}]}
             """,
             "/api/v2/catalog/items/episode:1": #"{"content_id":"episode:1","type":"episode","title":"Episode","series_id":"series:1"}"#
         ])
@@ -231,8 +248,8 @@ extension SiloProviderTests {
         let result = await provider.serverHomeItems(
             sections: ["a", "b"].map { .init(id: $0, kind: .nextUp) }, limit: 10, excludingLibraryIDs: []
         )
-        XCTAssertEqual(try result["a"]?.get().first?.resumePosition, 12)
-        XCTAssertEqual(try result["b"]?.get().first?.resumePosition, 34)
+        XCTAssertNil(try XCTUnwrap(result["a"]?.get().first).resumePosition)
+        XCTAssertEqual(try result["b"]?.get().first?.resumePosition, 134)
         let requests = await http.requests
         XCTAssertEqual(requests.filter { $0.path.hasPrefix("/api/v2/catalog/items/") }.count, 1)
         XCTAssertFalse(requests.contains { $0.path == "/api/v2/user/libraries" })

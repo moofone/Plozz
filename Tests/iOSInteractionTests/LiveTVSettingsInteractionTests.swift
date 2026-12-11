@@ -47,9 +47,26 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
             } else {
                 XCTAssertTrue(app.buttons["Retry"].exists)
             }
+
             tapVisible(guide, in: app)
             XCTAssertTrue(app.navigationBars["Guide preferences"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.switches["Recently watched"].exists)
+        }
+    }
+
+    func testMediaServerRowsOpenTheProfileEditorForTheirAccountNotTheirGuideEnrollment() {
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.PresentationHost")
+        app.launchArguments = ["--source-settings", "--server-sources"]
+        app.launch()
+        defer { app.terminate() }
+        for provider in ["plex", "jellyfin"] {
+            let source = app.buttons["live-tv-source-details-\(provider)-source"]
+            XCTAssertTrue(source.waitForExistence(timeout: 10), app.debugDescription)
+            tapVisible(source, in: app)
+            let editor = app.staticTexts["fixture-profile-source"]
+            XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertEqual(editor.label, "\(provider)-account")
+            app.navigationBars.buttons.firstMatch.tap()
         }
     }
 
@@ -92,12 +109,11 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
         tapVisible(app.buttons["live-tv-guide-preferences"], in: app)
         XCTAssertTrue(app.navigationBars["Guide preferences"].waitForExistence(timeout: 5))
         app.switches["Recently watched"].tap()
-        waitForSavedPreferences("Recent false favorites false", in: app)
+        waitForSavedPreferences("Recent false", in: app)
         app.navigationBars.buttons.firstMatch.tap()
         tapVisible(app.buttons["live-tv-channel-visibility"], in: app)
         XCTAssertTrue(app.navigationBars["Channel visibility"].waitForExistence(timeout: 5))
-        app.switches["Favorites only"].tap()
-        waitForSavedPreferences("Recent false favorites true", in: app)
+        XCTAssertTrue(app.buttons["live-tv-hidden-channels"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["fixture-source-metrics"].label, "Sources 1 writes 0 requests 0")
     }
 

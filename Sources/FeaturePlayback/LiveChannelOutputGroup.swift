@@ -8,22 +8,34 @@ public final class LiveChannelOutputGroup {
     private var audibleID: UUID?
     private var displayOwnerID: UUID?
     private var displayRequests: Set<UUID> = []
+    private var fastJoinDisallowed: Set<UUID> = []
+    private var displayModeResetTask: Task<Void, Never>?
+    /// Live TV's one display-mode request (tvOS). Engines here never match the display themselves.
+    let displayMode: LiveTVDisplayModeController
 
-    public init() {}
+    public init() { displayMode = LiveTVDisplayModeController() }
+
+    init(displayMode: LiveTVDisplayModeController) { self.displayMode = displayMode }
 
     public func register(
-        _ engine: any LiveChannelEngine, id: UUID, audible: Bool, allowsDisplayMatching: Bool = true
+        _ engine: any LiveChannelEngine, id: UUID, audible: Bool,
+        allowsDisplayMatching: Bool = true, allowsFastJoin: Bool = true
     ) {
         if let previous = engines[id], previous !== engine {
             previous.configureLiveOutput(.init(
-                isAudible: false, sharesAudioSession: true, suppressesDisplayMatching: true
+                isAudible: false, sharesAudioSession: true, suppressesDisplayMatching: true,
+                allowsFastJoin: false
             ))
         }
+        if allowsFastJoin { fastJoinDisallowed.remove(id) }
+        else { fastJoinDisallowed.insert(id) }
         engine.configureLiveOutput(.init(
             isAudible: false, sharesAudioSession: true,
-            suppressesDisplayMatching: true
+            suppressesDisplayMatching: true,
+            allowsFastJoin: allowsFastJoin
         ))
         engines[id] = engine
+        displayModeResetTask?.cancel()
         if allowsDisplayMatching { displayRequests.insert(id) }
         else { displayRequests.remove(id) }
         reconcileDisplayOwner(preferred: id)
@@ -54,20 +66,38 @@ public final class LiveChannelOutputGroup {
         }
     }
 
-    /// Call before the departing engine stops. Only the last stop may reset shared output.
+    /// Call before the departing engine stops. Only the last stop may reset shared output, and only the display owner
+    /// may lift its display-matching suppression: an engine that never matched the display (every Live TV engine on tvOS)
+    /// would otherwise switch the TV to the channel's format just before the stop switches it back to the menu format,
+    /// two HDMI re-syncs that black the screen on the way out of Live TV.
     public func unregister(_ id: UUID, engine expectedEngine: (any LiveChannelEngine)? = nil) {
         guard let engine = engines[id],
               expectedEngine == nil || expectedEngine === engine else { return }
+        let ownedDisplay = displayOwnerID == id
         engines.removeValue(forKey: id)
         displayRequests.remove(id)
+        fastJoinDisallowed.remove(id)
         if audibleID == id { audibleID = nil }
         reconcileDisplayOwner()
         engine.configureLiveOutput(.init(
             isAudible: false,
             sharesAudioSession: !engines.isEmpty,
-            suppressesDisplayMatching: !engines.isEmpty
+            suppressesDisplayMatching: !engines.isEmpty || !ownedDisplay,
+            allowsFastJoin: false
         ))
         applyPolicies()
+        if engines.isEmpty { scheduleDisplayModeReset() }
+    }
+
+    /// The last Live TV player stopped: Live TV was left, so the TV goes back to the menu format. A player replaced within the
+    /// moment (a channel change re-registering) keeps the mode instead of blanking the TV twice.
+    private func scheduleDisplayModeReset() {
+        displayModeResetTask?.cancel()
+        displayModeResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled, self.engines.isEmpty else { return }
+            self.displayMode.reset()
+        }
     }
 
     private func reconcileDisplayOwner(preferred: UUID? = nil) {
@@ -92,7 +122,8 @@ public final class LiveChannelOutputGroup {
             engine.configureLiveOutput(.init(
                 isAudible: id == audibleID,
                 sharesAudioSession: true,
-                suppressesDisplayMatching: id != displayOwnerID
+                suppressesDisplayMatching: id != displayOwnerID,
+                allowsFastJoin: !fastJoinDisallowed.contains(id)
             ))
         }
     }

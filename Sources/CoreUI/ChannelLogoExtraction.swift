@@ -440,9 +440,9 @@ enum ChannelLogoExtraction {
     // MARK: Region label
 
     /// The place printed under a network logo that several regional channels share (mockup "Layered" column): one medium line at
-    /// 0.24 of the row height, 4 pt below the logo's ink, the logo and the label centred together as one block.
+    /// 0.28 of the row height, 4 pt below the logo's ink, the logo and the label centred together as one block.
     struct RegionLabelStyle: Equatable {
-        static let heightShare: CGFloat = 0.24
+        static let heightShare: CGFloat = 0.28
         /// The distance from the logo's ink bottom to the label's cap top, in points of the 1080 layout.
         static let inkGap: CGFloat = 4
         static let darkOpacity = 0.8

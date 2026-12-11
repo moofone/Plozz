@@ -37,6 +37,7 @@ struct LiveTVGlassContextMenu: View {
                 .buttonStyle(LiveTVGlassButtonStyle())
                 .focusEffectDisabled()
                 .focused($focusedID, equals: entry.id)
+                .accessibilityIdentifier("live-tv-option-\(entry.id)")
                 .frame(height: metrics.rowHeight)
             }
         }
@@ -45,6 +46,8 @@ struct LiveTVGlassContextMenu: View {
         .liveTVGlassSurface(cornerRadius: metrics.cornerRadius)
         .focusSection()
         .onExitCommand { TVBackConsumption.closePanel("contextMenu") { onClose() } }
+        // Left leaves the menu the way Back does (O2): it opened beside the row it belongs to, on its left.
+        .onMoveCommand { if $0 == .left { onClose() } }
         .onAppear { focusedID = initialFocusID ?? entries.first?.id }
     }
 }

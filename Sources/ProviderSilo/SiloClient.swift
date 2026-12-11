@@ -15,13 +15,24 @@ actor SiloClient {
     private let store: any RotatingCredentialStoring
     private let http: any HTTPClient
     private var refresh: Task<SiloCredential, Error>?
+    private let now: @Sendable () -> Date
     private let uptime: @Sendable () -> TimeInterval
     private var browseRetryAfter: TimeInterval?
+    private let backgroundReadInterval: Duration
+    private var lastBackgroundRead: ContinuousClock.Instant?
+    private var requestsSent = 0
+    private var backgroundRequestsSent = 0
+    private var detailRequestsSent = 0
+    private var requestSecond: TimeInterval?
+    private var requestsInSecond = 0
+    private var peakRequestsInSecond = 0
 
     init(
         context: ProviderResolutionContext, store: any RotatingCredentialStoring, http: any HTTPClient,
         addressProbe: any HTTPClient = URLSessionHTTPClient(session: .plozzDiscovery),
-        uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        now: @escaping @Sendable () -> Date = { Date() },
+        uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        backgroundReadInterval: Duration = .milliseconds(200)
     ) throws {
         let credential = try SiloCredential.decode(context.session.accessToken)
         guard context.session.server.provider == .silo,
@@ -45,6 +56,8 @@ actor SiloClient {
         profileID = credential.profileID
         loginID = credential.loginID
         self.store = store
+        self.now = now
+        self.backgroundReadInterval = backgroundReadInterval
         self.uptime = uptime
     }
 
@@ -58,6 +71,35 @@ actor SiloClient {
     }
 
     func validateLogin() throws { _ = try currentCredential() }
+
+    private func profilePINCredential() throws -> (String, SiloCredential) {
+        do { return try currentCredential() }
+        catch AppError.unauthorized { throw AppError.conflict }
+    }
+
+    func verifyProfilePIN(_ pin: String) async throws -> @Sendable () throws -> Void {
+        do { _ = try await authorizedCredential() }
+        catch AppError.unauthorized {
+            // Only a non-replayable refresh for this same login needs pairing.
+            guard try profilePINCredential().1.refreshPending == true else { throw AppError.conflict }
+            throw AppError.unauthorized
+        }
+        try Task.checkCancellation()
+        let (raw, credential) = try profilePINCredential()
+        guard credential.refreshPending != true else { throw AppError.conflict }
+        let service = SiloAuthentication(baseURL: baseURL, http: http)
+        let proof = try await service.verifyPIN(pin, profileID: profileID, token: credential.accessToken)
+        var updated = credential
+        updated.profileToken = proof
+        let replacement = try updated.encoded()
+        return { [store, accountID, revision] in
+            do {
+                try store.rotateCredential(accountID: accountID, revision: revision, expected: raw, replacement: replacement)
+            } catch AppError.unauthorized {
+                throw AppError.conflict
+            }
+        }
+    }
 
     func validateExternalMediaLifetime(_ url: URL, duration: TimeInterval) async throws {
         guard MediaProviderURLIdentity.matchingBaseURL(for: url, among: addressResolver.addresses) != nil else {
@@ -121,13 +163,17 @@ actor SiloClient {
         if let refresh { return try await refresh.value }
         let (raw, credential) = try currentCredential()
         guard credential.refreshPending != true else { throw AppError.unauthorized }
+        if let retryAt = credential.refreshRetryAt {
+            let remaining = retryAt.timeIntervalSince(now())
+            if remaining > 0 { throw AppError.rateLimited(retryAfter: remaining) }
+        }
         if let rejectedToken, credential.accessToken != rejectedToken { return credential }
         guard rejectedToken != nil || credential.expiresAt.timeIntervalSinceNow < 60 else { return credential }
         var pending = credential
         pending.refreshPending = true
         let pendingRaw = try pending.encoded()
         try store.rotateCredential(accountID: accountID, revision: revision, expected: raw, replacement: pendingRaw)
-        let task = Task { [http, baseURL, store, accountID, revision] in
+        let task = Task { [http, baseURL, store, accountID, revision, now] in
             struct Body: Encodable { let refresh_token: String }
             struct Refreshed: Decodable {
                 let access_token: String
@@ -143,7 +189,21 @@ actor SiloClient {
                 let route: ResponseDecodingDiagnostic.Route = SearchDiagnosticJournal.currentSource == nil
                     ? HTTPResponseDiagnostics.route : .searchAuthentication
                 result = try await HTTPResponseDiagnostics.$route.withValue(route) {
-                    try await http.decode(Refreshed.self, from: endpoint, baseURL: baseURL, decoder: JSONDecoder())
+                    let (data, response) = try await http.sendRaw(endpoint, baseURL: baseURL)
+                    if let delay = Self.refreshRefusalDelay(response, data: data, now: now()) {
+                        HTTPResponseDiagnostics.recordHTTPFailure(status: response.statusCode)
+                        var retained = credential
+                        retained.refreshRetryAt = now().addingTimeInterval(delay)
+                        try store.rotateCredential(accountID: accountID, revision: revision,
+                                                   expected: pendingRaw, replacement: retained.encoded())
+                        throw AppError.rateLimited(retryAfter: delay)
+                    }
+                    try response.validateSuccessStatus()
+                    do { return try JSONDecoder().decode(Refreshed.self, from: data) }
+                    catch {
+                        HTTPResponseDiagnostics.recordDecodeFailure(error, data: data, response: response)
+                        throw AppError.decoding
+                    }
                 }
             } catch let failure as HTTPRequestNotSentError {
                 try store.rotateCredential(
@@ -160,6 +220,7 @@ actor SiloClient {
             updated.refreshToken = result.refresh_token
             updated.expiresAt = Date().addingTimeInterval(TimeInterval(result.expires_in))
             updated.refreshPending = false
+            updated.refreshRetryAt = nil
             try store.rotateCredential(accountID: accountID, revision: revision,
                                        expected: pendingRaw, replacement: updated.encoded())
             return updated
@@ -167,6 +228,16 @@ actor SiloClient {
         refresh = task
         defer { refresh = nil }
         return try await task.value
+    }
+
+    private static func refreshRefusalDelay(_ response: HTTPURLResponse, data: Data, now: Date) -> TimeInterval? {
+        // Only these Silo refusals guarantee the login remains valid. A generic proxy 503 does not.
+        struct Problem: Decodable { let type: String }
+        guard response.statusCode == 503, let problem = try? JSONDecoder().decode(Problem.self, from: data),
+              problem.type == "https://siloserver.org/docs/api/v2/problems/provider_unavailable" ||
+                problem.type == "https://siloserver.org/docs/api/v2/problems/dependency_unavailable" else { return nil }
+        let serverDate = response.value(forHTTPHeaderField: "Date").flatMap(HTTPDate.parse) ?? now
+        return max(1, HTTPDate.retryAfter(response.value(forHTTPHeaderField: "Retry-After"), now: serverDate) ?? 60)
     }
 
     func request<T: Decodable & Sendable>(
@@ -209,12 +280,37 @@ actor SiloClient {
         endpoint.body = body
         if let deviceID { endpoint.headers["X-Silo-Device-Id"] = deviceID }
         if body != nil { endpoint.headers["Content-Type"] = "application/json" }
-        var result = try await transmit(endpoint, path: path)
-        if result.1.statusCode == 401, method == .get {
+        var result = try await transmit(endpoint, path: path, allowsTokenRefresh: method == .get)
+        if result.1.statusCode == 401 {
+            try Task.checkCancellation()
+            _ = try currentCredential()
+            try checkBrowseCooldown(path)
             let refreshed = try await authorizedCredential(rejectedToken: credential.accessToken)
             endpoint.headers["Authorization"] = "Bearer \(refreshed.accessToken)"
             result = try await transmit(endpoint, path: path)
         }
+        try Task.checkCancellation()
+        _ = try currentCredential()
+        return result
+    }
+
+    private func transmit(
+        _ endpoint: Endpoint, path: String, allowsTokenRefresh: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
+        try checkBrowseCooldown(path)
+        try await admitBackgroundRead(method: endpoint.method)
+        try Task.checkCancellation()
+        _ = try currentCredential()
+        try checkBrowseCooldown(path)
+        recordRequest(path)
+        let result: (Data, HTTPURLResponse)
+        do {
+            result = try await http.sendRaw(endpoint, baseURL: baseURL)
+        } catch AppError.rateLimited(let delay) {
+            recordBrowseCooldown(delay, path: path)
+            throw AppError.rateLimited(retryAfter: delay)
+        }
+        if result.1.statusCode == 401, allowsTokenRefresh { return result }
         if !(200...299).contains(result.1.statusCode) {
             HTTPResponseDiagnostics.recordHTTPFailure(status: result.1.statusCode)
             let operation = path.hasPrefix("/catalog/items/") ? "catalog/item"
@@ -242,6 +338,24 @@ actor SiloClient {
                 return value
             }.joined(separator: ",")
             HandoffDiagnostics.emit("silo api rejected operation=\(operation) status=\(result.1.statusCode) problem=\(safeCode) fields=\(fields)")
+            if (path == "/catalog/filters/search" || path == "/catalog/query"),
+               result.1.statusCode == 405 || result.1.statusCode == 501 {
+                throw AppError.notFound
+            }
+            // A server can lack just this facet rather than the whole route.
+            if path == "/catalog/filters/search", result.1.statusCode == 422,
+               problem?.errors?.count == 1, problem?.errors?.first?.location == "query.facet",
+               problem?.errors?.first?.code == "invalid_enum" {
+                throw AppError.notFound
+            }
+            if result.1.statusCode == 403,
+               problem?.type == "https://siloserver.org/docs/api/v2/problems/profile_verification_required" {
+                throw AppError.profilePINRequired(accountID: accountID, revision: revision)
+            }
+            if result.1.statusCode == 429 {
+                let limit = result.1.value(forHTTPHeaderField: "X-RateLimit-Limit").flatMap(Int.init).map(String.init) ?? "unknown"
+                HandoffDiagnostics.emit("silo api pressure sent=\(requestsSent) background=\(backgroundRequestsSent) details=\(detailRequestsSent) peakSecond=\(peakRequestsInSecond) advertisedLimit=\(limit)")
+            }
         }
         switch result.1.statusCode {
         case 200...299: break
@@ -249,12 +363,43 @@ actor SiloClient {
         case 404: throw AppError.notFound
         case 409, 412: throw AppError.conflict
         case 429:
-            throw AppError.rateLimited(retryAfter: HTTPDate.retryAfter(result.1.value(forHTTPHeaderField: "Retry-After")))
+            let serverDate = result.1.value(forHTTPHeaderField: "Date").flatMap(HTTPDate.parse) ?? now()
+            let delay = HTTPDate.retryAfter(result.1.value(forHTTPHeaderField: "Retry-After"), now: serverDate)
+            recordBrowseCooldown(delay, path: path)
+            throw AppError.rateLimited(retryAfter: delay)
         default: throw AppError.invalidResponse
         }
-        try Task.checkCancellation()
-        _ = try currentCredential()
         return result
+    }
+
+    private func admitBackgroundRead(method: HTTPMethod) async throws {
+        guard method == .get, IdentityEnrichment.isBackgroundScan else { return }
+        // Recheck after each suspension: queued readers must not wake as a burst.
+        // Interactive requests never join this background-only gate.
+        while let lastBackgroundRead {
+            let deadline = lastBackgroundRead.advanced(by: backgroundReadInterval)
+            guard deadline > .now else { break }
+            try await Task.sleep(until: deadline, clock: .continuous)
+        }
+        try Task.checkCancellation()
+        lastBackgroundRead = .now
+    }
+
+    private func recordRequest(_ path: String) {
+        requestsSent = min(requestsSent + 1, 1_000_000_000)
+        if IdentityEnrichment.isBackgroundScan {
+            backgroundRequestsSent = min(backgroundRequestsSent + 1, 1_000_000_000)
+        }
+        if path.hasPrefix("/catalog/items/") {
+            detailRequestsSent = min(detailRequestsSent + 1, 1_000_000_000)
+        }
+        let second = floor(uptime())
+        if requestSecond != second {
+            requestSecond = second
+            requestsInSecond = 0
+        }
+        requestsInSecond = min(requestsInSecond + 1, 1_000_000_000)
+        peakRequestsInSecond = max(peakRequestsInSecond, requestsInSecond)
     }
 
     private func checkBrowseCooldown(_ path: String) throws {
@@ -271,26 +416,7 @@ actor SiloClient {
     private func recordBrowseCooldown(_ delay: TimeInterval?, path: String) {
         guard !path.hasPrefix("/playback/") else { return }
         let delay = delay.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 60
-        browseRetryAfter = max(browseRetryAfter ?? 0, uptime() + delay)
+        browseRetryAfter = max(browseRetryAfter ?? 0, uptime() + max(1, delay))
         PlozzLog.networking.info("Silo browsing paused after a rate limit.")
-    }
-
-    private func transmit(_ endpoint: Endpoint, path: String) async throws -> (Data, HTTPURLResponse) {
-        try Task.checkCancellation()
-        _ = try currentCredential()
-        try checkBrowseCooldown(path)
-        let result: (Data, HTTPURLResponse)
-        do {
-            result = try await http.sendRaw(endpoint, baseURL: baseURL)
-        } catch AppError.rateLimited(let delay) {
-            recordBrowseCooldown(delay, path: path)
-            throw AppError.rateLimited(retryAfter: delay)
-        }
-        if result.1.statusCode == 429 {
-            recordBrowseCooldown(
-                HTTPDate.retryAfter(result.1.value(forHTTPHeaderField: "Retry-After")), path: path
-            )
-        }
-        return result
     }
 }

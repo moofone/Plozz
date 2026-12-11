@@ -46,18 +46,51 @@ extension LiveTVChannelLogoRuntime {
 extension LiveTVChannelLogoRuntime {
     /// The household-wide iCloud channel for channel logo choices. It runs on the app's one sync
     /// engine, so it follows the device's iCloud Sync setting; with sync off the choices stay local.
-    /// `publish` is called after each local change so the engine can upload it.
+    /// `publish` runs once `publishDelay` after local changes start: a guide load resolves logos
+    /// one channel at a time, and each publish reads every logo record and rewrites the ledger,
+    /// so publishing per change kept the app busy several times a second.
     public static func syncChannel(
         stateFileURL: URL, store: LiveTVChannelLogoStore = LiveTVChannelLogoService.shared.store,
+        publishDelay: Duration = .seconds(5),
         publish: @escaping @Sendable () -> Void
     ) -> CloudConfigSyncService.ChannelConfiguration {
-        store.onLocalChange = publish
+        let coalescer = LiveTVLogoPublishCoalescer(delay: publishDelay, publish: publish)
+        store.onLocalChange = { coalescer.request() }
         return .init(
             schema: .liveTVLogosV1, stateFileURL: stateFileURL,
-            captureRecords: { fallback in LiveTVChannelLogoSync.capture(store) ?? fallback },
+            captureRecords: { published in LiveTVChannelLogoSync.capture(store, published: published) ?? published },
             applyRecords: { changes in LiveTVChannelLogoSync.apply(changes, to: store) },
             isHydrated: { store.isLoaded },
             applySnapshot: { snapshot in LiveTVChannelLogoSync.apply(snapshot.changes, to: store) }
         )
+    }
+}
+
+/// Runs `publish` once per burst of requests: the first request schedules it `delay` later, and requests made before it
+/// runs join it (the publish reads the store as it is then, so it carries every change made in the meantime).
+final class LiveTVLogoPublishCoalescer: @unchecked Sendable {
+    private let delay: Duration
+    private let publish: @Sendable () -> Void
+    private let lock = NSLock()
+    private var scheduled = false
+
+    init(delay: Duration, publish: @escaping @Sendable () -> Void) {
+        self.delay = delay
+        self.publish = publish
+    }
+
+    func request() {
+        let schedule: Bool = lock.withLock {
+            guard !scheduled else { return false }
+            scheduled = true
+            return true
+        }
+        guard schedule else { return }
+        Task { [self] in
+            try? await Task.sleep(for: delay)
+            // Cleared before publishing, so a change made while the publish runs schedules the next one.
+            lock.withLock { scheduled = false }
+            publish()
+        }
     }
 }

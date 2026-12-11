@@ -16,7 +16,7 @@ struct SchedulesDirectSettingsView: View {
     }
 
     var body: some View {
-        LiveTVPreferencesPage(title: "Schedules Direct") {
+        GroupedSettingsPage(title: "Schedules Direct") {
             if model.state.isSignedIn {
                 signedIn
             } else {
@@ -213,7 +213,7 @@ struct SchedulesDirectAddLineupView: View {
     #endif
 
     var body: some View {
-        LiveTVPreferencesPage(title: "Add Lineup") {
+        GroupedSettingsPage(title: "Add Lineup") {
             SettingsSectionGroup {
                 SettingsMenuRow(
                     title: "Country",

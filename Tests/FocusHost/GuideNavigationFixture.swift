@@ -7,7 +7,7 @@ import UIKit
 @testable import FeatureLiveTV
 
 struct GuideNavigationFixture: View {
-    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    static let now = Date(timeIntervalSince1970: 1_800_000_000)
     // 2027-01-15 22:13 UTC, with a 22:00 guide window start.
     private static let newsStart = Date(timeIntervalSince1970: 1_800_050_400)
     private static let newsNow = newsStart.addingTimeInterval(13 * 60)
@@ -18,15 +18,15 @@ struct GuideNavigationFixture: View {
     private let showsLoopRun: Bool
     private let showsUpToNow: Bool
     private let showsHorizontalRoute: Bool
-    @FocusState private var headingFocused: Bool
+    @FocusState private var headingFocused: LiveTVMenuRowItem?
     @State private var plateRequest: PrototypeGuidePlateRequest?
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.plozzPinnedSidebarInteraction) private var sidebar
     @State private var model: LiveTVPrototypeModel
     @State private var imports = LiveTVPrototypeImportModel()
-    @State private var selectedID: String?
-    @State private var selectedRow: LiveTVGuideRowID?
-    @State private var focusedProgram: LiveTVPrototypeProgram?
+    @State private var selection: LiveTVGuideHeroSelection
+    private var selectedID: String? { selection.channelID }
+    private var focusedProgram: LiveTVPrototypeProgram? { selection.program }
     @State private var hasFocus = false
     @State private var railActive = false
     @State private var restoring = true
@@ -47,8 +47,7 @@ struct GuideNavigationFixture: View {
                              benchmarksPagingDuration: benchmarksPagingDuration)
         let initialID = showsUpToNow ? "global-edmonton" : "channel-0"
         _model = State(initialValue: model)
-        _selectedID = State(initialValue: initialID)
-        _selectedRow = State(initialValue: .init(channelID: initialID))
+        _selection = State(initialValue: LiveTVGuideHeroSelection(channelID: initialID, rowID: .init(channelID: initialID)))
         _timeAnchor = State(initialValue: showsUpToNow ? Self.newsStart : Self.now)
     }
 
@@ -101,8 +100,7 @@ struct GuideNavigationFixture: View {
             .focusSection()
             PrototypeBrowser(
                 model: model, imports: imports,
-                selectedID: $selectedID, selectedRowID: $selectedRow,
-                railActive: $railActive, focusedProgram: $focusedProgram, hasFocus: $hasFocus,
+                selection: selection, railActive: $railActive, hasFocus: $hasFocus,
                 topRequest: 0, nowRequest: nowRequest,
                 guideOffset: $guideOffset, timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
                 restoreFocusRequest: 1, isPresented: true, isRestoringFocus: restoring,
@@ -110,7 +108,7 @@ struct GuideNavigationFixture: View {
                 focusRestored: { _ in restoring = false },
                 tune: { _ in }, details: { _ in }, openControls: {}, openSources: {},
                 openGuideTime: {}, openToolbar: {}, isLoading: false, loadFailed: false, reload: {},
-                leadingExit: showsHorizontalRoute ? { headingFocused = true } : nil,
+                leadingExit: showsHorizontalRoute ? { headingFocused = .heading } : nil,
                 plateRequest: showsHorizontalRoute ? $plateRequest : nil
             )
         }
@@ -148,7 +146,7 @@ struct GuideNavigationFixture: View {
         return model
     }
 
-    private static func makeModel(
+    static func makeModel(
         showsLongProgramme: Bool, showsLoopRun: Bool, benchmarksPagingDuration: Bool
     ) -> LiveTVPrototypeModel {
         let loopRows = 2...15 // More contiguous loops than fit in the viewport.

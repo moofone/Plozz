@@ -14,8 +14,7 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
     private var style = PosterCardView.Style.poster
     private var artwork: UIImage?
     private var artworkReferences: [ArtworkReference] = []
-    private var artworkPolicyIdentity: String?
-    private var artworkItemIdentity: String?
+    private var artworkDisplayIdentity: ArtworkDisplayIdentity?
     private var imageTask: Task<Void, Never>?
     private var compositeTask: Task<Void, Never>?
     private var imageRevision = UUID()
@@ -33,12 +32,15 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
     private weak var compositeSource: UIImage?
     /// The item whose composite the image view shows, so another item never inherits it.
     private var compositeItem: String?
-    /// The image view shows that item's artwork, composited or not, rather than a plain tile.
-    private var showsArtwork = false
+    private enum ArtworkPresentation { case empty, placeholder, image }
+    private var displayedArtwork: ArtworkPresentation = .empty
+    private weak var revealSurface: UIView?
     private var needsCompositeUpdate = true
 
     private var usesCompositedArtwork: Bool {
-        (environment.compositedLibraryPosters || item.map { PosterCardPresentation.preservesContainerArtwork(for: $0.kind) } == true)
+        (environment.compositedLibraryPosters || item.map {
+            $0.isPersonalVideo || PosterCardPresentation.preservesContainerArtwork(for: $0.kind)
+        } == true)
             && environment.plozzCardFocusStyle.usesSystemEffect
     }
 
@@ -130,16 +132,16 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
             accessibilityHint = String(localized: hint) // l10n:content — UIKit boundary; resolved with the current environment locale on every update
         }
         accessibilityElementsHidden = false
+        let hidesThumbnail = item.map { $0.kind == .episode && spoilerSettings.shouldHideThumbnail(for: $0) } ?? false
+        let inheritedPolicy = environment.plozzArtworkPolicy
         let references =
             item.map {
-                spoilerSettings.shouldHideThumbnail(for: $0) && $0.kind == .episode
+                hidesThumbnail
                     ? $0.seriesArtworkReferences(prefersPortrait: true)
-                    : CardArtworkPolicy.standard.references(for: $0, style: style)
+                    : CardArtworkPolicy.standard.references(for: $0, style: style, policy: inheritedPolicy)
             } ?? []
         let variant: ArtworkImageVariant = style == .poster ? .posterCard : .landscapeCard
-        let maxAspect: CGFloat? = style == .poster
-            && item.map { !PosterCardPresentation.preservesContainerArtwork(for: $0.kind) } != false ? 0.9 : nil
-        let inheritedPolicy = environment.plozzArtworkPolicy
+        let maxAspect = item.flatMap { PosterCardPresentation.maximumAspectRatio(for: $0, style: style) }
         let policy = item.map {
             CardArtworkPolicy.standard.presentationPolicy(for: $0, style: style, inheriting: inheritedPolicy)
         } ?? inheritedPolicy
@@ -150,13 +152,18 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
             CardArtworkPolicy.standard.artworkFallback(for: $0, style: style, policy: inheritedPolicy)
         }
         let policyIdentity = policy.identity + (prefersPrimaryReference ? "|primary-key-art" : "")
+            + (hidesThumbnail ? "|spoiler-hidden" : "")
         let identity = item.map { CardArtworkPolicy.standard.pinIdentity(for: $0) }
-        if styleChanged || references != artworkReferences || artworkPolicyIdentity != policyIdentity
-            || artworkItemIdentity != identity {
-            artworkItemIdentity = identity
+        let displayIdentity = ArtworkDisplayIdentity(
+            subject: identity, policy: policyIdentity, references: references,
+            variant: variant, maxAspectRatio: maxAspect, prefersPrimaryReference: prefersPrimaryReference
+        )
+        let retainsSelection = identity != nil && artwork != nil && displayIdentity == artworkDisplayIdentity
+        if !retainsSelection && (styleChanged || references != artworkReferences || artworkDisplayIdentity != displayIdentity) {
+            stopArtworkFade()
+            artworkDisplayIdentity = displayIdentity
             imageTask?.cancel()
             artworkReferences = references
-            artworkPolicyIdentity = policyIdentity
             // Adopt only the first candidate synchronously. A cached fallback must
             // never overtake a preferred image that has not finished loading.
             if prefersPrimaryReference || !(policy.prefersOnlineArtwork && fallback != nil),
@@ -224,11 +231,11 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
         compositedArtwork?.updateIndicator(nil, focused: false)
         compositeKey = nil
         compositeItem = nil
-        showsArtwork = false
         nativeArtwork.isHidden = false
         var configuration = TVMediaItemContentConfiguration.wideCell()
         configuration.image = artwork ?? Self.placeholder
         configuration.overlayView = overlay
+        willDisplayArtwork(artwork, in: nativeArtwork)
         nativeArtwork.configuration = configuration.updated(for: state)
         source.nativeArtworkView = nativeArtwork
     }
@@ -265,26 +272,26 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
                     compositeTask = nil
                     let itemKey = item?.stablePresentationID
                     if let cached = NativeLibraryPosterBitmap.cachedImage(source: artwork, key: key) {
+                        willDisplayArtwork(artwork, in: compositedArtwork)
                         compositedArtwork.image = cached
                         compositeItem = itemKey
-                        showsArtwork = artwork != nil
                     } else {
                         // Drawing a full-size poster takes several milliseconds; keep it off the
                         // main thread. Meanwhile the decoded artwork alone stands in, so fast
                         // scrolling does not flash rows of blank tiles. Without artwork the same
                         // item keeps its previous composite, and any other item shows the tile.
-                        if let artwork, compositeItem != itemKey || !showsArtwork,
+                        if let artwork, compositeItem != itemKey || displayedArtwork != .image,
                            abs(artwork.size.width / artwork.size.height - size.width / size.height) < 0.03 {
                             // Only when it already has the poster's shape: the image view scales to fill.
+                            willDisplayArtwork(artwork, in: compositedArtwork)
                             compositedArtwork.image = artwork
                             compositeItem = itemKey
-                            showsArtwork = true
                         } else if compositedArtwork.image == nil || compositeItem != itemKey {
+                            willDisplayArtwork(nil, in: compositedArtwork)
                             compositedArtwork.image = NativePosterArtworkBitmap.placeholder(
                                 size: size, scale: scale, clipsToArtwork: false
                             )
                             compositeItem = itemKey
-                            showsArtwork = false
                         }
                         let pending = artwork, environment = environment
                         compositeTask = Task { [weak self] in
@@ -293,9 +300,11 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
                             )
                             guard !Task.isCancelled, let self, let image,
                                   self.compositeKey == key, self.compositeSource === pending else { return }
-                            self.compositedArtwork?.image = image
+                            if let view = self.compositedArtwork {
+                                self.willDisplayArtwork(pending, in: view)
+                                view.image = image
+                            }
                             self.compositeItem = itemKey
-                            self.showsArtwork = pending != nil
                         }
                     }
                 }
@@ -345,21 +354,21 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
 
     public override func prepareForReuse() {
         super.prepareForReuse()
+        stopArtworkFade()
         imageTask?.cancel()
         imageTask = nil
         compositeTask?.cancel()
         compositeTask = nil
         imageRevision = UUID()
         artworkReferences = []
-        artworkPolicyIdentity = nil
-        artworkItemIdentity = nil
+        artworkDisplayIdentity = nil
         artwork = nil
         compositedArtwork?.image = nil
         compositedArtwork?.updateIndicator(nil, focused: false)
         compositeKey = nil
         compositeSource = nil
         compositeItem = nil
-        showsArtwork = false
+        displayedArtwork = .empty
         needsCompositeUpdate = true
         item = nil
         isConfiguredForDisplay = false
@@ -373,6 +382,7 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
     }
 
     public func cancelArtwork() {
+        stopArtworkFade()
         imageTask?.cancel()
         imageTask = nil
         // An off-screen cell stops drawing too; a redisplay composites again.
@@ -381,11 +391,26 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
             compositeTask = nil
             compositeKey = nil
         }
+
         // A redisplayed cell must resume a cancelled image request.
         if artwork == nil {
             artworkReferences = []
-            artworkPolicyIdentity = nil
+            artworkDisplayIdentity = nil
         }
+    }
+
+    private func willDisplayArtwork(_ image: UIImage?, in view: UIView) {
+        // A prefetched image can still replace a visible tile when a library page arrives.
+        let previous = displayedArtwork
+        displayedArtwork = image == nil ? .placeholder : .image
+        guard previous == .placeholder, displayedArtwork == .image else { return }
+        revealSurface = view
+        PosterArtworkReveal.animate(view, reduceMotion: environment.accessibilityReduceMotion)
+    }
+
+    private func stopArtworkFade() {
+        revealSurface?.layer.removeAnimation(forKey: PosterArtworkReveal.animationKey)
+        revealSurface = nil
     }
 
     private func updateCaption(animated: Bool) {

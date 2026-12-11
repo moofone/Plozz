@@ -29,6 +29,27 @@ public struct HTTPRequestNotSentError: Error, Sendable {
     }
 }
 
+public extension HTTPURLResponse {
+    static func validRevalidationTag(_ tag: String?) -> Bool {
+        guard let tag, tag.utf8.count <= 512 else { return false }
+        let quoted = tag.hasPrefix("W/") ? tag.dropFirst(2) : tag[...]
+        return quoted.count >= 2 && quoted.first == "\"" && quoted.last == "\"" &&
+            quoted.dropFirst().dropLast().utf8.allSatisfy { $0 == 33 || (35...126).contains($0) }
+    }
+
+    func validateSuccessStatus() throws {
+        HTTPResponseDiagnostics.recordHTTPFailure(status: statusCode)
+        switch statusCode {
+        case 200...299: return
+        case 401, 403: throw AppError.unauthorized
+        case 404: throw AppError.notFound
+        case 409: throw AppError.conflict
+        case 429: throw AppError.rateLimited(retryAfter: value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
+        default: throw AppError.invalidResponse
+        }
+    }
+}
+
 /// Opt-in discovery signal: a rejected TLS identity must not trigger HTTP fallback.
 public struct HTTPServerTrustFailure: Error, Sendable {
     public init() {}
@@ -112,13 +133,19 @@ public extension HTTPClient {
         decoder: JSONDecoder = .plozz
     ) async throws -> (value: T, response: HTTPURLResponse) {
         let (data, response) = try await send(endpoint, baseURL: baseURL)
+        return (try decodeBody(type, data: data, response: response, endpoint: endpoint, decoder: decoder), response)
+    }
+
+    func decodeBody<T: Decodable>(
+        _ type: T.Type, data: Data, response: HTTPURLResponse, endpoint: Endpoint, decoder: JSONDecoder = .plozz
+    ) throws -> T {
         let diagnostic = PerformanceDiagnostics.shared.begin(
             .serverDecode, provider: PerformanceDiagnostics.provider, metrics: .init(bytes: data.count)
         )
         do {
             let value = try decoder.decode(T.self, from: data)
             diagnostic?.finish(.succeeded)
-            return (value, response)
+            return value
         } catch {
             diagnostic?.finish(.failed)
             HTTPResponseDiagnostics.recordDecodeFailure(error, data: data, response: response)
@@ -177,31 +204,17 @@ enum HTTPDecodeDiagnostics {
 /// `URLSession`-backed `HTTPClient`.
 public struct URLSessionHTTPClient: HTTPClient {
     private let session: URLSession
+    private let lane: String
 
     public init(session: URLSession = .plozzDefault) {
         self.session = session
+        self.lane = String(UInt(bitPattern: ObjectIdentifier(session)))
     }
 
     public func send(_ endpoint: Endpoint, baseURL: URL) async throws -> (Data, HTTPURLResponse) {
         let (data, http) = try await sendRaw(endpoint, baseURL: baseURL)
-        HTTPResponseDiagnostics.recordHTTPFailure(status: http.statusCode)
-        switch http.statusCode {
-        case 200...299:
-            return (data, http)
-        case 401, 403:
-            throw AppError.unauthorized
-        case 404:
-            throw AppError.notFound
-        case 409:
-            throw AppError.conflict
-        case 429:
-            throw AppError.rateLimited(
-                retryAfter: http.value(forHTTPHeaderField: "Retry-After")
-                    .flatMap(Double.init)
-            )
-        default:
-            throw AppError.invalidResponse
-        }
+        try http.validateSuccessStatus()
+        return (data, http)
     }
 
     /// Transport path shared by `send`: performs the request and returns
@@ -211,10 +224,27 @@ public struct URLSessionHTTPClient: HTTPClient {
         try OfflineMode.shared.requireNetworkAccess()
         var request = try Self.makeRequest(endpoint, baseURL: baseURL)
         let started = HTTPResponseDiagnostics.isCapturing ? ProcessInfo.processInfo.systemUptime : nil
+        let ledgerStarted = NetworkLedger.isEnabled ? ProcessInfo.processInfo.systemUptime : nil
         var capturedStatus: Int?
         var capturedNetworkCode: Int?
         var capturedBytes = 0
         var capturedFormat = PlaybackFailureDiagnostic.Format.unknown
+        var joinedSharedTransfer = false
+        defer {
+            if let ledgerStarted {
+                NetworkLedger.emit(NetworkLedger.makeLine(
+                    method: endpoint.method.rawValue,
+                    path: endpoint.path,
+                    status: capturedStatus,
+                    milliseconds: Int((ProcessInfo.processInfo.systemUptime - ledgerStarted) * 1_000),
+                    bytes: capturedBytes,
+                    coalesced: joinedSharedTransfer,
+                    route: HTTPResponseDiagnostics.effectiveRoute.rawValue,
+                    query: NetworkLedger.querySummary(endpoint.queryItems),
+                    error: capturedNetworkCode
+                ))
+            }
+        }
         defer {
             if let started {
                 HTTPResponseDiagnostics.recordRequest(ResponseRequestDiagnostic(
@@ -230,9 +260,8 @@ public struct URLSessionHTTPClient: HTTPClient {
         if endpoint.reportsUndeliveredRequests { request.cachePolicy = .reloadIgnoringLocalCacheData }
         let delivery = endpoint.reportsUndeliveredRequests ? HTTPRequestDeliveryEvidence() : nil
 
-        PlozzLog.networking.debug(
-            "→ \(endpoint.method.rawValue) \(PlozzLog.redact(url: request.url ?? baseURL))"
-        )
+        let requestLabel = endpoint.redactsURLForLogging ? "<private>" : PlozzLog.redact(url: request.url ?? baseURL)
+        PlozzLog.networking.debug("→ \(endpoint.method.rawValue) \(requestLabel)")
 
         let data: Data
         let response: URLResponse
@@ -240,17 +269,51 @@ public struct URLSessionHTTPClient: HTTPClient {
             .serverRequest, provider: PerformanceDiagnostics.provider
         )
         do {
+            let delegate: (any URLSessionTaskDelegate)?
             switch endpoint.redirectPolicy {
             case .follow:
-                if let delivery {
-                    (data, response) = try await session.data(for: request, delegate: HTTPDeliveryTaskDelegate(evidence: delivery))
-                } else {
-                    (data, response) = try await session.data(for: request)
-                }
+                delegate = delivery.map { HTTPDeliveryTaskDelegate(evidence: $0) }
             case .sameOrigin:
-                let delegate = SameOriginHTTPRedirectDelegate(url: request.url ?? baseURL, evidence: delivery)
+                delegate = SameOriginHTTPRedirectDelegate(url: request.url ?? baseURL, evidence: delivery)
+            case .doNotFollow:
+                delegate = NoHTTPRedirectDelegate(evidence: delivery)
+            }
+            if let limit = endpoint.maximumResponseBytes {
+                guard limit > 0 else { throw URLError(.dataLengthExceedsMaximum) }
+                let (bytes, received) = try await session.bytes(for: request, delegate: delegate)
+                defer { bytes.task.cancel() }
+                guard received.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+                var receivedData = Data()
+                for try await byte in bytes {
+                    guard receivedData.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+                    receivedData.append(byte)
+                }
+                try Task.checkCancellation()
+                (data, response) = (receivedData, received)
+            } else if endpoint.method == .get, request.httpBody == nil,
+               endpoint.allowsAutomaticAddressRetry, endpoint.allowsRequestCoalescing,
+               !endpoint.reportsUndeliveredRequests,
+               let url = request.url {
+                let key = HTTPRequestCoalescer.Key(
+                    method: endpoint.method.rawValue, url: url.absoluteString,
+                    headers: Self.coalescingHeaderFingerprint(request.allHTTPHeaderFields ?? [:]),
+                    lane: lane, redirectPolicy: endpoint.redirectPolicy
+                )
+                let boxedDelegate = UncheckedSendableDelegate(delegate: delegate)
+                let boxedRequest = request
+                let session = self.session
+                let shared = try await HTTPRequestCoalescer.shared.perform(key: key) {
+                    let (data, response) = try await session.data(
+                        for: boxedRequest, delegate: boxedDelegate.delegate
+                    )
+                    return HTTPRequestCoalescer.Payload(data: data, response: response)
+                }
+                (data, response) = (shared.payload.data, shared.payload.response)
+                joinedSharedTransfer = shared.joined
+            } else {
                 (data, response) = try await session.data(for: request, delegate: delegate)
             }
+            try Task.checkCancellation()
         } catch let urlError as URLError {
             capturedNetworkCode = urlError.errorCode
             HTTPResponseDiagnostics.recordTransportFailure(urlError)
@@ -268,7 +331,8 @@ public struct URLSessionHTTPClient: HTTPClient {
                      .clientCertificateRejected, .clientCertificateRequired:
                     throw HTTPServerTrustFailure()
                 default:
-                    throw urlError
+                    // URLSession can attach the complete failing URL to userInfo.
+                    throw endpoint.redactsURLForLogging ? URLError(urlError.code) : urlError
                 }
             }
             throw Self.map(urlError)
@@ -295,9 +359,14 @@ public struct URLSessionHTTPClient: HTTPClient {
 
         PlozzLog.networking.debug(
             "← \(http.statusCode) \(endpoint.method.rawValue) "
-                + "\(PlozzLog.redact(url: request.url ?? baseURL)) bytes=\(data.count)"
+                + "\(requestLabel) bytes=\(data.count)"
         )
         return (data, http)
+    }
+
+    /// Request identity stays in memory; credentials must never be logged.
+    static func coalescingHeaderFingerprint(_ headers: [String: String]) -> String {
+        headers.map { "\($0.key.lowercased())=\($0.value)" }.sorted().joined(separator: "\n")
     }
 
     static func makeRequest(_ endpoint: Endpoint, baseURL: URL) throws -> URLRequest {
@@ -325,6 +394,8 @@ public struct URLSessionHTTPClient: HTTPClient {
         switch error.code {
         case .cancelled:
             return .cancelled
+        case .dataLengthExceedsMaximum:
+            return .invalidResponse
         case .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
              .timedOut, .networkConnectionLost, .dnsLookupFailed, .secureConnectionFailed:
             return .serverUnreachable
@@ -332,6 +403,20 @@ public struct URLSessionHTTPClient: HTTPClient {
             return .serverUnreachable
         }
     }
+}
+
+final class NoHTTPRedirectDelegate: HTTPDeliveryTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+/// The concrete task delegates are Sendable; their Foundation existential is not.
+private struct UncheckedSendableDelegate: @unchecked Sendable {
+    let delegate: (any URLSessionTaskDelegate)?
 }
 
 /// Per-task protection for endpoints carrying credentials or tuner ownership.
@@ -369,9 +454,20 @@ final class SameOriginHTTPRedirectDelegate: HTTPDeliveryTaskDelegate, @unchecked
 }
 
 public extension URLSession {
+    /// PIN polls and credential exchanges must not populate shared caches or cookie storage.
+    static let plozzSignIn: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 20
+        return OfflineNetworkSession.make(configuration: config)
+    }()
+
     /// Session tuned for tvOS: short-ish timeouts so the UI can fail fast and
     /// show a graceful "server unreachable" state instead of hanging.
-    static var plozzDefault: URLSession {
+    static let plozzDefault: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 20
@@ -383,7 +479,7 @@ public extension URLSession {
         config.httpMaximumConnectionsPerHost = 8
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return OfflineNetworkSession.make(configuration: config)
-    }
+    }()
 
     /// Dedicated lane for FOREGROUND, user-blocking fetches — specifically opening
     /// a detail page (`item`/`metadata`). It has its OWN connection pool, so a
@@ -395,7 +491,7 @@ public extension URLSession {
     /// ForResource` (30s) would even fire — this isolated pool removes that queue
     /// entirely. Short timeouts so a genuinely slow server fails fast into a
     /// graceful error instead of a long blank hang.
-    static var plozzInteractive: URLSession {
+    static let plozzInteractive: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 12
@@ -403,7 +499,7 @@ public extension URLSession {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.waitsForConnectivity = false
         return OfflineNetworkSession.make(configuration: config)
-    }
+    }()
 
     /// Session for probing discovery candidates: very short timeouts so we can
     /// race several candidate URLs per server and fail fast on the wrong ones

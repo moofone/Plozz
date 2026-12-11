@@ -219,6 +219,31 @@ class RepositoryCoverageTests(unittest.TestCase):
     def test_current_settings_controls_have_reviewed_coverage(self):
         self.assertEqual(GUARD.check(self.inventory, self.policy), [])
 
+    def test_tracker_preferences_require_account_row_anchors(self):
+        account = next(item for item in self.inventory if item["name"] == "TrackerActivationRow")
+        # A match on the connection prerequisite alone cannot cover the controls
+        # available directly on a connected account.
+        catalog = component("SettingsSearchCatalog", "Sources/CoreModels/SettingsSearch.swift")
+        catalog["registrations"] = [
+            registration for item in self.inventory for registration in item["registrations"]
+            if registration["id"].startswith('"tracker-enabled-')
+        ]
+        prefix = f'{account["file"]}|{account["name"]}|'
+        policy = {
+            "roots": [account["name"]], "directories": [], "traversable_directories": [],
+            "exclusions": {k: v for k, v in self.policy["exclusions"].items() if k.startswith(prefix)},
+        }
+        self.assertEqual(GUARD.check([account, catalog], policy), [])
+        self.assertEqual({r["id"] for r in catalog["registrations"]}, {
+            f'"tracker-enabled-{provider}"' for provider in
+            ("trakt", "simkl", "wetrakr", "anilist", "myanimelist", "lastfm", "publicmetadb")
+        })
+        changed = copy.deepcopy(account)
+        row, = [c for c in changed["controls"] if c["kind"] == "Toggle"]
+        row["anchors"] = []
+        self.assertTrue(any(f"unregistered TrackerActivationRow.{row['context']} Toggle" in error
+                            for error in GUARD.check([changed, catalog], policy)))
+
     def guide_update_coverage_fixture(self):
         guide = copy.deepcopy(next(
             item for item in self.inventory
@@ -227,12 +252,12 @@ class RepositoryCoverageTests(unittest.TestCase):
         ))
         guide["calls"] = []
         guide["controls"] = [
-            item for item in guide["controls"] if item["label"] == '"Update guide automatically"'
+            item for item in guide["controls"] if item["label"] == '"Refresh while open"'
         ]
         picker, = [item for item in guide["controls"] if item["kind"] == "Picker"]
         self.assertEqual(picker["anchors"], [])
         key = GUARD.control_key(guide, picker)
-        self.assertEqual(key, 'Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuidePreferences|body|Picker|"Update guide automatically"')
+        self.assertEqual(key, 'Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuidePreferences|body|Picker|"Refresh while open"')
         catalog = component("SettingsSearchCatalog", "Sources/CoreModels/SettingsSearch.swift")
         catalog["registrations"] = [
             registration for item in self.inventory for registration in item["registrations"]
@@ -255,7 +280,7 @@ class RepositoryCoverageTests(unittest.TestCase):
         del policy["exclusions"][key]
         errors = GUARD.check(inventory, policy)
         self.assertEqual(len(errors), 1)
-        self.assertIn('unregistered LiveTVGuidePreferences.body Picker "Update guide automatically"', errors[0])
+        self.assertIn('unregistered LiveTVGuidePreferences.body Picker "Refresh while open"', errors[0])
 
     def test_live_guide_update_registration_rejects_stale_or_inexact_counts(self):
         for mutation in ("removed", "duplicated", "widened-count"):
@@ -295,6 +320,7 @@ class RepositoryCoverageTests(unittest.TestCase):
             "HomeEditorAutosavingNameInput", "HomeEditorSaveAction", "HomeRowNameEditor",
             "HomeRowRemoveAction", "NavigationNameEditor", "ServerProviderChoices",
             "CollectionSectionSettingsView", "CardCaptionCustomizationContent",
+            "ProfileSourcesView", "ProfileSourceDetail", "SMBProfileLibrarySection",
         }
         discovered = {item["name"] for item in GUARD.discover(self.inventory, self.policy)}
         self.assertEqual(names - discovered, set())
@@ -309,6 +335,76 @@ class RepositoryCoverageTests(unittest.TestCase):
                     f'unregistered {name}.body Toggle "Unreviewed preference"' in error
                     for error in errors
                 ))
+
+    def test_source_preferences_require_anchors_on_the_actual_controls(self):
+        cases = [
+            ("ProfileSourceDetail", "body", "SettingsPageLink", "watcher-plex-user"),
+            ("ProfileSourceDetail", "body", "Button", "watcher-server-user"),
+            ("ProfileSourceDetail", "formatPicker", "Menu", "source-live-stream-format"),
+            ("ProfileSourceDetail", "formatPicker", "SettingsControlMenu", "source-live-stream-format"),
+            ("ProfileSourceDetail", "librarySection", "Button", "profile-library-inclusion"),
+            ("SMBProfileLibrarySection", "body", "SettingsCheckableRow", "profile-library-inclusion"),
+        ]
+        for name, context, kind, target in cases:
+            with self.subTest(component=name, kind=kind, target=target):
+                owner = copy.deepcopy(next(item for item in self.inventory if item["name"] == name))
+                owner["calls"] = []
+                owner["controls"] = [
+                    item for item in owner["controls"]
+                    if item["context"] == context and item["kind"] == kind
+                    and not GUARD.control_key(owner, item) in self.policy["exclusions"]
+                ]
+                row, = owner["controls"]
+                catalog = component("SettingsSearchCatalog", "Sources/CoreModels/SettingsSearchAdditionalEntries.swift")
+                catalog["registrations"] = [
+                    entry for item in self.inventory for entry in item["registrations"]
+                    if entry["id"] == f'"{target}"'
+                ]
+                self.assertEqual(len(catalog["registrations"]), 1)
+                self.assertEqual(catalog["registrations"][0]["page"], ".accountLibraries")
+                policy = {
+                    "roots": [name], "directories": [], "traversable_directories": [],
+                    "exclusions": {},
+                }
+                self.assertEqual(GUARD.check([owner, catalog], policy), [])
+                # Other anchors on the source/editor cannot excuse this control.
+                row["anchors"] = []
+                self.assertTrue(any(
+                    f"unregistered {name}.{context} {kind}" in error
+                    for error in GUARD.check([owner, catalog], policy)
+                ))
+
+    def test_live_stream_format_choices_require_the_catalog_and_visible_menu(self):
+        owner = copy.deepcopy(next(item for item in self.inventory if item["name"] == "ProfileSourceDetail"))
+        owner["calls"] = []
+        owner["controls"] = [
+            item for item in owner["controls"] if item["context"].startswith("formatPicker")
+        ]
+        picker, = [item for item in owner["controls"] if item["kind"] == "Picker"]
+        key = GUARD.control_key(owner, picker)
+        catalog = component("SettingsSearchCatalog", "Sources/CoreModels/SettingsSearchAdditionalEntries.swift")
+        catalog["registrations"] = [
+            entry for item in self.inventory for entry in item["registrations"]
+            if entry["id"] == '"source-live-stream-format"'
+        ]
+        policy = {
+            "roots": [owner["name"]], "directories": [], "traversable_directories": [],
+            "exclusions": {key: copy.deepcopy(self.policy["exclusions"][key])},
+        }
+        self.assertEqual(policy["exclusions"][key]["covered_by"], ["source-live-stream-format"])
+        self.assertEqual(GUARD.check([owner, catalog], policy), [])
+        for mutation in ("missing-catalog", "missing-menu-anchors", "duplicated-picker", "unreviewed-choice"):
+            with self.subTest(mutation=mutation):
+                changed_owner, changed_catalog = copy.deepcopy([owner, catalog])
+                if mutation == "missing-catalog":
+                    changed_catalog["registrations"] = []
+                elif mutation == "missing-menu-anchors":
+                    changed_owner["anchors"] = []
+                elif mutation == "duplicated-picker":
+                    changed_owner["controls"].append(copy.deepcopy(picker))
+                else:
+                    changed_owner["controls"].append(control('"Unreviewed stream preference"'))
+                self.assertTrue(GUARD.check([changed_owner, changed_catalog], policy))
 
     def test_reviewed_inner_controls_cannot_outlive_their_row_anchors(self):
         anchors = {

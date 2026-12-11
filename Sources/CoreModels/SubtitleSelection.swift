@@ -110,8 +110,8 @@ public enum SubtitleSelector {
     /// loaded item, given the user's mode and preferred language.
     ///
     /// * `.off` → never auto-enable anything (the viewer can still pick manually).
-    /// * `.forcedOnly` → prefer a forced option in the preferred language, then
-    ///   any forced option, else nothing.
+    /// * `.forcedOnly` → a forced option in the preferred language, else nothing.
+    ///   When no language was requested, any forced option is eligible.
     /// * `.all` → prefer a non-forced option in the preferred language, then a
     ///   forced option in that language, then — only for an *untagged* default
     ///   track — the stream's default option, else nothing (a tagged
@@ -143,12 +143,9 @@ public enum SubtitleSelector {
             return .none
 
         case .forcedOnly:
-            let forced = candidates.filter(\.isForced)
-            if let inLanguage = preferred(in: forced.filter(matchingLanguage)) {
-                return .select(id: inLanguage.id)
-            }
-            if let anyForced = preferred(in: forced) {
-                return .select(id: anyForced.id)
+            let hasPreference = LanguageMatch.normalized(preferredLanguage) != nil
+            if let track = preferred(in: candidates.filter { $0.isForced && (!hasPreference || matchingLanguage($0)) }) {
+                return .select(id: track.id)
             }
             return .none
 
@@ -258,6 +255,18 @@ public extension Array where Element == MediaTrack {
 /// downloaded onto the server. Provider-agnostic mirror of e.g. Jellyfin's
 /// `RemoteSubtitleInfo`.
 public struct RemoteSubtitle: Equatable, Sendable, Identifiable {
+    public struct OpenSubtitlesFile: Equatable, Sendable {
+        public let id: Int
+        public let matchesRelease: Bool
+
+        public init(id: Int, matchesRelease: Bool) {
+            self.id = id
+            self.matchesRelease = matchesRelease
+        }
+    }
+
+    /// Direct service results never go through the media server's download endpoint.
+    public var openSubtitlesFile: OpenSubtitlesFile?
     public var id: String
     public var name: String
     public var providerName: String?

@@ -29,13 +29,14 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         var panelX, panelWidth: CGFloat
     }
 
-    /// From the mockup's DOM: `.ahead`, `.atitle`, the first `.abtn.pill`, `.lg.panel`.
+    /// From the mockup's DOM: `.ahead`, `.atitle`, the first `.abtn.pill`, `.lg.panel`. The heading follows the guide's equal side
+    /// margins (the rail is hidden on Live TV), not the mockup's rail-side 144.
     private static let mockup1080 = Mockup(
-        headingLeft: 130 + 22, titleLeft: 1160, titleCenterY: 101.31 + 57.19 / 2,
+        headingLeft: 78 + 22, titleLeft: 1160, titleCenterY: 101.31 + 57.19 / 2,
         watchX: 1160, watchY: 270, watchHeight: 60, panelX: 1280, panelWidth: 600)
     private static let mockup4K = Mockup(
-        headingLeft: 116.25 + 19.5, titleLeft: 1236, titleCenterY: 93.61 + 51.14 / 2,
-        watchX: 1236, watchY: 243, watchHeight: 54, panelX: 1320, panelWidth: 570)
+        headingLeft: 66 + 19.5, titleLeft: 1236, titleCenterY: 93.61 + 51.14 / 2,
+        watchX: 1236, watchY: 243 + LiveTVGlassLayout.uhdBlockDrop, watchHeight: 54, panelX: 1320, panelWidth: 570)
 
     // MARK: Fixtures
 
@@ -64,6 +65,8 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         .environment(\.liveTVGlassLayout, glass)
         .environment(\.colorScheme, .dark)
         .environment(\.locale, Locale(identifier: "en_US"))
+        // The glass capsule Watch rests in cannot be rendered offscreen; Reduce Transparency draws it as a flat 22% white fill.
+        .environment(\.plozzReduceTransparency, true)
     }
 
     // MARK: Pixels
@@ -83,13 +86,15 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
             return maxX < 0 ? nil : CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
         }
 
-        /// The rows holding a horizontal run of near-white of at least `minimumRun` points inside `rect`: a solid pill, never text.
-        func solidWhiteBounds(in rect: CGRect, minimumRun: Int = 90) -> CGRect? {
+        /// The rows holding a horizontal run of the flat capsule Watch rests in under Reduce Transparency (22% white over black) of
+        /// at least `minimumRun` points: a pill, never text (white glyphs and their antialiasing are brighter or too short).
+        func restingPillBounds(in rect: CGRect, minimumRun: Int = 90) -> CGRect? {
             var minX = Int.max, maxX = -1, minY = Int.max, maxY = -1
             for y in max(0, Int(rect.minY))..<min(height, Int(rect.maxY)) {
                 var run = 0, runStart = 0
                 for x in max(0, Int(rect.minX))...min(width - 1, Int(rect.maxX)) {
-                    if luma[y * width + x] > 235 {
+                    let value = luma[y * width + x]
+                    if (45...70).contains(value) {
                         if run == 0 { runStart = x }
                         run += 1
                     } else {
@@ -149,7 +154,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     private func checkHero(_ glass: LiveTVGlassLayout, _ mockup: Mockup, _ name: String) throws {
         LiveTVGlassLayout.override = glass
         let pixels = try render(hostedHero(glass), name: "hero-\(name)")
-        let watch = try XCTUnwrap(pixels.solidWhiteBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Watch pill")
+        let watch = try XCTUnwrap(pixels.restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Watch pill")
         row("\(name) Watch pill x", mockup: mockup.watchX, app: watch.minX)
         row("\(name) Watch pill y", mockup: mockup.watchY, app: watch.minY)
         row("\(name) Watch pill height", mockup: mockup.watchHeight, app: watch.height)
@@ -157,7 +162,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         row("\(name) hero text left", mockup: mockup.titleLeft, app: title.minX)
         let titleLine = try XCTUnwrap(pixels.ink(in: CGRect(x: 960, y: 0, width: 960, height: watch.minY - 4), above: 200))
         _ = titleLine
-        let heading = try XCTUnwrap(pixels.ink(in: CGRect(x: 100, y: 200, width: 400, height: 140)), "heading")
+        let heading = try XCTUnwrap(pixels.ink(in: CGRect(x: 40, y: 200, width: 460, height: 140)), "heading")
         row("\(name) heading name left", mockup: mockup.headingLeft, app: heading.minX)
         // Owner's call over the mockup's lower pill: the heading sits on Watch's line, centred with it.
         row("\(name) heading centre y (Watch's)", mockup: watch.midY, app: heading.midY)
@@ -180,7 +185,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
             LiveTVGlassLayout.override = glass
             // Over black the shade is invisible: what is drawn is the text and the Resume pill.
             let dark = try render(hostedHero(glass, withProgram: false, playing: true, glassBacking: true), name: "hero-noguide-\(name)")
-            let resume = try XCTUnwrap(dark.solidWhiteBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Resume pill")
+            let resume = try XCTUnwrap(dark.restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Resume pill")
             let text = try XCTUnwrap(dark.ink(in: CGRect(x: 960, y: 0, width: 960, height: resume.minY - 4)), "\(name) text")
             XCTAssertLessThan(text.height, glass.ui(25) * 1.3, "\(name): one 25 pt line, no 52 pt channel-name title")
             XCTAssertEqual(resume.minY - text.maxY, glass.ui(26), accuracy: glass.ui(25) * 0.5, "\(name): the line sits right over the buttons")
@@ -196,10 +201,10 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     func testHeroIsSmallerAt4KThanAt1080p() throws {
         LiveTVGlassLayout.override = .hd1080
         let hd = try XCTUnwrap(render(hostedHero(.hd1080), name: "hero-compare-1080")
-            .solidWhiteBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
+            .restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
         LiveTVGlassLayout.override = .uhd4K
         let uhd = try XCTUnwrap(render(hostedHero(.uhd4K), name: "hero-compare-4K")
-            .solidWhiteBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
+            .restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
         XCTAssertEqual(uhd.height / hd.height, 0.9, accuracy: 0.03)
     }
 
@@ -210,13 +215,14 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     func testGuideGeometryMatchesTheMockupAtBothSizes() {
         // [ruler top, row 0 top, pitch, plate x, plate width, row height, first cell x] from the mockup DOM.
         let expected: [(LiveTVGlassLayout, String, [CGFloat])] = [
-            (.hd1080, "1080", [358, 424, 92, 144, 204, 82, 360]),
-            (.uhd4K, "4K", [322.5, 370.5, 63, 129.75, 157.5, 55.5, 294.75])]
+            (.hd1080, "1080", [358, 424, 92, 92, 204, 82, 308]),
+            // 4K: the mockup's ruler and first row, lowered with the whole hero-and-guide block (`uhdBlockDrop`).
+            (.uhd4K, "4K", [322.5 + LiveTVGlassLayout.uhdBlockDrop, 370.5 + LiveTVGlassLayout.uhdBlockDrop, 69, 79.5, 157.5, 61.5, 244.5])]
         for (glass, name, mockup) in expected {
             LiveTVGlassLayout.override = glass
             let layout = PrototypePreviewLayout(size: canvas, navigationInset: 64, hidesSidebar: true, glass: glass)
             let rulerTop = layout.contentFrame.minY - layout.bounds.minY + layout.heroHeight + PrototypeLayout.sectionGap
-            let firstRow = rulerTop + PrototypeLayout.rulerHeight + PrototypeLayout.rulerGap + PrototypeLayout.smallGap
+            let firstRow = rulerTop + PrototypeLayout.rulerHeight + PrototypeLayout.rulerGap + PrototypeLayout.guideLead
             let plateX = layout.contentFrame.minX - layout.bounds.minX
             row("\(name) ruler top", mockup: mockup[0], app: rulerTop)
             row("\(name) first row top", mockup: mockup[1], app: firstRow)

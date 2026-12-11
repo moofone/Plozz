@@ -13,6 +13,21 @@ import FeatureSettings
     var supportedPresentationOrientations: UIInterfaceOrientationMask { get }
 }
 
+private extension View {
+    /// Exercise a conventional iPhone's horizontal bars on the Duo-only 27.1 simulator.
+    @ViewBuilder func fixtureNavigationBarAxis() -> some View {
+        #if canImport(SwiftUI, _version: 8.0.85)
+        if #available(iOS 27.1, *), ProcessInfo.processInfo.arguments.contains("--back-interaction") {
+            toolbarVerticalBehavior(.disabled)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
 @main
 struct PresentationHostApp: App {
     @UIApplicationDelegateAdaptor(PresentationOrientationDelegate.self) private var orientationDelegate
@@ -33,13 +48,19 @@ struct PresentationHostApp: App {
             Self.seedSyncBreakdown()
         }
         let model: PlozziOSAppModel
-        if ProcessInfo.processInfo.arguments.contains("--libraries-in-more")
+        let musicNavigation = ProcessInfo.processInfo.arguments.contains("--music-navigation-fixture")
+        if musicNavigation || ProcessInfo.processInfo.arguments.contains("--libraries-in-more")
+            || ProcessInfo.processInfo.arguments.contains("--content-in-more")
             || ProcessInfo.processInfo.arguments.contains("--navigation-scroll-fixture")
             || ProcessInfo.processInfo.arguments.contains("--streaming-settings-source") {
             let accounts = AccountStore(secureStore: InMemorySecureStore())
+            let posterRail = ProcessInfo.processInfo.arguments.contains("--search-poster-rail")
+            if posterRail { SearchFixtureHTTP.seedPoster() }
             let provider = CollectionSettingsProvider(
                 includesAllLibrariesFixture: ProcessInfo.processInfo.arguments.contains("--all-libraries-fixture"),
-                includesNavigationScrollFixture: ProcessInfo.processInfo.arguments.contains("--navigation-scroll-fixture")
+                includesNavigationScrollFixture: ProcessInfo.processInfo.arguments.contains("--navigation-scroll-fixture"),
+                includesMusic: musicNavigation,
+                searchPoster: posterRail ? SearchFixtureHTTP.posterURL : nil
             )
             let account = Account(id: "navigation-library", from: provider.session)
             let defaults = UserDefaults(suiteName: "MoreNavigationFixture.\(UUID().uuidString)")!
@@ -68,6 +89,11 @@ struct PresentationHostApp: App {
                     ? ParentalPIN.make(pin: "1234", iterations: 1) : nil
             )
             DeveloperModeModel.shared.disable()
+            if ProcessInfo.processInfo.arguments.contains("--all-metadata-providers-enabled") {
+                let deps = model.makeMetadataSettingsDependencies()
+                deps.providers.settings.orderMode = .custom
+                deps.providers.settings.setLists(enabled: deps.baselineOrder, disabled: [])
+            }
         }
         model.settings.density.density = .standard
         model.settings.cardStyle.captions = .default
@@ -79,7 +105,8 @@ struct PresentationHostApp: App {
         } else if ProcessInfo.processInfo.arguments.contains("--search-black-theme") {
             model.settings.theme.theme = .pureBlack
         }
-        model.settings.theme.gradientEnabled = true
+        model.settings.theme.gradientEnabled =
+            !ProcessInfo.processInfo.arguments.contains("--navigation-flat-background")
         model.settings.transparency.preference =
             ProcessInfo.processInfo.arguments.contains("--opaque-navigation") ? .off : .system
         model.settings.playback.settings = .default
@@ -125,7 +152,8 @@ struct PresentationHostApp: App {
                 enabled = [
                     NavigationLibraryLayout.homeKey, NavigationLibraryLayout.liveTVKey,
                     NavigationLibraryLayout.settingsKey, NavigationLibraryLayout.watchlistKey,
-                    NavigationLibraryLayout.searchKey, NavigationLibraryLayout.downloadsKey
+                    NavigationLibraryLayout.searchKey, NavigationLibraryLayout.downloadsKey,
+                    NavigationLibraryLayout.upcomingKey
                 ]
             } else if ProcessInfo.processInfo.arguments.contains("--profile-rail-fixture") {
                 enabled = [
@@ -218,6 +246,11 @@ struct PresentationHostApp: App {
             _ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?
         ) -> UIInterfaceOrientationMask {
             let arguments = ProcessInfo.processInfo.arguments
+            // This fixture renders the controls directly, without the production player's orientation owner.
+            if arguments.contains("--player-layout-fixture") {
+                if arguments.contains("--capture-player-landscape-left") { return .landscapeLeft }
+                return arguments.contains("--capture-player-landscape") ? .landscapeRight : .all
+            }
             if arguments.contains("--continue-watching-player-fixture") { return .all }
             if arguments.contains("--disc-touch-fixture") { return .allButUpsideDown }
             if let index = arguments.firstIndex(of: "--disc-review-fixture"),
@@ -235,7 +268,9 @@ struct PresentationHostApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--upcoming-capture-fixture") {
+            if ProcessInfo.processInfo.arguments.contains("--tracker-history-import-fixture") {
+                TrackerHistoryImportFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--upcoming-capture-fixture") {
                 UpcomingCaptureFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--detail-selection-fixture") {
                 DetailSelectionFixture()
@@ -285,6 +320,7 @@ struct PresentationHostApp: App {
                 DetailInformationFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--continue-watching-details-fixture") {
                 ContinueWatchingDetailsFixture()
+                    .fixtureNavigationBarAxis()
             } else if ProcessInfo.processInfo.arguments.contains("--search-keyboard-fixture") {
                 SearchKeyboardInteractionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--diagnostics-sharing-fixture") {
@@ -303,8 +339,11 @@ struct PresentationHostApp: App {
                 HeroRequestControlsFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--theme-mute-fixture") {
                 ThemeMusicMuteFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--dense-home-scroll") {
+                DenseHomeScrollFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--home-hero-fixture") {
                 HomeHeroInteractionFixture()
+                    .fixtureNavigationBarAxis()
             } else if ProcessInfo.processInfo.arguments.contains("--player-layout-fixture") {
                 PlayerLayoutFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--device-setup-fixture") {
@@ -464,9 +503,11 @@ private struct CollectionSettingsInteractionFixture: View {
     }
 }
 
-private struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, StreamingQualityProviding {
+struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, StreamingQualityProviding, MusicProvider {
     var includesAllLibrariesFixture = false
     var includesNavigationScrollFixture = false
+    var includesMusic = false
+    var searchPoster: URL?
     let kind: ProviderKind = .plex
     let capabilities: ProviderCapability = [.libraryCollections]
     let session = UserSession(
@@ -481,6 +522,11 @@ private struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, S
         [.init(id: "movies", title: "Movies", kind: .movie)]
             + (includesAllLibrariesFixture ? [.init(id: "shows", title: "Shows", kind: .series)] : [])
     }
+    func musicLibraries() async throws -> [MediaLibrary] {
+        includesMusic ? [.init(id: "music", title: "Music", kind: .folder)] : []
+    }
+    func musicItems(in containerID: String, kind: MusicItemKind, page: PageRequest) async throws -> MusicPage { MusicPage() }
+    func audioPlaybackInfo(for trackID: String, queueContext: [String]?) async throws -> AudioPlaybackRequest { throw AppError.notFound }
     func collections(in libraryID: String, page: PageRequest) async throws -> MediaPage {
         .init(items: [
             .init(id: "weekend", title: "Weekend picks", kind: .collection),
@@ -516,6 +562,7 @@ private struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, S
         return navigationScrollItems.prefix(limit).map {
             var item = $0
             item.title = "Search \(item.title)"
+            item.posterURL = searchPoster
             return item
         }
     }
@@ -768,6 +815,10 @@ private struct SettingsInteractionFixture: View {
                 .task {
                     let arguments = ProcessInfo.processInfo.arguments
                     do {
+                        if arguments.contains("--custom-zoom-fixture") {
+                            appModel.settings.playback.settings.videoZoom[.current] =
+                                .init(mode: .custom, customPercent: 117)
+                        }
                         if let index = arguments.firstIndex(of: "--playback-scroll-offset"),
                            arguments.indices.contains(index + 1),
                            let offset = Double(arguments[index + 1]) {
@@ -803,6 +854,13 @@ private struct SettingsInteractionFixture: View {
                 }
             } else if ProcessInfo.processInfo.arguments.contains("--settings-interaction-fixture") {
                 PlozziOSSettingsView(appModel: appModel, onClose: {}, systemColorScheme: .dark)
+                    .task {
+                        guard ProcessInfo.processInfo.arguments.contains("--music-navigation-fixture") else { return }
+                        await appModel.music?.availability.probe(
+                            accounts: appModel.accountsProviders.homeAccounts,
+                            visibility: appModel.settings.homeVisibility.visibility
+                        )
+                    }
                     .transformEnvironment(\.horizontalSizeClass) { sizeClass in
                         if ProcessInfo.processInfo.arguments.contains("--compact-settings") {
                             sizeClass = .compact
@@ -844,6 +902,7 @@ private struct SettingsInteractionFixture: View {
         .environment(\.themePalette, ThemePalette.palette(
             for: appModel.settings.theme.theme, systemColorScheme: .dark
         ))
+        .environment(\.gradientBackgroundsEnabled, appModel.settings.theme.gradientEnabled)
         .environment(\.plozzMetrics, .touch(density: .standard))
         .preferredColorScheme(appModel.settings.theme.theme.preferredColorScheme ?? .dark)
         .overlay(alignment: .bottomLeading) {

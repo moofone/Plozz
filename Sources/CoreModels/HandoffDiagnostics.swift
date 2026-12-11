@@ -78,8 +78,16 @@ public enum HandoffDiagnostics {
     /// their contents. Stable across launches so a server-side ID can be matched.
     public static func correlationID(_ value: String?) -> String {
         guard let value, !value.isEmpty else { return "none" }
-        return SHA256.hash(data: Data(value.utf8)).prefix(8)
-            .map { String(format: "%02x", $0) }.joined()
+        // Lowercase hex of the first eight digest bytes. Built directly: it runs
+        // on hot paths, where per-byte `String(format:)` is costly.
+        let digits = Array("0123456789abcdef".utf8)
+        var hex: [UInt8] = []
+        hex.reserveCapacity(16)
+        for byte in SHA256.hash(data: Data(value.utf8)).prefix(8) {
+            hex.append(digits[Int(byte >> 4)])
+            hex.append(digits[Int(byte & 15)])
+        }
+        return String(decoding: hex, as: UTF8.self)
     }
 
     /// Returns the bounded persistent playback journal after pending writes
@@ -116,6 +124,7 @@ public enum HandoffDiagnostics {
         case .serverUnreachable: return "serverUnreachable"
         case .invalidResponse: return "invalidResponse"
         case .unauthorized: return "unauthorized"
+        case .profilePINRequired: return "profilePINRequired"
         case .accessRestricted: return "accessRestricted"
         case .invalidCredentials: return "invalidCredentials"
         case .notFound: return "notFound"

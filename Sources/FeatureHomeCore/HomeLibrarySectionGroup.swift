@@ -40,6 +40,16 @@ public struct HomeLibrarySectionGroup: Identifiable, Equatable, Sendable {
         public var issue: HomeSectionIssue? = nil
         public var collectionCardStyle: CollectionSection.CardStyle? = nil
         public var id: String { section.id }
+        public var usesPersonalVideoLayout: Bool { collectionCardStyle == nil && section.id != "continueWatching" }
+        public var cardStyle: LibrarySection.Style {
+            if let collectionCardStyle { return collectionCardStyle == .poster ? .poster : .landscape }
+            return usesPersonalVideoLayout ? section.style.forMediaGroup(section.items) : section.style
+        }
+
+        public var showcaseCardStyle: LibrarySection.Style {
+            guard let collectionCardStyle else { return cardStyle }
+            return collectionCardStyle.showcaseStyle == .landscape ? .landscape : .poster
+        }
 
         init(
             section: LibrarySection, isLoading: Bool, failure: AppError?,

@@ -12,6 +12,14 @@
 	<string>Plozz</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundleAlternateIcons</key>
+		<array>
+			<string>Mascot</string>
+			<string>Classic</string>
+		</array>
+	</dict>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -72,6 +80,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_jellyfin._tcp</string>
+		<string>_emby._tcp</string>
 		<string>_smb._tcp</string>
 		<string>_plozz-pair._tcp</string>
 	</array>
@@ -83,6 +92,8 @@
 	</array>
 	<key>OMDBAPIKey</key>
 	<string>$(OMDB_API_KEY)</string>
+	<key>PlozzCloudContainer</key>
+	<string>$(PLOZZ_CLOUD_CONTAINER)</string>
 	<key>PlozzDevelopmentFeature</key>
 	<string>$(PLOZZ_DEV_FEATURE)</string>
 	<key>PlozzReleaseChannel</key>
@@ -101,6 +112,8 @@
 	<string>$(TMDB_PROXY_BASE_URL)</string>
 	<key>TVDBAPIKey</key>
 	<string>$(TVDB_API_KEY)</string>
+	<key>OpenSubtitlesAPIKey</key>
+	<string>$(OPENSUBTITLES_API_KEY)</string>
 	<key>TraktClientID</key>
 	<string>$(TRAKT_CLIENT_ID)</string>
 	<key>UIAppFonts</key>

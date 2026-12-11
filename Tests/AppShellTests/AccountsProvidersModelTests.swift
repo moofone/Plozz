@@ -7,6 +7,34 @@ import AppRuntime
 @testable import AppShell
 @testable import FeatureLiveTVCore
 
+@MainActor
+private final class AccountsHistoryReader: TrackerHistorySyncReading {
+    var historyActivationID: String? = UUID().uuidString
+    var trackerEnabled: Bool { historyActivationID != nil }
+    func setTrackerEnabled(_ enabled: Bool) {
+        if enabled != trackerEnabled { historyActivationID = enabled ? UUID().uuidString : nil }
+    }
+    let historySyncTrackerID = "fixture"
+    var historySyncNamespace: String?
+    var historySyncCategories: Set<TrackerHistorySyncCategory> = [.watched, .resume]
+    var onHistorySyncDisconnect: (@MainActor () throws -> Void)?
+    var connection: String? = "original"
+    var reads = 0
+    var historyConnectionID: String? { connection }
+    var historySyncIdentity: TrackerHistorySyncIdentity? {
+        connection.map { .init(trackerID: "fixture", connectionID: $0) }
+    }
+    func snapshot() throws -> TrackerHistorySnapshot {
+        guard let connection else { throw TrackerHistoryError.scopeChanged }
+        return try .init(trackerID: "fixture", connectionID: connection, observations: [], expectedCount: 0)
+    }
+    func historySnapshot(expectedConnectionID: String) async throws -> TrackerHistorySnapshot {
+        guard connection == expectedConnectionID else { throw TrackerHistoryError.scopeChanged }
+        reads += 1
+        return try snapshot()
+    }
+}
+
 /// Unit tests for ``AccountsProvidersModel`` — the accounts + providers hub split
 /// out of ``AppState``. Cover the hub's own behavior over in-memory stores:
 /// `reloadAccounts` loads accounts and recomputes the active set, the
@@ -39,7 +67,9 @@ final class AccountsProvidersModelTests: XCTestCase {
         )
     }
 
-    private func makeModel(accountIDs: [(String, String)]) throws -> (AccountsProvidersModel, AccountStore, ProfilesModel) {
+    private func makeModel(
+        accountIDs: [(String, String)], beforeCutover: ((AccountStore, ProfilesModel) throws -> Void)? = nil
+    ) throws -> (AccountsProvidersModel, AccountStore, ProfilesModel) {
         let secrets = InMemorySecureStore()
         let store = AccountStore(
             secureStore: secrets, mediaCredentialVault: MediaCredentialVault(secureStore: secrets),
@@ -51,6 +81,7 @@ final class AccountsProvidersModelTests: XCTestCase {
             try store.add(account(id: id, host: host), token: "token-\(id)")
         }
         let profiles = ProfilesModel(store: ProfileStore(defaults: makeDefaults()))
+        try beforeCutover?(store, profiles)
         let model = AccountsProvidersModel(
             accountStore: store,
             registry: ProviderRegistry(),
@@ -78,6 +109,182 @@ final class AccountsProvidersModelTests: XCTestCase {
         XCTAssertEqual(hookAccountsCount, 2)
         // The resolved active set is a subset of the known accounts.
         XCTAssertTrue(model.activeAccountIDs.isSubset(of: ["a", "b"]))
+    }
+
+    func testUpgradeKeepsLegacySignInsWhenOneShareCredentialIsUnavailable() throws {
+        let secrets = InMemorySecureStore()
+        let original = AccountStore(
+            secureStore: secrets, mediaCredentialVault: MediaCredentialVault(secureStore: secrets),
+            credentialJournal: try CredentialMutationJournal(store: DurableLocalStateStore(secureStore: InMemorySecureStore()))
+        )
+        for (id, kind) in [("plex", ProviderKind.plex), ("jellyfin", .jellyfin), ("emby", .emby),
+                           ("disabled", .plex), ("removed", .emby), ("share", .mediaShare)] {
+            try original.add(account(id: id, host: "\(id).example", provider: kind), token: "fixture-\(id)")
+        }
+        original.setActiveAccountIDs(["plex", "jellyfin", "emby", "removed", "share"])
+        let profileStore = ProfileStore(defaults: makeDefaults())
+        let viewer = Profile(id: "legacy", name: "Viewer")
+        let restricted = Profile(id: "restricted", name: "Restricted")
+        profileStore.saveProfiles([viewer, restricted])
+        profileStore.setActiveProfileID(viewer.id)
+        profileStore.setActiveAccountIDs([], forProfile: restricted.id)
+
+        func launch(_ store: AccountStore) -> AccountsProvidersModel {
+            let hub = AccountsProvidersModel(accountStore: store, registry: ProviderRegistry(),
+                                             profilesModel: ProfilesModel(store: profileStore), removedAccountIDs: { ["removed"] })
+            hub.tokenResolver = { store.token(for: $0) }
+            for kind in [ProviderKind.plex, .emby, .jellyfin] {
+                hub.registry.register(kind) { LiveTVAccountsTestProvider(session: $0.session) }
+            }
+            hub.reloadAccounts()
+            return hub
+        }
+
+        let degraded = launch(AccountStore(secureStore: secrets))
+        XCTAssertEqual(Set(degraded.homeAccounts.map(\.account.id)), ["plex", "jellyfin", "emby"])
+        XCTAssertNil(degraded.provider(forAccountID: "share"))
+        XCTAssertEqual(Set(profileStore.activeAccountIDs(forProfile: viewer.id) ?? []), ["plex", "jellyfin", "emby", "share"])
+        XCTAssertEqual(profileStore.activeAccountIDs(forProfile: restricted.id), [])
+        XCTAssertEqual(launch(original).activeAccountIDs, ["plex", "jellyfin", "emby", "share"])
+    }
+
+    private func makeHistoryModel() throws -> (AccountsProvidersModel, ProfilesModel) {
+        let (model, store, profiles) = try makeModel(accountIDs: [("server", "server.test")])
+        try store.add(account(id: "a", host: "share.test", provider: .mediaShare), token: "fixture")
+        profiles.setActiveAccountIDs(["a", "server"], for: profiles.activeProfileID)
+        model.reloadAccounts()
+        return (model, profiles)
+    }
+
+    func testOngoingHistoryFactoryFencesForegroundConnectionAndProfile() async throws {
+        let (model, profiles) = try makeHistoryModel()
+        let tracker = AccountsHistoryReader()
+        let store = try DurableLocalStateStore(secureStore: InMemorySecureStore())
+        let reconciler = WatchStateReconciler(
+            store: InMemoryWatchMutationStore(),
+            applier: AppShellWatchMutationApplier(
+                resolveProvider: { _ in XCTFail("Empty history must not resolve a writer"); return nil },
+                applyTrakt: { _ in XCTFail("Unexpected tracker write") },
+                applySimkl: { _ in XCTFail("Unexpected tracker write") },
+                applyAniList: { _ in XCTFail("Unexpected tracker write") },
+                applyMAL: { _ in XCTFail("Unexpected tracker write") }
+            )
+        )
+        let index = IdentityIndexSnapshot(byIdentity: [
+            .external(source: "tmdb", value: "550"): [.init(accountID: "a", itemID: "movie", providerKind: .mediaShare, kind: .movie)]
+        ])
+        func makeSession() -> TrackerHistoryImportSession {
+            model.makeTrackerHistoryImportSession(
+                tracker: tracker, reconciler: reconciler, syncStore: store,
+                index: { index }, isPlexIdentityResolved: { _ in true }, isAuthorized: { true }
+            )
+        }
+        let first = makeSession()
+        var sync = try XCTUnwrap(first.ongoingSync)
+        XCTAssertEqual(Set(first.destinations.map(\.id)), ["a", "server"])
+        XCTAssertEqual(sync.eligibleAccountIDs, ["a"])
+        XCTAssertTrue(sync === makeSession().ongoingSync)
+        await sync.enable(from: first, accountIDs: ["a"], categories: [.watched])
+        XCTAssertFalse(sync.isEnabled)
+        XCTAssertEqual(tracker.reads, 0, "An inactive app cannot start tracker reads")
+        model.setTrackerHistorySyncForeground(true)
+        await first.compare()
+        XCTAssertNil(first.plan)
+        XCTAssertEqual(first.error as? TrackerHistoryError, .invalidSelection)
+        await first.apply(rowIDs: [], overridingConflicts: [], confirmsDestructiveChanges: true)
+        XCTAssertEqual(first.error as? TrackerHistoryError, .invalidSelection)
+        XCTAssertEqual(tracker.reads, 0, "Even a foreground enrollment session cannot perform a one-time import")
+        await sync.enable(from: first, accountIDs: ["a"], categories: [.watched])
+        XCTAssertTrue(sync.isEnabled)
+        first.cancel()
+        await sync.synchronize(manual: false)
+        XCTAssertNil(sync.error, "Durable consent does not depend on the original comparison remaining open")
+        let reads = tracker.reads
+        await sync.synchronize(manual: false)
+        XCTAssertEqual(tracker.reads, reads, "Repeated foreground/index callbacks obey the interval")
+        tracker.setTrackerEnabled(false)
+        XCTAssertNil(makeSession().ongoingSync)
+        await sync.synchronize(manual: true)
+        XCTAssertEqual(tracker.reads, reads, "A retained controller cannot sync a paused tracker")
+        tracker.setTrackerEnabled(true)
+        let resumed = try XCTUnwrap(makeSession().ongoingSync)
+        XCTAssertTrue(resumed.isEnabled, "Pausing preserves beta selection")
+        XCTAssertFalse(sync === resumed)
+        await sync.synchronize(manual: true)
+        XCTAssertEqual(tracker.reads, reads, "Resuming cannot revive work admitted before the pause")
+        sync = resumed
+        let (coldModel, _) = try makeHistoryModel()
+        defer { withExtendedLifetime(coldModel) {} }
+        coldModel.bindTrackerHistorySync(tracker, store: store)
+        tracker.historySyncNamespace = "another-profile"
+        try XCTUnwrap(tracker.onHistorySyncDisconnect)()
+        sync.reload()
+        XCTAssertTrue(sync.isEnabled, "Disconnect must use the credential's namespace, not the visible profile")
+        tracker.historySyncNamespace = nil
+        try XCTUnwrap(tracker.onHistorySyncDisconnect)()
+        sync.reload()
+        XCTAssertFalse(sync.isEnabled, "Disconnect before opening comparison must revoke the persisted grant")
+        tracker.connection = nil
+        tracker.connection = "original"
+        XCTAssertFalse(try XCTUnwrap(makeSession().ongoingSync).isEnabled,
+                       "Restoring the old credential cannot restore revoked permission")
+        model.setTrackerHistorySyncForeground(false)
+        await sync.synchronize()
+        XCTAssertEqual(tracker.reads, reads)
+        model.setTrackerHistorySyncForeground(true)
+        tracker.connection = nil
+        XCTAssertNil(makeSession().ongoingSync)
+        await sync.synchronize()
+        XCTAssertEqual(tracker.reads, reads)
+        tracker.connection = "replacement"
+        let replacement = try XCTUnwrap(makeSession().ongoingSync)
+        XCTAssertFalse(replacement === sync)
+        XCTAssertFalse(replacement.isEnabled)
+        let another = profiles.add(name: "Another", activeAccountIDs: ["a"])
+        profiles.select(another.id)
+        model.reloadAccounts()
+        XCTAssertNil(makeSession().ongoingSync, "A tracker still scoped to the previous profile cannot enroll")
+        tracker.historySyncNamespace = another.id
+        let otherProfile = try XCTUnwrap(makeSession().ongoingSync)
+        XCTAssertFalse(otherProfile.isEnabled)
+        await sync.synchronize()
+        XCTAssertEqual(tracker.reads, reads)
+    }
+
+    func testUnavailableRevocationStoreBlocksNewControllersUntilRevocationSucceeds() async throws {
+        let (model, _) = try makeHistoryModel()
+        model.setTrackerHistorySyncForeground(true)
+        let tracker = AccountsHistoryReader()
+        model.bindTrackerHistorySync(tracker, store: nil)
+        XCTAssertThrowsError(try XCTUnwrap(tracker.onHistorySyncDisconnect)()) {
+            XCTAssertEqual($0 as? TrackerHistorySyncError, .revocationFailed)
+        }
+        let store = try DurableLocalStateStore(secureStore: InMemorySecureStore())
+        let session = model.makeTrackerHistoryImportSession(
+            tracker: tracker,
+            reconciler: WatchStateReconciler(
+                store: InMemoryWatchMutationStore(),
+                applier: AppShellWatchMutationApplier(
+                    resolveProvider: { _ in XCTFail("Unexpected provider access"); return nil },
+                    applyTrakt: { _ in XCTFail("Unexpected tracker write") },
+                    applySimkl: { _ in XCTFail("Unexpected tracker write") },
+                    applyAniList: { _ in XCTFail("Unexpected tracker write") },
+                    applyMAL: { _ in XCTFail("Unexpected tracker write") }
+                )
+            ),
+            syncStore: store, index: { IdentityIndexSnapshot(byIdentity: [:]) },
+            isPlexIdentityResolved: { _ in true }, isAuthorized: { true }
+        )
+        let sync = try XCTUnwrap(session.ongoingSync)
+        let reviewed = TrackerHistoryImportPlan(
+            snapshot: try tracker.snapshot(), serverScope: session.scope, candidates: []
+        )
+        await sync.enable(afterReview: reviewed, accountIDs: ["a"], categories: [.watched])
+        XCTAssertFalse(sync.isEnabled)
+        XCTAssertEqual(tracker.reads, 0)
+        try XCTUnwrap(tracker.onHistorySyncDisconnect)()
+        await sync.enable(afterReview: reviewed, accountIDs: ["a"], categories: [.watched])
+        XCTAssertTrue(sync.isEnabled)
     }
 
         func testAuthenticatedArtworkRejectsHiddenAccountsAndChangedCredentials() async throws {
@@ -216,6 +423,44 @@ final class AccountsProvidersModelTests: XCTestCase {
         model.reloadAccounts(updatingServerAddressesFor: account.id)
         XCTAssertTrue(first.alternatives.isEmpty)
         XCTAssertTrue(try XCTUnwrap(model.provider(forAccountID: "a") as? LiveTVAccountsTestProvider) === first)
+    }
+
+    func testReloadPreservesUnchangedSharesAndRetiresChangedOrDisabledShares() throws {
+        let (model, store, profiles) = try makeModel(accountIDs: [])
+        let smb = account(id: "smb", host: "smb.test", provider: .mediaShare)
+        var webDAV = account(id: "webdav", host: "webdav.test", provider: .mediaShare)
+        webDAV.server.baseURL = URL(string: "https://webdav.test/media")!
+        try store.add(smb, token: "original")
+        try store.addMediaShare(webDAV, credential: .init(transport: .webDAV, authentication: .anonymous))
+        let profileID = profiles.activeProfileID
+        profiles.setActiveAccountIDs([smb.id, webDAV.id], for: profileID)
+        model.registry.register(.mediaShare) { LiveTVAccountsTestProvider(session: $0.session) }
+        model.tokenResolver = { store.token(for: $0) }
+        model.reloadAccounts()
+        let originalSMB = try XCTUnwrap(model.provider(forAccountID: smb.id) as? LiveTVAccountsTestProvider)
+        let originalWebDAV = try XCTUnwrap(model.provider(forAccountID: webDAV.id) as? LiveTVAccountsTestProvider)
+        XCTAssertEqual(originalWebDAV.session.accessToken, "")
+
+        for _ in 0..<3 {
+            model.reloadAccounts()
+            XCTAssertTrue((model.provider(forAccountID: smb.id) as? LiveTVAccountsTestProvider) === originalSMB)
+            XCTAssertTrue((model.provider(forAccountID: webDAV.id) as? LiveTVAccountsTestProvider) === originalWebDAV)
+        }
+
+        try store.add(smb, token: "replacement")
+        model.reloadAccounts()
+        let replacement = try XCTUnwrap(model.provider(forAccountID: smb.id) as? LiveTVAccountsTestProvider)
+        XCTAssertFalse(replacement === originalSMB)
+        XCTAssertEqual(replacement.session.accessToken, "replacement")
+        XCTAssertTrue((model.provider(forAccountID: webDAV.id) as? LiveTVAccountsTestProvider) === originalWebDAV)
+
+        profiles.setActiveAccountIDs([smb.id], for: profileID)
+        model.reloadAccounts()
+        XCTAssertNil(model.provider(forAccountID: webDAV.id))
+        profiles.setActiveAccountIDs([smb.id, webDAV.id], for: profileID)
+        model.reloadAccounts()
+        let reenabled = try XCTUnwrap(model.provider(forAccountID: webDAV.id) as? LiveTVAccountsTestProvider)
+        XCTAssertFalse(reenabled === originalWebDAV)
     }
 
     func testAccountRecoveryRechecksProfileAndReloadsOnlyAfterSaving() throws {
@@ -371,16 +616,62 @@ final class AccountsProvidersModelTests: XCTestCase {
         XCTAssertEqual(model.deviceID, store.deviceID())
     }
 
-    func testPrimaryActiveAccountFallsBackToFirst() throws {
-        let (model, store, _) = try makeModel(accountIDs: [("a", "a.example.com"), ("b", "b.example.com")])
-        store.setActiveAccountIDs([])
+    func testPrimaryActiveAccountCannotUseTheFirstHouseholdAccount() throws {
+        let (model, _, profiles) = try makeModel(accountIDs: [("a", "a.example.com"), ("b", "b.example.com")])
+        profiles.select(profiles.add(name: "New").id)
         model.reloadAccounts()
-        // Even if the active set were empty, primaryActiveAccount falls back to the
-        // first account so the signed-in UI is never empty.
-        XCTAssertNotNil(model.primaryActiveAccount)
-        XCTAssertTrue(["a", "b"].contains(model.primaryActiveAccount!.id))
+        XCTAssertNil(model.primaryActiveAccount)
         XCTAssertTrue(model.activeAccountIDs.isEmpty)
-        XCTAssertEqual(model.navigationAccounts, [try XCTUnwrap(model.primaryActiveAccount)])
+        XCTAssertTrue(model.navigationAccounts.isEmpty)
+    }
+
+    func testStagedPlexIsNotAGrantAndFirstRunRetryRemainsAvailable() throws {
+        let (model, store, profiles) = try makeModel(accountIDs: [])
+        let plex = account(id: "plex", host: "plex.example", provider: .plex)
+        try model.beginSourceAuthentication()
+        try store.add(plex, token: "fixture")
+        try model.connectAuthenticatedSource(plex)
+        model.reloadAccounts()
+        XCTAssertTrue(model.activeAccountIDs.isEmpty)
+        XCTAssertTrue(try model.needsPlexConnectionDecision(for: plex.id))
+        XCTAssertTrue(try model.beginsFirstRun(adding: .plex))
+        try profiles.addSourceMemberships([plex.id], for: profiles.activeProfileID)
+        XCTAssertFalse(try model.beginsFirstRun(adding: .plex))
+        XCTAssertFalse(try model.needsPlexConnectionDecision(for: plex.id))
+    }
+
+    func testPlaylistRecoveryRequiresTheExactProfileSourceRecord() throws {
+        let (model, _, profiles) = try makeModel(accountIDs: [("media", "server.test")]) { store, profiles in
+            for id in ["one", "two"] {
+                try store.add(self.account(id: id, host: "lists.test", provider: .iptv), token: "fixture")
+            }
+            store.setActiveAccountIDs(["media", "one", "two"])
+            profiles.setActiveAccountIDs(["media"], for: profiles.activeProfileID)
+        }
+        model.reloadAccounts()
+        let saved = LiveTVSourcesConfiguration(servers: [.init(name: "Saved list", accountID: "one")])
+        XCTAssertEqual(model.activeAccountIDs, ["media"])
+        XCTAssertTrue(model.recoverablePlaylistAccountIDs(referencedBy: .empty).isEmpty)
+        XCTAssertEqual(model.recoverablePlaylistAccountIDs(referencedBy: saved), ["one"])
+        XCTAssertThrowsError(try model.recoverPlaylistAccount("two", referencedBy: saved, for: profiles.activeProfileID))
+        try model.recoverPlaylistAccount("one", referencedBy: saved, for: profiles.activeProfileID)
+        XCTAssertEqual(model.activeAccountIDs, ["media", "one"])
+    }
+
+    func testRemoteSetupListsOnlyExactProfileReferencesAndDoesNotExposeAPlaylistAddress() throws {
+        let (model, _, profiles) = try makeModel(accountIDs: [])
+        let url = try XCTUnwrap(URL(string: "https://lists.example/private/fixture"))
+        let mine = SyncedAccountDescriptor(id: "mine", provider: .iptv, serverID: "playlist",
+            serverName: url.absoluteString, userID: "u", userName: "u", candidateBaseURLs: [url])
+        var other = mine
+        other.id = "other"
+        profiles.setActiveAccountIDs(["mine"], for: profiles.activeProfileID)
+        let eligible = model.scopedSetupDescriptors([other, mine])
+        XCTAssertEqual(eligible.map(\.id), ["mine"])
+        XCTAssertEqual(eligible.first?.candidateBaseURLs, [])
+        XCTAssertNotEqual(eligible.first?.serverName, url.absoluteString)
+        profiles.select(profiles.add(name: "New").id)
+        XCTAssertTrue(model.scopedSetupDescriptors([mine, other]).isEmpty)
     }
 
     // MARK: Active-set resolution matrix (reloadAccounts)
@@ -401,7 +692,7 @@ final class AccountsProvidersModelTests: XCTestCase {
         profiles.update(target)
         model.reloadAccounts()
         XCTAssertNotEqual(profiles.activeProfileID, target.id)
-        XCTAssertTrue(model.profileShowsPINLock(target), "An unset subset inherits household sources.")
+        XCTAssertFalse(model.profileShowsPINLock(target), "A new profile does not inherit household sources.")
 
         profiles.setActiveAccountIDs(["silo"], for: target.id)
         XCTAssertFalse(model.profileShowsPINLock(target), "Inactive picker tiles use their own source choice.")
@@ -519,9 +810,41 @@ final class AccountsProvidersModelTests: XCTestCase {
 
         profiles.setActiveAccountIDs([], for: profiles.activeProfileID)
         model.reloadAccounts()
-        XCTAssertNotNil(model.provider(forAccountID: "a"))
+        XCTAssertNil(model.provider(forAccountID: "a"))
         XCTAssertTrue(model.liveTVServerChoices.isEmpty)
         XCTAssertNil(resolver("a"))
+    }
+
+    func testFivePlaylistsOnOneOriginResolveTheirOwnLineupsUntilIndividuallyRemoved() async throws {
+        let (model, store, profiles) = try makeModel(accountIDs: [])
+        model.registry.register(.iptv) { context in
+            let credential = try IPTVCredential.decode(context.session.accessToken)
+            let name = credential.address.lastPathComponent
+            return LiveTVAccountsTestProvider(session: context.session, channels: {
+                [ServerLiveTVChannel(id: name, name: name)]
+            })
+        }
+        model.tokenResolver = { store.token(for: $0) }
+        let ids = (1...5).map { "list-\($0)" }
+        for id in ids {
+            try model.beginSourceAuthentication()
+            let source = account(id: id, host: "lists.example", provider: .iptv)
+            let credential = try IPTVCredential(mode: .playlist, address: source.server.baseURL.appendingPathComponent(id))
+            try store.add(source, token: try credential.encoded())
+            try model.connectAuthenticatedSource(source)
+        }
+        model.reloadAccounts()
+        let resolve = model.liveTVProviderResolver()
+        XCTAssertEqual(Set(model.liveTVServerChoices.map(\.id)), Set(ids))
+        for id in ids {
+            let provider = try XCTUnwrap(resolve(id)).provider
+            let channels = try await provider.liveTVChannels()
+            XCTAssertEqual(channels.map(\.name), [id])
+        }
+        profiles.setActiveAccountIDs(Array(ids.dropFirst()), for: profiles.activeProfileID)
+        model.reloadAccounts()
+        XCTAssertNil(resolve(ids[0]))
+        for id in ids.dropFirst() { XCTAssertNotNil(resolve(id)) }
     }
 
     func testLiveTVUsesEffectiveCredentialsAndInvalidatesTheirIdentity() throws {

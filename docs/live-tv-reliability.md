@@ -112,7 +112,12 @@ repeated renewal, not 300 consecutive healthy seconds across those interruptions
 Fixtures are locally generated, not television content: ffmpeg `testsrc2`,
 160x90 at 15 fps, H.264 ultrafast/CRF 32/GOP 30/yuv420p and mono 48 kHz AAC.
 The 90-second TS and 420-second fMP4 single-file HLS indexes use two-second
-segments. The HTTP fixture publishes an advancing four-segment window, or eight
+segments. The raw TS disconnect fixture uses the same index to join the current
+two-second broadcast segment when the player reconnects. Replaying a file from
+byte zero is a different case: the source can withhold new pictures until it
+has resent everything the player already saw. The test measures reconnecting
+to an advancing broadcast, not recovery from an origin that rewinds.
+The HLS fixture publishes an advancing four-segment window, or eight
 segments for the pause scenario so native live holdback leaves a usable DVR range. See
 [IPTVContinuityHostedTests](../Tests/SubtitlePresentationSupport/IPTVContinuityHostedTests.swift)
 and its fixture resources for the actual workload.
@@ -276,7 +281,11 @@ startup and explicit preparation to the first viewport rather than issuing a
 request for every channel; browsing loads further channels as needed. XMLTV
 still indexes the complete catalog, and once that index is saved and fresh it
 answers browsing requests before the native API is asked; a channel is still
-requested when its saved listings do not span the whole window. A transient native failure ends
+requested when its saved listings do not span the whole window. If that requires
+a native request, the guide can show validated XMLTV listings on blank channels
+first. The window remains loading, not confirmed empty. The preview uses the same
+source, profile, and request checks as the final result; access denial removes
+the source's listings. A transient native failure ends
 that batch's native requests and keeps the listings already retrieved. Populated feeds with no matches or no rows
 in the requested window retain normal source freshness. A truly empty XMLTV
 source and a successful empty viewport instead use a 60-second on-demand

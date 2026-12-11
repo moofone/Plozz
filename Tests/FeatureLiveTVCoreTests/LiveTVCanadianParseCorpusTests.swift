@@ -13,7 +13,9 @@ final class LiveTVCanadianParseCorpusTests: XCTestCase {
         "CIHFDT.ca@SD": ["Global (CIHF) Dartmouth", "Global Maritimes"],
         "GlobalBC.ca": ["Global BC"], "CityTVCalgary.ca": ["Citytv Calgary"], "CityTVEdmonton.ca": ["Citytv Edmonton"],
         "YTV.ca": ["YTV"], "HGTV.ca": ["HGTV Canada"], "TVA.ca": ["TVA"], "RDINews.ca": [], "CTVNC.ca": ["CTV News Channel"],
-        "CP24.ca": ["CP24"]
+        "CP24.ca": ["CP24"], "AMC.ca": ["AMC"],
+        "CKEMDT.ca@SD": ["Citytv Edmonton HDTV"], "FoodNetwork.ca@SD": ["Flavour Network DV"],
+        "GSNCanada.ca@SD": ["GSN (Canada)"]
     ]
 
     private func channel(_ name: String, _ group: String, id: String = "row") -> LiveTVPrototypeChannel {
@@ -113,6 +115,18 @@ final class LiveTVCanadianParseCorpusTests: XCTestCase {
         XCTAssertEqual(coverage.linear, 2)
         XCTAssertEqual(coverage.matched, 2)
         XCTAssertEqual(coverage.placeholders, 1)
+    }
+
+    func testXMLTVDisplayNameQualitySuffixesAndParentheticalCountryQualifiersMatch() {
+        let rows = [
+            channel("PRIME: FLAVOUR NETWORK ᴿᴬᵂ", "CA| PRIME ᴿᴬᵂ ⁶⁰ᶠᵖˢ", id: "flavour"),
+            channel("CA: GSN", "CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ", id: "gsn")
+        ]
+        let stations = station(of: rows)
+        XCTAssertEqual(stations["flavour"], "FoodNetwork.ca@SD")
+        XCTAssertEqual(stations["gsn"], "GSNCanada.ca@SD")
+        let index = LiveTVGuideStationIndex(guideChannels: ["CKEMDT.ca@SD": ["Citytv Edmonton HDTV"]])
+        XCTAssertEqual(index.resolve(name: "CITYTV EDMONTON", country: "CA"), "CKEMDT.ca@SD")
     }
 
     // MARK: Corpus

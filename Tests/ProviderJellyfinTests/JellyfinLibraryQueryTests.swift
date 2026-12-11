@@ -4,6 +4,37 @@ import XCTest
 @testable import ProviderJellyfin
 
 final class JellyfinLibraryQueryTests: XCTestCase {
+    func testMixedEmbyLibraryUsesOneScopedTitleQueryAndPreservesRawFolders() async throws {
+        let http = StubHTTPClient()
+        http.stub(pathSuffix: "/Views", json: """
+        {"Items":[{"Id":"mixed","Name":"Cinema","Type":"CollectionFolder","CollectionType":"mixed"},
+                  {"Id":"unspecified","Type":"CollectionFolder"},{"Id":"folder","Type":"Folder"},
+                  {"Id":"music","Type":"CollectionFolder","CollectionType":"music"},
+                  {"Id":"other","Type":"CollectionFolder","CollectionType":"other"}]}
+        """)
+        http.stub(pathSuffix: "/Items", json: """
+        {"Items":[{"Id":"film","Name":"Film","Type":"Movie"},{"Id":"show","Name":"Show","Type":"Series"}],"TotalRecordCount":10}
+        """)
+        let source = provider(http, kind: .emby)
+        let libraries = try await source.libraries()
+        XCTAssertEqual(libraries.map(\.kind), [.mixedLibrary, .mixedLibrary, .folder, .folder, .folder])
+        let library = try XCTUnwrap(libraries.first)
+        let page = try await source.items(in: library.id, kind: library.kind, page: .init(startIndex: 2, limit: 2))
+        XCTAssertEqual(page.items.map(\.kind), [.movie, .series])
+        XCTAssertEqual(page.totalCount, 10)
+        let flat = try XCTUnwrap(http.queryItems(forPathSuffix: "/Items"))
+        for (name, value) in [("ParentId", "mixed"), ("IncludeItemTypes", "Movie,Series"),
+                              ("Recursive", "true"), ("StartIndex", "2"), ("Limit", "2")] {
+            XCTAssertTrue(flat.contains(.init(name: name, value: value)))
+        }
+        _ = try await source.items(in: library.id, kind: .folder, page: .init())
+        let folders = try XCTUnwrap(http.queryItems(forPathSuffix: "/Items"))
+        XCTAssertTrue(folders.contains(.init(name: "ParentId", value: library.id)))
+        XCTAssertFalse(folders.contains { $0.name == "IncludeItemTypes" || ($0.name == "Recursive" && $0.value == "true") })
+        let jellyfin = try await provider(http).libraries()
+        XCTAssertTrue(jellyfin.allSatisfy { $0.kind == .folder })
+    }
+
     func testHomeRowSourcesExplicitlyRequestReleaseAndSortMetadata() async throws {
         for kind: ProviderKind in [.jellyfin, .emby] {
             let http = StubHTTPClient()
@@ -149,19 +180,58 @@ final class JellyfinLibraryQueryTests: XCTestCase {
         for kind: ProviderKind in [.jellyfin, .emby] {
             for (itemKind, serverType): (MediaItemKind, String) in [(.movie, "Movie"), (.series, "Series")] {
                 let http = StubHTTPClient()
-                http.stub(pathSuffix: "/Items/Filters2",
-                          json: #"{"Genres":[{"Name":"Drama","Id":"genre-id"}],"Tags":[]}"#)
-                http.stub(pathSuffix: "/Items/Filters",
-                          json: #"{"Genres":["Drama","Action","Drama"],"Years":[2023,2024,2023]}"#)
+                let paths: [String]
+                if kind == .emby {
+                    paths = ["/Genres", "/Years"]
+                    http.stub(pathSuffix: "/Genres", json: #"{"Items":[{"Id":"1","Name":"Drama"},{"Id":"2","Name":"Action"}]}"#)
+                    http.stub(pathSuffix: "/Years", json: #"{"Items":[{"Name":"2023"},{"Name":"2024"}]}"#)
+                } else {
+                    paths = ["/Items/Filters"]
+                    http.stub(pathSuffix: "/Items/Filters",
+                              json: #"{"Genres":["Drama","Action","Drama"],"Years":[2023,2024,2023]}"#)
+                }
                 let facets = try await provider(http, kind: kind).libraryQueryFacets(in: "library", kind: itemKind)
                 XCTAssertEqual(facets.genres, ["Action", "Drama"])
                 XCTAssertEqual(facets.years, [2024, 2023])
-                XCTAssertEqual(http.sentPaths, ["/Items/Filters"])
-                let query = try XCTUnwrap(http.queryItems(forPathSuffix: "/Items/Filters"))
-                XCTAssertTrue(query.contains(.init(name: "UserId", value: "user")))
-                XCTAssertTrue(query.contains(.init(name: "ParentId", value: "library")))
-                XCTAssertTrue(query.contains(.init(name: "IncludeItemTypes", value: serverType)))
+                XCTAssertEqual(http.sentPaths.sorted(), paths)
+                for path in paths {
+                    let query = try XCTUnwrap(http.queryItems(forPathSuffix: path))
+                    XCTAssertTrue(query.contains(.init(name: "UserId", value: "user")))
+                    XCTAssertTrue(query.contains(.init(name: "ParentId", value: "library")))
+                    XCTAssertTrue(query.contains(.init(name: "IncludeItemTypes", value: serverType)))
+                    if kind == .emby { XCTAssertTrue(query.contains(.init(name: "Recursive", value: "true"))) }
+                }
             }
+        }
+    }
+
+    func testLiveEmbyGenreAndYearChoicesFilterMoviesAndSeries() async throws {
+        let source = try await liveEmbyTestProvider()
+        let libraries = try await source.libraries()
+        for kind in [MediaItemKind.movie, .series] {
+            let library = try XCTUnwrap(libraries.first { $0.kind == kind })
+            let facets = try await source.libraryQueryFacets(in: library.id, kind: kind)
+            let genre = try XCTUnwrap(facets.genres.first)
+            let year = try XCTUnwrap(facets.years.first)
+            for filters in [LibraryFilters(genre: genre), LibraryFilters(year: year)] {
+                let page = try await source.items(in: library.id, kind: kind, page: .init(limit: 1, filters: filters))
+                let item = try XCTUnwrap(page.items.first)
+                XCTAssertEqual(item.kind, kind)
+                if filters.genre != nil { XCTAssertTrue(item.genres.contains(genre)) }
+                if filters.year != nil { XCTAssertEqual(item.productionYear, year) }
+            }
+        }
+    }
+
+    func testEmbyDoesNotReturnPartialFacetsWhenYearsFail() async {
+        let http = StubHTTPClient()
+        http.stub(pathSuffix: "/Genres", json: #"{"Items":[{"Name":"Drama"}]}"#)
+        http.stub(pathSuffix: "/Years", json: "", status: 403)
+        do {
+            _ = try await provider(http, kind: .emby).libraryQueryFacets(in: "library", kind: .movie)
+            XCTFail("Both facet requests must succeed.")
+        } catch {
+            XCTAssertEqual(error as? AppError, .unauthorized)
         }
     }
 

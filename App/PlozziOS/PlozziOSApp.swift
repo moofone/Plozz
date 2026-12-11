@@ -37,32 +37,39 @@ private final class PlozziOSAppDelegate: NSObject, UIApplicationDelegate {
 
 @main
 struct PlozziOSApp: App {
-    @State private var launchPrepared: Bool
+    @State private var launchProfiles: ProfilesModel?
     @UIApplicationDelegateAdaptor(PlozziOSAppDelegate.self) private var appDelegate
 
     init() {
         _ = AppInstallation.current
-        _launchPrepared = State(initialValue: SyncSetupLaunchPreparation.prepare())
+        _launchProfiles = State(initialValue: SyncSetupLaunchPreparation.prepareProfiles())
         ProcessSignalPolicy.ignoreBrokenPipe()
         URLCache.shared = URLCache(
             memoryCapacity: 64 * 1024 * 1024,
             diskCapacity: 512 * 1024 * 1024,
             directory: nil
         )
+        // Mirrors the tvOS entry point. `PLZSTALL=1` arms the opt-in main-actor
+        // wake-up probe, which is how a device run can attribute the post-back
+        // navigation lock to a real stall instead of a screenshot guess.
+        MainActor.assumeIsolated { MainThreadStallProbe.startIfRequested() }
     }
 
     var body: some Scene {
         WindowGroup {
             Group {
-                if launchPrepared {
-                    PlozziOSRootView()
+                if !ReleaseChannelLaunch.shared.isReady {
+                    ProgressView()
+                } else if let launchProfiles {
+                    PlozziOSRootView(profiles: launchProfiles)
                 } else {
                     ICloudSetupUnavailableView {
-                        launchPrepared = SyncSetupLaunchPreparation.prepare()
+                        launchProfiles = SyncSetupLaunchPreparation.prepareProfiles()
                     }
                 }
             }
             .diagnosticRecordingStatus()
+            .plozzBrandScope()
         }
     }
 }

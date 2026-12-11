@@ -49,6 +49,31 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         #endif
     }
 
+    func testExperimentalOpensOnItsNoticeAndBackRestoresTheRow() throws {
+        let app = try launchSettings(syncEnabled: false)
+        defer { app.terminate() }
+        let row = section("experimental", in: app)
+        try focus(row, in: app)
+        capture("experimental-row", in: app)
+        XCUIRemote.shared.press(.select)
+        let notice = app.descendants(matching: .any)
+            .matching(identifier: "settings-experimental-notice").firstMatch
+        let entered = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in self.hasFocus(notice) }, object: nil
+        )
+        let arrival = XCTWaiter.wait(for: [entered], timeout: 5)
+        capture("experimental-page", in: app)
+        XCTAssertEqual(arrival, .completed,
+                       "A page with no features must still give the remote somewhere to land. \(app.debugDescription)")
+        XCTAssertTrue(app.buttons["settings-experimental-sonos"].exists, app.debugDescription)
+        assertCenteredSettingsColumn(in: app)
+        // Back stays out of reach until the page's own content has taken focus.
+        try focus(pageBack("settings-category-back", in: app), in: app)
+        capture("experimental-page-resting", in: app)
+        XCUIRemote.shared.press(.menu)
+        waitForCategoryFocus("experimental", in: app)
+    }
+
     func testNewRowExitOnlyPromptsForChangesAndCanDiscard() throws {
         let app = try launchCollectionExitFixture()
         defer { app.terminate() }
@@ -449,6 +474,35 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         #endif
     }
 
+    func testBuiltInRowLayoutCanBeChangedAndRestoredWithRemote() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = ["--home-section-editor-fixture", "-AppleLanguages", "(en)"]
+        app.launch()
+        defer { app.terminate() }
+        try openHomeSections(in: app)
+        let row = "home-section-home-upcoming"
+        let layout = "collection-section-card-style"
+        for selection in ["Landscape", "Default"] {
+            try activateCollectionEditorButton(row, in: app)
+            try activateCollectionEditorButton(layout, in: app)
+            try focus(app.cells.containing(.any, identifier: selection).firstMatch, in: app)
+            XCUIRemote.shared.press(.select)
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                app.buttons[layout].value as? String == selection
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+            XCTAssertEqual(app.buttons["collection-section-title-logo"].exists, selection == "Landscape")
+            XCUIRemote.shared.press(.menu)
+        }
+        try activateCollectionEditorButton(row, in: app)
+        XCTAssertEqual(app.buttons[layout].value as? String, "Default")
+        #else
+        throw XCTSkip("Simulator-only Home editor fixture.")
+        #endif
+    }
+
     func testHomeRowNameAutosavesWithKeyboardBackAndDone() throws {
         #if targetEnvironment(simulator)
         continueAfterFailure = false
@@ -557,57 +611,46 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
     private func verifyGeneralSourceEntryPoints(style: String) throws {
         let app = try launchSettings(style: style, syncEnabled: false)
         defer { app.terminate() }
-        for (route, identifier) in [
-            ("servers", "sources-add-source"),
-            ("myLibraries", "libraries-add-source")
-        ] {
-            try focus(section(route, in: app), in: app)
-            capture("source-entry-settings-\(route)", in: app)
-            XCUIRemote.shared.press(.select)
-            let add = app.buttons[identifier]
-            XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
-            if route == "myLibraries" {
-                XCTAssertTrue(app.staticTexts["Add a source under Everyone › Sources."].exists)
-            }
-            try focus(add, in: app)
-            capture("source-entry-\(route)", in: app)
-            XCUIRemote.shared.press(.select)
-            XCTAssertTrue(app.staticTexts["Jellyfin"].waitForExistence(timeout: 10), app.debugDescription)
-            XCTAssertTrue(app.staticTexts["Add Source"].exists)
-            capture("source-destination-\(route)", in: app)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.recognitionLanguages = ["en-US"]
-            try VNImageRequestHandler(cgImage: XCTUnwrap(app.screenshot().image.cgImage)).perform([request])
-            let visibleText = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            XCTAssertTrue(visibleText.contains("Jellyfin"),
-                          "The chooser must be visible above Settings, not merely in its accessibility tree: \(visibleText)")
-            let plex = app.buttons.matching(NSPredicate(format: "label == %@", "Plex")).firstMatch
-            try focus(plex, in: app)
-            XCTAssertTrue(hasFocus(plex), "The foreground chooser must respond to the remote.")
-            if route == "servers" {
-                let music = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Navidrome")).firstMatch
-                try focus(music, in: app)
-                XCUIRemote.shared.press(.select)
-                let signIn = app.buttons["subsonic-sign-in"]
-                let cancel = app.buttons["subsonic-cancel"]
-                XCTAssertTrue(signIn.waitForExistence(timeout: 10), app.debugDescription)
-                XCTAssertTrue(cancel.exists)
-                XCTAssertFalse(signIn.isEnabled, "An empty form must not submit.")
-                XCTAssertEqual(signIn.frame.width, 840, accuracy: 2,
-                               "The native Sign In button must fill the form, not just its text.")
-                XCTAssertEqual(cancel.frame.width, signIn.frame.width, accuracy: 2)
-                XCTAssertEqual(cancel.frame.minX, signIn.frame.minX, accuracy: 2)
-                capture("source-navidrome-actions-\(style)", in: app)
-                try focus(cancel, in: app)
-                XCUIRemote.shared.press(.select)
-                XCTAssertTrue(plex.waitForExistence(timeout: 10), app.debugDescription)
-            }
-            XCUIRemote.shared.press(.menu)
-            XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
-            XCUIRemote.shared.press(.menu)
-            XCTAssertTrue(section(route, in: app).waitForExistence(timeout: 10), app.debugDescription)
-        }
+        let sources = section("myLibraries", in: app)
+        try focus(sources, in: app)
+        XCTAssertFalse(section("servers", in: app).exists)
+        capture("source-entry-settings-\(style)", in: app)
+        XCUIRemote.shared.press(.select)
+        let add = app.buttons["sources-add-source"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
+        try focus(add, in: app)
+        capture("source-entry-\(style)", in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.staticTexts["Jellyfin"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Add Source"].exists)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
+        try VNImageRequestHandler(cgImage: XCTUnwrap(app.screenshot().image.cgImage)).perform([request])
+        let visibleText = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        XCTAssertTrue(visibleText.contains("Jellyfin"), "\(visibleText)")
+        let plex = app.buttons.matching(NSPredicate(format: "label == %@", "Plex")).firstMatch
+        try focus(plex, in: app)
+        XCTAssertTrue(hasFocus(plex))
+        let music = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Navidrome")).firstMatch
+        try focus(music, in: app)
+        XCUIRemote.shared.press(.select)
+        let signIn = app.buttons["subsonic-sign-in"]
+        let cancel = app.buttons["subsonic-cancel"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(cancel.exists)
+        XCTAssertFalse(signIn.isEnabled)
+        XCTAssertEqual(signIn.frame.width, 840, accuracy: 2)
+        XCTAssertEqual(cancel.frame.width, signIn.frame.width, accuracy: 2)
+        XCTAssertEqual(cancel.frame.minX, signIn.frame.minX, accuracy: 2)
+        capture("source-navidrome-actions-\(style)", in: app)
+        try focus(cancel, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(plex.waitForExistence(timeout: 10), app.debugDescription)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(sources.waitForExistence(timeout: 10), app.debugDescription)
     }
 
     func testInlineSearchKeepsQueryAndReturnsToCardInPinnedNavigation() throws {
@@ -648,10 +691,8 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
             XCTAssertEqual(title.frame.minY - rowFrame.minY, 14, accuracy: 1)
             XCTAssertEqual(rowFrame.maxY - path.frame.maxY, 14, accuracy: 1)
             XCTAssertEqual(title.frame.minX, path.frame.minX, accuracy: 1)
-            for label in ["Automatically Sign In", "Auto preview"] {
-                XCTAssertEqual(title.frame.minX, app.staticTexts[label].frame.minX, accuracy: 1,
-                               "Different symbols must keep result titles on the same keyline.")
-            }
+            XCTAssertEqual(title.frame.minX, app.staticTexts["Automatically Sign In"].frame.minX, accuracy: 1,
+                           "Different symbols must keep result titles on the same keyline.")
             XCUIRemote.shared.press(.select)
             XCTAssertTrue(app.switches["Autoplay next episode"].waitForExistence(timeout: 5))
             XCUIRemote.shared.press(.menu)
@@ -1349,22 +1390,22 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         try focus(audio, in: app)
         XCTAssertTrue(hasFocus(audio))
         XCTAssertEqual(audio.frame.width, menuWidth, accuracy: 1)
-        XCTAssertEqual(audio.value as? String, "Original")
+        XCTAssertEqual(audio.value as? String, "Original language")
         capture("settings-audio-whole-row", in: app)
         XCUIRemote.shared.press(.select)
-        let device = app.cells.containing(.any, identifier: "Device").firstMatch
+        let device = app.cells.containing(.any, identifier: "Device language").firstMatch
         XCTAssertTrue(device.waitForExistence(timeout: 5), app.debugDescription)
         try focus(device, in: app)
         XCUIRemote.shared.press(.select)
         let changed = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in audio.value as? String == "Device" }, object: nil
+            predicate: NSPredicate { _, _ in audio.value as? String == "Device language" }, object: nil
         )
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
         XCTAssertTrue(hasFocus(audio), "Selecting a menu value must restore the full row's focus.")
         XCUIRemote.shared.press(.select)
-        try focus(app.cells.containing(.any, identifier: "Original").firstMatch, in: app)
+        try focus(app.cells.containing(.any, identifier: "Original language").firstMatch, in: app)
         XCUIRemote.shared.press(.select)
-        XCTAssertEqual(audio.value as? String, "Original")
+        XCTAssertEqual(audio.value as? String, "Original language")
 
         let separate = app.switches["Set separately for movies, TV shows & anime"]
         try focus(separate, in: app)
@@ -1437,18 +1478,17 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         }
         try focus(section("playback", in: app), in: app)
         XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.staticTexts["Audio"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Autoplay & Up Next"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["settings-page-subtitles"].exists)
         XCTAssertFalse(app.staticTexts["Show subtitles"].exists)
         capture("19-playback-entered", in: app)
-        let audioKeyline = app.staticTexts["Audio"].frame.minX
+        let headingKeyline = app.staticTexts["Autoplay & Up Next"].frame.minX
         for label in [
-            "Preferred audio language", "Set separately for movies, TV shows & anime",
-            "Remember audio language per series", "Spatial audio", "Autoplay & Up Next"
+            "Autoplay next episode", "Autoplay next playlist item", "Show Up Next card"
         ] {
             let text = app.staticTexts[label].firstMatch
             XCTAssertTrue(text.exists, label)
-            XCTAssertEqual(text.frame.minX, audioKeyline, accuracy: 1,
+            XCTAssertEqual(text.frame.minX, headingKeyline, accuracy: 1,
                            "\(label) must share the section-heading keyline.")
         }
         let helper = app.staticTexts.matching(
@@ -1540,15 +1580,24 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
 
     func testCompactAboutRemainsAtSettingsRoot() throws {
         #if targetEnvironment(simulator)
-        let app = try launchSettings()
+        let app = try launchSettings(syncEnabled: false)
         XCTAssertTrue(section("screensNavigation", in: app).exists)
-        XCTAssertTrue(app.staticTexts["Trakt, Simkl, AniList, MyAnimeList, Last.fm"].exists)
+        let trackerSummary = section("integrations", in: app).staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Trakt, Simkl,", "AniList, MyAnimeList, Last.fm")
+        ).firstMatch
+        XCTAssertTrue(trackerSummary.exists)
         XCTAssertFalse(section("about", in: app).exists)
         let version = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Version ")).firstMatch
         try focus(version, in: app)
-        let summary = app.descendants(matching: .any).matching(identifier: "settings-about-summary").firstMatch
-        XCTAssertTrue(summary.exists)
-        XCTAssertLessThanOrEqual(summary.frame.height, 400, "About should remain a compact root summary.")
+        let introduction = app.staticTexts["Bring all of your media together into one unified experience."]
+        let tagline = app.staticTexts["Free forever and open source."]
+        XCTAssertTrue(tagline.exists)
+        XCTAssertEqual(tagline.frame.minX, introduction.frame.minX, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(tagline.frame.minY, introduction.frame.maxY - 1)
+        capture("about-version-focused", in: app)
+        let privacy = app.buttons["Privacy Policy"]
+        try focus(privacy, in: app)
+        capture("about-privacy-focused", in: app)
         let attributions = app.buttons["Attributions"]
         try focus(attributions, in: app)
         capture("about-inline", in: app)
@@ -1560,6 +1609,11 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(discord.exists)
         XCTAssertTrue(github.exists)
+        // The community cards share the panel's outer keylines and sit 12 points below it.
+        XCTAssertEqual(discord.frame.minY - 12 - privacy.frame.maxY,
+                       privacy.frame.minX - discord.frame.minX, accuracy: 1)
+        XCTAssertLessThanOrEqual(discord.frame.minY - version.frame.minY, 400,
+                                 "About should remain a compact root summary.")
         XCTAssertEqual(discord.frame.minY, github.frame.minY, accuracy: 1)
         XCTAssertEqual(discord.frame.height, github.frame.height, accuracy: 1)
         XCTAssertEqual(discord.frame.width, github.frame.width, accuracy: 1)
@@ -1761,6 +1815,56 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
 
     func testPinnedSettingsRootKeepsNavigationAndAppliesTopBarAfterExit() throws {
         try assertSettingsNavigationLifecycle(style: "rail", nextStyle: "tabBar", choice: "Top Bar")
+    }
+
+    func testRightFromPinnedSettingsReturnsToVisibleSettingsContent() throws {
+        #if targetEnvironment(simulator)
+        let app = try launchSettings(style: "rail", diagnostics: true, syncEnabled: false)
+        defer { app.terminate() }
+        let playback = section("playback", in: app)
+        let rail = settingsNavigationItem(style: "rail", in: app)
+        XCUIRemote.shared.press(.menu)
+        let railFocused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.hasFocus(rail)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [railFocused], timeout: 5), .completed, app.debugDescription)
+        XCTAssertTrue(playback.exists)
+        XCUIRemote.shared.press(.right)
+        waitForCategoryFocus("playback", in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.buttons["settings-category-back"].waitForExistence(timeout: 5), app.debugDescription)
+        #else
+        throw XCTSkip("Simulator-only Settings review.")
+        #endif
+    }
+
+    func testReenteringPinnedSettingsAfterLeavingADeepCategoryHasFocusableContent() throws {
+        #if targetEnvironment(simulator)
+        let app = try launchSettings(style: "rail", diagnostics: true, syncEnabled: false)
+        defer { app.terminate() }
+        try focus(section("help", in: app), in: app)
+        XCUIRemote.shared.press(.menu)
+        let settings = settingsNavigationItem(style: "rail", in: app)
+        let railFocused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.hasFocus(settings)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [railFocused], timeout: 5), .completed, app.debugDescription)
+        XCUIRemote.shared.press(.menu)
+        let home = app.buttons.matching(NSPredicate(format: "label == %@", "Home")).firstMatch
+        let homeFocused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.hasFocus(home)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [homeFocused], timeout: 5), .completed, app.debugDescription)
+        try focus(settings, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.buttons["settings-profile-switch"].waitForExistence(timeout: 5), app.debugDescription)
+        if hasFocus(settings) { XCUIRemote.shared.press(.right) }
+        waitForCategoryFocus("help", in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.buttons["settings-category-back"].waitForExistence(timeout: 5), app.debugDescription)
+        #else
+        throw XCTSkip("Simulator-only Settings review.")
+        #endif
     }
 
     func testTopBarSettingsRootKeepsNavigationAndAppliesSidebarAfterExit() throws {
@@ -3187,8 +3291,8 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         }
         let rootHidden = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
-                let automatic = app.switches["live-tv-automatic-enabled"]
-                return !automatic.exists || !automatic.isEnabled
+                let order = app.buttons["live-tv-channel-order"]
+                return !order.exists || !order.isEnabled
             },
             object: nil
         )
@@ -3202,20 +3306,14 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(app.buttons["live-tv-add-server"].waitForExistence(timeout: 5), app.debugDescription)
         XCUIRemote.shared.press(.menu)
-        let automatic = app.switches["live-tv-automatic-enabled"]
-        try focus(automatic, in: app)
-        XCTAssertTrue(automatic.label.contains("Auto-create channels from your libraries"))
-        let automaticTitle = automatic.staticTexts["Auto-create channels from your libraries"].firstMatch
-        XCTAssertTrue(automaticTitle.exists)
-        XCTAssertLessThanOrEqual(automaticTitle.frame.height, 40,
-                                "The TV label should fit on one line without shrinking.")
-        XCTAssertTrue(app.buttons["live-tv-manage-library-channels"].label.contains("Manage channels"))
-        XCTAssertFalse(app.staticTexts["Channels made from your movies and shows."].exists)
-        capture("live-tv-automatic-action-label", in: app)
-        for identifier in [
-            "live-tv-manage-library-channels", "live-tv-start-view", "live-tv-channel-order",
-            "live-tv-guide-preferences", "live-tv-channel-visibility"
-        ] {
+        // Apple TV: My Channels, Smart Guides and Guide; no Plozz channels, opening view or guide previews.
+        XCTAssertTrue(app.buttons["live-tv-channel-order"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["live-tv-settings-set-up-my-channels"].exists)
+        for gone in ["live-tv-manage-library-channels", "live-tv-start-view", "live-tv-guide-preferences",
+                     "live-tv-channel-visibility", "live-tv-automatic-enabled"] {
+            XCTAssertFalse(app.descendants(matching: .any)[gone].exists, gone)
+        }
+        for identifier in ["live-tv-channel-filter-style", "live-tv-channel-order", "live-tv-guide-update"] {
             let row = app.buttons[identifier]
             try focus(row, in: app)
             XCTAssertEqual(try assertStandardFormFocusFill(row), 74, accuracy: 1,
@@ -3234,14 +3332,31 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
             )
             XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
             XCTAssertTrue(hasFocus(order), "Changing channel order must return to the root menu row.")
-            XCTAssertTrue(app.buttons["live-tv-manage-library-channels"].isEnabled)
+            XCTAssertTrue(app.buttons["live-tv-channel-filter-style"].isEnabled)
         }
-        try focus(app.buttons["live-tv-guide-preferences"], in: app)
+        try focus(app.buttons["live-tv-guide-update"], in: app)
         capture("live-tv-standard-form-controls", in: app)
+        XCTAssertTrue(add.exists)
+    }
+
+    func testGuidePreviewPlacementChangesOnlyOnSelection() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = ["--sources-navigation-fixture", "--preview-settings-fixture",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let corner = app.buttons["live-tv-preview-corner"]
+        try focus(corner, in: app)
+        XCTAssertFalse(corner.isSelected)
         XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.switches["Auto preview"].waitForExistence(timeout: 5))
-        XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(corner.isSelected)
+        let off = app.buttons["live-tv-preview-disable"]
+        try focus(off, in: app)
+        XCTAssertTrue(corner.isSelected)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(off.isSelected)
+        XCTAssertFalse(app.switches["Preview after watching"].isEnabled)
     }
 
     @discardableResult
@@ -3325,10 +3440,9 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         try focus(app.buttons["live-tv-guide-preferences"], in: app)
         XCUIRemote.shared.press(.select)
-        XCTAssertLessThan(
-            app.staticTexts["Preview the focused channel as you browse."].firstMatch.frame.height,
-            app.staticTexts["Auto preview"].firstMatch.frame.height
-        )
+        XCTAssertTrue(app.buttons["live-tv-preview-enable"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["live-tv-preview-corner"].exists)
+        XCTAssertTrue(app.buttons["live-tv-preview-disable"].exists)
         capture("live-tv-guide-preferences", in: app)
         XCUIRemote.shared.press(.menu)
         try focus(first, in: app)
@@ -3494,7 +3608,7 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         try focus(section("playback", in: app), in: app)
         XCUIRemote.shared.press(.select)
         var trailingEdge: CGFloat?
-        for label in ["Time before the end", "Backward", "Forward", "Rewind on resume"] {
+        for label in ["Show at least", "Jump back", "Jump forward", "Rewind on resume"] {
             let stepper = app.buttons[label]
             XCTAssertTrue(stepper.waitForExistence(timeout: 5), app.debugDescription)
             try focus(stepper, in: app)
@@ -3534,7 +3648,7 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
             XCTAssertFalse(hasFocus(stepper), "Up must remain native navigation.")
         }
         XCTAssertEqual(
-            app.staticTexts["Backward"].firstMatch.frame.height,
+            app.staticTexts["Jump back"].firstMatch.frame.height,
             app.staticTexts["Rewind on resume"].firstMatch.frame.height, accuracy: 1
         )
         #else
@@ -3565,7 +3679,7 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         XCUIRemote.shared.press(.select)
         try focus(app.buttons["settings-page-title-details"], in: app)
         XCUIRemote.shared.press(.select)
-        let showScores = app.switches["Show review scores"]
+        let showScores = app.switches["Show ratings"]
         XCTAssertTrue(showScores.waitForExistence(timeout: 5), app.debugDescription)
         let back = pageBack(in: app)
         XCTAssertTrue(back.exists)
@@ -3669,7 +3783,7 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
 
     private func completeAppearanceChoices(in app: XCUIApplication) throws {
         for title in [
-            "Choose theme for this profile",
+            "Theme for this profile",
             "Choose navigation for this profile"
         ] {
             if app.staticTexts[title].waitForExistence(timeout: 2) {

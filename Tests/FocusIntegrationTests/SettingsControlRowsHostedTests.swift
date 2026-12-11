@@ -8,77 +8,7 @@ import Vision
 import XCTest
 
 @MainActor
-@Observable
-private final class ChannelNamePreviewSettings {
-    var value = LiveTVViewSettings()
-}
-
-private struct ChannelNamePreviewFixture: View {
-    @Bindable var settings: ChannelNamePreviewSettings
-
-    var body: some View {
-        LiveTVChannelNameSettings(settings: $settings.value)
-            .environment(\.liveTVChannelNamePreviewSamples, [
-                "## UK|NOW TV SPORT U H D 3840P ##", "** BBC One H D **", "|FR| Canal+ F H D"
-            ])
-    }
-}
-
-@MainActor
 final class SettingsControlRowsHostedTests: XCTestCase {
-    func testChannelNamePreviewUpdatesWithoutLosingNativeToggleFocus() async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }),
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
-        let previous = scene.windows.first(where: \.isKeyWindow)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        let settings = ChannelNamePreviewSettings()
-        let host = SettingsSurfaceFocusHost(rootView: AnyView(
-            ChannelNamePreviewFixture(settings: settings)
-                .frame(width: 1100)
-                .environment(\.themePalette, .dark)
-                .environment(\.colorScheme, .dark)
-        ))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
-        let focusDeadline = ContinuousClock.now + .seconds(5)
-        while focusItems(in: host.view).isEmpty, ContinuousClock.now < focusDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let item = try XCTUnwrap(focusItems(in: host.view).first)
-        let system = try XCTUnwrap(UIFocusSystem(for: window))
-        host.target = item
-        system.requestFocusUpdate(to: host)
-        system.updateFocusIfNeeded()
-        host.target = nil
-        for enabled in [false, true, false] {
-            settings.value.cleanChannelNames = enabled
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(250))
-            XCTAssertTrue(system.focusedItem === item, "Changing the preview must retain the native toggle's focus")
-            let image = DetailTransitionSnapshot.image(of: window)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.recognitionLanguages = ["en-US"]
-            try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-            let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-            XCTAssertTrue(text.contains("Clean channel names"), text)
-            XCTAssertTrue(text.contains(enabled ? "SPORT UHD 3840P" : "SPORT U H D 3840P"), text)
-            XCTAssertTrue(text.contains(enabled ? "BBC One HD" : "BBC One H D"), text)
-            XCTAssertTrue(text.contains(enabled ? "Canal+ FHD" : "Canal+ F H D"), text)
-            let attachment = XCTAttachment(image: image)
-            attachment.name = "Channel names enabled=\(enabled)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
-    }
-
     func testNavigationLinksAndControlsKeepTheirFocusFillAcrossBackgroundPreferences() async throws {
         let sceneDeadline = ContinuousClock.now + .seconds(5)
         while !UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }),
@@ -351,6 +281,75 @@ final class SettingsControlRowsHostedTests: XCTestCase {
         }
     }
 
+    func testDescribedRowBalancesHelperClearanceWithoutPaddingAnEmptyHelper() throws {
+        let title = Color.red.frame(height: 20).settingsFormRowLayout()
+        let plain = ImageRenderer(content: SettingsControlGroup { title }.frame(width: 320))
+        plain.scale = 1
+        for helperHeight: CGFloat in [0, 24, 52] {
+            let renderer = ImageRenderer(content:
+                SettingsControlGroup {
+                    SettingsDescribedControl { title } description: {
+                        if helperHeight > 0 { Color.green.frame(height: helperHeight) }
+                    }
+                }
+                .frame(width: 320)
+            )
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            if helperHeight == 0 {
+                XCTAssertEqual(image.height, try XCTUnwrap(plain.cgImage).height)
+                continue
+            }
+            let bytes = try pixels(image)
+            func band(_ channel: Int) -> [Int] {
+                (0..<image.height).filter { y in
+                    let offset = (y * image.width + image.width / 2) * 4
+                    return bytes[offset + channel] > 140 && bytes[offset + (1 - channel)] < 100
+                }
+            }
+            let titleEnd = try XCTUnwrap(band(0).last)
+            let helper = band(1)
+            let above = try XCTUnwrap(helper.first) - titleEnd - 1
+            let below = image.height - 1 - (try XCTUnwrap(helper.last))
+            XCTAssertLessThan(below, above)
+            XCTAssertEqual(below, 28, accuracy: 1)
+        }
+    }
+
+    func testDescriptionsHaveTheSameClearanceToADividerAndTheCardBottom() throws {
+        let renderer = ImageRenderer(content:
+            SettingsConnectedControlGroups {
+                SettingsControlRows {
+                    SettingsDescribedControl { Color.clear.frame(height: 40) } description: {
+                        Color(red: 0, green: 1, blue: 0).frame(height: 52)
+                    }
+                    SettingsDescribedControl { Color.clear.frame(height: 40) } description: {
+                        Color(red: 0, green: 0, blue: 1).frame(height: 24)
+                    }
+                }
+            }
+            .frame(width: 320)
+            .environment(\.themePalette, .dark)
+            .environment(\.gradientBackgroundsEnabled, false)
+        )
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.cgImage)
+        let bytes = try pixels(image)
+        func channel(_ y: Int, _ channel: Int) -> UInt8 {
+            bytes[(y * image.width + image.width / 2) * 4 + channel]
+        }
+        let rows = 0..<image.height
+        let greenEnd = try XCTUnwrap(rows.last { channel($0, 1) > 140 && channel($0, 2) < 100 })
+        let blueStart = try XCTUnwrap(rows.first { channel($0, 2) > 140 && channel($0, 1) < 100 })
+        let blueEnd = try XCTUnwrap(rows.last { channel($0, 2) > 140 && channel($0, 1) < 100 })
+        let dividers = ((greenEnd + 1)..<blueStart).filter { y in
+            Int(channel(y, 0)) > Int(channel(y - 1, 0)) + 5 && Int(channel(y, 0)) > Int(channel(y + 1, 0)) + 5
+        }
+        XCTAssertEqual(dividers.count, 1)
+        let divider = try XCTUnwrap(dividers.first)
+        XCTAssertEqual(divider - greenEnd - 1, image.height - blueEnd - 1)
+    }
+
     func testGroupedControlHelperAndDividerShareTheTextKeyline() throws {
         for direction in [LayoutDirection.leftToRight, .rightToLeft] {
             let renderer = ImageRenderer(content:
@@ -397,11 +396,14 @@ final class SettingsControlRowsHostedTests: XCTestCase {
                 .environment(\.colorScheme, .dark)
             )
             let reference = ImageRenderer(content:
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: illustrated ? 28 : 12, style: .continuous)
                     .fill(Color.white)
                     .frame(width: 288, height: 80)
                     .padding(16)
+                    .settingsGroupSurface(cornerRadius: illustrated ? 44 : 28)
                     .background(Color.black)
+                    .environment(\.themePalette, .dark)
+                    .environment(\.colorScheme, .dark)
             )
             renderer.scale = 1
             reference.scale = 1
@@ -415,7 +417,7 @@ final class SettingsControlRowsHostedTests: XCTestCase {
                 (actualBytes[$0] > 240) != (expectedBytes[$0] > 240)
             }
             XCTAssertEqual(mismatches.count, 0,
-                           "A 28pt outer corner and 16pt inset require a 12pt contained focus corner, without bleed.")
+                           "Focus must follow the group's inner contour without bleeding into its inset.")
         }
     }
 
@@ -440,21 +442,20 @@ final class SettingsControlRowsHostedTests: XCTestCase {
         }
     }
 
-    func testIllustratedCardChromeUsesTheContainedCornerRadius() throws {
+    func testIllustratedGroupNestsAroundTheStandardPreviewCardWithoutTighteningItsCorners() throws {
+        let card = PreviewCard(title: "Top right", isSelected: true, accent: .white, compact: true, action: {}) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.orange)
+        }
         let renderer = ImageRenderer(content:
-            SettingsControlGroup(illustrated: true) {
-                Button {} label: { Color.clear.frame(height: 80) }
-                    .buttonStyle(ThemeCardButtonStyle(accent: .white, isSelected: true, cornerRadius: 32))
-            }
+            SettingsControlGroup(illustrated: true) { card }
             .frame(width: 320)
             .environment(\.themePalette, .dark)
             .environment(\.colorScheme, .dark)
         )
         let reference = ImageRenderer(content:
-            Button {} label: { Color.clear.frame(width: 288, height: 80) }
-                .buttonStyle(ThemeCardButtonStyle(accent: .white, isSelected: true, cornerRadius: 12))
+            card.frame(width: 288)
                 .padding(16)
-                .settingsGroupSurface(cornerRadius: 28)
+                .settingsGroupSurface(cornerRadius: 44)
                 .environment(\.themePalette, .dark)
                 .environment(\.colorScheme, .dark)
         )
@@ -464,7 +465,7 @@ final class SettingsControlRowsHostedTests: XCTestCase {
         let expectedBytes = try pixels(XCTUnwrap(reference.cgImage))
         XCTAssertEqual(actualBytes.count, expectedBytes.count)
         let mismatches = zip(actualBytes, expectedBytes).filter { $0 != $1 }
-        XCTAssertEqual(mismatches.count, 0, "Illustrated cards must derive their chrome from the containing group.")
+        XCTAssertEqual(mismatches.count, 0, "The group should wrap the same card and artwork as the standalone picker.")
     }
 
     func testStandaloneNavigationOwnsItsIdleSurfaceAcrossBackgroundPreferences() throws {

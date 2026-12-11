@@ -16,6 +16,12 @@ public protocol LiveTVIndexedSourceLoading: LiveTVSourceLoading {
     ) async throws -> LiveTVGuideImport
 }
 
+@MainActor
+@Observable
+private final class LiveTVServerReferenceRevisionState {
+    var revision = 0
+}
+
 public enum LiveTVImportPhase: Equatable, Sendable {
     case idle, loading, loaded, failed
 }
@@ -69,7 +75,7 @@ private final class LiveTVImportGuideCoverage {
 }
 
 public typealias LiveTVGeneratedProgramLoader =
-    @MainActor (Set<String>, DateInterval) throws -> [LiveTVPrototypeProgram]
+    @MainActor (Set<String>, DateInterval, LiveTVProgramSearchMatcher, Int) async throws -> [LiveTVPrototypeProgram]
 
 public struct LiveTVRestoredGuideViewport: Equatable, Sendable {
     public let anchor: LiveTVGuideRowID
@@ -86,9 +92,23 @@ public struct LiveTVRestoredGuideViewport: Equatable, Sendable {
 @MainActor
 @Observable
 public final class LiveTVPrototypeImportModel {
+    /// Whether the guide list is moving; listings that arrive meanwhile publish once it stops.
+    @ObservationIgnored public let guideMotion = LiveTVGuideMotionGate()
     public private(set) var configuration: LiveTVSourcesConfiguration
     public private(set) var playlistSources: [LiveTVPlaylistSourceStatus]
-    public internal(set) var serverSources: [LiveTVServerSourceStatus] = []
+    public internal(set) var serverSources: [LiveTVServerSourceStatus] = [] {
+        didSet {
+            var summaries: [String: LiveTVServerSourceSummary] = [:]
+            for status in serverSources where summaries[status.id] == nil {
+                summaries[status.id] = LiveTVServerSourceSummary(status)
+            }
+            if serverSourceSummaries != summaries { serverSourceSummaries = summaries }
+        }
+    }
+    /// Each server source's state as the guide and the catalog phase read it, by source ID. They read this rather than
+    /// `serverSources`, which changes with every guide window (counts, refresh times, guide phase), so the guide, its hero
+    /// and the screens that show the catalog phase don't re-render each time listings arrive.
+    public private(set) var serverSourceSummaries: [String: LiveTVServerSourceSummary] = [:]
     public internal(set) var serverGuideWindows: [LiveTVServerGuideWindowStatus] = []
     public var playlistURL: URL? { configuration.playlists.first?.playlistURL }
     public private(set) var guideSources: [LiveTVGuideSourceStatus]
@@ -96,7 +116,14 @@ public final class LiveTVPrototypeImportModel {
     public private(set) var selectedSourceByChannel: [String: String] = [:]
     public private(set) var playlistSourceIDByChannel: [String: String] = [:]
     public private(set) var configuredSourceIDByChannel: [String: String] = [:]
-    public private(set) var serverChannelReferences: [String: LiveTVServerChannelReference] = [:]
+    @ObservationIgnored private let serverReferenceRevisionState = LiveTVServerReferenceRevisionState()
+
+    public private(set) var serverChannelReferences: [String: LiveTVServerChannelReference] = [:] {
+        didSet { serverReferenceRevisionState.revision &+= 1 }
+    }
+    /// Monotonic token incremented whenever `serverChannelReferences` is replaced so SwiftUI
+    /// observers avoid O(N) dictionary equality diffs on every body pass.
+    public var serverChannelReferencesRevision: Int { serverReferenceRevisionState.revision }
     public private(set) var playlistPhase: LiveTVImportPhase = .idle
     public private(set) var guidePhase: LiveTVImportPhase = .idle
     public private(set) var playlistFailure: LiveTVSourceImportError?
@@ -143,15 +170,6 @@ public final class LiveTVPrototypeImportModel {
     public private(set) var guideDiscoveryFailures: [String: LiveTVSourceImportError] = [:]
     public private(set) var cacheFailure: LiveTVSourceImportError?
     public private(set) var catalogRevision = 0
-    public var channelNamePreviewSamples: [String] {
-        _ = catalogRevision
-        guard catalogIsAuthorized(), let model = publishedModel else { return [] }
-        let hidden = model.effectiveHiddenChannelIDs
-        let overrides = model.channelOverrides
-        return IPTVChannelName.previewSamples(from: sourceChannels.lazy.filter {
-            $0.source == .iptv && !hidden.contains($0.id) && overrides[$0.id]?.name == nil
-        }.map(\.name))
-    }
     public private(set) var mappingOverrides: [String: LiveTVGuideMappingOverride] = [:]
     public var supportsDurableCatalog: Bool { cache != nil }
     public var portableGuideMappings: [String: LiveTVPortableGuideMapping] {
@@ -271,7 +289,7 @@ public final class LiveTVPrototypeImportModel {
     }
     public var catalogPhase: LiveTVImportPhase {
         let phases = playlistSources.filter(\.source.isEnabled).map(\.phase)
-            + serverSources.filter(\.source.isEnabled).map(\.phase)
+            + serverSourceSummaries.values.filter(\.isEnabled).map(\.phase)
         if phases.contains(.loading) { return .loading }
         if phases.contains(.loaded) { return .loaded }
         if phases.contains(.failed) { return .failed }
@@ -483,9 +501,9 @@ public final class LiveTVPrototypeImportModel {
 
     public func gapState(for channel: LiveTVPrototypeChannel) -> LiveTVGuideGapState {
         if let reference = serverChannelReferences[channel.id],
-           let status = serverSources.first(where: { $0.id == reference.sourceID }) {
+           let status = serverSourceSummaries[reference.sourceID] {
             if status.phase == .loading { return .loading }
-            if status.failure != nil || status.guideFailure == .permissionDenied { return .failed }
+            if status.hasFailure || status.guideFailure == .permissionDenied { return .failed }
             if status.availability?.supportsGuide == false { return .disabled }
             guard let window = serverGuideWindows.last(where: {
                 $0.sourceID == reference.sourceID && $0.channelIDs.contains(channel.id)
@@ -1162,7 +1180,7 @@ public final class LiveTVPrototypeImportModel {
         beforeCatalogPublication?(configuration, sourceChannels)
         guard ensureCatalogAuthorization(into: model) else { throw CancellationError() }
         openTrace("publish.validated")
-        let publishedChannels = LiveTVGuideMatcher.channels(sourceChannels) { channel in
+        let publishedChannels = chosen.isEmpty ? sourceChannels : LiveTVGuideMatcher.channels(sourceChannels) { channel in
             chosen[channel.id].flatMap { cachedGuides[$0.sourceID] }
         }
         // Rows restored from last session stand in for a server's lineup until it is read; only a lineup read from the
@@ -1358,12 +1376,33 @@ public final class LiveTVPrototypeImportModel {
         return .completed
     }
 
+    /// Programmes matching typed or dictated `query` (read through `LiveTVSearchPhrase`) across every loaded and saved
+    /// guide: those matching by title or subtitle first, then those matching only in other metadata, each by start.
+    /// At most `limit` in all. Matching runs off the main actor; saved guides are read without network requests.
+    /// A request with several readings ("find cbc halifax channel") answers with the most specific one that finds any
+    /// programme (`LiveTVSearchPhrase`).
     public func searchPrograms(
         query: String, range: DateInterval, limit: Int = 100,
         allowedChannelIDs: Set<String>? = nil, catalog: LiveTVPrototypeModel? = nil
     ) async throws -> [LiveTVPrototypeProgram] {
+        let readings = LiveTVSearchPhrase(query).readings
+        for reading in readings {
+            let found = try await searchPrograms(
+                reading: reading, range: range, limit: limit, allowedChannelIDs: allowedChannelIDs, catalog: catalog
+            )
+            if !found.isEmpty { return found }
+        }
+        guard catalogIsAuthorized(), !Task.isCancelled else { throw CancellationError() }
+        return []
+    }
+
+    private func searchPrograms(
+        reading: String, range: DateInterval, limit: Int,
+        allowedChannelIDs: Set<String>?, catalog: LiveTVPrototypeModel?
+    ) async throws -> [LiveTVPrototypeProgram] {
         guard catalogIsAuthorized() else { throw CancellationError() }
-        let matcher = LiveTVProgramSearchMatcher(query)
+        let matcher = LiveTVProgramSearchMatcher(reading)
+        let searchText = matcher.tokens.joined(separator: " ")
         guard limit > 0, !matcher.tokens.isEmpty else { return [] }
         guard range.duration > 0, range.duration <= 32 * 86_400,
               range.start.timeIntervalSince1970.isFinite, range.end.timeIntervalSince1970.isFinite else {
@@ -1373,61 +1412,139 @@ public final class LiveTVPrototypeImportModel {
         let searchRevision = catalogRevision
         let catalog = catalog ?? publishedModel
         let modelRevision = catalog?.catalogRevision
+        func checkRequest() throws {
+            guard revision == request, searchRevision == catalogRevision, modelRevision == catalog?.catalogRevision,
+                  !Task.isCancelled, catalogIsAuthorized() else { throw CancellationError() }
+        }
         let known = Set((catalog?.channels ?? sourceChannels).map(\.id))
         let eligible = catalog?.programmeSearchChannelIDs ?? known
         let allowed = (allowedChannelIDs ?? eligible).intersection(known).intersection(eligible)
         guard !allowed.isEmpty else { return [] }
-        var results = LiveTVProgramSearchResults(limit: limit)
+        let limit = min(limit, 500)
+        var results = LiveTVProgramSearchGroups(limit: limit)
         let generatedIDs = Set((catalog?.channels ?? sourceChannels).filter { $0.source == .plozz }.map(\.id))
         let requestedGeneratedIDs = allowed.intersection(generatedIDs)
+        let generatedProgramLoader = self.generatedProgramLoader
         let cachedNativeIDs = generatedProgramLoader == nil ? allowed : allowed.subtracting(generatedIDs)
-        if let catalog {
-            for program in catalog.cachedNativePrograms(
-                matching: matcher, range: range, limit: limit, allowedChannelIDs: cachedNativeIDs
-            ) {
-                results.insert(program)
-            }
-        }
-        func matches(_ program: LiveTVPrototypeProgram) -> Bool {
-            allowed.contains(program.channelID) && program.start < range.end && program.end > range.start
-                && matcher.matches(program.title)
-        }
+
+        // Loaded listings are gathered here (shared arrays, no copies) and matched off the main actor.
+        var lists = catalog?.cachedNativeProgramLists(allowedChannelIDs: cachedNativeIDs) ?? []
+        var guideLists: [(source: String, programs: [LiveTVPrototypeProgram])] = []
         for (source, guide) in cachedGuides where enabledSourceIDs.contains(source) {
-            for program in guide.programs where
-                selectedSourceByChannel[program.channelID] == source && matches(program) {
-                results.insert(program)
-            }
+            guideLists.append((source, guide.programs))
         }
         for status in serverSources where status.source.isEnabled {
-            for program in cachedServerCatalogs[status.id]?.programs ?? [] where matches(program) {
-                results.insert(program)
-            }
+            if let programs = cachedServerCatalogs[status.id]?.programs { lists.append(programs) }
         }
+        if generatedProgramLoader == nil { lists.append(generatedPrograms) }
+        let selectedSourceByChannel = self.selectedSourceByChannel
+        let loaded = await Self.match(
+            lists: lists, guideLists: guideLists, selectedSourceByChannel: selectedSourceByChannel,
+            allowed: allowed, matcher: matcher, range: range, limit: limit
+        )
+        try checkRequest()
+        results.formUnion(loaded)
+
+        let indexed = try await cache?.searchPrograms(
+            query: searchText, sourceIDs: enabledSourceIDs, range: range, limit: limit,
+            selectedSourceByChannel: selectedSourceByChannel, allowedChannelIDs: allowed,
+            sourceURLs: Dictionary(uniqueKeysWithValues: guideSources.filter {
+                enabledSourceIDs.contains($0.id) && cachedPlaylists[$0.playlistSourceID] != nil
+            }.map { ($0.id, $0.source.url) })
+        )
+        try checkRequest()
+        for program in indexed ?? [] { results.insert(program, matcher: matcher) }
+
+        try await searchSavedServerGuides(
+            searchText: searchText, matcher: matcher, allowed: allowed, range: range, into: &results
+        )
+        try checkRequest()
+
         if let generatedProgramLoader, !requestedGeneratedIDs.isEmpty {
-            let programs = try generatedProgramLoader(requestedGeneratedIDs, range)
-            guard programs.count <= LiveTVXMLTVParser.maximumRetainedPrograms,
+            let programs = try await generatedProgramLoader(requestedGeneratedIDs, range, matcher, limit)
+            try checkRequest()
+            guard programs.count <= limit,
                   programs.allSatisfy({
                       requestedGeneratedIDs.contains($0.channelID)
                           && $0.start.timeIntervalSince1970.isFinite && $0.end.timeIntervalSince1970.isFinite
                           && $0.start < $0.end
                   }) else { throw LiveTVPrototypeDataError.invalidProgram }
-            for program in programs where matches(program) { results.insert(program) }
-        } else if generatedProgramLoader == nil {
-            for program in generatedPrograms where matches(program) { results.insert(program) }
+            for program in programs where program.start < range.end && program.end > range.start
+                && matcher.matchesAnyField(program) {
+                results.insert(program, matcher: matcher)
+            }
         }
-        if let cache {
-            let indexed = try await cache.searchPrograms(
-                query: query, sourceIDs: enabledSourceIDs, range: range, limit: limit,
-                selectedSourceByChannel: selectedSourceByChannel, allowedChannelIDs: allowed,
-                sourceURLs: Dictionary(uniqueKeysWithValues: guideSources.filter {
-                    enabledSourceIDs.contains($0.id) && cachedPlaylists[$0.playlistSourceID] != nil
-                }.map { ($0.id, $0.source.url) })
-            )
-            for program in indexed { results.insert(program) }
-        }
-        guard revision == request, searchRevision == catalogRevision, modelRevision == catalog?.catalogRevision,
-              !Task.isCancelled, catalogIsAuthorized() else { throw CancellationError() }
+        try checkRequest()
         return results.sorted
+    }
+
+    /// Saved account guides (an IPTV account's XMLTV) searched through the provider, for channels never opened.
+    private func searchSavedServerGuides(
+        searchText: String, matcher: LiveTVProgramSearchMatcher, allowed: Set<String>, range: DateInterval,
+        into results: inout LiveTVProgramSearchGroups
+    ) async throws {
+        for source in configuration.servers where source.isEnabled {
+            guard serverSources.first(where: { $0.id == source.id })?.availability?.supportsGuide == true,
+                  cachedServerCatalogs[source.id] != nil,
+                  let context = authorizedContext(for: source),
+                  cachedServerCatalogs[source.id]?.authorizationID == context.authorizationID else { continue }
+            var nativeIDs: [String] = []
+            for id in allowed {
+                guard let reference = serverChannelReferences[id], reference.sourceID == source.id,
+                      reference.accountID == source.accountID else { continue }
+                nativeIDs.append(reference.channelID)
+            }
+            guard !nativeIDs.isEmpty else { continue }
+            // A provider failure leaves the other guides' results; it is not an empty answer for them.
+            let found = (try? await context.provider.searchSavedLiveTVGuide(
+                query: searchText, channelIDs: nativeIDs, from: range.start, to: range.end, limit: results.limit
+            )) ?? []
+            try Task.checkCancellation()
+            guard !found.isEmpty, let current = authorizedContext(for: source),
+                  current.authorizationID == context.authorizationID,
+                  let catalog = cachedServerCatalogs[source.id], catalog.authorizationID == context.authorizationID,
+                  let programs = try? catalog.mapPrograms(Array(found.prefix(results.limit)), source: source)
+            else { continue }
+            for program in programs where allowed.contains(program.channelID)
+                && program.start < range.end && program.end > range.start {
+                results.insert(program, matcher: matcher)
+            }
+        }
+    }
+
+    private nonisolated static func match(
+        lists: [[LiveTVPrototypeProgram]], guideLists: [(source: String, programs: [LiveTVPrototypeProgram])],
+        selectedSourceByChannel: [String: String], allowed: Set<String>,
+        matcher: LiveTVProgramSearchMatcher, range: DateInterval, limit: Int
+    ) async -> LiveTVProgramSearchGroups {
+        let task = Task.detached(priority: .userInitiated) {
+            var results = LiveTVProgramSearchGroups(limit: limit)
+            func consider(_ program: LiveTVPrototypeProgram) {
+                guard allowed.contains(program.channelID), program.start < range.end, program.end > range.start,
+                      matcher.matchesAnyField(program) else { return }
+                results.insert(program, matcher: matcher)
+            }
+            var scanned = 0
+            func stopped() -> Bool {
+                scanned &+= 1
+                return scanned & 1_023 == 0 && Task.isCancelled
+            }
+            for programs in lists {
+                for program in programs {
+                    if stopped() { return results }
+                    consider(program)
+                }
+            }
+            for (source, programs) in guideLists {
+                for program in programs where selectedSourceByChannel[program.channelID] == source {
+                    if stopped() { return results }
+                    consider(program)
+                }
+            }
+            return results
+        }
+        // A newer keystroke cancels the search; the detached scan stops with it.
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
     public func isProgramSearchResultAvailable(
@@ -1742,4 +1859,114 @@ private struct PublishedChannelInput: Equatable, Sendable {
     let sourceID: String
     let authorizationID: String?
     let channels: [LiveTVPrototypeChannel]
+}
+
+/// Holds work that re-renders the page (listings publishing) while the guide moves, so a move never drops a frame for
+/// it. Work waits for a pause (`quietDelay` without a move), not just the end of one move: someone stepping through the
+/// guide pauses between presses, and work landing in that gap delays the next press.
+@MainActor
+public final class LiveTVGuideMotionGate {
+    /// How long the guide must stay still before held work runs.
+    nonisolated static let quietDelay: Duration = .milliseconds(900)
+    /// The longest a wait holds work back: a guide moving continuously still gets its listings.
+    public nonisolated static let longestWait: Duration = .seconds(8)
+    /// The longest `waitUntilStopped` holds work back, should a glide never report its end.
+    public nonisolated static let longestStop: Duration = .seconds(1)
+    private let longestWait: Duration
+    private let longestStop: Duration
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    private var deadline: Task<Void, Never>?
+    private var stopDeadline: Task<Void, Never>?
+    private var quiet: Task<Void, Never>?
+    private var isQuiet = true
+    /// `longestWait` passed while the guide was mid-glide: the held work runs as that glide stops, not on its frames.
+    private var releasesAtStop = false
+
+    public init(longestWait: Duration = LiveTVGuideMotionGate.longestWait,
+                longestStop: Duration = LiveTVGuideMotionGate.longestStop) {
+        self.longestWait = longestWait
+        self.longestStop = longestStop
+    }
+
+    public var isMoving = false {
+        didSet {
+            guard oldValue != isMoving else { return }
+            quiet?.cancel()
+            quiet = nil
+            if isMoving {
+                isQuiet = false
+                return
+            }
+            resumeStopWaiters()
+            if releasesAtStop {
+                resume()
+            }
+            quiet = Task { [weak self] in
+                try? await Task.sleep(for: Self.quietDelay)
+                guard !Task.isCancelled, let self, !self.isMoving else { return }
+                self.isQuiet = true
+                self.resume()
+            }
+        }
+    }
+
+    /// Returns at once while the guide is quiet, else once it pauses, or once `longestWait` has passed and no glide is
+    /// on screen.
+    public func waitUntilStill() async {
+        guard !isQuiet else { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+            armDeadline()
+        }
+    }
+
+    /// Returns at once unless the guide is mid-glide, else as soon as that glide stops (or after `longestStop`): for cheap
+    /// work that must not land on a moving frame but shouldn't wait out the whole quiet period either.
+    public func waitUntilStopped() async {
+        guard isMoving else { return }
+        await withCheckedContinuation { continuation in
+            stopWaiters.append(continuation)
+            armStopDeadline()
+        }
+    }
+
+    private func resumeStopWaiters() {
+        stopDeadline?.cancel()
+        stopDeadline = nil
+        let resumed = stopWaiters
+        stopWaiters.removeAll()
+        for waiter in resumed { waiter.resume() }
+    }
+
+    private func resume() {
+        releasesAtStop = false
+        deadline?.cancel()
+        deadline = nil
+        let resumed = waiters
+        waiters.removeAll()
+        for waiter in resumed { waiter.resume() }
+    }
+
+    private func armDeadline() {
+        guard deadline == nil else { return }
+        deadline = Task { [weak self, longestWait] in
+            try? await Task.sleep(for: longestWait)
+            guard !Task.isCancelled, let self else { return }
+            if self.isMoving {
+                self.releasesAtStop = true
+            } else {
+                self.resume()
+            }
+        }
+    }
+
+    private func armStopDeadline() {
+        guard stopDeadline == nil else { return }
+        stopDeadline = Task { [weak self, longestStop] in
+            try? await Task.sleep(for: longestStop)
+            guard !Task.isCancelled else { return }
+            self?.resumeStopWaiters()
+        }
+    }
 }

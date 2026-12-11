@@ -1,11 +1,30 @@
 # Native Silo provider
 
+Movie studio search uses the profile's [scoped studio facet and rule query](https://github.com/Silo-Server/silo-server/blob/82d2a3b4265292df4242058ffd04a97eb7f43ed6/internal/apiv2/catalog_items.go),
+not title search. The selected facet value is an exact `studio is` rule in the same
+movie library. Pages use `seek` and exact totals; a server without the facet offers
+no studio suggestions.
+
+Per-library Recently Added reads the scoped library section, not the series
+catalog sorted by `added_at`. Episode and series cards keep their server order
+and identity, including when a series has a separate playable episode ID.
+
+Subtitle playback labels retain the server's track name alongside the language
+and forced flag, so same-format tracks such as `French (France)` and
+`French (Canadien)` remain distinguishable without guessing their region.
+
 Plozz connects to Silo's native `/api/v2` API, not its separate Jellyfin
 compatibility listener. Enter the web application's base URL, approve the
 device code in Silo, then select the household profile. PIN-protected profiles
 require server verification. Each connection retains that server profile's
 library restrictions and watch history; Plozz profiles choose which connections
 they use.
+
+Silo's [native item detail](https://github.com/Silo-Server/silo-server/blob/66b836f82a32de2fb3e5dfae6c285c19eea1096d/contracts/api/v2/openapi.json)
+lists local trailer and teaser files in `extras`. Plozz plays the extra's own
+`content_id`, not the parent title or `file_id`. YouTube trailers and teasers
+in `videos` are external links; they never autoplay. Browsing a title does
+not trigger a server metadata refresh.
 
 Nearby-server search probes Silo's standard HTTP port 8090 on directly connected
 private IPv4 LANs. It validates the native v2 system identity and pairing
@@ -31,7 +50,12 @@ ring and the same sign-in code shown by current Silo versions. Profile selection
 component and scroll card as Plex server-user selection, including focus-aware
 PIN indicators. These are Silo server profiles, not new Plozz household profiles.
 On mobile, browser approval stays primary and manual/QR alternatives share one
-disclosure instead of repeating the same instructions.
+disclosure instead of repeating the same instructions. Setup and recovery enter
+four digits on the shared profile keypad, like Silo's Apple client. PINs set
+outside that client with letters or a different length cannot be entered here.
+If the saved login itself needs renewal and cannot be recovered, the keypad
+returns to account sign-in. A profile lock stops queued Home and catalog reads
+for that account; it does not prevent other accounts from loading.
 
 If Silo advertises a configured public alias, Plozz keeps approval on the selected
 server's documented `/activate` page, including its reverse-proxy base path.
@@ -81,6 +105,9 @@ not silently rewrite it or move an already-playing stream.
 Address-only edits preserve the existing provider's login-revision-bound playback
 and subtitle grants while updating its API routes. They do not invalidate other
 accounts' providers; a new credential revision still receives a new session store.
+Routine account reloads also preserve an active Silo login's grants for the same
+viewer, so resuming from a retained Home row can open the stream it negotiated.
+Changing profiles or disabling the account does not carry those grants over.
 
 ## Server Home
 
@@ -158,8 +185,15 @@ These Home and device-login contracts were checked at upstream revision
   JWT; this client recovery policy is not a claim that Silo refresh is single-use.
   A refresh proven by transport metrics not to have been transmitted
   restores the original credential for a later retry after an outage; missing
-  evidence is never treated as proof. Library errors retain their real cause,
-  so expired authentication offers sign-in rather than an endless offline retry.
+  evidence is never treated as proof. When Silo explicitly refuses renewal
+  with `503 provider_unavailable` or `503 dependency_unavailable`, it guarantees
+  the session is still valid. Plozz keeps the login and honors `Retry-After`
+  across app restarts (one minute when absent) before the next request can
+  renew it. An unrecognized 503 does not carry that guarantee.
+  An exact native `403 profile_verification_required` on a library read
+  asks for the saved server profile's PIN, not a new account sign-in. Verification
+  is never automatically retried. Only the proof is replaced, and only while
+  the viewer is authorized and the original login and credential still match.
   Silo logins are not cloned through device-to-device transfer or iCloud Keychain.
   With iCloud Sync enabled, the shared encrypted provider channel can use an
   existing login to approve an independent permanent device session. This
@@ -184,11 +218,18 @@ These Home and device-login contracts were checked at upstream revision
   for the server. Anchor-only, empty-ID, older-server and restored cards retain
   bounded detail enrichment to join TVDB-anchored titles to TMDB/IMDb entries.
   The completeness hint is transient, is not persisted, and is not applied to
-  native Home cards. Identity matching, exact library membership, profile scope,
-  cancellation and server cooldowns are unchanged.
+  native Home cards. Background identity scans space native GET attempts by at
+  least 200 ms per connection. Foreground reads, playback and writes do not wait
+  behind that pacing. Queued reads recheck cancellation, login identity and
+  the browsing cooldown before transmitting. Local rate-limit diagnostics count
+  requests and numeric advertised limits, not titles or credentials.
   Episode file resolution and coarse HDR/SDR fields fill missing track-level
   metadata for hero badges; detailed track facts take precedence. An explicit
-  file-level `hdr: false` means SDR even when no video tracks are supplied;
+  progress duration remains authoritative; otherwise a single movie/episode
+  file's duration supplies seconds before falling back to rounded catalog
+  minutes. This keeps matching tracker resumes inside the existing one-second
+  runtime guard without choosing an arbitrary file from multiple versions.
+  An explicit file-level `hdr: false` means SDR even when no video tracks are supplied;
   an absent or null HDR value stays unknown. Unknown audio
   channels never imply stereo or surround. Detail heroes observe source-scoped
   episode metadata separately from the rail, so a later sparse season/resume
@@ -203,7 +244,13 @@ These Home and device-login contracts were checked at upstream revision
   requests are added.
   Progress is read through the paged, library-scoped progress endpoint; Home's
   native next-up selections are corroborated before inclusion in a restricted
-  library view. Versions use the original Silo file ID.
+  library view. Catalog cards advertise that their resume fields are incomplete.
+  Explicit resume-history export supplements the complete selected-library
+  inventory with that scoped feed, then refreshes only resumable item details.
+  Feed entries must belong to the same account, library inventory and media kind;
+  errors never become an empty successful comparison. No whole-library detail
+  hydration or progress inferred from rounded catalog runtime is used.
+  Versions use the original Silo file ID.
   Parent series cards already present in the Home response fill missing episode
   logos and `Series*` identities, including episodes also returned by progress.
   The exact series relationship is checked; resume state and playable episode
@@ -252,6 +299,8 @@ These Home and device-login contracts were checked at upstream revision
   Downloads and scheduled channels remain internal.
 - Watched state and the native Silo watchlist write back to Silo. Batched resume
   synchronization checks each result, not only HTTP success.
+  Resume writes round to whole milliseconds rather than truncating floating-point
+  seconds, preserving tracker positions through a milliseconds/seconds round trip.
   Watched writes use `POST /api/v2/watched/{id}`; unwatched writes use `DELETE`.
   Both accept the native `204 No Content` response and retain the selected
   server-profile headers. This contract is pinned in the
@@ -259,6 +308,9 @@ These Home and device-login contracts were checked at upstream revision
   Failed outbox targets retain their watch intent and use the shared persisted
   retry cooldown rather than retrying on every index or configuration update.
   HTTP 429 honors both numeric and HTTP-date `Retry-After` values.
+  Until the connection's browsing cooldown expires, non-playback reads and
+  writes, including identity hydration and watched-state writes, fail locally.
+  Expiry does not replay a request; the caller must explicitly try again.
 
 ### Watch indicators
 
@@ -332,9 +384,15 @@ TV and mobile use the shared federated search through `MediaProvider.search`.
 Silo searches the native `/catalog` endpoint with `q`, scoped to each enabled
 video library and the authenticated server profile. Results preserve the server's
 order within each library, original content IDs, account/library attribution and
-episode relationships; duplicate content IDs appear once. Disabled Plozz
+episode relationships. Matches from enabled libraries take turns filling the
+result limit so a full movie library cannot hide TV results. Duplicate content IDs appear once. Disabled Plozz
 libraries are not queried. Authentication and server failures remain errors,
 not empty successful searches.
+
+For two- and three-character alphanumeric queries, native `q` only matches
+exact titles. Plozz keeps those hits and supplements them with one bounded
+`title contains` page per movie/series kind in each enabled library, using
+the same profile. It does not enumerate the catalog or expand episode titles.
 
 Catalog cursor sequences keep their initial page size (at most 200), including
 after a short nonterminal page. Silo binds `limit` into the cursor scope, so a

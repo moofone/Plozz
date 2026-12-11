@@ -14,9 +14,26 @@ the item, seasons, and server resume episode so the page can move to the current
 season/episode; an explicit season choice is preserved. An episode return updates
 only the loaded item's watch state — it does not reload children, change seasons,
 or navigate. The parent series page refreshes when revealed after a long absence.
-Home uses a 15-second return threshold; detail uses five minutes on both platforms.
-First appearance does not duplicate loading. Failed series refreshes preserve the
-previous context, and cancellation/source-generation checks reject late responses.
+Home revalidates after every app foreground return, including a fast device
+handoff. In-app navigation retains a 15-second return threshold; detail uses five
+minutes on both platforms. Accepted coordinator requests bypass Home's age gate.
+This intentionally adds a server recheck for short app switches. If the current
+Home load already published resume data, a foreground request queues one follow-up
+pass rather than being lost behind unrelated rows that are still loading.
+First appearance does not duplicate loading. Popping back from a pushed page
+restarts the detail's appearance task; `ItemDetailViewModel.loadIfNeeded()` keeps
+a page whose load finished for the same source and language. If a watch-state
+mutation touched the page or an episode of its series since the last server load
+or return refresh, it runs the return refresh's server fetch instead, because only
+the server can move a series' resume episode; a failed refresh stays pending. An
+interrupted, failed or superseded load, one whose season list or series resume
+lookup failed, or one whose enrichment was suspended by hiding the page, still runs
+again; a kept page restarts an opening-season prefetch the hiding cancelled.
+Collection and discovery loads, and a `reload()` after a server switch, do not
+record completion, so those pages reload on their next reveal. The player's
+full-screen cover does not hide the page, so closing playback reveals it
+unchanged. Failed series refreshes preserve the previous context, and
+cancellation/source-generation checks reject late responses.
 Each mounted page owns its registration, including repeated pushes of one title;
 the modifier cancels refresh work when the page is hidden or the profile resets.
 Single-source playback uses the current detail model's `playbackSources`, not
@@ -27,6 +44,31 @@ App activation is delivered by `ContentRefreshLifecycleReader` rather than a
 view-local `scenePhase` check, so suspend/resume and a long-idle return to Home
 use the same path. See [state management](../state-management.md).
 
+Continue Watching publishes once its own sources, library eligibility and series
+identities have settled, including during silent refresh. It does not wait for
+Recently Added, Watchlist or custom rows. Completing those rows cannot replace
+the already-published resume answer or undo a newer local watch action.
+No new cloud playback channel or cloud invalidation hint participates in this path.
+Existing configuration, alias and watchlist cloud synchronization is unchanged.
+
+Background share catalogue changes mark the next Home visit stale rather than
+replacing the visible lineup during an idle pause. Return, explicit refresh and
+local playback/watch actions remain publication triggers. Profile retirement and
+authorization still fence asynchronous results.
+
+A small native spinner sits at the title-facing edge of Continue Watching's reserved
+status space, eight points from the heading on Apple TV, iPhone and iPad.
+On mobile, the heading doesn't reserve room for an invisible browse
+chevron between its text and the spinner. It animates (or shows a static symbol with Reduce Motion) only while that
+row refreshes, not for unrelated Home requests. Available titles remain usable if
+another source fails. A quiet status button opens error details and retry only
+when selected; it never raises an automatic alert or banner. Existing empty-row
+recovery remains available when no usable titles arrive. A confirmed empty response
+clears Continue Watching instead of restoring yesterday's snapshot, and a failed
+initial refresh cannot reveal cached Continue Watching as current data.
+Provider timeouts and the all-source merge boundary are unchanged: this does not
+promise instantaneous cross-device updates or remove a slow server's own latency.
+
 `ContentRefreshReturnInteractionTests` runs the production movie and series
 detail views in the TV and mobile test hosts. It changes fixture-provider data,
 backgrounds/reactivates the app or pushes/pops another page, then checks the
@@ -34,6 +76,8 @@ rendered progress and episode Play target. Only the provider and absence
 threshold are substituted; actual UIKit/SwiftUI lifecycle delivery is exercised.
 `ContentRefreshSurfaceHostedTests` separately covers request cancellation on
 cover, background, profile reset, identity change, and unmount on both platforms.
+`DetailReturnHostedTests` mounts the production tvOS detail view and counts item
+requests across a full-screen cover, a push/pop, and a remount.
 The deterministic coordinator suite owns the exact production timing boundaries.
 
 `LiveContentRefreshInteractionTests` is a separate opt-in tvOS simulator smoke
@@ -79,6 +123,12 @@ the negative controls. Local evidence:
 71.6 binary and did not reproduce or fix the reported failure.
 
 ## Continue Watching watch actions
+
+A brief first play does not add a series to Home. When a provider already
+identifies an unwatched successor, a below-threshold play leaves it available
+from the beginning. The same rule applies to combined and separate Next Up
+rows, including while a progress write is pending. It does not mark episodes
+watched, infer history from episode numbers, or override an explicit dismissal.
 
 In-progress movies, episodes and videos offer both **Mark as Watched** and
 **Mark as Unwatched** in the shared TV/mobile menu. Mark as Unwatched resets

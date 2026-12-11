@@ -7,7 +7,7 @@ import UIKit
 import XCTest
 @testable import FeatureLiveTV
 
-/// Hosted renders of the real Favourite Filters page, its hold menu and the tag picker at 1080p and 4K tokens, measured against the
+/// Hosted renders of the real Smart Guides page, its hold menu and the tag picker at 1080p and 4K tokens, measured against the
 /// reference renders `mockup-ff-favs.png`, `mockup-ff-tags.png` and `mockup-ff-menu.png` (1 reference pixel = 1 pt, measured from the panel's
 /// top-left). The renders are written to `$PLOZZ_LIVETV_SNAPSHOT_DIR` (default: the temporary directory) with the comparison table.
 @MainActor
@@ -123,7 +123,7 @@ final class LiveTVGlassFilterScreenHostedTests: XCTestCase {
         table = []
     }
 
-    // MARK: Favourite Filters page (reference: mockup-ff-favs.png, panel at 133,466)
+    // MARK: Smart Guides page (reference: mockup-ff-favs.png, panel at 133,466)
 
     /// The reference page is 560 wide; the page is as wide as the tray, so its right-hand parts sit this far left.
     private var panelShift: CGFloat { LiveTVGlassQuickMenuLayout.minWidth - 560 }
@@ -161,9 +161,9 @@ final class LiveTVGlassFilterScreenHostedTests: XCTestCase {
             func band(_ centre: CGFloat, left: CGFloat = 20, right: CGFloat = 480, threshold: UInt8 = 150) -> CGRect? {
                 pixels.ink(in: CGRect(x: left * scale, y: (centre - 24) * scale, width: (right - left) * scale, height: 48 * scale), above: threshold)
             }
-            let new = try XCTUnwrap(band(108), "New Favourite Filter row")
-            row("\(name) New Favourite Filter text left", reference: 39 * scale, app: new.minX, tolerance: 6 * scale)
-            row("\(name) New Favourite Filter centre y", reference: 108 * scale, app: new.midY, tolerance: 8 * scale)
+            let new = try XCTUnwrap(band(108), "New Smart Guide row")
+            row("\(name) New Smart Guide text left", reference: 39 * scale, app: new.minX, tolerance: 6 * scale)
+            row("\(name) New Smart Guide centre y", reference: 108 * scale, app: new.midY, tolerance: 8 * scale)
             let canada = try XCTUnwrap(band(196), "Canada row")
             row("\(name) Canada text left", reference: 39 * scale, app: canada.minX, tolerance: 6 * scale)
             row("\(name) Canada centre y", reference: 196 * scale, app: canada.midY, tolerance: 8 * scale)

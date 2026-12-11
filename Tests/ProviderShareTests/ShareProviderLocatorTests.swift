@@ -10,6 +10,22 @@ import XCTest
 /// SMB-style entry (modification time, no ETag) falls back to
 /// `.modificationTime`, and an entry with neither is rejected.
 final class ShareProviderLocatorTests: XCTestCase {
+    func testLinkFindsUnindexedFileWithoutMetadataAndNeverSubstitutesAnotherFile() async throws {
+        let dir = try RemoteFileEntry(relativePath: "Personal", kind: .directory)
+        let file = try RemoteFileEntry(relativePath: "Personal/Clip #1.mp4", kind: .file, size: 40)
+        let fs = LocatorFakeFileSystem(statEntry: file, directoryTree: ["": [dir], "Personal": [file]])
+        let provider = makeProvider(stat: file, fileSystem: fs)
+        addTeardownBlock { await provider.teardown() }
+        let owner = MediaDeepLink.fingerprint("share:test")
+        let folderKey = MediaDeepLink.fileComponent(dir.name, owner: owner)
+        let item = try await provider.linkedFile(components: [folderKey, MediaDeepLink.fileComponent(file.name, owner: owner)], owner: owner)
+        XCTAssertEqual(item.id, "f:" + file.relativePath)
+        XCTAssertEqual(item.selectedVersionID, file.relativePath)
+        do {
+            _ = try await provider.linkedFile(components: [folderKey, MediaDeepLink.fileComponent("Gone.mp4", owner: owner)], owner: owner)
+            XCTFail("A different file must not replace the missing one")
+        } catch AppError.notFound {}
+    }
     func testBluRayFolderPlaybackUsesOneManifestAcrossShareTransports() async throws {
         let root = "Test Pattern (2026)/BDMV"
         let index = try RemoteFileEntry(
@@ -836,6 +852,21 @@ final class ShareProviderLocatorTests: XCTestCase {
         XCTAssertEqual(locator.representation.identity.value, "\"get-validator\"")
         let ordinary = try await fileSystem.stat(relativePath: "movie.mkv")
         XCTAssertNil(ordinary.strongETag)
+    }
+
+    func testTrackerPauseMeasuresUnplayedFileWithoutTrustingCatalogRuntime() async throws {
+        let file = try RemoteFileEntry(relativePath: "movie.mkv", kind: .file, size: 4096,
+                                       modifiedAt: Date(timeIntervalSince1970: 10))
+        let prober = LocatorStreamProber(facts: ProbedStreamFacts(durationSeconds: 596.48))
+        let provider = makeProvider(stat: file, streamProber: prober)
+        var item = MediaItem(id: "f:movie.mkv", title: "Film", kind: .movie, runtime: 600)
+        let seconds = try await provider.trackerResumeDuration(for: item)
+        XCTAssertEqual(seconds, 596.48)
+        item.versions = [.init(id: "movie.mkv"), .init(id: "other-cut.mkv")]
+        let ambiguous = try await provider.trackerResumeDuration(for: item)
+        XCTAssertNil(ambiguous)
+        let count = await prober.callCount
+        XCTAssertEqual(count, 1)
     }
 
     func testSupplementalProbeIsCachedAndPropagatesAtmosIntoPlayback() async throws {

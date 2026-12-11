@@ -54,12 +54,16 @@ struct LiveTVShellDestination: View {
     let onExpandedChange: (Bool) -> Void
 
     @Environment(ProfilesModel.self) private var profiles
+    @Environment(PlaybackSettingsModel.self) private var playbackSettings: PlaybackSettingsModel?
     @Environment(LiveTVGuidePreparationModel.self) private var guidePreparation: LiveTVGuidePreparationModel?
+    @Environment(LiveTVAlternateAddressesModel.self) private var liveTVAlternateAddresses: LiveTVAlternateAddressesModel?
     @Environment(LiveTVExtraGuidesModel.self) private var extraGuides: LiveTVExtraGuidesModel?
     @Environment(NavigationStyleSettingsModel.self) private var navigationStyle: NavigationStyleSettingsModel?
     @Environment(GlassPerformanceModel.self) private var glassPerformance: GlassPerformanceModel?
     @Environment(DisplayVeilModel.self) private var displayVeil: DisplayVeilModel?
     @Environment(\.managedProviderSetupRouter) private var providerSetupRouter
+    @Environment(\.profileSourceDestination) private var profileSourceDestination
+    @Environment(\.profileSourceGuideStore) private var profileSourceGuideStore
     @State private var hidesNavigation = false
     @State private var liveOutputGroup = LiveChannelOutputGroup()
     private let preferencesStore: LiveTVPreferencesStore
@@ -113,12 +117,16 @@ struct LiveTVShellDestination: View {
         RetainedFullscreenWorkspace {
             navigationContent
                 .environment(profiles)
+                .environment(playbackSettings)
                 .environment(guidePreparation)
+                .environment(liveTVAlternateAddresses)
                 .environment(extraGuides)
                 .environment(navigationStyle)
                 .environment(glassPerformance)
                 .environment(displayVeil)
                 .environment(\.managedProviderSetupRouter, providerSetupRouter)
+                .environment(\.profileSourceDestination, profileSourceDestination)
+                .environment(\.profileSourceGuideStore, profileSourceGuideStore)
         }
         .ignoresSafeArea()
     }
@@ -198,6 +206,9 @@ struct LiveTVShellDestination: View {
                             liveBufferPreference: { LivePlaybackBufferStore().load() },
                             liveAdaptiveCushion: playback.isMultiview ? { nil } : { [scope = playback.channel.bufferAdaptationScope(namespace: preferencesNamespace)] in
                                 scope.targetSeconds()
+                            },
+                            videoUpscalingPreference: { [preferencesNamespace] in
+                                PlaybackSettingsStore(namespace: preferencesNamespace).load().videoUpscaling
                             }
                         ),
                         onCompleted: completeLibraryChannelPlayback
@@ -275,36 +286,49 @@ struct LiveTVShellSourcesDestination: View {
     var isPresented = true
     var isProfileAuthorized: @MainActor () -> Bool = { true }
     var settingsPreferences: AnyView? = nil
+    var sourcePresentation: LiveTVSourcesView.Presentation = .settingsPane
     @Environment(ProfilesModel.self) private var profiles
 
     var body: some View {
-        LiveTVCatalogStorageView(load: { try LiveTVCatalogStorage.cache(profileID: profileID) }) { cache in
-            LiveTVLibraryRuntimeView(profileID: profileID, profiles: profiles, accounts: accountsProviders) { library in
-                LiveTVSourcesRuntimeView(
-                    profileID: profileID, namespace: preferencesNamespace,
-                    profiles: profiles, accounts: accountsProviders, cache: cache,
-                    isPresented: isPresented, isProfileAuthorized: isProfileAuthorized
-                ) { runtime in
-                    LiveTVShellSourcesContent(
-                        runtime: runtime, library: library, accounts: accountsProviders,
-                        connectServer: connectServer, didConfigurePlaylist: didConfigurePlaylist,
-                        settingsPreferences: settingsPreferences
-                    )
+        if sourcePresentation.supportsAccount(in: accountsProviders.liveTVServerChoices) {
+            LiveTVCatalogStorageView(load: { try LiveTVCatalogStorage.cache(profileID: profileID) }) { cache in
+                if sourcePresentation.isProfileSection {
+                    sources(cache: cache, library: nil)
+                } else {
+                    LiveTVLibraryRuntimeView(profileID: profileID, profiles: profiles, accounts: accountsProviders) { library in
+                        sources(cache: cache, library: library)
+                    }
                 }
             }
+            .id(preferencesNamespace)
+            .id(profileID)
         }
-        .id(preferencesNamespace)
-        .id(profileID)
+    }
+
+    private func sources(cache: LiveTVIndexedCache, library: LiveTVLibraryRuntime?) -> some View {
+        LiveTVSourcesRuntimeView(
+            profileID: profileID, namespace: preferencesNamespace,
+            profiles: profiles, accounts: accountsProviders, cache: cache,
+            isPresented: isPresented, isProfileAuthorized: isProfileAuthorized
+        ) { runtime in
+            LiveTVShellSourcesContent(
+                runtime: runtime, library: library, accounts: accountsProviders, preferencesNamespace: preferencesNamespace,
+                connectServer: connectServer, didConfigurePlaylist: didConfigurePlaylist,
+                settingsPreferences: settingsPreferences, sourcePresentation: sourcePresentation
+            )
+        }
     }
 }
 
 struct LiveTVShellSourcesContent: View {
     let runtime: LiveTVSourcesRuntime
-    let library: LiveTVLibraryRuntime
+    let library: LiveTVLibraryRuntime?
     let accounts: AccountsProvidersModel
+    var preferencesNamespace: String? = nil
     let connectServer: (() -> Void)?
     let didConfigurePlaylist: () -> Void
     var settingsPreferences: AnyView? = nil
+    var sourcePresentation: LiveTVSourcesView.Presentation = .settingsPane
     @State private var managesChannels = false
     @State private var scansChannels = false
     @State private var scanOfferSourceID: String?
@@ -312,7 +336,11 @@ struct LiveTVShellSourcesContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             LiveTVSourcesView(
-                store: runtime.store, catalog: runtime.catalog, presentation: .settingsPane,
+                store: runtime.store, catalog: runtime.catalog, presentation: sourcePresentation,
+                playlistRecovery: .init(
+                    eligible: accounts.recoverablePlaylistAccountIDs(referencedBy:),
+                    restore: accounts.recoverPlaylistAccount(_:referencedBy:for:)
+                ),
                 serverChoices: accounts.liveTVServerChoices,
                 serverProviderResolver: accounts.liveTVProviderResolver(),
                 connectServer: connectServer, didConfigurePlaylist: didConfigurePlaylist,
@@ -320,9 +348,17 @@ struct LiveTVShellSourcesContent: View {
                 scanChannels: { scansChannels = true },
                 scanCoordinator: runtime.scanBinding.coordinator,
                 didImportPlaylist: { scanOfferSourceID = $0 },
-                settingsPreferences: settingsPreferences,
-                automaticChannels: library.automaticChannelsPresentation,
-                customChannelCount: library.service.visibleDefinitions.filter { !$0.isAutomatic }.count
+                settingsPreferences: settingsPreferences.map { preferences in
+                    // My Channels (the guide's set-up, also in its filter list) heads the settings, before Smart Guides.
+                    AnyView(Group {
+                        if sourcePresentation == .settingsPane, runtime.isPresentationCurrent {
+                            LiveTVLineupSettingsLink(namespace: preferencesNamespace)
+                        }
+                        preferences
+                    })
+                },
+                automaticChannels: library?.automaticChannelsPresentation,
+                customChannelCount: library?.service.visibleDefinitions.filter { !$0.isAutomatic }.count ?? 0
             )
             if let scanOfferSourceID, runtime.isPresentationCurrent {
                 LiveTVScanImportOffer(
@@ -332,15 +368,15 @@ struct LiveTVShellSourcesContent: View {
             }
         }
         .settingsPageDestination(isPresented: $managesChannels) {
-            LiveTVShellLibraryChannelsDestination(runtime: runtime, library: library)
+            if let library { LiveTVShellLibraryChannelsDestination(runtime: runtime, library: library) }
         }
         .settingsPageDestination(isPresented: $scansChannels) {
             LiveTVSourcesScanView(runtime: runtime) {
                 LiveTVScanSourcesView(
                     coordinator: runtime.scanBinding.coordinator,
-                    sourceNames: Dictionary(uniqueKeysWithValues: runtime.catalog.imports.configuration.playlists.map {
-                        ($0.id, $0.name)
-                    })
+                    sourceNames: LiveTVScanSourcesView.sourceNames(for: runtime.catalog.imports.configuration),
+                    filterOptions: runtime.catalog.catalog.scanFilterOptions(),
+                    isLoadingCatalog: runtime.catalog.isLoading
                 )
             }
         }

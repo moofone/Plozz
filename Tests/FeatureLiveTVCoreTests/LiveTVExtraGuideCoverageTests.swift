@@ -12,29 +12,30 @@ final class LiveTVExtraGuideCoverageTests: XCTestCase {
             guideID: guideID, groups: [group])
     }
 
-    func testExtraGuideOnlyCountsRowsTheProviderGuideHasNoListingsFor() {
+    func testExtraGuideTakesPriorityOverProviderGuideAndProviderFillsGaps() {
         let rows = [
             channel("amc", "US: AMC HD", group: "US| ENTERTAINMENT"),
             channel("wgn", "US: ESPN HD", group: "US| ENTERTAINMENT"),
+            channel("cnn", "US: CNN HD", group: "US| NEWS"),
             channel("none", "US: Nothing Anywhere", group: "US| ENTERTAINMENT")
         ]
-        let provider = ["AMC.us": ["AMC"]]
+        let provider = ["AMC.us": ["AMC"], "CNN.us": ["CNN"]]
         let extra = ["AMC.us": ["AMC"], "ESPN.us": ["ESPN"]]
         let coverage = LiveTVGuideCoverage.measure(
-            channels: rows, stations: provider, stationsWithListings: ["AMC.us"],
+            channels: rows, stations: provider, stationsWithListings: ["AMC.us", "CNN.us"],
             extraStations: extra, extraStationsWithListings: ["AMC.us", "ESPN.us"]
         )
-        XCTAssertEqual(coverage.matched, 2)
-        XCTAssertEqual(coverage.sources["name"], 1, "AMC keeps the provider's match")
-        XCTAssertEqual(coverage.extraGuideRows, 1, "Only ESPN comes from the extra guide")
-        XCTAssertTrue(coverage.logLine.contains("name-foreign-feed:0,extra:1 channels="), coverage.logLine)
+        XCTAssertEqual(coverage.matched, 3)
+        XCTAssertEqual(coverage.extraGuideRows, 2, "Extra guide takes priority for AMC and supplies ESPN")
+        XCTAssertEqual(coverage.sources["name"], 1, "Provider guide fills CNN that the extra guide lacked")
+        XCTAssertTrue(coverage.logLine.contains("name:1,name-foreign-feed:0,iptv-org:0,extra:2 channels="), coverage.logLine)
     }
 
     func testCoverageLineIsUnchangedWithoutAnExtraGuide() {
         let rows = [channel("amc", "US: AMC HD", group: "US| ENTERTAINMENT")]
         let coverage = LiveTVGuideCoverage.measure(channels: rows, stations: ["AMC.us": ["AMC"]])
         XCTAssertNil(coverage.extraGuideRows)
-        XCTAssertTrue(coverage.logLine.contains("name-foreign-feed:0 channels="), coverage.logLine)
+        XCTAssertTrue(coverage.logLine.contains("name-foreign-feed:0,iptv-org:0 channels="), coverage.logLine)
         XCTAssertFalse(coverage.logLine.contains("extra"))
     }
 
@@ -129,6 +130,15 @@ final class LiveTVExtraGuideCoverageTests: XCTestCase {
         }
         report.append("filledByCountry\t" + byCountry.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ","))
         if let out = value("PLOZZ_EXTRA_GUIDE_REPORT") { try report.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8) }
+        if let out = value("PLOZZ_EXTRA_GUIDE_UNMATCHED") {
+            var unmatchedLines: [String] = []
+            for channel in merged.unmatched {
+                let code: String
+                if case .country(let c) = classifier.placement(of: channel) { code = c } else { code = "" }
+                unmatchedLines.append([code, channel.groups?.first ?? "", channel.name, channel.guideID ?? ""].joined(separator: "\t"))
+            }
+            try unmatchedLines.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
+        }
         XCTAssertGreaterThanOrEqual(merged.matched, alone.matched)
         XCTAssertGreaterThan(merged.linear, 0)
     }

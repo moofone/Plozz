@@ -79,8 +79,7 @@ public struct NavigationLibrariesDetailView: View {
         #if os(iOS)
         let keys = NavigationDestinationDefaults.iOS(
             visibleLibraries: includesIndividualLibraries ? visible : [],
-            hasMusic: !excludedKeys.contains(NavigationLibraryLayout.musicKey)
-                && AppReleaseChannel.current.isBeta && visible.contains { $0.library.isMusic }
+            hasMusic: AppReleaseChannel.current.isBeta
         )
         let automaticallyHiddenDestinations = NavigationDestinationDefaults.iOSAutomaticallyHiddenKeys(available: keys)
         #else
@@ -142,10 +141,15 @@ public struct NavigationLibrariesDetailView: View {
                 } icon: {
                     Image(systemName: "arrow.uturn.backward")
                 }
+                #if !os(iOS)
                 .frame(maxWidth: .infinity)
+                #endif
             }
             #if os(iOS)
-            .buttonStyle(.borderless)
+            .plozzInlineActionButton()
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .contain)
+            .padding(.bottom, MobileSettingsMetrics.rowInset - MobileSettingsMetrics.controlVerticalInset)
             #else
             .buttonStyle(SettingsFormButtonStyle())
             #endif
@@ -162,7 +166,6 @@ public struct NavigationLibrariesDetailView: View {
             NavigationLibraryLayout.searchKey: .init(title: Text("Search"), symbolName: "magnifyingglass"),
             NavigationLibraryLayout.watchlistKey: .init(title: Text("Watchlist"), symbolName: "bookmark.fill"),
             NavigationLibraryLayout.upcomingKey: .init(title: Text("Upcoming"), symbolName: "calendar"),
-            NavigationLibraryLayout.discoverKey: .init(title: Text("Discover"), symbolName: "sparkles"),
             NavigationLibraryLayout.musicKey: .init(title: Text("Music"), symbolName: "music.note"),
             NavigationLibraryLayout.downloadsKey: .init(title: Text("Downloads"), symbolName: "arrow.down.circle"),
             NavigationLibraryLayout.settingsKey: .init(title: Text("Settings"), symbolName: "gearshape.fill"),

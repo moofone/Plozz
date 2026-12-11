@@ -24,6 +24,15 @@ every design will be the right fit. For bigger redesigns, sharing an idea or
 mockup early can help avoid spending time on an approach I might take in a
 different direction.
 
+For settings changes, see [Settings copy and placement](../docs/swiftui-guidelines.md#settings-copy-and-placement)
+for examples of plain rows, group footers, and explanations that belong with a choice.
+
+Hero and tab-navigation continuity rules are part of the UX contract: read the
+[SwiftUI guidelines](../docs/swiftui-guidelines.md#hero-continuity) before
+changing hero artwork, wordmark reveals, action rows, or tab root requests.
+Those changes need rendered/hosted coverage and a device check, not only a
+compile.
+
 ### Before opening a PR
 
 Review the final diff yourself. **Independent agent review before submission
@@ -50,8 +59,16 @@ not just Jellyfin and Plex. Shares and IPTV each group several protocols:
 | --- | --- |
 | Media servers | Jellyfin, Plex, Emby, Silo |
 | Music server | Navidrome / Subsonic / OpenSubsonic (music-only; development/TestFlight) |
-| Network shares | SMB, WebDAV, NFS, SFTP, FTP |
-| IPTV | M3U playlists and Xtream accounts; XMLTV guides |
+| Network shares | SMB, WebDAV, NFS, SFTP, FTP/FTPS |
+| IPTV / Live TV | M3U playlists and Xtream accounts with XMLTV guides; authorized Plex, Jellyfin and Emby channels; scheduled library channels |
+
+These describe current code support, not availability in every distributed
+build. Music is implemented on Apple TV, iPhone and iPad; this checkout gates
+mobile music and Navidrome/Subsonic onboarding to development/TestFlight.
+Features depend on the source, platform and release channel. Shares use
+Plozz's local catalog and watch state rather than a media server's library or
+transcoding APIs; Subsonic contributes music only. Live TV remains experimental
+and Plozz supplies no channels or IPTV subscription.
 
 **Jellyfin and Plex are co-equal backends.** Use `MediaProvider` above the provider
 layer and respect capability differences. Emby shares Jellyfin's implementation
@@ -71,7 +88,10 @@ and discussions before [filing a report](https://github.com/brandomoore/Plozz/is
 Reuse matching issues; distinguish related problems and post-release regressions.
 
 - **Bug report:** describe expected and actual behavior, reproduction steps when
-  known, affected media source, app version/build, and device/OS.
+  known, affected media source, app version/build, and device/OS. If you sent
+  diagnostics from **Settings → Help & Diagnostics → Send Diagnostics**, include
+  the five-character **Report code** in your GitHub issue or Discord bug post.
+  Sending diagnostics is optional.
 - **Feature request:** explain the problem and intended outcome.
 - **Translation correction:** include the language, screen, current wording, and
   suggested correction.
@@ -84,8 +104,9 @@ TestFlight), unless a maintainer requests one; feature requests can precede code
 
 Reference existing issues in the fixing commit itself with `Refs #123`
 (`Refs owner/repo#123` across repositories), not just in the PR.
-For app changes, never use closing keywords (`Fixes`, `Closes`, `Resolves`):
-reports stay open until affected platforms reach external TestFlight.
+For app changes, never use closing keywords (`Fixes`, `Closes`, `Resolves`).
+The watcher closes a declared complete fix when it reaches `main` and tells
+reporters it is coming in the next TestFlight. Closure does not mean delivery.
 When the whole report is implemented, add one trailer per issue:
 
 ```text
@@ -99,10 +120,38 @@ TestFlight-Issue: 177 [tvOS]
 Platforms: `tvOS`, `iOS`, or `tvOS,iOS` (`iOS` includes iPad). Partial fixes use
 only `Refs`; reopened issues need a new declaration. Never use
 `TestFlight-Fix: #...`: GitHub treats it as an immediate closing reference.
+Branch pushes, pull requests to `main`, and the local main-landing hook check
+incoming declarations without API access. Run the same check locally with
+`python3 tools/testflight-resolutions.py --lint origin/main HEAD`. An existing
+quarantine does not block unrelated changes. If two branches declare the same
+issue independently, integrate both and declare the complete fix on that history.
 
 The [delivery watcher](../docs/discord-bridge.md#delivery-gated-issue-resolution)
-verifies release availability before closing GitHub and linked Discord reports.
+posts the build number on the closed GitHub issue and archives linked Discord
+reports only after verifying external availability on every affected platform.
 Non-app issue closure remains maintainer-managed.
+
+### Preserving contribution credit
+
+When adopting another person's work, preserve the original human author and
+co-author attribution, source PR/issue references, and copyright/license notices.
+Keep attribution with the change, not only in a PR comment or the README:
+
+- Preserve authorship when merging or cherry-picking; use `git cherry-pick -x`
+  to retain the original commit reference.
+- For an adaptation or squash, carry forward the relevant `Refs #N` lines,
+  identify the original author and source commit, and retain applicable human
+  `Co-authored-by` trailers. State which part was adopted; do not imply that an
+  entire PR was accepted when it was not.
+- If a published commit omitted attribution, add a follow-up record linking
+  the original contribution and its integration. Do not silently rewrite
+  published history to repair credit.
+
+Before landing **each merged or adopted community PR**, link it under its author's
+entry in [CONTRIBUTORS.md](../CONTRIBUTORS.md), even if the original commits are
+retained or the author is already listed. Count each PR once. For a first
+contribution, add the README portrait and its provenance; keep the contributor
+order in sync when counts change. The app-delivery issue rules above still apply.
 
 ## Building & running
 
@@ -173,6 +222,11 @@ The package runner takes test target names; omitting them runs its full matrix.
 Both examples target tvOS simulators. iOS presentation coverage is separate;
 see the [testing policy](../docs/testing-policy.md) for runners and selection.
 Do not use desktop `swift test` for this Apple-platform package.
+
+Changes to hero first paint, shared animation, or cross-tab navigation state
+need a regression that exercises the surface (rendered/hosted fixture or an
+app-hosted interaction), plus a manual device/simulator recipe. A guard that
+only scans source text is not behavior coverage.
 
 Report exact commands and pass/fail/skip results, plus a short manual recipe:
 source, OS/device or simulator, settings, steps, and expected/actual behavior.

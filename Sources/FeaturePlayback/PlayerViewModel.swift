@@ -1,5 +1,6 @@
 #if canImport(AVFoundation)
 import Foundation
+import OpenSubtitlesService
 import AVFoundation
 import Observation
 import CoreModels
@@ -70,18 +71,21 @@ public final class PlayerViewModel {
         /// only to decide whether identical criteria can survive the handoff.
         public let prefetchedDynamicRange: SourceDynamicRange?
         public let inheritedPreservedDynamicRange: SourceDynamicRange?
+        public let keptDisplayRange: SourceDynamicRange?
         public init(
             itemID: String,
             request: PlaybackRequest,
             engineKind: PlaybackEngineKind,
             prefetchedDynamicRange: SourceDynamicRange? = nil,
-            inheritedPreservedDynamicRange: SourceDynamicRange? = nil
+            inheritedPreservedDynamicRange: SourceDynamicRange? = nil,
+            keptDisplayRange: SourceDynamicRange? = nil
         ) {
             self.itemID = itemID
             self.request = request
             self.engineKind = engineKind
             self.prefetchedDynamicRange = prefetchedDynamicRange
             self.inheritedPreservedDynamicRange = inheritedPreservedDynamicRange
+            self.keptDisplayRange = keptDisplayRange
         }
 
         public func withPrefetchedDynamicRange(
@@ -92,17 +96,19 @@ public final class PlayerViewModel {
                 request: request,
                 engineKind: engineKind,
                 prefetchedDynamicRange: range,
-                inheritedPreservedDynamicRange: inheritedPreservedDynamicRange
+                inheritedPreservedDynamicRange: inheritedPreservedDynamicRange,
+                keptDisplayRange: keptDisplayRange
             )
         }
 
-        public func inheritingPreservedDisplayMode(_ inherits: Bool) -> Self {
+        public func inheritingPreservedDisplayMode(_ inherits: Bool, keepingRange: Bool = false) -> Self {
             Self(
                 itemID: itemID,
                 request: request,
                 engineKind: engineKind,
                 prefetchedDynamicRange: prefetchedDynamicRange,
-                inheritedPreservedDynamicRange: inherits ? handoffRange : nil
+                inheritedPreservedDynamicRange: inherits ? handoffRange : nil,
+                keptDisplayRange: keepingRange || inherits ? handoffRange : nil
             )
         }
 
@@ -175,8 +181,36 @@ public final class PlayerViewModel {
     /// pending-range value, allowing the view to restart its pre-probe veil.
     public private(set) var dynamicRangeTransitionToken = UUID()
 
+    /// With both tvOS matching settings off, fade without waiting for a handshake.
+    @ObservationIgnored var displayMatchesContent = true
+    @ObservationIgnored var onDemandVeil: HDRTransitionModel?
+
+    public func enableOnDemandDisplayTransitions() {
+        #if os(tvOS)
+        displayMatchesContent = DisplayContentMatching.isEnabled
+        let veil = HDRTransitionModel()
+        veil.isDynamicRangeFadeEnabled = fadesOnDynamicRangeChange
+        veil.isFrameRateFadeEnabled = fadesOnFrameRateChange
+        onDemandVeil = veil
+        #endif
+    }
+
+    public func fadeBeforeEpisodeHandoff(keepingRange: Bool) async {
+        guard let onDemandVeil, !isDismissingForDisplayTransition else { return }
+        let kind: DisplayTransitionKind? = keepingRange
+            ? (fadesOnFrameRateChange ? .frameRate : nil) : exitVeilKind
+        onDemandVeil.beginOnDemandExit(kind: kind, destination: .episodeHandoff)
+        await onDemandVeil.awaitVeilOpaque()
+    }
+
+    public func cancelEpisodeHandoffFade() {
+        if onDemandVeil?.exitDestination == .episodeHandoff { onDemandVeil?.cancelTransition() }
+    }
+
+    public var isDismissingForDisplayTransition: Bool { onDemandVeil?.exitDestination == .dismissal }
+
     /// Which display handshake leaving this playback has to hide, or `nil` for
-    /// none (dismiss immediately, raising no needless black).
+    /// none (a quick on-demand fade without a display-settle wait).
     ///
     /// tvOS only. The veil exists to cover an HDMI mode switch, and only tvOS
     /// drives one — `makeDisplayCriteria` is `#if os(tvOS)`, and the
@@ -194,8 +228,8 @@ public final class PlayerViewModel {
         #if os(tvOS)
         let isDynamicRangeExit = effectiveDynamicRange.bestAvailable?.isHDR
             ?? effectiveDynamicRange.isAwaitingEngineProbe
-        if isDynamicRangeExit, playbackSettings.fadeOnDynamicRangeChange { return .dynamicRange }
-        if playbackSettings.fadeOnFrameRateChange { return .frameRate }
+        if isDynamicRangeExit, fadesOnDynamicRangeChange { return .dynamicRange }
+        if fadesOnFrameRateChange { return .frameRate }
         return nil
         #else
         return nil
@@ -206,7 +240,7 @@ public final class PlayerViewModel {
     /// tvOS only, for the same reason as ``exitVeilKind``.
     var fadesOnDynamicRangeChange: Bool {
         #if os(tvOS)
-        playbackSettings.fadeOnDynamicRangeChange
+        displayMatchesContent && playbackSettings.fadeOnDynamicRangeChange
         #else
         false
         #endif
@@ -214,7 +248,7 @@ public final class PlayerViewModel {
 
     var fadesOnFrameRateChange: Bool {
         #if os(tvOS)
-        playbackSettings.fadeOnFrameRateChange
+        displayMatchesContent && playbackSettings.fadeOnFrameRateChange
         #else
         false
         #endif
@@ -271,6 +305,8 @@ public final class PlayerViewModel {
         get { controls.controlBar.discVideosOpen }
         set { controls.controlBar.discVideosOpen = newValue }
     }
+    /// The kind of the title being played, for choosing a sound profile. `nil` until known.
+    public var currentItemKind: MediaItemKind? { request?.item.kind ?? initialPlaybackItem?.kind }
     public var hasDiscVideos: Bool {
         if case .networkDisc = request?.playbackSource { return true }
         return false
@@ -336,6 +372,7 @@ public final class PlayerViewModel {
     /// to play when the title has multiple versions; `nil` plays the default.
     private let mediaSourceID: String?
     private let behavior: SubtitleBehavior
+    private let subtitleProfileID: String?
     private var style: SubtitleStyle
     /// The resolved per-content-type subtitle policy for this profile (design
     /// §5.0/§5.3): base mirrors `behavior`, with optional per-category
@@ -356,6 +393,54 @@ public final class PlayerViewModel {
     private let playbackSettings: PlaybackSettings
     public var volumeBrightnessGesturesEnabled: Bool { playbackSettings.volumeBrightnessGestures }
     @ObservationIgnored private var dolbyVisionFELOverride: Bool?
+    @ObservationIgnored private var videoUpscalingOverride: VideoUpscaling?
+    @ObservationIgnored private(set) var videoUpscalingTask: Task<Void, Never>?
+
+    public func setVideoUpscaling(_ selection: VideoUpscaling) {
+        guard !didStop, phase == .ready, videoUpscalingTask == nil,
+              engine.canChangeVideoUpscaling, let request,
+              controls.upscaling.selection != selection else { return }
+        let token = engineToken
+        let generation = dynamicRangeLoadGeneration
+        let currentEngine = engine
+        controls.upscaling.isChanging = true
+        controls.upscaling.error = nil
+        videoUpscalingTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if engineToken == token, dynamicRangeLoadGeneration == generation {
+                    controls.upscaling.isChanging = false
+                    videoUpscalingTask = nil
+                }
+            }
+            do {
+                guard let resolved = await resolvedVideoUpscaling(for: request, preference: selection) else { return }
+                try Task.checkCancellation()
+                guard !didStop, engineToken == token, dynamicRangeLoadGeneration == generation else { return }
+                try await currentEngine.setVideoUpscaling(resolved)
+                try Task.checkCancellation()
+                guard !didStop, engineToken == token, dynamicRangeLoadGeneration == generation else { return }
+                videoUpscalingOverride = selection
+                controls.upscaling.selection = selection
+                controls.engineCapabilities = currentEngine.capabilities
+            } catch is CancellationError {
+                // A new load or player teardown owns the session.
+            } catch {
+                guard !didStop, !Task.isCancelled, engineToken == token,
+                      dynamicRangeLoadGeneration == generation else { return }
+                PlozzLog.playback.error("Could not change video upscaling during playback.")
+                controls.upscaling.error = "Couldn't change upscaling. Try again."
+            }
+        }
+    }
+
+    private func cancelVideoUpscalingChange() {
+        videoUpscalingTask?.cancel()
+        videoUpscalingTask = nil
+        controls.upscaling.isChanging = false
+        controls.upscaling.isAvailable = false
+        controls.upscaling.error = nil
+    }
 
     public func setDolbyVisionFELConversion(_ enabled: Bool) {
         guard !didStop, phase == .ready, controls.felConversion.isAvailable,
@@ -369,7 +454,7 @@ public final class PlayerViewModel {
         playbackSettings[keyPath: tab.visibilityKeyPath]
     }
     private let streamingQuality = StreamingPlaybackState()
-    public var streamingOptions: StreamingPlaybackOptions? { streamingQuality.options }
+    public var streamingOptions: StreamingPlaybackOptions? { streamingQuality.effectiveOptions }
     public var streamingQualitySupport: StreamingQualitySupport {
         (provider as? any StreamingQualityProviding)?.streamingQualitySupport ?? .standard
     }
@@ -386,7 +471,7 @@ public final class PlayerViewModel {
             ? currentResumePosition()
             : streamingResumePosition ?? startPositionOverride ?? controls.currentSeconds)
         return PlaybackContinuation(
-            position: max(0, position), streamingOptions: streamingOptions,
+            position: max(0, position), streamingOptions: streamingQuality.options,
             intendsPlayback: intendsPlayback, speed: controls.playbackSpeed,
             tracks: phase == .ready ? subtitleController.streamSnapshot()
                 : streamingTrackSnapshot ?? subtitleController.streamSnapshot()
@@ -394,13 +479,29 @@ public final class PlayerViewModel {
     }
     public var streamingQualityError: StreamingQualityError? { streamingQuality.error }
     public var playbackFailureReport: PlaybackDiagnosticReport? { streamingQuality.failureReport }
+    private var recoverableOriginalSource: String? {
+        guard !didStop, case .failed = phase, streamingQualityAvailable,
+              streamingOptions?.requiresConversionPolicy == true,
+              case .conversionUnavailable(let sourceID) = streamingQuality.error else { return nil }
+        return sourceID
+    }
+    var canRetryOriginalQuality: Bool { recoverableOriginalSource != nil }
+
+    func retryOriginalQuality() {
+        guard let sourceID = recoverableOriginalSource else { return }
+        streamingMediaSourceID = sourceID
+        streamingQuality.recoveringOriginal = true
+        streamingQuality.fallbackCodec = nil
+        engineHandoff.resetFallbackState()
+        restartStreamingRendition()
+    }
     public var showsForcedTranscodingFailureHint: Bool {
         guard case .failed = phase, streamingQuality.forceTranscodingSelected,
               streamingOptions?.forceTranscoding == true else { return false }
         if let request { return request.isTranscoding }
         // A conversion can be refused before the server supplies a stream.
         switch streamingQuality.error {
-        case .unavailable, .unsupported, .noCompatibleStream, .codecUnavailable, .plexDecision:
+        case .unavailable, .unsupported, .noCompatibleStream, .conversionUnavailable, .codecUnavailable, .plexDecision:
             return true
         case .serverRefusal(_, let reason):
             return reason == .transcodingDisabled || reason == .conversionToolUnavailable
@@ -533,9 +634,11 @@ public final class PlayerViewModel {
                 != request.map({ RemoteSubtitleContext(request: $0) }) else { return }
             subtitleAcquisition?.cancelAll()
             controls.subtitleDownload.state = .idle
+            controls.subtitleDownload.canSearch = request != nil && !OfflineMode.shared.isEnabled && subtitleAcquisition?.canSearch == true
         }
     }
     @ObservationIgnored private var nowPlaying: VideoNowPlayingCoordinator?
+    @ObservationIgnored private var recordedPlayedStreamFacts: (itemID: String, facts: PlayedStreamFacts)?
     @ObservationIgnored var streamingSessionMaintenance = StreamingSessionMaintenance()
     @ObservationIgnored private var systemResumeTask: Task<Void, Never>?
     @ObservationIgnored private var isInBackground = false
@@ -607,6 +710,7 @@ public final class PlayerViewModel {
     /// be adopted by ``startPlayback`` instead of re-resolving over the network.
     private var adoptedResolved: PrefetchedPlayback?
     private var pendingPreservedDynamicRange: SourceDynamicRange?
+    @ObservationIgnored private var pendingKeptDisplayRange: SourceDynamicRange?
 
     /// Resolves the surrounding episodes (previous, next) for the playing item,
     /// off the main actor. `nil` for non-episode playback.
@@ -695,6 +799,7 @@ public final class PlayerViewModel {
         }
     }
     @ObservationIgnored private var playlistAdvanceTask: Task<Void, Never>?
+    @ObservationIgnored private var playlistCardTask: Task<Void, Never>?
 
     /// Durable cross-server convergence hook, called once on `stop()` with the final
     /// position and watched percentage. The AppShell wires this to enqueue a
@@ -778,6 +883,7 @@ public final class PlayerViewModel {
         spoilerSettings: SpoilerSettings = .default,
         seriesTrackStore: (any SeriesTrackPreferenceStoring)? = nil,
         seriesAccountFallbackID: String? = nil,
+        subtitleProfileID: String? = nil,
         startPosition: TimeInterval? = nil,
         scrobbler: any TraktScrobbling = DisabledTraktScrobbler(),
         communitySkipMarkers: any CommunitySkipMarkerFetching = CommunitySkipMarkerService(),
@@ -794,6 +900,7 @@ public final class PlayerViewModel {
         onPlaybackStoppedWithoutProgress: @escaping @Sendable () -> Void = {},
         onPlaybackStarted: @escaping @Sendable () -> Void = {},
         onPlaybackCheckpoint: @escaping @Sendable (_ position: TimeInterval, _ watchedPercent: Double) -> Void = { _, _ in },
+        onTrackerPlayback: @escaping @Sendable (TrackerPlaybackSample) -> Void = { _ in },
         checkpointInterval: TimeInterval = 60,
         adoptedResolved: PrefetchedPlayback? = nil,
         nowPlayingPublisher: (any NowPlayingPublishing)? = nil,
@@ -812,6 +919,7 @@ public final class PlayerViewModel {
             ?? ((offlineItem ?? episodeItem)?.discMenuAvailability?.canAttempt == false ? .playVideo : nil)
         self.mediaSourceID = mediaSourceID
         self.behavior = behavior
+        self.subtitleProfileID = subtitleProfileID
         self.style = style
         self.subtitlePolicy = subtitlePolicy ?? .inheriting(from: behavior)
         self.audioPolicy = audioPolicy ?? .inheriting(from: playbackSettings)
@@ -852,6 +960,7 @@ public final class PlayerViewModel {
         self.adoptedResolved = adoptedResolved
         self.pendingPreservedDynamicRange =
             adoptedResolved?.inheritedPreservedDynamicRange
+        self.pendingKeptDisplayRange = adoptedResolved?.keptDisplayRange
         // The adopted-prefetch engine boot (skip the native→Plozzigen swap) lives
         // in ``EngineHandoffCoordinator``'s init, built at the end of this init.
         PlaybackInstrumentation.increment(.viewModel)
@@ -866,6 +975,8 @@ public final class PlayerViewModel {
         self.controls.skipGesture.backwardInterval = playbackSettings.skipBackwardInterval
         self.controls.skipGesture.forwardInterval = playbackSettings.skipForwardInterval
         self.controls.skipGesture.seekWithoutPausing = playbackSettings.seekWithoutPausing
+        self.controls.skipGesture.showsControlsOnTap = playbackSettings.showsControlsOnTap
+        self.controls.skipGesture.jumpWithoutShowingControls = playbackSettings.jumpWithoutShowingControls
         self.controls.upNextCard.leadSeconds = TimeInterval(playbackSettings.upNextLeadSeconds)
         // Seed the overlay with the profile's persisted subtitle appearance so a
         // selected subtitle renders in the user's style from the first cue.
@@ -873,9 +984,10 @@ public final class PlayerViewModel {
         // Seed the controls mirror so the in-player appearance editor opens on the
         // viewer's current style rather than the bare default.
         self.controls.subtitleStyle = style
-        // Gate the "Search for subtitles…" row on server-proxied support.
-        self.controls.subtitleDownload.canSearch = (provider as? CapabilityReporting)?.capabilities.contains(.remoteSubtitles) ?? false
-        self.subtitleAcquisition = RemoteSubtitleAcquisition(provider: provider, itemID: itemID, host: self)
+        self.subtitleAcquisition = RemoteSubtitleAcquisition(
+            provider: provider, itemID: itemID, host: self,
+            direct: behavior.useOpenSubtitles ? subtitleProfileID.flatMap { OpenSubtitlesClient.configured?.scoped(to: $0) } : nil
+        )
         self.subtitleOverlay = SubtitleOverlayLoader(host: self)
         self.subtitleController = SubtitleTrackController(host: self)
         self.seekCoordinator = SeekScrubCoordinator(host: self, controls: controls)
@@ -886,7 +998,8 @@ public final class PlayerViewModel {
             scrobbler: scrobbler,
             checkpointInterval: checkpointInterval,
             scrobblesLibraryItem: scrobblesLibraryItem,
-            onCheckpoint: onPlaybackCheckpoint
+            onCheckpoint: onPlaybackCheckpoint,
+            onTrackerPlayback: onTrackerPlayback
         )
         self.nextEpisodeCoordinator = NextEpisodeCoordinator(
             host: self,
@@ -970,11 +1083,18 @@ public final class PlayerViewModel {
                 .phaseChanged, session: self.diagnosticSession, attempt: self.diagnosticAttempt,
                 facts: self.diagnosticFacts,
                 elapsed: ProcessInfo.processInfo.systemUptime - self.diagnosticStartedAt,
-                route: self.engine.diagnosticRoute, phase: phase
+                route: self.engine.diagnosticRoute, phase: phase,
+                pipeline: phase == .stalled || phase == .rebuffering ? PlaybackPipelineSnapshot(self.engine.liveTelemetry) : nil
             )
         }
         engine.onProgress = { [weak self] in
             guard let self, self.engineToken == callbackEngineToken else { return }
+            if self.engine.status == .ready, !self.engine.isSessionReloading,
+               !self.controls.upscaling.isChanging {
+                self.controls.engineCapabilities = self.engine.capabilities
+                self.controls.audioEffects.refreshVolumeBoost(from: self.engine)
+                self.controls.upscaling.isAvailable = self.engine.canChangeVideoUpscaling
+            }
             self.engineHandoff.notePresentedFrame()
             guard self.request?.usesUnidentifiedDiscTimeline != true else { return }
             // Jellyfin (non-idempotent) next-episode prefetch fires once the
@@ -1004,6 +1124,7 @@ public final class PlayerViewModel {
             Task { [weak self] in
                 guard let self, self.engineToken == callbackEngineToken,
                       self.streamingLoadGeneration == failureGeneration else { return }
+                if self.retryRefusedPlexPartIfNeeded(failureEvidence) { return }
                 let canRetry = failureEvidence?.allowsCodecFallback ?? (error == .invalidResponse)
                 if !self.engineHandoff.isAwaitingMediaServicesRecovery,
                    (canRetry || failureEvidence?.kind == .hdrConversion),
@@ -1027,8 +1148,12 @@ public final class PlayerViewModel {
         // also the moment Plozzigen's tracks first become known, so it's where we
         // route its load-time default subtitle through the overlay.
         engine.onTracksChanged = { [weak self] in
-            guard let self, self.engineToken == callbackEngineToken else { return }
+            guard let self, !self.didStop, self.engineToken == callbackEngineToken,
+                  !self.engine.isSessionReloading else { return }
+            self.controls.engineCapabilities = self.engine.capabilities
+            self.controls.audioEffects.refreshVolumeBoost(from: self.engine)
             self.subtitleController.loadTrackOptions()
+            self.restoreDiscoveredAudio()
             self.subtitleController.applyImportedAudioIfPossible()
             if let request = self.request {
                 self.subtitleController.applyInitialSubtitleSelectionIfReady(for: request)
@@ -1093,7 +1218,13 @@ public final class PlayerViewModel {
     }
 
     private func applyEngineProbedSourceFacts(_ facts: EngineProbedSourceFacts) {
+        recordPlayedStreamFacts(facts)
+        let previous = effectiveDynamicRange
         effectiveDynamicRange = effectiveDynamicRange.applyingEngineProbe(facts)
+        if previous != effectiveDynamicRange, let onDemandVeil, !onDemandVeil.isExiting {
+            onDemandVeil.reconcile(from: previous, to: effectiveDynamicRange,
+                                   inheritedPreservedRange: inheritedPreservedDynamicRange)
+        }
         let isHDR = effectiveDynamicRange.bestAvailable?.isHDR ?? false
         liveSubtitles.isHDR = isHDR
         controls.subtitlesRenderHDR = isHDR
@@ -1102,6 +1233,20 @@ public final class PlayerViewModel {
                 + "generation=\(dynamicRangeLoadGeneration) subtitlesHDR=\(isHDR)"
         )
         diagnosticsToken = UUID()
+    }
+
+    /// A provider whose source does not describe its files keeps what the engine read from this one, so the title
+    /// shows its real resolution, range and audio next time. Only the original file counts, never a conversion.
+    private func recordPlayedStreamFacts(_ facts: EngineProbedSourceFacts) {
+        guard let recorder = provider as? any PlayedStreamFactsRecording,
+              let request, !request.isTranscoding,
+              request.item.kind == .movie || request.item.kind == .episode,
+              let played = PlayedStreamFacts(engine: facts, audioTracks: engine.audioTracks),
+              recordedPlayedStreamFacts?.itemID != request.item.id
+                || recordedPlayedStreamFacts?.facts != played else { return }
+        let itemID = request.item.id
+        recordedPlayedStreamFacts = (itemID, played)
+        Task(priority: .utility) { await recorder.recordPlayedStreamFacts(played, itemID: itemID) }
     }
 
     /// Called when the active engine reports a clean playthrough to the end of the
@@ -1120,7 +1265,7 @@ public final class PlayerViewModel {
         didReachNaturalEnd = true
         endTemporarySpeedBoost()
         nowPlaying?.end()
-        guard pendingNextEpisode == nil, pendingContinueWatching == nil else { return }
+        guard pendingNextEpisode == nil, pendingContinueWatching == nil, pendingPlaylistSelection == nil else { return }
         if request?.usesUnidentifiedDiscTimeline == true {
             shouldDismiss = true
             return
@@ -1151,7 +1296,8 @@ public final class PlayerViewModel {
                 if didReachNaturalEnd { shouldDismiss = true }
                 return
             }
-            guard !didStop, pendingPlaylistSelection == nil, pendingContinueWatching == nil else { return }
+            guard !Task.isCancelled, !didStop, pendingPlaylistSelection == nil, pendingNextEpisode == nil,
+                  pendingContinueWatching == nil else { return }
             pendingPlaylistSelection = PlaylistSelection(index: index, item: item)
         } catch is CancellationError {
             return
@@ -1165,7 +1311,7 @@ public final class PlayerViewModel {
     /// ``PlayerPresentation`` observes ``pendingNextEpisode`` and handles the
     /// actual VM swap so the full-screen cover stays up.
     public func playEpisode(_ episode: MediaItem) {
-        guard !didStop, pendingNextEpisode == nil, pendingContinueWatching == nil else { return }
+        guard !didStop, pendingNextEpisode == nil, pendingContinueWatching == nil, pendingPlaylistSelection == nil else { return }
         pendingNextEpisode = episode
     }
 
@@ -1185,7 +1331,7 @@ public final class PlayerViewModel {
             controls.infoCard.hasNextEpisode = false
             return
         }
-        if playlistContext == nil { nextEpisodeCoordinator.updateUpNextCard() }
+        if playlistContext == nil { nextEpisodeCoordinator.updateUpNextCard(for: nextEpisode) }
         // Eagerly prefetch the next episode's resolved stream when the provider's
         // `playbackInfo` is idempotent (Plex, SMB share) — safe to resolve the
         // moment it's known, for a near-instant hand-off. Jellyfin (a
@@ -1234,24 +1380,54 @@ public final class PlayerViewModel {
         if let prepared { await nextEpisodeCoordinator.releaseSession(prepared.request) }
     }
 
-    /// Whether the panel's HDR/Dolby-Vision mode should be kept across this
-    /// hand-off. Public: the advance path (AppShell) reads it to decide whether to
-    /// preserve the display mode across the VM swap.
+    /// Whether the panel's display mode should be kept across this hand-off.
+    /// Public: the advance path (AppShell) reads it to decide whether to preserve
+    /// the display mode across the VM swap.
     public func shouldPreserveDisplayMode(forNext next: PrefetchedPlayback?) -> Bool {
         nextEpisodeCoordinator.shouldPreserveDisplayMode(forNext: next)
     }
 
-    /// Advances to the resolved next episode (Up Next card Play / auto-advance).
+    /// Whether a kept display mode needs no further switch for `next`, so the
+    /// incoming player can inherit it instead of waiting out a frame-rate change.
+    public func expectsUnchangedDisplayMode(forNext next: PrefetchedPlayback?) -> Bool {
+        nextEpisodeCoordinator.expectsUnchangedDisplayMode(forNext: next)
+    }
+
+    /// Advances to the resolved next episode from the player's episode controls.
     /// Routes through ``playEpisode`` so the full-screen cover stays up (no flash).
     public func playNextEpisode() {
         guard let next = nextEpisode else { return }
         playEpisode(next)
     }
 
-    /// Dismisses the Up Next card for the current episode without advancing
+    public func selectUpNextCard() {
+        guard let info = controls.upNextCard.info, !controls.upNextCard.dismissed,
+              !didStop, !shouldDismiss, pendingNextEpisode == nil, pendingContinueWatching == nil,
+              pendingPlaylistSelection == nil else { return }
+        if let playlistContext {
+            guard let index = info.playlistIndex, index == playlistContext.currentIndex + 1,
+                  playlistContext.items[index] == info.item else { return }
+            pendingPlaylistSelection = .init(index: index, item: info.item)
+        } else {
+            playEpisode(info.item)
+        }
+        controls.upNextCard.disposition = .advancing
+    }
+
+    /// Dismisses the Up Next card for the current video without advancing
     /// (card Menu / swipe-up), so it won't keep grabbing focus during credits.
     public func dismissUpNextCard() {
         controls.upNextCard.dismissed = true
+    }
+
+    /// Back from a version choice can return to the card until the outgoing video ends.
+    public func restoreUpNextAfterCancelledChoice() -> Bool {
+        guard !didStop, !didReachNaturalEnd, pendingNextEpisode != nil || pendingPlaylistSelection != nil,
+              controls.upNextCard.disposition == .advancing else { return false }
+        pendingNextEpisode = nil
+        pendingPlaylistSelection = nil
+        controls.upNextCard.disposition = .manualRetry
+        return true
     }
 
     /// Fetches the playing episode's series-level ids and folds them into the
@@ -1318,6 +1494,7 @@ public final class PlayerViewModel {
     /// `resumeOverride` carries the position the failed attempt reached so the
     /// retry resumes there instead of the provider's stale resume point.
     private func startPlayback(forceTranscode: Bool, resumeOverride: TimeInterval?) async {
+        controls.audioSyncAdjustment.cancel()
         beginDiagnosticAttempt()
         let attempt = diagnosticAttempt
         diagnosticFacts = .init(
@@ -1348,11 +1525,16 @@ public final class PlayerViewModel {
                 adoptedResolved = nil
                 await nextEpisodeCoordinator.releaseSession(adopted.request)
             }
-            if let adopted = adoptedResolved,
-               !Self.streamingSelectionMatches(streamingOptions, adopted.request.streamingOptions) {
-                adoptedResolved = nil
-                await nextEpisodeCoordinator.releaseSession(adopted.request)
+            if let adopted = adoptedResolved {
+                let negotiated = adopted.request.streamingOptions
+                let changedAudio = negotiated != nil && adopted.request.item.kind == .episode
+                    && negotiated?.rememberedSeriesAudio != seriesMemory.rememberedSeriesAudio(for: adopted.request.item)
+                if changedAudio || !Self.streamingSelectionMatches(streamingOptions, negotiated) {
+                    adoptedResolved = nil
+                    await nextEpisodeCoordinator.releaseSession(adopted.request)
+                }
             }
+            let reusedPrefetch: Bool
             if !forceTranscode, let adopted = adoptedResolved, adopted.itemID == itemID {
                 // Adopt the request the previous episode prefetched for us. Skips
                 // the network `playbackInfo` resolve entirely (near-instant
@@ -1362,9 +1544,11 @@ public final class PlayerViewModel {
                 // native→Plozzigen swap, one continuous loading spinner.
                 adoptedResolved = nil
                 resolved = adopted
+                reusedPrefetch = true
                 HandoffDiagnostics.emit("bringup ADOPTED prefetch item=\(itemID) engine=\(resolved.engineKind.rawValue) (skipped network resolve)")
                 PlozzLog.playback.info("Adopted prefetched playback; skipping playbackInfo resolve")
             } else {
+                reusedPrefetch = false
                 let resolveStart = Date()
                 resolved = try await resolveAndRoute(
                     itemID: itemID, mediaSourceID: mediaSourceID, forceTranscode: forceTranscode,
@@ -1383,6 +1567,16 @@ public final class PlayerViewModel {
             }
 
             var request = resolved.request
+            // A direct next episode may have been prefetched before the viewer changed mixes.
+            if reusedPrefetch, request.item.kind == .episode,
+               request.rememberedSeriesAudio != seriesMemory.rememberedSeriesAudio(for: request.item) {
+                let originalLanguage = request.streamURL?.isFileURL == true
+                    ? ContentClassifier.originalAudioLanguage(for: request.item)
+                    : await resolvedOriginalAudioLanguage(for: request.item)
+                request.preferredAudioLanguages = preferredAudioLanguages(
+                    for: request.item, originalLanguage: originalLanguage)
+                resolveAudioTrack(in: &request)
+            }
             if case .networkDisc = request.playbackSource {
                 request.discPlayback = discEntryOverride ?? playbackSettings.discPlayback
             } else {
@@ -1409,6 +1603,25 @@ public final class PlayerViewModel {
             }
             if request.usesUnidentifiedDiscTimeline { request.suppressOrdinaryWatchReporting = true }
             if request.suppressOrdinaryWatchReporting { suppressesShellProgress = true }
+            if let playback = directSubtitlePlayback(for: request) {
+                do {
+                    let tracks = try await OpenSubtitlesFiles.shared.cachedTracks(scope: playback.scope)
+                    var used = Set(request.subtitleTracks.map(\.id))
+                    var id = 1_000_000
+                    for var track in tracks {
+                        while used.contains(id) { id += 1 }
+                        track.id = id
+                        used.insert(id)
+                        request.subtitleTracks.append(track)
+                    }
+                } catch {
+                    PlozzLog.playback.error("Could not read the local subtitle cache")
+                }
+                guard !Task.isCancelled, !didStop, streamingGeneration == streamingLoadGeneration else {
+                    await releaseStreamingSession(request, reason: .superseded)
+                    return
+                }
+            }
             self.request = request
             if request.usesUnidentifiedDiscTimeline {
                 nextEpisodeCoordinator.cancelPrefetch()
@@ -1476,10 +1689,6 @@ public final class PlayerViewModel {
 
             try Task.checkCancellation()
             await playResolved(request, engineKind: resolved.engineKind, startPosition: startPosition)
-
-            // Best-effort, never blocking play(): (if enabled) fetch a missing
-            // subtitle in the preferred language.
-            if !request.usesUnidentifiedDiscTimeline { startAutoSubtitleDownloadIfNeeded(request: request) }
         } catch is CancellationError {
             // Leave `phase` as `.loading`; the view is dismissing.
             return
@@ -1543,6 +1752,7 @@ public final class PlayerViewModel {
                 sourceFileName: local.fileURL.lastPathComponent
             )
             request.subtitleTracks = local.subtitleTracks
+            request.audioSourceID = "download:" + local.fileURL.path
             if let metadata = local.metadata {
                 request.sourceMetadata = metadata
                 request.item.mediaInfo = metadata
@@ -1558,10 +1768,7 @@ public final class PlayerViewModel {
                     for: offlineItem,
                     originalLanguage: originalLanguage
                 )
-            request.preferredAudioTrackID = AudioLanguagePolicy.fallbackTrackID(
-                preferredLanguages: request.preferredAudioLanguages,
-                tracks: request.audioTracks
-            )
+            resolveAudioTrack(in: &request)
             let kind = routeEngine(for: request)
             return PrefetchedPlayback(
                 itemID: itemID,
@@ -1570,7 +1777,8 @@ public final class PlayerViewModel {
             )
         }
         var request: PlaybackRequest
-        if var options = streamingOptions, let provider = provider as? any StreamingQualityProviding {
+        if var options = itemID == self.itemID ? streamingOptions : streamingQuality.options,
+           let provider = provider as? any StreamingQualityProviding {
             try options.quality.validate()
             options.hearingImpairedPreference = behavior.hearingImpairedPreference
             options.subtitleMode = behavior.subtitleMode
@@ -1587,6 +1795,8 @@ public final class PlayerViewModel {
                 preferenceItem = nil
             }
             if let item = preferenceItem {
+                options.rememberedMovieAudio = seriesMemory.rememberedMovieAudio(for: item)
+                options.rememberedSeriesAudio = seriesMemory.rememberedSeriesAudio(for: item)
                 options.preferredAudioLanguages = preferredAudioLanguages(
                     for: item, originalLanguage: await resolvedOriginalAudioLanguage(for: item)
                 )
@@ -1596,8 +1806,8 @@ public final class PlayerViewModel {
                 if let remembered = rememberedSubtitle(for: item) {
                     switch remembered {
                     case .off: options.subtitlesOff = true
-                    case .language(let language):
-                        options.subtitleMode = .all
+                    case .language(let language, _):
+                        options.subtitleMode = remembered.mode(over: rule.mode)
                         options.subtitleLanguage = language
                     }
                 }
@@ -1612,8 +1822,12 @@ public final class PlayerViewModel {
                     for: itemID, mediaSourceID: source, forceTranscode: forceTranscode, streaming: options
                 )
             } catch {
+                let supportsHEVC = capabilities.supportsHEVC && streamingQualitySupport.codecs.contains(.preferHEVC)
                 let declinedHEVCAttempt: Bool
                 switch error as? StreamingQualityError {
+                case .serverHTTP(400) where provider.kind == .plex && options.codec == .automatic:
+                    // Some Plex servers reject the combined offer but accept H.264 alone.
+                    declinedHEVCAttempt = supportsHEVC
                 case .plexDecision, .serverHTTP(400), .serverHTTP(415), .serverHTTP(422):
                     declinedHEVCAttempt = options.codec == .preferHEVC
                 default:
@@ -1624,7 +1838,7 @@ public final class PlayerViewModel {
                 guard canRetry, !Task.isCancelled,
                       let retry = StreamingCodecRetryPolicy.next(
                         preference: options.codec, selectedCodec: nil,
-                        supportsHEVC: capabilities.supportsHEVC && streamingQualitySupport.codecs.contains(.preferHEVC),
+                        supportsHEVC: supportsHEVC,
                         alreadyRetried: itemID == self.itemID && streamingQuality.fallbackCodec != nil
                       ) else { throw error }
                 options.codec = retry
@@ -1680,10 +1894,7 @@ public final class PlayerViewModel {
             for: request.item,
             originalLanguage: originalLanguage
         )
-        request.preferredAudioTrackID = AudioLanguagePolicy.fallbackTrackID(
-            preferredLanguages: request.preferredAudioLanguages,
-            tracks: request.audioTracks
-        )
+        resolveAudioTrack(in: &request)
         traceAudioLanguageDecision(
             request,
             originalLanguage: originalLanguage
@@ -1718,6 +1929,7 @@ public final class PlayerViewModel {
         guard let localURL else { return request }
         var rewritten = request
         rewritten.streamURL = localURL
+        rewritten.audioSourceID = "download:" + localURL.path
         rewritten.playbackSource = nil
         rewritten.originalFileSource = nil
         rewritten.scrubStillSource = nil
@@ -1748,7 +1960,8 @@ public final class PlayerViewModel {
         let failed: Bool
         if case .failed = phase { failed = true } else { failed = false }
         streamingQuality.forceTranscodingSelected = options.forceTranscoding
-        guard streamingOptions?.matchesSelection(options) != true || failed else { return }
+        guard streamingQuality.recoveringOriginal || streamingOptions?.matchesSelection(options) != true || failed else { return }
+        streamingQuality.recoveringOriginal = false
         streamingQuality.options = options
         streamingQuality.fallbackCodec = nil
         restartStreamingRendition()
@@ -1786,11 +1999,13 @@ public final class PlayerViewModel {
             streamingResumePosition = max(0, controls.pendingSeekTarget ?? currentResumePosition())
             streamingTrackSnapshot = replacesTimeline ? nil : tracks ?? subtitleController.streamSnapshot()
         }
-        let position = resumeOverride ?? streamingResumePosition ?? startPositionOverride ?? controls.currentSeconds
+        // No player clock exists after an initial negotiation refusal. Leave the resume
+        // intent unset so the next successful decision can supply the server's position.
+        let position = resumeOverride ?? streamingResumePosition ?? (request == nil ? nil : startPositionOverride ?? controls.currentSeconds)
         streamingResumePosition = position
         let outgoing = request
         let outgoingReport = progressReporter.finishSession(
-            position: replacesTimeline ? currentResumePosition() : position,
+            position: replacesTimeline ? currentResumePosition() : position ?? controls.currentSeconds,
             duration: progressReporter.knownPlaybackDuration(), scrobble: false
         )
         request = nil
@@ -1828,6 +2043,27 @@ public final class PlayerViewModel {
         }
     }
 
+    private func retryRefusedPlexPartIfNeeded(_ failure: StreamingPlaybackFailure?) -> Bool {
+        guard !didStop, !Task.isCancelled, !engineHandoff.isAwaitingMediaServicesRecovery,
+              failure?.kind == .server, failure?.httpStatus == 500,
+              failure?.engineFailure == .sourceRefused, failure?.providerReason == nil,
+              diagnosticFirstFrameAttempt != diagnosticAttempt, !engine.hasPresentedVideoFrame,
+              provider is any StreamingQualityProviding, provider.kind == .plex, provider.connectionLocality != .local,
+              let request, !request.isTranscoding, request.externalAudioURL == nil,
+              [.movie, .episode].contains(request.item.kind), !request.usesUnidentifiedDiscTimeline,
+              case .authenticatedHTTP(let locator) = request.playbackSource,
+              locator.provider == .plex, locator.deliveryMode == .directFile, locator.purpose == .mediaStream,
+              let sourceID = locator.mediaSourceID, engineHandoff.takeServerTranscodeFallback() else { return false }
+        // A Plex relay can refuse original-file bytes while serving authorized HLS for the same part.
+        // Switching decoders would just open that file again. Ask Plex for a fresh streaming decision.
+        streamingMediaSourceID = sourceID
+        if streamingQuality.options == nil { streamingQuality.options = .init(quality: .original) }
+        recordPlayback(.compatibilityRetry)
+        let resume = max(engine.currentTime, engine.furthestObservedPosition)
+        restartStreamingRendition(forceTranscode: true, resumeOverride: resume)
+        return true
+    }
+
     private func retryStreamingCodecIfNeeded(failure: StreamingPlaybackFailure? = nil) -> Bool {
         guard let request, request.isTranscoding, !didStop else { return false }
         let options: StreamingPlaybackOptions
@@ -1848,7 +2084,7 @@ public final class PlayerViewModel {
                 alreadyRetried: streamingQuality.fallbackCodec != nil
               ) else { return false }
         streamingMediaSourceID = currentMediaSourceID
-        streamingQuality.options = options
+        if streamingQuality.options == nil { streamingQuality.options = options }
         streamingQuality.fallbackCodec = retry
         recordPlayback(.codecRetry)
         HandoffDiagnostics.emit("streaming CODEC_RETRY requested=\(retry.rawValue) quality=\(options.quality.diagnosticName)")
@@ -1991,6 +2227,43 @@ public final class PlayerViewModel {
 
     // MARK: - Remembered title preferences
 
+    /// Downloads and shares may have no provider inventory until the decoder opens the file.
+    @ObservationIgnored private var awaitsDiscoveredAudio = false
+    @ObservationIgnored private var lastSeriesAudioInventory: [MediaTrack]?
+
+    private func restoreDiscoveredAudio() {
+        guard awaitsDiscoveredAudio, phase == .ready, !didStop,
+              !subtitleController.viewerChangedAudioThisSession,
+              let request, let active = engine.currentAudioTrackID else { return }
+        let tracks = engine.audioTracks
+        if let choice = request.rememberedSeriesAudio, choice.hasMix {
+            guard tracks != lastSeriesAudioInventory else { return }
+            lastSeriesAudioInventory = tracks
+            // Provisional tracks may arrive before the full decoder inventory. Match again
+            // only when it changes, and use the decoder's IDs, not provider ordinals.
+            let enriched = request.enrichedAudioTracks(tracks, engine: currentEngineKind)
+            if let track = choice.match(in: enriched), track.id != active,
+               let actual = tracks.first(where: { $0.id == track.id }) { engine.selectAudioTrack(actual) }
+            return
+        }
+        let independent = request.independentAudioIDs(engine: currentEngineKind)
+        let mapped = independent ? request.preferredAudioTrack(in: request.audioTracks)
+            .flatMap { request.decoderAudioTrack(for: $0, in: tracks) } : nil
+        guard let track = request.rememberedMovieAudio?.match(in: tracks, copyID: request.audioSourceID, decoderLocal: independent)
+            ?? mapped ?? AudioLanguagePolicy.regionalTrack(request.preferredAudioLanguages, in: tracks) else { return }
+        awaitsDiscoveredAudio = false
+        if track.id != active { engine.selectAudioTrack(track) }
+    }
+
+    private func resolveAudioTrack(in request: inout PlaybackRequest) {
+        request.rememberedMovieAudio = seriesMemory.rememberedMovieAudio(for: request.item)
+        request.rememberedSeriesAudio = seriesMemory.rememberedSeriesAudio(for: request.item)
+        let indexed = request.decoderIndexedAudioTracks
+        request.preferredAudioTrackID = request.preferredAudioTrack(in: indexed)?.id
+            ?? AudioLanguagePolicy.fallbackTrackID(preferredLanguages: request.preferredAudioLanguages,
+                                                   tracks: indexed)
+    }
+
     /// Remembered movie/series language; only series memory is gated by its toggle.
     private func rememberedAudioLanguage(for item: MediaItem) -> String? {
         seriesMemory.rememberedAudioLanguage(for: item)
@@ -2025,8 +2298,16 @@ public final class PlayerViewModel {
             viewerChangedSubtitle: subtitleController.viewerChangedSubtitleThisSession,
             viewerChangedVideoZoom: changedZoom
         )
-        if let language = outcome.importedAudioLanguage {
-            subtitleController.queueImportedAudio(language: language)
+        if let choice = outcome.importedAudio {
+            var updated = request
+            if choice.language != request.rememberedSeriesAudio?.language {
+                updated.preferredAudioLanguages = preferredAudioLanguages(
+                    for: item, originalLanguage: ContentClassifier.originalAudioLanguage(for: item))
+            }
+            resolveAudioTrack(in: &updated)
+            self.request = updated
+            awaitsDiscoveredAudio = false
+            subtitleController.queueImportedAudio(choice)
         }
         if outcome.shouldReapplyInitialSubtitle {
             // Re-route the load-time subtitle now that the remembered value
@@ -2037,7 +2318,8 @@ public final class PlayerViewModel {
         #if canImport(UIKit)
         if let zoom = outcome.importedVideoZoom {
             controls.videoZoom.restoreForPlayback(
-                zoom, automaticDefault: true, supportsActivePicture: engine.supportsActivePictureAnalysis
+                zoom, defaultPreference: playbackSettings.videoZoom[.current],
+                supportsActivePicture: engine.supportsActivePictureAnalysis
             )
         }
         #endif
@@ -2050,11 +2332,52 @@ public final class PlayerViewModel {
         let remembered = eligible
             ? manuallySelectedVideoZoom ?? seriesMemory.rememberedVideoZoom(for: request.item) : nil
         controls.videoZoom.restoreForPlayback(
-            remembered, automaticDefault: eligible,
+            remembered, defaultPreference: request.usesUnidentifiedDiscTimeline
+                ? PlayerVideoZoom() : playbackSettings.videoZoom[.current],
             supportsActivePicture: engine.supportsActivePictureAnalysis
         )
     }
     #endif
+
+    /// A cancelled metadata lookup returns nil rather than admitting another load.
+    private func resolvedVideoUpscaling(
+        for request: PlaybackRequest, preference: VideoUpscaling? = nil
+    ) async -> PlaybackVideoUpscaling? {
+        let preference = preference ?? videoUpscalingOverride ?? playbackSettings.videoUpscaling
+        let selection = ContentClassifier.videoUpscaling(preference, for: request.item)
+        guard selection == .automatic(isAnimation: false),
+              request.discPlayback != .openMenu, request.externalAudioURL == nil,
+              request.item.kind == .episode, let seriesID = request.item.seriesID,
+              !seriesID.isEmpty else { return selection }
+        let provider = provider
+        do {
+            let series = try await withThrowingTaskGroup(of: MediaItem.self) { group in
+                group.addTask { try await provider.item(id: seriesID) }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(2))
+                    throw URLError(.timedOut)
+                }
+                defer { group.cancelAll() }
+                guard let first = try await group.next() else { throw CancellationError() }
+                return first
+            }
+            try Task.checkCancellation()
+            guard series.kind == .series, series.id == seriesID,
+                  series.sourceAccountID == request.item.sourceAccountID else {
+                PlozzLog.playback.error("Upscaling received unrelated series metadata; using the general-purpose scaler in Automatic.")
+                return selection
+            }
+            return ContentClassifier.videoUpscaling(preference, for: request.item, series: series)
+        } catch {
+            if Task.isCancelled || error is CancellationError
+                || (error as? AppError) == .cancelled
+                || (error as? URLError)?.code == .cancelled {
+                return nil
+            }
+            PlozzLog.playback.error("Upscaling series metadata unavailable; using the general-purpose scaler in Automatic.")
+            return selection
+        }
+    }
 
     /// Loads an already-resolved request on the routed engine and finishes the
     /// bring-up (ready state, start report, track menu). Shared by the initial
@@ -2067,15 +2390,29 @@ public final class PlayerViewModel {
     ) async {
         endTemporarySpeedBoost()
         stopSongWatch()
+        awaitsDiscoveredAudio = false
         var request = request
+        lastSeriesAudioInventory = nil
         request.dolbyVisionFELConversion = dolbyVisionFELOverride ?? playbackSettings.dolbyVisionFELConversion
+        cancelVideoUpscalingChange()
+        request.videoUpscaling = PlaybackVideoUpscaling(videoUpscalingOverride ?? playbackSettings.videoUpscaling)
         controls.felConversion.isEnabled = request.dolbyVisionFELConversion
         controls.felConversion.isAvailable = false
         dynamicRangeLoadGeneration &+= 1
         let rangeLoadGeneration = dynamicRangeLoadGeneration
+        if engineKind == .plozzigen {
+            guard let selection = await resolvedVideoUpscaling(for: request) else { return }
+            guard !Task.isCancelled, !didStop,
+                  dynamicRangeLoadGeneration == rangeLoadGeneration else { return }
+            request.videoUpscaling = selection
+        }
         controls.infoCard.chapters = MediaChapter.normalized(request.chapters, duration: request.item.runtime)
+        let previousDisplayMode = effectiveDynamicRange.bestAvailable.map(HDRDisplayMode.init) ?? .sdr
+        let canKeepCriteria = engineKind == .plozzigen && currentEngineKind == .plozzigen
+        let keptRange = canKeepCriteria ? pendingKeptDisplayRange ?? pendingPreservedDynamicRange : nil
+        pendingKeptDisplayRange = nil
         inheritedPreservedDynamicRange =
-            engineKind != .native ? pendingPreservedDynamicRange : nil
+            canKeepCriteria ? pendingPreservedDynamicRange : nil
         pendingPreservedDynamicRange = nil
         effectiveDynamicRange = engineKind == .native
             ? .native(metadata: request.streamingOptions != nil && request.isTranscoding ? nil : request.sourceMetadata)
@@ -2093,7 +2430,12 @@ public final class PlayerViewModel {
         // SwiftUI gets one run-loop turn to raise black before either criteria
         // owner clears or applies its display mode.
         await preEngineCommitYield()
-        guard !didStop,
+        guard !Task.isCancelled, !didStop, dynamicRangeLoadGeneration == rangeLoadGeneration else { return }
+        if let onDemandVeil {
+            await onDemandVeil.prepareOnDemandEntry(from: previousDisplayMode, to: effectiveDynamicRange,
+                                                    keptRange: keptRange, unchanged: inheritedPreservedDynamicRange != nil)
+        }
+        guard !Task.isCancelled, !didStop, onDemandVeil?.isExiting != true,
               dynamicRangeLoadGeneration == rangeLoadGeneration else {
             return
         }
@@ -2112,13 +2454,16 @@ public final class PlayerViewModel {
             streamingOptions: streamingOptions ?? .init(quality: .original)
         )
         if let sessionID = request.streamingSessionID { diagnosticServerAttempts[sessionID] = diagnosticAttempt }
-        recordPlayback(.loading)
+        recordPlayback(.loading, position: startPosition)
         if actualEngineKind != engineKind {
             recordPlayback(.engineUnavailable)
             inheritedPreservedDynamicRange = nil
+            let pending = effectiveDynamicRange
             effectiveDynamicRange = .native(metadata: request.sourceMetadata)
+            onDemandVeil?.reconcile(from: pending, to: effectiveDynamicRange)
             dynamicRangeTransitionToken = UUID()
         }
+        onDemandVeil?.didPrepareOnDemandEntry()
         configureSourceFactsCallback(loadGeneration: rangeLoadGeneration)
         configureChaptersCallback(for: request, loadGeneration: rangeLoadGeneration)
         // Arm the stall watchdog around load() so a hang that never reports an
@@ -2127,6 +2472,11 @@ public final class PlayerViewModel {
             engineHandoff.armPlaybackWatchdog(startPosition: startPosition)
         }
         let loadStart = Date()
+        #if os(tvOS)
+        engine.setFrameSubtitleSelection { [weak self] tracks in
+            self?.subtitleController.frameSubtitleCandidate(tracks, request: request)
+        }
+        #endif
         engine.setBackgroundAudioEnabled(playbackSettings.backgroundAudio)
         let titles = Self.titleLines(for: request.item)
         nowPlaying?.begin(
@@ -2155,6 +2505,8 @@ public final class PlayerViewModel {
         // not after an awaited provider report. System elapsed time extrapolates
         // from this rate, so advertising a rate the engine clamps would drift.
         controls.engineCapabilities = engine.capabilities
+        controls.upscaling.isAvailable = engine.canChangeVideoUpscaling
+        controls.upscaling.selection = videoUpscalingOverride ?? playbackSettings.videoUpscaling
         controls.felConversion.isAvailable = engine.canChangeDolbyVisionFELConversion
         if engine.capabilities.contains(.playbackSpeed) {
             controls.playbackSpeed = min(controls.playbackSpeed, engine.maximumPlaybackSpeed)
@@ -2175,6 +2527,17 @@ public final class PlayerViewModel {
         configureTracksAfterLoad(for: request)
         readySpeedBoostLoadGeneration = rangeLoadGeneration
         phase = .ready
+        awaitsDiscoveredAudio = actualEngineKind == .plozzigen
+            // A cross-server import during load now owns track selection.
+            && request.rememberedSeriesAudio == self.request?.rememberedSeriesAudio
+            && (!request.isTranscoding || request.independentAudioIDs(engine: actualEngineKind))
+            && !request.usesUnidentifiedDiscTimeline
+            && (request.rememberedSeriesAudio?.hasMix == true
+                || (request.preferredAudioTrack(in: request.decoderIndexedAudioTracks) == nil
+                    && (request.rememberedMovieAudio != nil || request.preferredAudioLanguages.contains {
+                        $0.contains("-") || $0 == "cmn" || $0 == "yue"
+                    })))
+        restoreDiscoveredAudio()
         startSongWatch()
         streamingQuality.preparation = .waitingForVideo
         // Hold the bring-up spinner until the engine actually presents its first
@@ -2209,7 +2572,28 @@ public final class PlayerViewModel {
         progressReporter.startCheckpointLoop(seedPosition: startPosition)
 
         // Load skip markers once playback is live (opt-in, best-effort).
-        if !request.usesUnidentifiedDiscTimeline { loadSkipSegmentsIfEnabled() }
+        if !request.usesUnidentifiedDiscTimeline {
+            loadSkipSegmentsIfEnabled()
+            loadPlaylistCardIfEnabled()
+        }
+    }
+
+    private func loadPlaylistCardIfEnabled() {
+        guard playbackSettings.showUpNextCard, let playlistContext else { return }
+        let index = playlistContext.currentIndex + 1
+        playlistCardTask?.cancel()
+        playlistCardTask = Task { @MainActor [weak self] in
+            do {
+                let next = try await playlistContext.item(at: index)
+                guard let self, !Task.isCancelled, !didStop, request?.usesUnidentifiedDiscTimeline == false,
+                      index == playlistContext.currentIndex + 1 else { return }
+                nextEpisodeCoordinator.updateUpNextCard(for: next, playlistIndex: index)
+            } catch is CancellationError {
+                return
+            } catch {
+                PlozzLog.playback.error("Unable to load the next playlist item for Up Next.")
+            }
+        }
     }
 
     private func configureTracksAfterLoad(for request: PlaybackRequest) {
@@ -2220,6 +2604,7 @@ public final class PlayerViewModel {
         // Delays + dialog enhance reset on every load: they're per-stream and
         // carrying a previous file's −500ms offset onto a fresh one is awful.
         controls.audioDelaySeconds = 0
+        controls.audioEffects.refreshVolumeBoost(from: engine)
         controls.subtitleDelaySeconds = 0
         controls.dialogEnhanceEnabled = false
         engine.setAudioDelay(0)
@@ -2262,16 +2647,15 @@ public final class PlayerViewModel {
     /// markers always win. Failures degrade silently to fewer markers. Runs once
     /// per load.
     private func loadSkipSegmentsIfEnabled() {
-        // Mirrored before the marker guard, not after: it describes the profile,
-        // not the segments, and a viewer with skipping and the Up Next card off
-        // would otherwise leave the container reading a stale default.
-        controls.upNextCard.autoPlayEnabled = playbackSettings.autoPlayNextEpisode
         let category = request.map { ContentClassifier.classify($0.item).subtitleCategory } ?? .other
         let modes = playbackSettings.skipMarkerModes(for: category)
         controls.skipModes = modes
         segmentsTask?.cancel()
         segmentsTask = nil
         controls.skipSegments.segments = []
+        controls.skipSegments.dismissedSegmentID = nil
+        controls.skipSegments.dismissedWindow = nil
+        controls.skipSegments.skippedLanding = nil
         let wantsMarkers = modes.fetchesMarkers || playbackSettings.showUpNextCard
         guard wantsMarkers else { return }
         let provider = provider
@@ -2348,13 +2732,18 @@ public final class PlayerViewModel {
     public func skipActiveSegment() {
         guard let segment = controls.activeSkipSegment else { return }
         controls.skipSegments.dismissedSegmentID = segment.id
+        controls.skipSegments.dismissedWindow = .init(segment)
+        controls.skipSegments.skippedLanding = segment.end
         requestSeek(to: segment.end, origin: "skip-segment")
     }
 
     /// Dismisses the skip button for the active segment without seeking (Menu /
     /// swipe-away), so it won't keep stealing focus for the rest of the window.
     public func dismissActiveSkipSegment() {
-        controls.skipSegments.dismissedSegmentID = controls.activeSkipSegment?.id
+        if let segment = controls.activeSkipSegment {
+            controls.skipSegments.dismissedSegmentID = segment.id
+            controls.skipSegments.dismissedWindow = .init(segment)
+        }
     }
 
     /// Auto-skips the active segment when the per-profile Auto-skip setting is on:
@@ -2364,6 +2753,8 @@ public final class PlayerViewModel {
     public func autoSkipActiveSegment() {
         guard let segment = controls.activeSkipSegment else { return }
         controls.skipSegments.dismissedSegmentID = segment.id
+        controls.skipSegments.dismissedWindow = .init(segment)
+        controls.skipSegments.skippedLanding = segment.end
         controls.autoSkipNotice = AutoSkipNotice(label: segment.kind.autoSkippedLabel)
         requestSeek(to: segment.end, origin: "auto-skip-segment")
         autoSkipNoticeTask?.cancel()
@@ -2612,10 +3003,40 @@ public final class PlayerViewModel {
         nowPlaying?.refresh()
     }
 
+    public func setVolumeBoost(_ boost: PlayerVolumeBoost, replacingSpatialAudio: Bool = false) {
+        guard !didStop, engine.capabilities.contains(.volumeBoost) else { return }
+        engine.setVolumeBoost(boost, replacingSpatialAudio: replacingSpatialAudio)
+        controls.audioEffects.refreshVolumeBoost(from: engine)
+    }
+
+    func resolveSpatialBoost(_ prompt: SpatialBoostPrompt, keepOn: Bool) {
+        guard !didStop else { return }
+        engine.resolveSpatialBoost(prompt, keepOn: keepOn)
+        controls.audioEffects.refreshVolumeBoost(from: engine)
+    }
+
     public func setAudioDelay(_ seconds: TimeInterval) {
-        let clamped = max(-10, min(10, seconds))
-        controls.audioDelaySeconds = clamped
+        guard !didStop, engine.capabilities.contains(.audioDelay) else { return }
+        guard seconds.isFinite else {
+            PlozzLog.playback.error("Ignoring non-finite audio sync offset.")
+            return
+        }
+        let range = PlayerControlsModel.audioDelayRange
+        let clamped = max(range.lowerBound, min(range.upperBound, seconds))
         engine.setAudioDelay(clamped)
+        controls.audioDelaySeconds = engine.audioDelaySeconds
+    }
+
+    public func setAudioDelayLive(_ seconds: TimeInterval) -> Bool {
+        guard !didStop, engine.capabilities.contains(.audioDelay) else { return false }
+        guard seconds.isFinite else {
+            PlozzLog.playback.error("Ignoring non-finite live audio sync offset.")
+            return false
+        }
+        let range = PlayerControlsModel.audioDelayRange
+        guard engine.setAudioDelayLive(max(range.lowerBound, min(range.upperBound, seconds))) else { return false }
+        controls.audioDelaySeconds = engine.audioDelaySeconds
+        return true
     }
 
     public func setSubtitleDelay(_ seconds: TimeInterval) {
@@ -2683,13 +3104,9 @@ public final class PlayerViewModel {
         // This is the one funnel for genuine play/pause intent — record it before
         // anything else so every resume/transport decision has a truthful signal
         // that the engine's transient post-seek pause can't corrupt.
-        let resuming = !paused && !intendsPlayback
         intendsPlayback = !paused
         controls.intendsPause = paused
         if paused { endTemporarySpeedBoost() }
-        // Pause/play is the way back from an AirPlay speaker that went silent
-        // under a still-"playing" AVPlayer: rebuild its stream while paused.
-        if resuming { AirPlayAudioSession.rebuildStreamBeforeResume() }
         if paused {
             engine.pause()
             stopSongWatch(clear: false)
@@ -2739,16 +3156,24 @@ public final class PlayerViewModel {
 
     /// Call when leaving playback: report a final stop so the server records the
     /// resume point, then tear the engine down.
-    public func stop(preserveDisplayMode: Bool = false) async {
+    public func stop(preserveDisplayMode: Bool = false, advancingTo episode: MediaItem? = nil) async {
+        controls.audioSyncAdjustment.cancel()
         if let stopTask {
             await stopTask.value
             return
         }
         guard !didStop else { return }
+        // A committed handoff during the final credits finishes the outgoing
+        // episode even when long credits begin before the percentage cutoff.
+        // The provider stop and tracker samples still carry the real clock.
+        let finishedAtCredits = playlistContext == nil && episode != nil && episode?.id == nextEpisode?.id
+            && episode?.sourceAccountID == nextEpisode?.sourceAccountID && controls.isInTerminalCredits
         stopSongWatch()
         endTemporarySpeedBoost()
         let suspendedPosition = foregroundReload.preservedPosition
-        recordPlayback(.stopped, stopReason: .requested)
+        recordPlayback(.stopped, stopReason: .requested,
+                       position: engine.isPlaybackPositionReady ? engine.currentTime : nil,
+                       pipeline: request == nil ? nil : PlaybackPipelineSnapshot(engine.liveTelemetry))
         HandoffDiagnostics.emit(
             "session STOP_INTENT origin=player-stop vm=\(instanceID)"
                 + " session=\(HandoffDiagnostics.correlationID(request?.playSessionID))"
@@ -2760,11 +3185,14 @@ public final class PlayerViewModel {
         // shows happening on iOS.
         PlaybackTrace.note("stop() teardown curr=\(String(format: "%.2f", engine.currentTime)) shouldDismiss=\(shouldDismiss) pendingNext=\(pendingNextEpisode != nil) isSeeking=\(controls.isSeeking)")
         didStop = true
+        controls.audioEffects.refreshVolumeBoost(from: nil)
+        cancelVideoUpscalingChange()
         continueWatchingSnapshot = { [] }
         controls.infoCard.chapters = []
         let maintenance = streamingSessionMaintenance.cancel()
         episodeBrowser?.stop()
         playlistAdvanceTask?.cancel()
+        playlistCardTask?.cancel()
         playlistAdvanceTask = nil
         streamingLoadGeneration += 1
         streamingSwitchTask?.cancel()
@@ -2837,7 +3265,7 @@ public final class PlayerViewModel {
             if suppressesShellProgress {
                 onPlaybackStoppedWithoutProgress()
             } else {
-                onPlaybackStopped(finalPosition, percent)
+                onPlaybackStopped(finalPosition, finishedAtCredits ? 100 : percent)
             }
         }
         stopTask = task
@@ -2873,8 +3301,8 @@ public final class PlayerViewModel {
     public var engineLiveTelemetry: EngineLiveTelemetry? { engine.liveTelemetry }
 
     /// Engine-probed source facts (real dynamic range / audio / dimensions),
-    /// authoritative for sources with no provider metadata (SMB). `nil` on the
-    /// native engine and until the engine has probed.
+    /// authoritative for sources with no provider metadata (SMB). Native
+    /// playback can supply the confirmed audible option's facts independently.
     public var engineProbedFacts: EngineProbedSourceFacts? { engine.probedSourceFacts }
 
     /// A stable identity for the active player instance, so views can restart
@@ -2997,7 +3425,7 @@ public final class PlayerViewModel {
         }
         var prefix = ""
         if let season = item.seasonNumber, let episode = item.episodeNumber {
-            prefix = "S\(season), E\(episode)"
+            prefix = "S\(season) · E\(episode)"
         } else if let episode = item.episodeNumber {
             prefix = "E\(episode)"
         }
@@ -3029,7 +3457,7 @@ public final class PlayerViewModel {
 
     /// Selects an audio track from the menu. Owned by ``SubtitleTrackController``.
     public func selectAudioOption(id: Int) {
-        if streamingOptions != nil, let request, request.isTranscoding,
+        if streamingOptions != nil, let request, request.serverRenditionAudioOptions != nil,
            let track = request.audioTracks.first(where: { $0.id == id }) {
             guard trackSelectAudioTrack(track) else { return }
             subtitleController.recordManualAudioSelection(track, request: request)
@@ -3064,7 +3492,8 @@ public final class PlayerViewModel {
                 streamingMediaSourceID = currentMediaSourceID
                 snapshot.primary = chosen
                 if userInitiated {
-                    recordSeriesSubtitleSelection(chosen?.language.map(RememberedSubtitleSelection.language) ?? .off)
+                    recordSeriesSubtitleSelection(id == PlayerTrackOption.offID
+                        ? .off : chosen.flatMap(RememberedSubtitleSelection.init(track:)))
                 }
                 restartStreamingRendition(tracks: snapshot)
                 return
@@ -3087,6 +3516,7 @@ public final class PlayerViewModel {
     /// profile's preferred language when `nil`), honouring the SDH/Forced
     /// preference. Publishes results to `controls.subtitleDownload.state`.
     public func searchRemoteSubtitles(language: String? = nil) {
+        guard !didStop, phase == .ready, request != nil, !OfflineMode.shared.isEnabled else { return }
         subtitleAcquisition.search(
             requestedLanguage: language,
             defaultLanguage: behavior.resolvedPreferredLanguage,
@@ -3097,6 +3527,7 @@ public final class PlayerViewModel {
     /// Re-runs the last manual search (used after the viewer flips the per-search
     /// SDH/Forced toggle so the results reflect the new preference).
     public func refreshRemoteSubtitleSearch() {
+        guard !didStop, phase == .ready, request != nil, !OfflineMode.shared.isEnabled else { return }
         subtitleAcquisition.refreshSearch(
             defaultLanguage: behavior.resolvedPreferredLanguage,
             preference: behavior.searchPreference
@@ -3106,6 +3537,7 @@ public final class PlayerViewModel {
     /// Downloads the chosen remote subtitle onto the server, then hot-loads it into
     /// the running player so it appears immediately (no replay needed).
     public func downloadAndLoadRemoteSubtitle(_ subtitle: RemoteSubtitle) {
+        guard !didStop, phase == .ready, request != nil, !OfflineMode.shared.isEnabled else { return }
         subtitleAcquisition.download(subtitle, preference: behavior.searchPreference)
     }
 
@@ -3114,8 +3546,9 @@ public final class PlayerViewModel {
     /// server fetches one — then hot-loads it into the running session if it
     /// arrives in time. Best-effort; never blocks play.
     private func startAutoSubtitleDownloadIfNeeded(request: PlaybackRequest) {
-        // Only providers with a server-side subtitle source can auto-download.
-        guard subtitleAcquisition.providerSupportsRemoteSubtitles else { return }
+        guard !didStop, phase == .ready, !request.usesUnidentifiedDiscTimeline,
+              !request.suppressOrdinaryWatchReporting, !OfflineMode.shared.isEnabled,
+              subtitleAcquisition.canSearch else { return }
         // Per-content-type rule decides whether to auto-download, the language to
         // fetch, and forced-vs-full preference — so "auto-download a missing match
         // for anime only" works. For un-overridden categories the rule already
@@ -3128,12 +3561,8 @@ public final class PlayerViewModel {
         // background download just as it suppresses the on-load selection.
         guard rule.mode != .off, rule.autoDownloadIfMissing else { return }
         let language = rule.preferredLanguage ?? behavior.resolvedPreferredLanguage
-        guard rememberedSubtitle(for: request.item) != .off else { return }
-        guard !request.subtitleTracks.hasSuitableSubtitle(
-            forLanguage: language, mode: rule.mode,
-            hearingImpairedPreference: behavior.hearingImpairedPreference
-        ) else { return }
         guard let language, !language.isEmpty else { return }
+        guard stillNeedsSubtitle(language: language, mode: rule.mode, preference: behavior.searchPreference) else { return }
         // The SDH/Forced accessibility preference applies to auto-download too, with
         // the content-type mode as the source of truth for the forced-only gate.
         subtitleAcquisition.autoDownload(
@@ -3171,6 +3600,7 @@ extension PlayerViewModel: NextEpisodeCoordinatorHost {
         effectiveDynamicRange.authoritativeRange
     }
     var upNextCurrentEngineKind: PlaybackEngineKind { currentEngineKind }
+    var upNextSourceFrameRate: Double? { request?.sourceMetadata?.video?.frameRate }
     var upNextBringUpStartedAt: Date? { bringUpStartedAt }
     func upNextResolveAndRoute(
         item: MediaItem, forceTranscode: Bool
@@ -3183,6 +3613,23 @@ extension PlayerViewModel: NextEpisodeCoordinatorHost {
 }
 
 extension PlayerViewModel: RemoteSubtitleAcquisitionHost {
+    private func directSubtitlePlayback(for request: PlaybackRequest) -> OpenSubtitlesPlayback? {
+        guard behavior.useOpenSubtitles, let subtitleProfileID, OpenSubtitlesClient.configured != nil else { return nil }
+        return OpenSubtitlesPlayback(request: request, provider: provider, profileID: subtitleProfileID,
+                                     accountID: playbackSourceAccountID)
+    }
+
+    var directSubtitlePlayback: OpenSubtitlesPlayback? { request.flatMap { directSubtitlePlayback(for: $0) } }
+
+    func stillNeedsSubtitle(language: String, mode: SubtitleMode, preference: SubtitleSearchPreference) -> Bool {
+        guard let request, !didStop, phase == .ready, !OfflineMode.shared.isEnabled,
+              request.burnedInSubtitleTrackID == nil, !subtitleController.viewerChangedSubtitleThisSession,
+              rememberedSubtitle(for: request.item) != .off else { return false }
+        return !(request.subtitleTracks + engine.subtitleTracks).hasSuitableSubtitle(
+            forLanguage: language, mode: mode, hearingImpairedPreference: preference.hearingImpaired
+        )
+    }
+
     var subtitlePlaybackContext: RemoteSubtitleContext? {
         request.map { RemoteSubtitleContext(request: $0) }
     }
@@ -3286,16 +3733,19 @@ extension PlayerViewModel: SubtitleTrackControllerHost {
         effectiveSubtitleRule(for: item)
     }
 
-    func trackRecordAudioSelection(language: String?, request: PlaybackRequest?) {
+    func trackRecordAudioSelection(_ track: MediaTrack, request: PlaybackRequest?) {
         guard !didStop, let request, !request.usesUnidentifiedDiscTimeline else { return }
-        seriesMemory.recordAudioSelection(language: language, for: request.item)
+        let providerTrack = request.providerAudioTrack(for: track, in: engine.audioTracks, engine: currentEngineKind)
+        seriesMemory.recordAudioSelection(track, for: request, providerTrack: providerTrack,
+                                          decoderLocal: providerTrack == nil && request.independentAudioIDs(engine: currentEngineKind))
     }
 
     @discardableResult
     func trackSelectAudioTrack(_ track: MediaTrack) -> Bool {
         guard phase == .ready, !didStop else { return false }
-        if streamingOptions != nil, let request, request.isTranscoding {
-            if request.streamingOptions?.selectedAudio(in: request.audioTracks)?.id == track.id { return true }
+        awaitsDiscoveredAudio = false
+        if streamingOptions != nil, let request, let streaming = request.serverRenditionAudioOptions {
+            if streaming.selectedAudio(in: request.audioTracks)?.id == track.id { return true }
             var snapshot = subtitleController.streamSnapshot()
             snapshot.audio = track
             restartStreamingRendition(
@@ -3432,7 +3882,8 @@ extension PlayerViewModel: EngineHandoffCoordinatorHost {
         streamingQuality.failureReport = .onDemand(
             error: streamingQuality.error ?? .playback(.init(kind: .unknown)),
             provider: provider.kind, engine: stage == .preparation ? nil : currentEngineKind,
-            stage: stage, negotiatedCodec: streamingNegotiatedVideoCodec, retryCodec: retryCodec
+            stage: stage, negotiatedCodec: streamingNegotiatedVideoCodec, retryCodec: retryCodec,
+            networkFile: diagnosticFailure?.networkFile
         )
     }
 
@@ -3457,17 +3908,24 @@ extension PlayerViewModel: EngineHandoffCoordinatorHost {
     }
 
     private func recordPlayback(
-        _ event: PlaybackDiagnosticJournal.Event, stopReason: PlaybackDiagnosticJournal.StopReason? = nil
+        _ event: PlaybackDiagnosticJournal.Event, stopReason: PlaybackDiagnosticJournal.StopReason? = nil,
+        position: TimeInterval? = nil, pipeline: PlaybackPipelineSnapshot? = nil
     ) {
         diagnosticJournal.record(
             event, session: diagnosticSession, attempt: diagnosticAttempt, facts: diagnosticFacts,
             elapsed: ProcessInfo.processInfo.systemUptime - diagnosticStartedAt, route: engine.diagnosticRoute,
-            stopReason: stopReason
+            stopReason: stopReason, pipeline: pipeline, position: position
         )
     }
 
     private func recordPlaybackFailure(_ error: StreamingQualityError) {
-        let failure = PlaybackDiagnosticJournal.Failure(error)
+        let networkFile: NetworkFilePlaybackEvidence?
+        if case .networkFile = request?.playbackSource {
+            networkFile = engine.networkFilePlaybackEvidence
+        } else {
+            networkFile = nil
+        }
+        let failure = PlaybackDiagnosticJournal.Failure(error, networkFile: networkFile)
         guard diagnosticFailure != failure else { return }
         diagnosticFailure = failure
         refreshDiagnosticOutputFacts()
@@ -3503,10 +3961,17 @@ extension PlayerViewModel: EngineHandoffCoordinatorHost {
     }
 
     func upNextDidPresentFirstFrame() {
-        guard !didStop, request != nil, diagnosticFirstFrameAttempt != diagnosticAttempt else { return }
+        guard !didStop, let request else { return }
+        // Demux can report zero embedded tracks before Plozzigen is ready. No
+        // further track-change event is guaranteed for a sidecar-only title.
+        if currentEngineKind == .plozzigen {
+            subtitleController.applyInitialSubtitleSelectionIfReady(for: request)
+        }
+        startAutoSubtitleDownloadIfNeeded(request: request)
+        guard diagnosticFirstFrameAttempt != diagnosticAttempt else { return }
         diagnosticFirstFrameAttempt = diagnosticAttempt
         refreshDiagnosticOutputFacts()
-        recordPlayback(.firstFrame)
+        recordPlayback(.firstFrame, position: engine.isPlaybackPositionReady ? engine.currentTime : nil)
     }
 
     private func refreshDiagnosticOutputFacts() {

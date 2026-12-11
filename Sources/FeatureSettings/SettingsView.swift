@@ -1,12 +1,14 @@
 #if os(tvOS)
 import SwiftUI
 import CoreModels
+import OpenSubtitlesService
 import CoreUI
 import FeatureProfiles
 import TraktService
 import SeerService
 import SimklService
 import WetrakrService
+import PublicMetaDBService
 import AniListService
 import MALService
 import LastFmService
@@ -73,6 +75,13 @@ public struct SettingsView: View {
     private let trakt: TraktService
     private let simkl: SimklService
     private let wetrakr: WetrakrService
+    private let publicMetaDB: PublicMetaDBService?
+    private let makePublicMetaDBHistoryImport: (@MainActor () -> TrackerHistoryImportSession)?
+    private let makeTraktHistoryImport: (@MainActor () -> TrackerHistoryImportSession)?
+    private let makeSimklHistoryImport: (@MainActor () -> TrackerHistoryImportSession)?
+    private let makeWetrakrHistoryImport: (@MainActor () -> TrackerHistoryImportSession)?
+    private let makeAniListHistoryImport: (@MainActor () -> TrackerHistoryImportSession)?
+    private let makeMALHistoryImport: (@MainActor () -> TrackerHistoryImportSession)?
     private let seer: SeerService
     private let anilist: AniListService
     private let mal: MALService
@@ -184,6 +193,13 @@ public struct SettingsView: View {
         trakt: TraktService,
         simkl: SimklService,
         wetrakr: WetrakrService,
+        publicMetaDB: PublicMetaDBService? = nil,
+        makePublicMetaDBHistoryImport: (@MainActor () -> TrackerHistoryImportSession)? = nil,
+        makeTraktHistoryImport: (@MainActor () -> TrackerHistoryImportSession)? = nil,
+        makeSimklHistoryImport: (@MainActor () -> TrackerHistoryImportSession)? = nil,
+        makeWetrakrHistoryImport: (@MainActor () -> TrackerHistoryImportSession)? = nil,
+        makeAniListHistoryImport: (@MainActor () -> TrackerHistoryImportSession)? = nil,
+        makeMALHistoryImport: (@MainActor () -> TrackerHistoryImportSession)? = nil,
         seer: SeerService,
         anilist: AniListService,
         mal: MALService,
@@ -255,6 +271,13 @@ public struct SettingsView: View {
         self.trakt = trakt
         self.simkl = simkl
         self.wetrakr = wetrakr
+        self.publicMetaDB = publicMetaDB
+        self.makePublicMetaDBHistoryImport = makePublicMetaDBHistoryImport
+        self.makeTraktHistoryImport = makeTraktHistoryImport
+        self.makeSimklHistoryImport = makeSimklHistoryImport
+        self.makeWetrakrHistoryImport = makeWetrakrHistoryImport
+        self.makeAniListHistoryImport = makeAniListHistoryImport
+        self.makeMALHistoryImport = makeMALHistoryImport
         self.seer = seer
         self.anilist = anilist
         self.mal = mal
@@ -309,14 +332,12 @@ public struct SettingsView: View {
         self.navigation = navigation
     }
 
-    /// Whether the active profile includes at least one server that can download
-    /// subtitles (Jellyfin or Plex). A media-share (SMB) account can't — it only
-    /// surfaces sidecar files already on the share — so download-only settings are
-    /// hidden for a share-only profile.
+    /// Direct service search also works on shares without a server subtitle catalog.
     private var activeProfileCanDownloadSubtitles: Bool {
         accounts.contains { account in
             isAccountIncludedInActiveProfile(account.id)
-                && (account.server.provider.usesMediaBrowserAPI || account.server.provider == .plex)
+                && (account.server.provider.usesMediaBrowserAPI || [.plex, .silo].contains(account.server.provider)
+                    || (OpenSubtitlesClient.configured != nil && [.mediaShare, .iptv].contains(account.server.provider)))
         }
     }
 
@@ -402,7 +423,7 @@ public struct SettingsView: View {
     }
 
     private var settingsRoot: some View {
-        SettingsSearchTelevisionView(isKids: activeProfile.isKids) {
+        SettingsSearchTelevisionView(isKids: activeProfile.isKids, wetrakrConfigured: wetrakr.isConfigured) {
             VStack(alignment: .leading, spacing: 28) {
                 // The active profile's own container comes FIRST. Almost
                 // everything anyone opens Settings to change is in here —
@@ -551,7 +572,7 @@ public struct SettingsView: View {
                     AppLanguagePicker(model: appLanguage, isCategoryRow: true)
                 case .seerr:
                     if !activeProfile.isKids {
-                        SettingsSectionButton(title: Text(verbatim: "Seerr"), icon: category.symbol, assetIcon: "SeerrIcon",
+                        SettingsSectionButton(title: Text(verbatim: "Seerr"), icon: category.symbol, assetIcon: category.assetIcon,
                                               value: seerrRowValue, route: .seerr)
                     }
                 default:
@@ -595,12 +616,6 @@ public struct SettingsView: View {
             PlozzDivider()
 
             SettingsControlRows(dividerLeadingInset: SettingsRowMetrics.iconTitleInset) {
-                // Shared server sign-ins (the household's full inventory). The
-                // list screen opens with a prominent Add Source button.
-                sectionRow(SettingsCopy.sources, icon: "externaldrive.connected.to.line.below",
-                       value: householdServersSummary,
-                       route: .servers)
-
                 // Profile roster management is a device concern (who exists on
                 // this Apple TV), not a per-profile one — so it lives here.
                 // Device startup sign-in lives inside Profiles.
@@ -633,6 +648,9 @@ public struct SettingsView: View {
                            value: nil,
                            route: .metadata)
                 }
+                // Last, apart from the setup rows above: features still being
+                // tested, which come with limited or no support.
+                sectionRow("Experimental", icon: "flask", route: .experimental)
             }
             .padding(SettingsFormMetrics.groupInset)
         }
@@ -889,6 +907,7 @@ public struct SettingsView: View {
                 searchPageID: page == .theme ? "theme" : "cards"
             )
         case .playback: authorizedDestination(for: .playback)
+        case .playerTabs: PlayerTabSettingsView(model: playback)
         case .playbackAdvanced: PlaybackAdvancedSettingsView()
         case .externalPlayer: ExternalPlayerSettingsView(custom: entry.id == "external-template")
         case .skipMarkers:
@@ -919,6 +938,7 @@ public struct SettingsView: View {
         case .circadian: authorizedDestination(for: .nightShift)
         case .allScreens: authorizedDestination(for: .allScreens)
         case .navigation: authorizedDestination(for: .navigationLayout)
+        case .searchScreen: authorizedDestination(for: .searchScreen)
         case .heroTrailers:
             TrailersAndMusicSettingsView(background: heroBackground, themeMusic: themeMusic)
         case .home, .hero, .heroContent, .heroRatings, .heroDiscovery,
@@ -938,7 +958,8 @@ public struct SettingsView: View {
                 searchPage: page
             )
         case .language: authorizedDestination(for: .language)
-        case .trackers: authorizedDestination(for: .integrations)
+        case .trackers, .publicMetaDB, .trakt, .simkl, .wetrakr, .anilist, .myanimelist, .lastfm:
+            authorizedDestination(for: .integrations)
         case .topShelf: authorizedDestination(for: .topShelf)
         case .profiles: authorizedDestination(for: .profile)
         case .profileAppearance: authorizedDestination(for: .profileAppearance(profileID: activeProfile.id))
@@ -991,6 +1012,8 @@ public struct SettingsView: View {
             )
         case .allScreens:
             AllScreensDetailView(spoilers: spoilers)
+        case .searchScreen:
+            SearchScreenSettingsView()
         case .about:
             ScrollView {
                 VStack(alignment: .leading, spacing: SettingsFormMetrics.controlSpacing) {
@@ -1020,7 +1043,7 @@ public struct SettingsView: View {
                 repoURL: repoURL
             )
         case .servers:
-            ServersAndLibrariesDetailView(context: context)
+            personalSources
         case .grownUps:
             GrownUpsUnlockView(context: context)
         case let .profileAppearance(profileID):
@@ -1033,10 +1056,14 @@ public struct SettingsView: View {
             ParentalPINDetailView(context: context)
         case .topShelf:
             TopShelfSettingsView(model: .shared)
+        case .experimental:
+            ExperimentalSettingsView()
+        case .sonos:
+            SonosSettingsEntry()
         case let .profileSettings(profileID):
             ProfileSettingsDetailView(context: context, profileID: profileID, syncEnabled: syncEnabled)
         case .myLibraries:
-            MyLibrariesDetailView(scope: context.librariesScope)
+            personalSources
         case .appearance:
             AppearanceDetailView(
                 librariesScope: context.librariesScope,
@@ -1092,6 +1119,7 @@ public struct SettingsView: View {
                 subtitlePolicy: subtitlePolicy,
                 audioPolicy: audioPolicy,
                 canDownloadSubtitles: activeProfileCanDownloadSubtitles,
+                subtitleProfileID: activeProfile.id,
                 section: route == .subtitles ? .subtitles : .playback
             )
         case .subtitleStyle(let liveTV):
@@ -1113,7 +1141,15 @@ public struct SettingsView: View {
         case .spoilers:
             SpoilersDetailView(spoilers: spoilers)
         case .integrations:
-            IntegrationsDetailView(trakt: trakt, simkl: simkl, wetrakr: wetrakr, anilist: anilist, mal: mal, lastfm: lastfm, playback: playback, serverCount: activeProfileServerCount)
+            IntegrationsDetailView(
+                trakt: trakt, simkl: simkl, wetrakr: wetrakr, publicMetaDB: publicMetaDB,
+                makePublicMetaDBHistoryImport: makePublicMetaDBHistoryImport,
+                makeTraktHistoryImport: makeTraktHistoryImport, makeSimklHistoryImport: makeSimklHistoryImport,
+                makeWetrakrHistoryImport: makeWetrakrHistoryImport,
+                makeAniListHistoryImport: makeAniListHistoryImport,
+                makeMALHistoryImport: makeMALHistoryImport,
+                anilist: anilist, mal: mal, lastfm: lastfm, playback: playback, serverCount: activeProfileServerCount
+            )
         case .metadata:
             if let metadataSettings {
                 MetadataSettingsDetailView(deps: metadataSettings, onOpenArtwork: navigation.openArtwork)
@@ -1164,11 +1200,13 @@ public struct SettingsView: View {
             )
         case let .plexUser(accountID):
             PlexLinkedUserDetailView(scope: context.librariesScope, accountID: accountID)
-        case let .serverUser(serverKey):
-            ServerUserDetailView(scope: context.librariesScope, serverKey: serverKey)
-        case let .server(key):
-            ServerDetailView(context: context, serverKey: key)
+        case .serverUser, .server:
+            personalSources
         }
+    }
+
+    private var personalSources: some View {
+        ProfileSourcesView(scope: context.librariesScope, canManage: { !isParentalSealed })
     }
 
     // MARK: - Header (inside the profile container)
@@ -1223,6 +1261,13 @@ public struct SettingsView: View {
                             .padding(.top, 12)
                             .tvOSFocusSection()
                         }
+                    }
+                }
+
+                if syncEnabled, onSetSyncEnabled != nil {
+                    SettingsPanel(title: "Sync on This Device") {
+                        ChannelScheduleSyncToggle { onSyncNow?() }
+                            .modifier(SyncRecoveryDisabled(provider: syncStatusSummary))
                     }
                 }
 

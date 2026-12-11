@@ -116,12 +116,56 @@ final class WikidataLogoDirectoryTests: XCTestCase {
 
     func testTheChannelQueryCoversSubclassesAndFrenchAndEnglishLabels() {
         let query = WikidataLogoDirectory.channelQuery(countryItem: "Q16")
-        XCTAssertTrue(query.contains("wdt:P31/wdt:P279* ?type"))
+        XCTAssertTrue(query.contains("wdt:P31 ?type"))
+        XCTAssertFalse(query.contains("P279"), "direct P31 avoids Wikidata 502 timeouts and radio noise")
         XCTAssertFalse(WikidataLogoDirectory.channelQuery(countryItem: "Q30").contains("P279"), "the US query is the narrow one")
         XCTAssertTrue(query.contains("rdfs:label|skos:altLabel"))
-        XCTAssertTrue(query.contains("LANG(?alt) IN (\"fr\", \"en\")"))
-        XCTAssertTrue(query.contains("wikibase:language \"en,fr\""))
-        for type in ["Q2001305", "Q1616075", "Q15265344", "Q1254874"] { XCTAssertTrue(query.contains("wd:\(type)"), type) }
+        XCTAssertTrue(query.contains("LANG(?alt) IN (\"fr\", \"en\", \"mul\")"))
+        XCTAssertTrue(query.contains("wikibase:language \"en,fr,mul\""))
+        for type in ["Q2001305", "Q1616075", "Q15265344", "Q1254874", "Q561068", "Q5009242", "Q92483361"] {
+            XCTAssertTrue(query.contains("wd:\(type)"), type)
+        }
+    }
+
+    func testPrefetchLicencesBatchesMultipleFilesInOneRequest() async {
+        let recorder = Recorder(statuses: [200])
+        let body = Data(#"""
+        {"query":{"pages":{
+          "1":{"title":"File:A logo.svg","imageinfo":[{"extmetadata":{"LicenseShortName":{"value":"Public domain"}}}]},
+          "2":{"title":"File:B logo.svg","imageinfo":[{"extmetadata":{"LicenseShortName":{"value":"CC BY-SA 4.0"},"Artist":{"value":"<b>Author</b>"}}}]}
+        }}}
+        """#.utf8)
+        let directory = make(recorder, body: body)
+        await directory.prefetchLicences(forFiles: ["A logo.svg", "B logo.svg"])
+        XCTAssertEqual(recorder.allRequests.count, 1)
+        let licA = await directory.licence(forFile: "A logo.svg")
+        let licB = await directory.licence(forFile: "B logo.svg")
+        XCTAssertEqual(licA, "Public domain")
+        XCTAssertEqual(licB, "CC BY-SA 4.0")
+        XCTAssertEqual(recorder.allRequests.count, 1, "prefetched licences are cached")
+    }
+
+    func testLicenceURLsPercentEncodePlusAndItemsCachePerQID() async {
+        let plusURL = WikidataLogoDirectory.licenceURL(file: "Logo Canal+ 1995.svg")?.absoluteString ?? ""
+        XCTAssertTrue(plusURL.contains("Canal%2B"), "plus sign must be %2B for MediaWiki titles: \(plusURL)")
+        let batchURL = WikidataLogoDirectory.licenceBatchURL(files: ["MGM+ logo.svg", "Disney+ 2024.svg"])?.absoluteString ?? ""
+        XCTAssertTrue(batchURL.contains("MGM%2B") && batchURL.contains("Disney%2B"), batchURL)
+
+        let body = Data(#"""
+        {"results":{"bindings":[
+          {"item":{"value":"http://www.wikidata.org/entity/Q10"},"itemLabel":{"value":"Alpha"},
+           "logoFile":{"value":"http://commons.wikimedia.org/wiki/Special:FilePath/Alpha.svg"},"alts":{"value":""}},
+          {"item":{"value":"http://www.wikidata.org/entity/Q20"},"itemLabel":{"value":"Beta"},
+           "logoFile":{"value":"http://commons.wikimedia.org/wiki/Special:FilePath/Beta.svg"},"alts":{"value":""}}
+        ]}}
+        """#.utf8)
+        let recorder = Recorder(statuses: [200, 200])
+        let directory = make(recorder, body: body)
+        let first = await directory.items(["Q10", "Q20"])
+        XCTAssertEqual(first.map(\.qid), ["Q10", "Q20"])
+        let subset = await directory.items(["Q10"])
+        XCTAssertEqual(subset.map(\.qid), ["Q10"])
+        XCTAssertEqual(recorder.allRequests.count, 1, "overlapping item subsets reuse per-QID cache")
     }
 
     func testCommonsRenditionWidthIsThePanelWidthAndCapped() {

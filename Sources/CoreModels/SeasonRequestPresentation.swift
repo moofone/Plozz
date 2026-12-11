@@ -6,7 +6,9 @@ public struct SeasonRequestPresentation: Equatable, Sendable {
     public let systemImage: String
     public let detail: LocalizedStringResource?
     public let hasActiveRequests: Bool
+    public let allActiveRequestsAwaitRelease: Bool
     public let hasFailures: Bool
+    public let allSeasonsAvailable: Bool
     public let requestAllTitle: LocalizedStringResource
 
     public init(
@@ -16,6 +18,7 @@ public struct SeasonRequestPresentation: Equatable, Sendable {
         calendar: Calendar = .current
     ) {
         let seasons = availability.canonicalNumberedSeasons
+        allSeasonsAvailable = !seasons.isEmpty && seasons.allSatisfy { $0.status == .available }
         let pending = seasons.filter { $0.effectiveRequestStatus == .pending }
         let awaitingRelease = seasons.filter {
             availability.downloadProgress == nil && !availability.hasDownloadActivity
@@ -36,6 +39,7 @@ public struct SeasonRequestPresentation: Equatable, Sendable {
         )
 
         hasActiveRequests = activeCount > 0
+        allActiveRequestsAwaitRelease = activeCount > 0 && awaitingRelease.count == activeCount
         hasFailures = !failures.isEmpty || !declined.isEmpty
         requestAllTitle = "Request All Missing (\(requestableCount))"
 
@@ -65,7 +69,7 @@ public struct SeasonRequestPresentation: Equatable, Sendable {
             detail = activeDetail
         } else if activeCount > 0 {
             // One request identifies its season; multiple requests summarize their count.
-            if awaitingRelease.count == activeCount {
+            if allActiveRequestsAwaitRelease {
                 if activeCount == 1, let season = awaitingRelease.first {
                     title = "S\(season.number) Requested · Unreleased"
                 } else {
@@ -95,7 +99,7 @@ public struct SeasonRequestPresentation: Equatable, Sendable {
             detail = nil
         } else {
             title = "Season Requests"
-            systemImage = seasons.allSatisfy { $0.status == .available }
+            systemImage = allSeasonsAvailable
                 ? "checkmark.circle"
                 : "list.bullet"
             detail = nil

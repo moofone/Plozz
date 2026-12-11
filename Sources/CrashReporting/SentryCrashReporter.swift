@@ -39,6 +39,9 @@ public final class SentryCrashReporter: CrashReporter {
 
         SentrySDK.start { options in
             options.dsn = self.dsn
+            if let dsn = try? SentryDsn(string: self.dsn) {
+                options.urlSession = DiagnosticReceiptProtocol.session(for: dsn)
+            }
             options.releaseName = context.releaseName
             options.dist = context.build
             options.environment = context.environment
@@ -110,6 +113,10 @@ public final class SentryCrashReporter: CrashReporter {
             guard SentrySDK.isEnabled, let event = Self.deviceSetupEvent(diagnostic) else { return }
             SentrySDK.capture(event: event)
         }
+        LaunchDiagnostics.shared.start { diagnostic in
+            guard SentrySDK.isEnabled, let event = Self.launchEvent(diagnostic) else { return }
+            SentrySDK.capture(event: event)
+        }
         configureSetupDiagnostics(context)
     }
 
@@ -136,6 +143,7 @@ public final class SentryCrashReporter: CrashReporter {
         SearchDiagnosticJournal.shared.stop()
         SiloSetupDiagnostics.shared.stop()
         DeviceSetupDiagnostics.shared.stop()
+        LaunchDiagnostics.shared.stop()
         for observer in diagnosticObservers { NotificationCenter.default.removeObserver(observer) }
         diagnosticObservers.removeAll()
         playlistDiagnosticGate.reset()
@@ -145,6 +153,7 @@ public final class SentryCrashReporter: CrashReporter {
             PlaybackFailureDiagnostics.shared.stop()
         }
         setupDiagnosticsActive = false
+        DiagnosticDelivery.shared.configure(endpoint: nil)
         SentrySDK.close()
         isActive = false
     }
@@ -322,6 +331,33 @@ public final class SentryCrashReporter: CrashReporter {
         let event = Event(level: .warning)
         event.tags = ["report.kind": "device-setup"]
         event.context = ["device_setup": deviceSetupData(diagnostic)]
+        return CrashRedaction.scrub(event)
+    }
+
+    nonisolated static func launchData(_ diagnostic: LaunchDiagnostic) -> [String: Any] {
+        var data: [String: Any] = [
+            "kind": diagnostic.kind.rawValue, "marks": diagnostic.marks, "restore": diagnostic.restore.rawValue,
+            "restorePendingAtLaunch": diagnostic.restorePendingAtLaunch, "prewarmed": diagnostic.prewarmed,
+            "totalMilliseconds": diagnostic.totalMilliseconds
+        ]
+        data["screen"] = diagnostic.screen?.rawValue
+        return data
+    }
+
+    /// Kept apart from crash fingerprints: grouped by kind and the step that held the launch up.
+    nonisolated static func launchFingerprint(_ diagnostic: LaunchDiagnostic) -> [String] {
+        let step = diagnostic.kind == .unfinished ? diagnostic.last : diagnostic.slowest
+        return ["launch", diagnostic.kind.rawValue, step?.rawValue ?? "none"]
+    }
+
+    nonisolated static func launchEvent(_ diagnostic: LaunchDiagnostic) -> Event? {
+        guard diagnostic.isValid else { return nil }
+        let event = Event(level: .warning)
+        event.tags = ["report.kind": "launch"]
+        // The encoded form is what redaction decodes and rebuilds.
+        guard let bytes = try? JSONEncoder().encode(diagnostic),
+              let raw = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any] else { return nil }
+        event.context = ["launch": raw]
         return CrashRedaction.scrub(event)
     }
 

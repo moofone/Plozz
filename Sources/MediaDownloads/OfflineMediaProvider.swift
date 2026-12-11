@@ -6,6 +6,7 @@ public struct OfflineMediaProvider: MediaProvider, MediaSortFieldProviding {
     public let session: UserSession
     public var kind: ProviderKind { session.server.provider }
     public var connectionLocality: SourceLocality { .local }
+    public var searchesOnDevice: Bool { true }
     public var sharesLibraryInventoryAcrossProfiles: Bool { false }
     private let accountID: String
     private let sourceUserID: String?
@@ -42,6 +43,7 @@ public struct OfflineMediaProvider: MediaProvider, MediaSortFieldProviding {
         try await authorize()
         var catalog = Catalog()
         var posters: [String: URL] = [:]
+        var logos: [String: URL] = [:]
         let records = await registry.all().sorted { $0.updatedAt > $1.updatedAt }
         for record in records {
             try Task.checkCancellation()
@@ -57,6 +59,7 @@ public struct OfflineMediaProvider: MediaProvider, MediaSortFieldProviding {
                 ?? (snapshot.kind == .movie ? "offline.movies" : "offline.series")
             let landscape = artworkURL(for: record)
             let poster = artworkURL(for: record, role: .poster)
+            let logo = artworkURL(for: record, role: .logo)
             var item = MediaItem(
                 id: id, title: snapshot.title, kind: snapshot.kind,
                 overview: snapshot.overview, parentTitle: snapshot.seriesTitle,
@@ -78,8 +81,10 @@ public struct OfflineMediaProvider: MediaProvider, MediaSortFieldProviding {
                 item.seasonID = seasonID
                 posters[seriesID] = posters[seriesID] ?? poster
                 posters[seasonID] = posters[seasonID] ?? poster
+                logos[seriesID] = logos[seriesID] ?? logo
             } else {
                 posters[id] = posters[id] ?? poster
+                logos[id] = logos[id] ?? logo
             }
             if let versionID = record.versionID {
                 item.versions = [MediaVersion(
@@ -121,8 +126,9 @@ public struct OfflineMediaProvider: MediaProvider, MediaSortFieldProviding {
             }
             catalog.items[id] = item
         }
-        // Any authorized episode/version can supply a missing parent poster.
+        // Any authorized episode/version can supply missing show artwork.
         for (id, var item) in catalog.items {
+            item.logoURL = logos[item.seriesID ?? id]
             if item.kind == .episode {
                 item.seriesPosterURL = item.seriesID.flatMap { posters[$0] }
             } else {
@@ -216,11 +222,12 @@ public struct OfflineMediaProvider: MediaProvider, MediaSortFieldProviding {
     }
 
     public func search(query: String, limit: Int, excludingLibraries disabledLibraryIDs: [String]) async throws -> [MediaItem] {
-        try await catalog().items.values.filter {
-            $0.kind != .season && !disabledLibraryIDs.contains($0.libraryID ?? "")
-                && ($0.title.localizedStandardContains(query) || $0.parentTitle?.localizedStandardContains(query) == true)
+        let matches = try await catalog().items.values.filter {
+            $0.kind != .season && (disabledLibraryIDs.isEmpty || $0.libraryID.map { !disabledLibraryIDs.contains($0) } == true)
+                && ($0.title.localizedStandardContains(query) || $0.originalTitle?.localizedStandardContains(query) == true
+                    || $0.parentTitle?.localizedStandardContains(query) == true)
         }.sorted { MediaItemSortOrder.isOrderedBefore($0, $1, sort: .default) }
-            .prefix(max(0, limit)).map { $0 }
+        return Array(LibrarySearchQuery(query).ranked(matches).prefix(max(0, limit)))
     }
 
     public func playbackInfo(for itemID: String) async throws -> PlaybackRequest {

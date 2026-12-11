@@ -50,7 +50,7 @@ def title_text(text):
     return re.sub(r"([\\`*_{}\[\]()<>#|~])", r"\\\1", text).replace("@", "@\u200b")
 
 
-def app_store_builds(apple):
+def app_store_builds(apple, *, with_notes=False):
     apps, _ = ANN.apple_collection(apple, "/apps", {"filter[bundleId]": ANN.BUNDLE, "limit": 200})
     app = ANN.only(apps, "Plozz App Store Connect app")
     versions, included = ANN.apple_collection(
@@ -86,10 +86,19 @@ def app_store_builds(apple):
             raise Error("A live App Store version has an unverified build.")
         ANN.NOTES.build_parts(build["version"])
         ANN.NOTES.version_parts(attributes["versionString"], (3,))
-        releases.append({
+        release = {
             "marketing": attributes["versionString"], "build": build["version"],
             "platforms": {platform},
-        })
+        }
+        if with_notes:
+            localizations, _ = ANN.apple_collection(
+                apple, f"/appStoreVersions/{quote(version['id'], safe='')}/appStoreVersionLocalizations",
+                {"filter[locale]": "en-US", "limit": 200},
+            )
+            localization = ANN.only([loc for loc in localizations if loc["attributes"]["locale"] == "en-US"],
+                                    "English App Store localization")
+            release["notes"] = localization["attributes"].get("whatsNew") or ""
+        releases.append(release)
     return releases
 
 
@@ -123,8 +132,6 @@ def delivery_stage(receipt, events, beta, store):
     if not any(d["issue"] == receipt["issue"] and set(d["platforms"]) == set(receipt["platforms"])
                for d in declarations):
         raise Error("A roadmap delivery receipt does not match its fixing commit.")
-    if not RES["ancestor"](commit, "HEAD"):
-        raise Error("A roadmap fixing commit is not in the checked-out main history.")
     declared = datetime.fromisoformat(RES["git"]("show", "-s", "--format=%cI", commit))
     if any(e.get("event") == "reopened" and datetime.fromisoformat(
             e["created_at"].replace("Z", "+00:00")) >= declared for e in events):

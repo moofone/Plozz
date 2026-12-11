@@ -1,5 +1,43 @@
 import Foundation
 
+/// The order of the Playback form is shared; each platform supplies its native controls.
+public enum PlaybackFormSection: CaseIterable, Hashable, Sendable {
+    case autoplay, skipMarkers, resuming, streaming, seeking, player
+    case audio, video, versions, discs, advanced
+
+    public var title: LocalizedStringResource {
+        switch self {
+        case .player: "Player"
+        case .versions: "Versions"
+        case .resuming: "Resuming playback"
+        case .seeking: "Seeking"
+        case .skipMarkers: "Intros, credits & more"
+        case .autoplay: "Autoplay & Up Next"
+        case .video: "Video"
+        case .streaming: "Streaming quality"
+        case .audio: "Audio"
+        case .discs: "Discs"
+        case .advanced: "Advanced"
+        }
+    }
+}
+
+public enum PlaybackControlsAutoHide: String, Codable, CaseIterable, Sendable {
+    case whilePlaying, whilePlayingOrPaused, never
+
+    public func allowsHiding(paused: Bool) -> Bool {
+        self == .whilePlayingOrPaused || (self == .whilePlaying && !paused)
+    }
+
+    public var title: LocalizedStringResource {
+        switch self {
+        case .whilePlaying: "While playing"
+        case .whilePlayingOrPaused: "While playing or paused"
+        case .never: "Never"
+        }
+    }
+}
+
 /// Per-profile playback preferences (pure data model, mirrors `SpoilerSettings`
 /// / `CaptionSettings`).
 ///
@@ -78,8 +116,10 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     public var backgroundAudio: Bool
     /// iPhone/iPad vertical swipes: brightness on the left, system volume on the right.
     public var volumeBrightnessGestures: Bool
+    public var controlsAutoHide: PlaybackControlsAutoHide = .whilePlaying
     /// iPhone full-screen player preference. iPad follows system rotation.
     public var orientation: PlaybackOrientation
+    public var videoZoom: VideoZoomDefaults
     public var streaming: StreamingQualitySettings
     /// Legacy profile selection, decoded only for migration to device settings.
     public var externalPlayer: ExternalPlayerSettings
@@ -108,6 +148,10 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// paused; it stays paused on landing until you explicitly resume. This makes
     /// accidental seeks impossible while playing.
     public var seekWithoutPausing: Bool
+    /// A light tap on the Apple TV remote controls transport visibility.
+    public var showsControlsOnTap: Bool
+    /// A fixed-time jump on Apple TV leaves an already-hidden transport hidden.
+    public var jumpWithoutShowingControls: Bool
 
     /// Whether finishing an episode automatically starts the next one.
     ///
@@ -133,21 +177,10 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// when the viewer launched playback from a playlist.
     public var autoPlayNextPlaylistItem: Bool
 
-    /// Whether the "Up Next" card is offered during an episode's closing credits
-    /// when a next episode is queued. ON (default) shows a spoiler-safe card with
-    /// the next episode's thumbnail so you can advance with one press (and it
-    /// supersedes the Skip Credits button, since skipping to a black final frame
-    /// is pointless when intent is "play next"). OFF never shows the card; credits
-    /// fall back to the normal Skip Credits / natural-end auto-advance behaviour.
-    /// Only ever applies to episodes with a next episode — movies are unaffected.
+    /// Offers the next queued video independently of marker skipping and autoplay.
     public var showUpNextCard: Bool
 
-    /// How many seconds before the end the Up Next card appears for content with
-    /// **no** closing-credits marker — local/SMB files (and anything the server
-    /// never analysed for segments). Server-marker content (Jellyfin/Plex) still
-    /// triggers on its real credits segment and ignores this. There's no reliable
-    /// way to detect where credits start in a bare file, so this mirrors how Kodi's
-    /// Up Next and Infuse behave: a fixed, user-tunable lead time. Default 30s.
+    /// How far before the end to offer Up Next unless the final credits start sooner.
     public var upNextLeadSeconds: Int
 
     /// The profile's default audio-language preference: original spoken language
@@ -161,10 +194,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// `.original`, `false` → `.device`), migrated in the decoder below.
     public var audioLanguagePreference: AudioLanguagePreference
 
-    /// Remember the chosen **audio language** per series: switching audio on any
-    /// episode makes that language stick for every other episode of that series
-    /// (per profile). Stored by language, re-resolved to a concrete track per
-    /// episode. ON by default (mirrors Plex/Jellyfin).
+    /// Remember a manual soundtrack choice per series and profile; match the next
+    /// episode by language, role and mix rather than a file-local stream index.
     public var rememberAudioTrackPerSeries: Bool
 
     /// Remember the chosen **subtitle language (or Off)** per series, the subtitle
@@ -175,6 +206,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// player's Info card (#351). Per profile, ON by default.
     public var identifySongs: Bool
     public var dolbyVisionFELConversion: Bool
+    public var videoUpscaling: VideoUpscaling
+    public var localLiveRewind: Bool
 
     /// Optional player tabs, per profile. Availability still depends on content.
     public var chaptersInPlayer: Bool
@@ -214,6 +247,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         discPlayback: DiscPlaybackBehavior = .playVideo,
         syncWatchAcrossServers: Bool = true,
         seekWithoutPausing: Bool = true,
+        showsControlsOnTap: Bool = true,
+        jumpWithoutShowingControls: Bool = true,
         autoPlayNextEpisode: Bool = true,
         autoPlayNextPlaylistItem: Bool = true,
         showUpNextCard: Bool = true,
@@ -223,6 +258,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         rememberSubtitleTrackPerSeries: Bool = true,
         identifySongs: Bool = true,
         dolbyVisionFELConversion: Bool = true,
+        videoUpscaling: VideoUpscaling = .default,
+        localLiveRewind: Bool = true,
         chaptersInPlayer: Bool = true,
         castInPlayer: Bool = true,
         episodesInPlayer: Bool = true,
@@ -233,6 +270,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         backgroundAudio: Bool = false,
         volumeBrightnessGestures: Bool = true,
         orientation: PlaybackOrientation = .landscape,
+        videoZoom: VideoZoomDefaults = .init(),
         streaming: StreamingQualitySettings = .default,
         versionSelectionMode: PlaybackVersionSelectionMode? = nil,
         rememberVersionPerSeries: Bool = true,
@@ -259,6 +297,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.discPlayback = discPlayback
         self.syncWatchAcrossServers = syncWatchAcrossServers
         self.seekWithoutPausing = seekWithoutPausing
+        self.showsControlsOnTap = showsControlsOnTap
+        self.jumpWithoutShowingControls = jumpWithoutShowingControls
         self.autoPlayNextEpisode = autoPlayNextEpisode
         self.autoPlayNextPlaylistItem = autoPlayNextPlaylistItem
         self.showUpNextCard = showUpNextCard
@@ -268,6 +308,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.rememberSubtitleTrackPerSeries = rememberSubtitleTrackPerSeries
         self.identifySongs = identifySongs
         self.dolbyVisionFELConversion = dolbyVisionFELConversion
+        self.videoUpscaling = videoUpscaling
+        self.localLiveRewind = localLiveRewind
         self.chaptersInPlayer = chaptersInPlayer
         self.castInPlayer = castInPlayer
         self.episodesInPlayer = episodesInPlayer
@@ -278,6 +320,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.backgroundAudio = backgroundAudio
         self.volumeBrightnessGestures = volumeBrightnessGestures
         self.orientation = orientation
+        self.videoZoom = videoZoom
         self.streaming = streaming
         self.versionSelectionMode = versionSelectionMode
         self.rememberVersionPerSeries = rememberVersionPerSeries
@@ -434,13 +477,17 @@ public extension PlaybackSettings {
         case discPlayback
         case backgroundAudio
         case volumeBrightnessGestures
+        case controlsAutoHide
         case orientation
+        case videoZoom
         case streaming
         case externalPlayer
         case versionSelectionMode
         case rememberVersionPerSeries
         case syncWatchAcrossServers
         case seekWithoutPausing
+        case showsControlsOnTap
+        case jumpWithoutShowingControls
         case autoPlayNextEpisode
         case autoPlayNextPlaylistItem
         case showUpNextCard
@@ -453,6 +500,8 @@ public extension PlaybackSettings {
         case rememberSubtitleTrackPerSeries
         case identifySongs
         case dolbyVisionFELConversion
+        case videoUpscaling
+        case localLiveRewind
         case chaptersInPlayer
         case castInPlayer
         case episodesInPlayer
@@ -546,8 +595,12 @@ public extension PlaybackSettings {
         self.volumeBrightnessGestures =
             try container.decodeIfPresent(Bool.self, forKey: .volumeBrightnessGestures)
             ?? defaults.volumeBrightnessGestures
+        controlsAutoHide = try container.decodeIfPresent(PlaybackControlsAutoHide.self, forKey: .controlsAutoHide)
+            ?? defaults.controlsAutoHide
         self.orientation = (try? container.decode(PlaybackOrientation.self, forKey: .orientation))
             ?? defaults.orientation
+        self.videoZoom = try container.decodeIfPresent(VideoZoomDefaults.self, forKey: .videoZoom)
+            ?? defaults.videoZoom
         self.streaming = (try? container.decode(StreamingQualitySettings.self, forKey: .streaming)) ?? .default
         self.externalPlayer = (try? container.decodeIfPresent(ExternalPlayerSettings.self, forKey: .externalPlayer)) ?? .init()
         self.versionSelectionMode = try? container.decode(PlaybackVersionSelectionMode.self, forKey: .versionSelectionMode)
@@ -560,6 +613,10 @@ public extension PlaybackSettings {
         self.seekWithoutPausing =
             (try? container.decodeIfPresent(Bool.self, forKey: .seekWithoutPausing))
             .flatMap { $0 } ?? defaults.seekWithoutPausing
+        self.showsControlsOnTap = try container.decodeIfPresent(Bool.self, forKey: .showsControlsOnTap)
+            ?? defaults.showsControlsOnTap
+        self.jumpWithoutShowingControls = try container.decodeIfPresent(Bool.self, forKey: .jumpWithoutShowingControls)
+            ?? defaults.jumpWithoutShowingControls
         // Defaults ON for upgrading installs, which is the behaviour they already
         // had — this setting only ever takes something away.
         self.autoPlayNextEpisode =
@@ -596,6 +653,10 @@ public extension PlaybackSettings {
         self.dolbyVisionFELConversion =
             (try? container.decodeIfPresent(Bool.self, forKey: .dolbyVisionFELConversion))
             .flatMap { $0 } ?? defaults.dolbyVisionFELConversion
+        self.videoUpscaling = try container.decodeIfPresent(VideoUpscaling.self, forKey: .videoUpscaling)
+            ?? defaults.videoUpscaling
+        self.localLiveRewind = try container.decodeIfPresent(Bool.self, forKey: .localLiveRewind)
+            ?? defaults.localLiveRewind
         self.chaptersInPlayer =
             (try? container.decodeIfPresent(Bool.self, forKey: .chaptersInPlayer))
             .flatMap { $0 } ?? defaults.chaptersInPlayer
@@ -653,12 +714,16 @@ public extension PlaybackSettings {
         try container.encode(discPlayback, forKey: .discPlayback)
         try container.encode(backgroundAudio, forKey: .backgroundAudio)
         try container.encode(volumeBrightnessGestures, forKey: .volumeBrightnessGestures)
+        try container.encode(controlsAutoHide, forKey: .controlsAutoHide)
         try container.encode(orientation, forKey: .orientation)
+        try container.encode(videoZoom, forKey: .videoZoom)
         try container.encode(streaming, forKey: .streaming)
         try container.encodeIfPresent(versionSelectionMode, forKey: .versionSelectionMode)
         try container.encode(rememberVersionPerSeries, forKey: .rememberVersionPerSeries)
         try container.encode(syncWatchAcrossServers, forKey: .syncWatchAcrossServers)
         try container.encode(seekWithoutPausing, forKey: .seekWithoutPausing)
+        try container.encode(showsControlsOnTap, forKey: .showsControlsOnTap)
+        try container.encode(jumpWithoutShowingControls, forKey: .jumpWithoutShowingControls)
         try container.encode(autoPlayNextEpisode, forKey: .autoPlayNextEpisode)
         try container.encode(autoPlayNextPlaylistItem, forKey: .autoPlayNextPlaylistItem)
         try container.encode(showUpNextCard, forKey: .showUpNextCard)
@@ -668,6 +733,8 @@ public extension PlaybackSettings {
         try container.encode(rememberSubtitleTrackPerSeries, forKey: .rememberSubtitleTrackPerSeries)
         try container.encode(identifySongs, forKey: .identifySongs)
         try container.encode(dolbyVisionFELConversion, forKey: .dolbyVisionFELConversion)
+        try container.encode(videoUpscaling, forKey: .videoUpscaling)
+        try container.encode(localLiveRewind, forKey: .localLiveRewind)
         try container.encode(chaptersInPlayer, forKey: .chaptersInPlayer)
         try container.encode(castInPlayer, forKey: .castInPlayer)
         try container.encode(episodesInPlayer, forKey: .episodesInPlayer)

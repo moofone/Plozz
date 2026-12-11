@@ -485,6 +485,10 @@ struct LiveTVGlassTagWordLabel: View {
     let title: String
     let query: String
     let isPicked: Bool
+    /// Set Up My Channels: the channel count after the word, in the secondary ink.
+    var count: String? = nil
+    /// Adult's lock, after the count.
+    var trailingSymbol: String? = nil
     @Environment(\.isFocused) private var isFocused
 
     var body: some View {
@@ -495,6 +499,16 @@ struct LiveTVGlassTagWordLabel: View {
                     .foregroundStyle(isFocused ? LiveTVGlassInk.focusedInk : LiveTVGlassInk.selectedCheck)
             }
             text
+            if let count {
+                Text(count)
+                    .font(.system(size: Metrics.fontSize, weight: .medium).monospacedDigit())
+                    .foregroundStyle(isFocused ? LiveTVGlassInk.focusedInk.opacity(0.55) : Color.white.opacity(0.45))
+            }
+            if let trailingSymbol {
+                Image(systemName: trailingSymbol)
+                    .font(.system(size: Metrics.fontSize * 0.7))
+                    .foregroundStyle(isFocused ? LiveTVGlassInk.focusedInk.opacity(0.55) : Color.white.opacity(0.45))
+            }
         }
         .font(.system(size: Metrics.fontSize, weight: .semibold))
         .lineLimit(1)
@@ -554,15 +568,19 @@ struct LiveTVGlassTagChipLabel: View {
 /// Chips left to right, wrapping to the next line when the next does not fit; every line is as tall as the chips.
 struct LiveTVGlassFlowLayout: Layout {
     var spacing: CGFloat
+    /// Between lines; `spacing` when nil.
+    var lineSpacing: CGFloat? = nil
 
     /// Frames for `sizes` in a line of `width`; also the total height.
-    static func frames(for sizes: [CGSize], width: CGFloat, spacing: CGFloat) -> (frames: [CGRect], height: CGFloat) {
+    static func frames(
+        for sizes: [CGSize], width: CGFloat, spacing: CGFloat, lineSpacing: CGFloat? = nil
+    ) -> (frames: [CGRect], height: CGFloat) {
         var frames: [CGRect] = []
         var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0
         for size in sizes {
             if x > 0, x + size.width > width {
                 x = 0
-                y += lineHeight + spacing
+                y += lineHeight + (lineSpacing ?? spacing)
                 lineHeight = 0
             }
             frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
@@ -574,13 +592,13 @@ struct LiveTVGlassFlowLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
-        let result = Self.frames(for: subviews.map { $0.sizeThatFits(.unspecified) }, width: width, spacing: spacing)
+        let result = Self.frames(for: subviews.map { $0.sizeThatFits(.unspecified) }, width: width, spacing: spacing, lineSpacing: lineSpacing)
         let used = result.frames.map(\.maxX).max() ?? 0
         return CGSize(width: proposal.width ?? used, height: result.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let result = Self.frames(for: subviews.map { $0.sizeThatFits(.unspecified) }, width: bounds.width, spacing: spacing)
+        let result = Self.frames(for: subviews.map { $0.sizeThatFits(.unspecified) }, width: bounds.width, spacing: spacing, lineSpacing: lineSpacing)
         for (subview, frame) in zip(subviews, result.frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
         }

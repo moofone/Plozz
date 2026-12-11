@@ -2,27 +2,6 @@ import Foundation
 
 /// Display cleanup only. Never use the result as a channel identity or guide-matching key.
 public enum IPTVChannelName {
-    /// Prefer affected names, retaining at most three distinct preview rows.
-    public static func previewSamples(from names: some Sequence<String>) -> [String] {
-        let limit = 3
-        var changed: [(name: String, cleaned: String)] = []
-        var unchanged: [String] = []
-        for name in names {
-            let value = split(name).name
-            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            if value != name {
-                guard !changed.contains(where: { $0.cleaned == value }) else { continue }
-                changed.append((name, value))
-                if changed.count == limit { return changed.map(\.name) }
-            } else if unchanged.count < limit, !unchanged.contains(name) {
-                unchanged.append(name)
-            }
-        }
-        return Array((changed.map(\.name) + unchanged.filter { name in
-            !changed.contains(where: { $0.cleaned == name })
-        }).prefix(limit))
-    }
-
     /// A provider's section header rather than a channel, such as `#### CANADA NEWS ####`.
     /// The shape is the one `cleaned` strips: runs of `#` or `*` at both ends around letters or digits.
     /// Three or more on each side is a marker. Exactly two is a marker only when the inside text,
@@ -75,7 +54,12 @@ public enum IPTVChannelName {
     }
 
     static func cleanedUnicode(_ name: String) -> String {
-        var value = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        var trimmed = name[...]
+        while let first = trimmed.unicodeScalars.first,
+              first.properties.generalCategory == .nonspacingMark || first.properties.generalCategory == .format {
+            trimmed = trimmed[trimmed.unicodeScalars.index(after: trimmed.unicodeScalars.startIndex)...]
+        }
+        var value = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         if let marker = value.first, marker == "#" || marker == "*" {
             let leading = value.prefix { $0 == marker }.count
             let trailing = value.reversed().prefix { $0 == marker }.count
@@ -88,6 +72,11 @@ public enum IPTVChannelName {
 
         var words = value.replacingOccurrences(of: "|", with: " | ")
             .split(whereSeparator: \.isWhitespace).map(String.init)
+        // Drop trailing standalone decorative symbols (e.g. `◉`, `★`) so preceding quality tags peel cleanly.
+        while words.count > 1,
+              words[words.count - 1].unicodeScalars.allSatisfy({ $0.properties.generalCategory == .otherSymbol }) {
+            words.removeLast()
+        }
         // Keep the tag itself: a short uppercase prefix is not proof of a country.
         if words.count > 3, words[0] == "|", words[2] == "|",
            (2...5).contains(words[1].count),
@@ -285,9 +274,9 @@ public enum IPTVChannelName {
             return scan == to
         }
         let length = upper - lower
-        // Every named descriptor starts with a letter or digit and has two to five characters:
+        // Every named descriptor starts with a letter or digit and has two to six characters:
         // packed into an integer (upper-cased) it is matched without building a string.
-        if length >= 2, length <= 5 {
+        if length >= 2, length <= 6 {
             var key: UInt64 = 0
             var scan = 0
             while scan < length { key = key << 8 | UInt64(byte(lower + scan)); scan += 1 }
@@ -307,7 +296,9 @@ public enum IPTVChannelName {
         case 0x4844, 0x464844, 0x554844, 0x5344,           // HD FHD UHD SD
              0x344B, 0x384B, 0x484452, 0x4844523130,       // 4K 8K HDR HDR10
              0x48455643, 0x48323634, 0x48323635,           // HEVC H264 H265
-             0x482E323634, 0x482E323635: true              // H.264 H.265
+             0x482E323634, 0x482E323635,                   // H.264 H.265
+             0x4241434B5550,                               // BACKUP
+             0x564950, 0x4C51: true                        // VIP LQ
         default: false
         }
     }
@@ -322,7 +313,7 @@ public enum IPTVChannelName {
         "\u{02E2}\u{1D30}": "SD"
     ]
     private static let feedDescriptors: Set<String> = [
-        "HD", "FHD", "UHD", "SD", "4K", "8K", "HDR", "HDR10", "HEVC", "H264", "H265", "H.264", "H.265"
+        "HD", "FHD", "UHD", "SD", "4K", "8K", "HDR", "HDR10", "HEVC", "H264", "H265", "H.264", "H.265", "BACKUP", "VIP", "LQ"
     ]
 
     private static func isFeedDescriptor(_ word: String) -> Bool {

@@ -1,13 +1,16 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/plozz.svg" alt="Plozz logo" width="96" />
+  <a href="https://plozz.app"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://plozz.app/plozz-wordmark.svg" />
+    <img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/plozz-light.svg" alt="Plozz" width="180" />
+  </picture></a>
 </p>
 
 # Plozz — media player for Apple TV, iPhone and iPad
 
 **Free and open source. No ads or paywalls.** Enjoy your movies, shows, music
 and live TV in one app built for Apple devices. Connect **Jellyfin, Plex, Emby and Silo**,
-play directly from **SMB and WebDAV shares**, and keep your setup in sync
-with **iCloud**.
+play directly from **SMB, WebDAV, NFS, SFTP or FTP shares**, add **M3U or Xtream
+IPTV**, and keep your setup in sync with **iCloud**.
 
 <p align="center">
   <a href="https://apps.apple.com/app/plozz-player/id6782668147"><img src="docs/assets/app-store-badge.svg" alt="Download Plozz Player on the App Store" width="180" /></a>
@@ -45,6 +48,11 @@ with **iCloud**.
 Browse and search everything in one place, without switching between sources.
 You can still browse each source separately and pick up where you left off.
 
+Development/TestFlight builds also offer **Navidrome / Subsonic / OpenSubsonic**
+for music-only libraries. Protocol compatibility and features vary by server;
+see [supported sources](.github/CONTRIBUTING.md#supported-sources) and
+[Subsonic limits](Sources/ProviderSubsonic/README.md).
+
 ## Network shares
 
 <p>
@@ -55,9 +63,13 @@ You can still browse each source separately and pick up where you left off.
   <a href="https://plozz.app/network-shares/"><img src="docs/assets/integrations/ftp.png" height="40" alt="FTP" /></a>
 </p>
 
-Play directly from your NAS or file server over **SMB, WebDAV, NFS, SFTP or FTP**.
+Play directly from your NAS or file server over **SMB, WebDAV, NFS, SFTP or FTP/FTPS**.
+Windows shared folders use SMB. If your PC doesn't appear in discovery, enter
+its local IP address and use a Windows account that has access to the folder.
 Find artwork and details for your movies and shows, use your own artwork and metadata files,
 or browse personal videos as folders. No media server required.
+
+See [local artwork and metadata](https://docs.plozz.app/metadata-and-ratings/#use-local-metadata-for-network-shares) for filenames and setup.
 
 ## Live TV and IPTV
 
@@ -76,14 +88,15 @@ Live TV is experimental; Plozz supplies no channels or IPTV subscription.
 
 | Feature | What you get |
 | --- | --- |
-| **Music on iOS, iPadOS and tvOS** | Browse albums, artists, songs and playlists from Plex, Jellyfin and Emby. Use the mini-player, queue, shuffle or repeat, and keep listening in the background. |
+| **Music on iOS, iPadOS and tvOS** | Browse albums, artists, songs and playlists from Plex, Jellyfin and Emby, plus Navidrome/Subsonic in development/TestFlight. Use the mini-player, queue, shuffle or repeat, and keep listening in the background. |
 | **Video playback** | Pick an audio track, change playback speed and resume where you stopped. Enjoy HDR and surround sound with compatible files and equipment. |
 | **Playback shortcuts** | Skip intros and credits yourself or automatically, jump between chapters where available, and choose whether the next episode starts on its own. |
 | **Picture in Picture and AirPlay** | Watch while using other apps on iPhone and iPad, or send video to another screen. Availability depends on how the video plays; separately saved subtitles stay in Plozz. |
-| **Subtitles** | Show two tracks at once and adjust their font, size, color, background and position. Search for subtitles when your server supports it. |
+| **Subtitles** | Show two tracks at once and adjust their font, size, color, background and position. Search during playback using your server or opt in to OpenSubtitles, including for media shares. |
 | **Versions and quality** | Switch between files or editions on the same server without leaving the player. Choose streaming quality on iPhone and iPad. |
 | **Offline downloads** | Save movies and episodes on iPhone and iPad, choose their quality, and browse saved artwork and details without a connection. |
 | **Library details** | Explore cast, ratings, collections, extras and trailers, depending on what your server provides. |
+| **[Deep links](docs/feature-home/library-browsing.md#open-a-title-with-a-link)** | Open or play movies, shows, seasons, and episodes by TMDB ID. IMDb title IDs and links to a specific library copy also work. |
 | **Watchlists and history** | Keep a watchlist across services, mark episodes or seasons watched, and optionally sync watch history across servers. |
 
 ### Supported formats
@@ -175,12 +188,18 @@ Features vary by device and service. Your server's access rules and any
 subscriptions it requires still apply.
 
 This README covers what's implemented in the code. App Store and TestFlight
-releases may be behind; mobile music is enabled for development/TestFlight
-builds, but isn't in the App Store version yet.
+releases may be behind; mobile music and Navidrome/Subsonic onboarding are enabled
+for development/TestFlight builds, but aren't in the App Store version yet.
 
 [Explore features](https://plozz.app/features/) ·
 [Supported formats](https://plozz.app/formats/) ·
 [Docs](https://docs.plozz.app)
+
+## AI Disclaimer: How Plozz is built
+
+My day job is as a full-time designer. Plozz is a side project for me and I've spent hundreds and hundreds of hours designing, developing, and thinking about how Plozz looks and works. I decide how it looks, behaves, and the scope of the features. I use coding agents powered by large language models (LLMs) to help write and debug the code. Without these AI agents, I couldn’t build a media player anywhere near this scope.
+
+I write most of the app’s English text myself. LLMs translate it for all 38 other localizations, so I can keep them up to date as Plozz changes.
 
 ## Help and contribute
 
@@ -188,9 +207,35 @@ builds, but isn't in the App Store version yet.
 [Build and contribute](.github/CONTRIBUTING.md) ·
 [Release notes](https://github.com/brandomoore/Plozz/releases)
 
-Keep passwords, tokens and private server URLs out of public issues.
+If you send diagnostics from **Settings → Help & Diagnostics → Send Diagnostics**,
+include the **Report code** in your GitHub or Discord bug report. Keep passwords,
+tokens and private server URLs out of public posts.
 If Plozz is useful to you, [donations are welcome](https://github.com/sponsors/brandomoore).
 It's free either way.
+
+## Contributors
+
+Thank you to the people helping improve Plozz.
+
+<table>
+  <tr>
+    <td align="center" width="100"><a href="https://github.com/tresby"><img src="docs/assets/contributors/tresby.png" width="64" height="64" alt="" /><br /><sub>tresby</sub></a></td>
+    <td align="center" width="100"><a href="https://github.com/moofone"><img src="docs/assets/contributors/moofone.png" width="64" height="64" alt="" /><br /><sub>moofone</sub></a></td>
+    <td align="center" width="100"><a href="https://github.com/kristofferR"><img src="docs/assets/contributors/kristofferR.png" width="64" height="64" alt="" /><br /><sub>kristofferR</sub></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="100"><a href="https://github.com/MargeyShah"><img src="docs/assets/contributors/MargeyShah.png" width="64" height="64" alt="" /><br /><sub>MargeyShah</sub></a></td>
+    <td align="center" width="100"><a href="https://github.com/mossline"><img src="docs/assets/contributors/mossline.png" width="64" height="64" alt="" /><br /><sub>mossline</sub></a></td>
+    <td align="center" width="100"><a href="https://github.com/lenisko"><img src="docs/assets/contributors/lenisko.png" width="64" height="64" alt="" /><br /><sub>lenisko</sub></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="100"><a href="https://github.com/gbballpack"><img src="docs/assets/contributors/gbballpack.png" width="64" height="64" alt="" /><br /><sub>gbballpack</sub></a></td>
+    <td align="center" width="100"><a href="https://github.com/teymourb"><img src="docs/assets/contributors/teymourb.png" width="64" height="64" alt="" /><br /><sub>teymourb</sub></a></td>
+  </tr>
+</table>
+
+[Contributions and original references](CONTRIBUTORS.md) ·
+[Commit contributors](https://github.com/brandomoore/Plozz/graphs/contributors)
 
 ## License and credits
 
@@ -232,30 +277,3 @@ by any of the services below.
   Network and playlist formats use generic storage and TV symbols.
 
 </details>
-
-<!-- app-family:start -->
-<!-- Generated by https://github.com/brandomoore/brando — edit apps.json there, not this block. -->
-
----
-
-<p align="center"><b>More open source</b></p>
-
-<p align="center">
-  <a href="https://github.com/brandomoore/Hozz" title="Hozz — Apple Health, exported to storage you own"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/hozz-dark.svg" /><img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/hozz-light.svg" height="40" alt="Hozz" /></picture></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/brandomoore/Mozz" title="Mozz — Your music, wherever it lives"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/mozz-dark.svg" /><img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/mozz-light.svg" height="40" alt="Mozz" /></picture></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/brandomoore/Plozz" title="Plozz — Movies &amp; TV on Apple TV, iPhone &amp; iPad"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/plozz-dark.svg" /><img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/plozz-light.svg" height="40" alt="Plozz" /></picture></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/brandomoore/strozz" title="Strozz — Twitch on Apple TV, with real emotes"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/strozz-dark.svg" /><img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/strozz-light.svg" height="40" alt="Strozz" /></picture></a>
-</p>
-
-<p align="center">
-  <a href="https://brando.page">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/brando-white.svg" />
-      <img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/brando-black.svg" height="22" alt="Brandon Moore" />
-    </picture>
-  </a>
-</p>
-<!-- app-family:end -->

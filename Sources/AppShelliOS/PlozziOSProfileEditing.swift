@@ -112,8 +112,7 @@ struct PlozziOSSettingsAvatarButton: View {
 /// delete. All persistence flows through the single draft-based
 /// `PlozziOSAppModel.saveProfile(_:)` / `removeProfile(_:)` path — the same
 /// model and fields tvOS uses — so there's one source of truth for profile
-/// policy. Photo candidates come from the household accounts and each Plex
-/// account's Home users, exactly like tvOS.
+/// policy. Only the active viewer's editor can borrow its connected account photos.
 struct PlozziOSProfileEditorHost: View {
     let appModel: PlozziOSAppModel
     let editingProfile: Profile?
@@ -121,18 +120,21 @@ struct PlozziOSProfileEditorHost: View {
     let onFinished: () -> Void
     /// Whether a newly created profile should be a Kids Profile.
     var createsKidsProfile: Bool = false
+    let onCreate: ((ProfileDraft) -> Void)?
 
     init(
         appModel: PlozziOSAppModel,
         editingProfile: Profile? = nil,
         canDelete: Bool = false,
         createsKidsProfile: Bool = false,
+        onCreate: ((ProfileDraft) -> Void)? = nil,
         onFinished: @escaping () -> Void
     ) {
         self.appModel = appModel
         self.editingProfile = editingProfile
         self.canDelete = canDelete
         self.createsKidsProfile = createsKidsProfile
+        self.onCreate = onCreate
         self.onFinished = onFinished
     }
 
@@ -140,14 +142,20 @@ struct PlozziOSProfileEditorHost: View {
         ProfileEditorView(
             editingProfile: editingProfile,
             canDelete: canDelete,
-            photoSourceAccounts: appModel.accountsProviders.accounts,
+            photoSourceAccounts: editingProfile?.id == appModel.profiles.activeProfileID
+                ? appModel.accountsProviders.navigationAccounts : [],
             existingColorIndices: appModel.profiles.profiles.map(\.colorIndex),
             existingEmojiAvatars: appModel.profiles.profiles.compactMap(\.avatarEmoji),
             plexHomeUsersFetcher: { accountID in
                 await appModel.plexHomeUsers.plexHomeUsers(forAccountID: accountID)
             },
+            isSetupStep: editingProfile == nil,
             onSave: { draft in
-                appModel.saveProfile(draft, isKids: createsKidsProfile)
+                if draft.id == nil, let onCreate {
+                    onCreate(draft)
+                } else {
+                    appModel.saveProfile(draft, isKids: createsKidsProfile)
+                }
                 onFinished()
             },
             onDelete: deleteHandler,

@@ -77,7 +77,7 @@ final class PlayerVersionMenuHostedTests: XCTestCase {
             Color.black.ignoresSafeArea()
             .playbackSourceMenu(
                 state: navigation, sources: [], selectedSourceID: nil,
-                versions: versions, selectedVersionID: versions.sortedForPicker().last?.id,
+                versions: versions, selectedVersionID: versions.last?.id,
                 onSelectSource: { _ in }, onSelectVersion: { _ in }
             )
             .environment(\.locale, Locale(identifier: "en_US"))
@@ -181,7 +181,7 @@ final class PlayerVersionMenuHostedTests: XCTestCase {
         )
         let panel = PlaybackSourceMenuPanel(
             page: .constant(.versions), sources: [], selectedSourceID: nil,
-            versions: [version, .init(id: "other", height: 1080)], selectedVersionID: version.id,
+            versions: [.init(id: "other", edition: "Theatrical", height: 1080), version], selectedVersionID: version.id,
             actions: [], onSelectSource: { _ in }, onSelectVersion: { _ in }, onPerformAction: { _ in }
         )
         XCTAssertEqual(MediaSourceDisplayName.fileName(from: version.fileName),
@@ -206,6 +206,8 @@ final class PlayerVersionMenuHostedTests: XCTestCase {
         XCTAssertFalse(visible.contains("filename="))
         XCTAssertFalse(visible.contains("media_type"))
         let title = try XCTUnwrap(request.results?.first { $0.topCandidates(1).first?.string.contains("Extended") == true })
+        let first = try XCTUnwrap(request.results?.first { $0.topCandidates(1).first?.string.contains("Theatrical") == true })
+        XCTAssertGreaterThan(first.boundingBox.midY, title.boundingBox.midY, "Vision coordinates increase from the bottom.")
         let center = CGPoint(x: title.boundingBox.midX * 1920, y: (1 - title.boundingBox.midY) * 1080)
         XCTAssertTrue(try XCTUnwrap(focusFrame(in: window)).contains(center))
         let attachment = XCTAttachment(image: image)
@@ -253,7 +255,7 @@ final class PlayerVersionMenuHostedTests: XCTestCase {
             guard let frame = self.focusFrame(in: window) else { return false }
             return frame.midX > window.bounds.midX && frame.width < 200
         }
-        XCTAssertEqual(model.trackControlCategories, [.version])
+        XCTAssertEqual(model.trackControlCategories, [.playback])
         model.controlBar.settled = true
 
         PlayerScreenshotHook.pendingPanel = .versions

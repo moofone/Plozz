@@ -20,8 +20,17 @@ extension LiveTVPrototypeChannel {
         IPTVChannelTag.displayTexts(for: tags, measured: measuredResolution(in: store))
     }
 
-    /// The guide plate's quality word: `4K` or `8K` as claimed, removed when the channel was measured below 2000 lines.
+    /// True once real 4K (`>= 2000p`) video has been verified on this channel during playback or scanning.
+    public func isCertified4K(in store: LiveChannelMeasuredQualityStore = .shared) -> Bool {
+        store.isCertified4K(sourceID: qualityKey.sourceID, channelID: qualityKey.channelID)
+    }
+
+    /// The guide plate's quality word: `4K` or `8K` as claimed, kept when certified 4K and removed when measured below 2000 lines uncertified.
     public func guideQualityBadgeText(in store: LiveChannelMeasuredQualityStore = .shared) -> String? {
-        IPTVChannelTag.guideBadge(in: tags, measured: measuredResolution(in: store))?.badgeText
+        IPTVChannelTag.guideBadge(
+            in: tags,
+            measured: measuredResolution(in: store),
+            isCertified4K: isCertified4K(in: store)
+        )?.badgeText
     }
 }

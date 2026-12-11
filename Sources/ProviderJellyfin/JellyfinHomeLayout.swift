@@ -26,7 +26,74 @@ struct EmbyHomeQueryDto: Decodable {
     let IsResumable: Bool?
 }
 
-extension JellyfinProvider {
+extension JellyfinProvider: HomeLatestSnapshotProviding, HomeLibraryRecentInventoryProviding {
+    package func libraryRecentInventory(in libraryID: String, kind: MediaItemKind) async throws -> HomeRowInventory {
+        HomeRowInventory(try await latestShelf(parent: libraryID, videoOnly: true))
+    }
+
+    package func latestSnapshot(inLibraries libraryIDs: [String]?) async throws -> [MediaItem] {
+        let parents = libraryIDs?.filter { $0 != collectionDirectoryID }.map(Optional.some) ?? [nil]
+        let shelves = try await withThrowingTaskGroup(of: (Int, [MediaItem]).self) { group in
+            var shelves = Array(repeating: [MediaItem](), count: parents.count)
+            var next = 0
+            for index in parents.indices.prefix(4) {
+                group.addTask { (index, try await latestShelf(parent: parents[index])) }
+                next += 1
+            }
+            for try await (index, shelf) in group {
+                try Task.checkCancellation()
+                shelves[index] = shelf
+                if next < parents.count {
+                    let index = next
+                    group.addTask { (index, try await latestShelf(parent: parents[index])) }
+                    next += 1
+                }
+            }
+            return shelves
+        }
+        try Task.checkCancellation()
+        var seen = Set<String>()
+        return shelves.flatMap { $0.filter { seen.insert($0.id).inserted } }
+    }
+
+    private func latestShelf(parent: String?, videoOnly: Bool = false) async throws -> [MediaItem] {
+        let maxLimit = Int(Int32.max) / 5 // Jellyfin 10.10/10.11 fetch up to five raw records per requested group.
+        try Task.checkCancellation()
+        guard HomeRecommendationScope.current?.isActive != false else { throw CancellationError() }
+        let population = try await client.latestCandidateCount(userID: session.userID, parentID: parent, videoOnly: videoOnly)
+        guard population < maxLimit else { throw AppError.invalidResponse }
+        var limit = max(PageRequest.defaultLimit + 1, population + 1)
+        while true {
+            try Task.checkCancellation()
+            guard HomeRecommendationScope.current?.isActive != false else { throw CancellationError() }
+            let latest = try await client.latestItems(userID: session.userID, limit: limit, parentID: parent, videoOnly: videoOnly)
+            try Task.checkCancellation()
+            guard HomeRecommendationScope.current?.isActive != false else { throw CancellationError() }
+            guard latest.count <= limit else { throw AppError.invalidResponse }
+            if latest.count < limit {
+                return latest.map { map(item: $0).taggingLibrary(parent) }
+            }
+            // A wider native prefix can regroup a lone episode into its series.
+            // Keep only the terminal response, never slices from different widths.
+            guard limit < maxLimit else { throw AppError.invalidResponse }
+            limit = min(limit * (videoOnly ? 4 : 2), maxLimit)
+        }
+    }
+
+    public func libraryRecentlyAddedPage(
+        in libraryID: String, kind: MediaItemKind, startIndex: Int, limit: Int
+    ) async throws -> HomeRowPage {
+        guard kind == .series || kind == .movie else {
+            return try await catalogRecentlyAddedPage(in: libraryID, kind: kind, startIndex: startIndex, limit: limit)
+        }
+        guard startIndex >= 0, limit > 0, startIndex < Int.max - limit else { throw AppError.invalidResponse }
+        // The server ranks grouped shows by new episodes, not by the series' DateCreated.
+        let items = try await client.latestItems(
+            userID: session.userID, limit: startIndex + limit + 1, parentID: libraryID, videoOnly: true
+        )
+        return .prefix(items.map { map(item: $0).taggingLibrary(libraryID) }, startIndex: startIndex, limit: limit)
+    }
+
     public func homeRowPage(_ feed: HomeRowFeed, startIndex: Int, limit: Int) async throws -> HomeRowPage {
         guard startIndex >= 0, limit > 0, limit <= PageRequest.defaultLimit,
               startIndex < Int.max - limit else { throw AppError.invalidResponse }
@@ -122,27 +189,9 @@ extension JellyfinProvider {
         guard limit > 0, section.kind != .libraries, section.kind != .liveTV,
               section.libraryID.map({ !excludingLibraryIDs.contains($0) }) ?? true else { return [] }
         let boundedLimit = section.kind == .continueWatching || !isPreview ? limit : min(limit, 100)
-        if section.id.hasPrefix("emby:") {
-            guard kind == .emby else { throw AppError.invalidResponse }
-            let nativeID = String(section.id.dropFirst("emby:".count))
-            let parents = try await homeParents(
-                for: section, excluding: excludingLibraryIDs, allowedParents: allowedParents
-            )
-            var result: [MediaItem] = []
-            var seen = Set<String>()
-            for parent in parents {
-                try Task.checkCancellation()
-                let items = try await client.nativeHomeItems(
-                    userID: session.userID, sectionID: nativeID,
-                    limit: boundedLimit, parentID: parent
-                )
-                result += items.filter { Self.isHomeVideo($0) && seen.insert($0.Id).inserted }
-                    .map { map(item: $0).taggingLibrary(parent) }
-            }
-            return Array(result.prefix(boundedLimit))
-        }
-        guard section.id.hasPrefix("web:") else { throw AppError.invalidResponse }
-        if section.kind == .recordings {
+        let isNative = kind == .emby && section.id.hasPrefix("emby:")
+        guard isNative || section.id.hasPrefix("web:") else { throw AppError.invalidResponse }
+        if !isNative, section.kind == .recordings {
             // Recordings has no library filter or reliable root-library attribution.
             // Do not let this unscoped endpoint bypass a hidden library.
             guard excludingLibraryIDs.isEmpty else { return [] }
@@ -159,25 +208,32 @@ extension JellyfinProvider {
         for parent in parents {
             try Task.checkCancellation()
             let items: [BaseItemDto]
-            switch section.kind {
-            case .continueWatching:
+            if isNative {
+                items = try await client.nativeHomeItems(
+                    userID: session.userID, sectionID: String(section.id.dropFirst("emby:".count)),
+                    limit: boundedLimit, parentID: parent
+                )
+            } else if section.kind == .continueWatching {
                 items = try await client.resumeItems(
                     userID: session.userID, limit: boundedLimit, parentID: parent
                 )
-            case .nextUp:
+            } else if section.kind == .nextUp {
                 items = try await client.nextUpItems(
                     userID: session.userID, limit: boundedLimit, parentID: parent
                 )
-            case .recentlyAdded:
+            } else if section.kind == .recentlyAdded {
                 guard let parent else { throw AppError.invalidResponse }
                 items = try await client.latestItems(
                     userID: session.userID, limit: boundedLimit, parentID: parent, videoOnly: true
                 )
-            default:
+            } else {
                 throw AppError.invalidResponse
             }
-            result += items.filter { Self.isHomeVideo($0) && seen.insert($0.Id).inserted }
-                .map { map(item: $0).taggingLibrary(parent) }
+            for dto in items where Self.isHomeVideo(dto) {
+                let item = map(item: dto).taggingLibrary(parent)
+                guard seen.insert(dto.Id).inserted else { continue }
+                result.append(section.kind == .nextUp ? ContinueWatchingPolicy.presentingNextUp(item) : item)
+            }
         }
         return Array(result.prefix(boundedLimit))
     }

@@ -3,14 +3,18 @@ import SwiftUI
 import CoreModels
 import CoreUI
 
+enum PlaybackOverlayDestination {
+    case surface, info, otherOverlay
+}
+
 /// The focusable "Skip Intro" / "Skip Credits" button shown in the lower-right,
 /// lifted to sit just above the scrub bar, while playback is inside a
 /// server-detected intro/credits segment. Hosted in its own UIKit focus context
 /// (`PlayerInputViewController`) so it can take Siri-Remote focus the moment a
 /// segment begins, like the Apple TV app's skip affordance.
 ///
-/// Select → seek past the segment (`actions.skipSegment`). Menu / swipe-up →
-/// dismiss without seeking (`actions.dismissSkip`). The button only renders when
+/// Select seeks past the segment. Down dismisses into the player tabs; Up and
+/// Menu dismiss to the video. The button only renders when
 /// `model.skipSegments.isPresentingButton` is true and no menu is open
 /// (`!controlBarVisible`) — i.e. the container has actually presented it for the
 /// active segment — so it collapses to nothing between segments and never draws
@@ -22,7 +26,8 @@ struct SkipSegmentButton: View {
     let model: PlayerControlsModel
     let palette: ThemePalette
     let onSkip: () -> Void
-    let onDismiss: () -> Void
+    let onDismiss: (PlaybackOverlayDestination) -> Void
+    @Environment(\.layoutDirection) private var layoutDirection
     let onPlayPause: () -> Void
     @FocusState private var focused: Bool
     @Environment(\.plozzReducePanelGlass) private var reducePanelGlass
@@ -31,7 +36,7 @@ struct SkipSegmentButton: View {
         VStack {
             Spacer()
             HStack {
-                Spacer()
+                if !model.upNextCard.isPresenting { Spacer() }
                 if model.skipSegments.isPresentingButton, !model.controlBarVisible, let segment = model.activeSkipSegment {
                     skipControl(for: segment)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -39,17 +44,17 @@ struct SkipSegmentButton: View {
                     autoSkipNotice(notice)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+                if model.upNextCard.isPresenting { Spacer() }
             }
             // Anchored bottom-right but lifted clear of the transport cluster
             // (scrubber + button row) so it always sits *above* the scrub bar.
             // Trailing inset matches the control bar's 60pt edge for alignment.
-            .padding(.trailing, 60)
+            .padding(.horizontal, 60)
             .padding(.bottom, 200)
         }
         .ignoresSafeArea()
         .animation(.spring(response: 0.32, dampingFraction: 0.82), value: model.skipSegments.isPresentingButton)
         .animation(.spring(response: 0.32, dampingFraction: 0.82), value: model.autoSkipNotice)
-        .onAppear { focused = true }
         .playerPlatformAppearance()
     }
 
@@ -66,17 +71,24 @@ struct SkipSegmentButton: View {
         }
         .buttonStyle(SkipButtonStyle(focused: focused))
         .focused($focused)
+        .onChange(of: model.skipSegments.presentation, initial: true) { _, presentation in
+            focused = presentation == .focused
+        }
         #if os(tvOS)
         button
-            .onExitCommand { onDismiss() }
+            .onExitCommand { onDismiss(.surface) }
         // Play/Pause works while the button holds focus: toggle playback in place
         // (the ring freezes because it tracks playback position) without leaving
         // the affordance. Matches Brandon's ask — pause without losing the button.
             .onPlayPauseCommand { onPlayPause() }
             .onMoveCommand { direction in
-                // An upward swipe dismisses the affordance, matching the player's
-                // other Up gestures (which surface the transport / leave the button).
-                if direction == .up { onDismiss() }
+                switch direction {
+                case .up: onDismiss(.surface)
+                case .down: onDismiss(.info)
+                case .right where layoutDirection == .leftToRight, .left where layoutDirection == .rightToLeft:
+                    if model.upNextCard.isPresenting { onDismiss(.otherOverlay) }
+                default: break
+                }
             }
         #else
         button
@@ -129,11 +141,7 @@ private struct RemainingRing: View {
     let fraction: Double
     let focused: Bool
 
-    /// Shared with the Up Next card's ring: the two are the same component in two
-    /// places, so the weight lives in one constant and can't drift apart. (Track and
-    /// progress arc obviously share it too — a difference there would read as a
-    /// rendering bug rather than a design choice.)
-    private static var strokeWidth: CGFloat { UpNextCardView.ringStroke }
+    private static let strokeWidth: CGFloat = 5
 
     var body: some View {
         let foreground = focused ? Color.black : Color.white

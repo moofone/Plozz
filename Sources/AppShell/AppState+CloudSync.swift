@@ -395,8 +395,9 @@ extension AppState {
             }
         }
         // The surviving profiles, their membership, and per-key settings.
+        let photoSources = ProfilePhotoSourceSyncMap(accounts: accountsProviders.accounts)
         for p in profilesModel.profilesForSync {
-            if let data = CanonicalJSON.encode(ProfileSyncDTO(profile: p)) {
+            if let data = CanonicalJSON.encode(ProfileSyncDTO(profile: p, photoSources: photoSources)) {
                 out[SyncRecordKey(kind: .profile, id: p.id).recordName] = data
             }
             let membershipKey = SyncRecordKey(kind: .membership, id: p.id).recordName
@@ -573,7 +574,9 @@ extension AppState {
             for profileID in profileDeletes {
                 removeMediaAliases(forProfileID: profileID)
             }
-            profilesModel.applySyncedProfileDTOs(profileUpserts, deletions: profileDeletes)
+            profilesModel.applySyncedProfileDTOs(
+                profileUpserts, deletions: profileDeletes,
+                photoSources: ProfilePhotoSourceSyncMap(accounts: accountsProviders.accounts))
             // A profile can arrive in a LATER batch than its membership, so that
             // membership was applied with no profile to record the identity
             // question against — and being already persisted, an identical later
@@ -744,11 +747,10 @@ extension AppState {
         startSyncSetupOfferPolling()
     }
 
-    /// True when this process is an XCTest host. `XCTestConfigurationFilePath` is
-    /// set by the test runner for both app-hosted and library tests, and is absent
-    /// in the shipping app.
+    /// Standalone XCTest bundles also lack the entitlement for CloudKit.
     static var isRunningUnitTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
     }
 
     /// Re-arming Observation: fires whenever the roster or account set changes,

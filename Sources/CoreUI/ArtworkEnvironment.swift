@@ -8,7 +8,8 @@ public struct ArtworkPresentationPolicy: Equatable, Sendable {
     public let settings: ArtworkSettings
     public let providers: MetadataProviderSettings
     public let placement: ArtworkPlacement?
-    public let logoLanguage: String
+    public let artworkLanguage: String
+    public var logoLanguage: String { MetadataQuery.normalizedArtworkLanguage(artworkLanguage) }
 
     public init(
         area: ArtworkArea = .browse,
@@ -21,7 +22,7 @@ public struct ArtworkPresentationPolicy: Equatable, Sendable {
         self.settings = settings
         self.providers = providers
         self.placement = placement
-        self.logoLanguage = MetadataQuery.normalizedArtworkLanguage(logoLanguage)
+        self.artworkLanguage = logoLanguage
     }
 
     public var prefersOnlineArtwork: Bool { settings.prefersOnlineArtwork(in: area, placement: placement) }
@@ -38,19 +39,18 @@ public struct ArtworkPresentationPolicy: Equatable, Sendable {
     }
 
     public var identity: String {
-        let language = placement == .logo ? "|logo-language:\(logoLanguage)"
-            : placement == .landscapeCard
-                ? "|landscape-language:\(logoLanguage)|landscape-preference:\(settings.preference(in: area).rawValue)"
-                : ""
-        return metadataSettings.artworkPolicyIdentity + language
+        metadataSettings.artworkPolicyIdentity
+            + "|placement:\(placement?.rawValue ?? "_")"
+            + "|preference:\(settings.preference(in: area).rawValue)"
+            + "|artwork-language:\(artworkLanguage)"
     }
 
     public func forArea(_ area: ArtworkArea) -> Self {
-        Self(area: area, settings: settings, providers: providers, placement: placement, logoLanguage: logoLanguage)
+        Self(area: area, settings: settings, providers: providers, placement: placement, logoLanguage: artworkLanguage)
     }
 
     public func forPlacement(_ placement: ArtworkPlacement?) -> Self {
-        Self(area: area, settings: settings, providers: providers, placement: placement, logoLanguage: logoLanguage)
+        Self(area: area, settings: settings, providers: providers, placement: placement, logoLanguage: artworkLanguage)
     }
 
     public var heroPolicy: Self {
@@ -58,8 +58,29 @@ public struct ArtworkPresentationPolicy: Equatable, Sendable {
     }
 }
 
+public extension CardCaptionView {
+    var artworkArea: ArtworkArea {
+        switch self {
+        case .home, .homeLibraries: .homeRows
+        case .recommended: .recommended
+        case .search: .search
+        case .watchlist: .watchlist
+        case .related, .filmography, .extras: .details
+        case .episodes: .episodes
+        case .browse: .browse
+        case .collections: .collections
+        case .playlists: .playlists
+        case .continueWatching: .continueWatching
+        }
+    }
+}
+
 private struct ArtworkSettingsKey: EnvironmentKey {
     static let defaultValue = ArtworkSettings.default
+}
+
+private struct ArtworkSourceReadyKey: EnvironmentKey {
+    static let defaultValue = true
 }
 
 private struct ArtworkAreaKey: EnvironmentKey {
@@ -75,6 +96,13 @@ private struct LandscapeTitleLogoKey: EnvironmentKey {
 }
 
 public extension EnvironmentValues {
+    /// False while a detail's native/discovery source is still being established.
+    /// Only artwork waits; navigation, text and playback retain their own readiness.
+    var plozzArtworkSourceReady: Bool {
+        get { self[ArtworkSourceReadyKey.self] }
+        set { self[ArtworkSourceReadyKey.self] = newValue }
+    }
+
     var plozzLandscapeTitleLogo: LandscapeTitleLogo {
         get { self[LandscapeTitleLogoKey.self] }
         set { self[LandscapeTitleLogoKey.self] = newValue }
@@ -96,25 +124,9 @@ public extension EnvironmentValues {
     }
 
     var plozzArtworkPolicy: ArtworkPresentationPolicy {
-        let area: ArtworkArea
-        if let explicit = plozzArtworkArea {
-            area = explicit
-        } else {
-            switch plozzCardCaptionView {
-            case .home, .homeLibraries: area = .homeRows
-            case .recommended: area = .recommended
-            case .search: area = .search
-            case .watchlist: area = .watchlist
-            case .related, .filmography, .extras: area = .details
-            case .episodes: area = .episodes
-            case .browse: area = .browse
-            case .collections: area = .collections
-            case .playlists: area = .playlists
-            case .continueWatching: area = .continueWatching
-            }
-        }
-        return ArtworkPresentationPolicy(
-            area: area, settings: plozzArtworkSettings, providers: plozzArtworkProviders,
+        ArtworkPresentationPolicy(
+            area: plozzArtworkArea ?? plozzCardCaptionView.artworkArea,
+            settings: plozzArtworkSettings, providers: plozzArtworkProviders,
             logoLanguage: locale.identifier
         )
     }
@@ -122,9 +134,10 @@ public extension EnvironmentValues {
 
 struct ArtworkPolicyReader<Content: View>: View {
     let policy: ArtworkPresentationPolicy?
-    @ViewBuilder var content: (ArtworkPresentationPolicy) -> Content
+    @ViewBuilder var content: (ArtworkPresentationPolicy, Bool) -> Content
     @Environment(\.plozzArtworkPolicy) private var inheritedPolicy
+    @Environment(\.plozzArtworkSourceReady) private var sourceReady
 
-    var body: some View { content(policy ?? inheritedPolicy) }
+    var body: some View { content(policy ?? inheritedPolicy, sourceReady) }
 }
 #endif

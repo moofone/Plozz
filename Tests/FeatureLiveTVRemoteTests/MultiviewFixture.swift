@@ -1,6 +1,7 @@
 import CoreModels
 import CoreUI
 import CoreVideo
+import FeatureLiveTVCore
 import FeaturePlayback
 import SwiftUI
 import UIKit
@@ -314,10 +315,8 @@ private struct MultiviewGuideFixture: View {
     let selectedIDs: Set<String>
     let cancel: () -> Void
     let select: (LiveTVPrototypeChannel) -> Void
-    @State private var selectedID: String?
-    @State private var rowID: LiveTVGuideRowID?
+    @State private var guideSelection = LiveTVGuideHeroSelection()
     @State private var controlsActive = false
-    @State private var focusedProgram: LiveTVPrototypeProgram?
     @State private var guideHasFocus = false
     @State private var guideOffset: TimeInterval = 0
     @State private var timeAnchor = Date()
@@ -328,8 +327,7 @@ private struct MultiviewGuideFixture: View {
         VStack(spacing: 24) {
             LiveTVMultiviewGuideSelectionHeader(selection: selection, cancel: cancel)
             PrototypeBrowser(
-                model: model, imports: imports, selectedID: $selectedID, selectedRowID: $rowID,
-                railActive: $controlsActive, focusedProgram: $focusedProgram, hasFocus: $guideHasFocus,
+                model: model, imports: imports, selection: guideSelection, railActive: $controlsActive, hasFocus: $guideHasFocus,
                 topRequest: 0, nowRequest: 0, guideOffset: $guideOffset,
                 timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
                 restoreFocusRequest: 1, isPresented: true, isRestoringFocus: restoresFocus,
@@ -348,6 +346,37 @@ private struct MultiviewGuideFixture: View {
 
 private enum LiveTVRootFixtureStorage {
     static let testsInstantGuideEscape = ProcessInfo.processInfo.arguments.contains("--instant-guide-escape-fixture")
+    /// `--live-root-upcoming`: every channel has later programmes after the one on now, all starting on the same half-hour grid, so
+    /// the reminders UI has cells to act on: "Evening Highlights" (an hour), "Late Night Sports Roundup Extended Edition" (a short,
+    /// long-titled cell: the bell alone fits there) and "Overnight Replay". The channels share start times, so one-reminder-per-start
+    /// can be seen across rows. The toast and the transient status are hosted too (`reminder-toast-probe`).
+    static let upcoming = ProcessInfo.processInfo.arguments.contains("--live-root-upcoming")
+    /// `--live-root-filters`: a profile namespace made for this launch, with four Smart Guides already in it (the three below and the
+    /// Debug seed "Canada News"), so the filter list's order, options and move mode start from the same list every time.
+    static let filterNamespace: String? = {
+        guard ProcessInfo.processInfo.arguments.contains("--live-root-filters") else { return nil }
+        let namespace = "live-root-filters-\(UUID().uuidString)"
+        let sports = [LiveTVFilterTagCatalog.tagID("Sports")]
+        let delta = headingNavigation ? [LiveTVFavoriteFilter(id: "fixture-delta", tagIDs: [LiveTVFilterTagCatalog.tagID("News")], name: "Delta")] : []
+        try? LiveTVFavoriteFilterStore(namespace: namespace).save(["Alpha", "Bravo", "Charlie"].map {
+            LiveTVFavoriteFilter(id: "fixture-\($0.lowercased())", tagIDs: sports, name: $0)
+        } + delta)
+        return namespace
+    }()
+    /// `--live-root-heading-nav`: 24 channels ("Row 1" to "Row 24") with half-hour programmes on the local grid, from an hour back to
+    /// twelve hours ahead, so paging, a row scrolled away and the end of the list can be reached. A programme's title ends in
+    /// "row-<n>@<start, seconds since 1970>", so any row's programme on now follows from one the test has seen.
+    /// Row 1 is News and the rest Sports, so the Sports filters (Alpha, Bravo, Charlie) leave row 1 out and "Delta" (News) keeps
+    /// only row 1.
+    static let headingNavigation = ProcessInfo.processInfo.arguments.contains("--live-root-heading-nav")
+    /// `--live-root-early-end` (with `--live-root-heading-nav`): each half hour is a 25-minute programme and a 5-minute "Update",
+    /// so a programme ends before the guide rolls past it, as "The Context" (5:30–5:55) did in the owner's guide.
+    static let earlyEnd = ProcessInfo.processInfo.arguments.contains("--live-root-early-end")
+    static let headingChannels = (1...24).map {
+        LiveTVPrototypeChannel(
+            id: "row-\($0)", number: $0, name: "Row \($0)", category: $0 == 1 ? "News" : "Sports", symbol: "tv", accent: $0 % 5,
+            source: .iptv, tagline: "", streamURL: URL(string: "https://example.invalid/row-\($0).m3u8")!)
+    }
     static let preferences: LiveTVPreferencesStore = {
         let suite = "com.thatcube.Plozz.MultiviewGuideFixture"
         let defaults = UserDefaults(suiteName: suite)!
@@ -369,6 +398,9 @@ struct LiveTVRootFixture: View {
     @State private var nativeSelection = NavigationRailDestination.liveTV
     @State private var nativeHandoff = NavigationDestinationFocusHandoff()
     @State private var pinnedChrome = NavigationChromeModel()
+    /// The app's transient status toast, hosted for `--live-root-upcoming` so "Reminder set · …" is drawn and can be read back.
+    @State private var statusPresenter = TransientStatusPresenter(displayDuration: .seconds(4))
+    @State private var toastLog: [String] = []
     private var usesNativeFullscreen: Bool {
         !ProcessInfo.processInfo.arguments.contains("--inline-live-tv")
     }
@@ -418,6 +450,13 @@ struct LiveTVRootFixture: View {
     private var guide: some View {
         RetainedFullscreenWorkspace { guideContent }
             .ignoresSafeArea()
+            .task {
+                // `--live-root-search=<words>`: the search a Siri request or `plozz://livetv/search` link opens.
+                let prefix = "--live-root-search="
+                if let raw = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }) {
+                    LiveTVLinkRouter.shared.deliver(.search(String(raw.dropFirst(prefix.count))))
+                }
+            }
     }
 
     private var liveTVContent: some View {
@@ -428,10 +467,16 @@ struct LiveTVRootFixture: View {
             viewSettingsStore: LiveTVRootFixtureSettings(),
             sourceStore: sources,
             serverAuthorizationID: "fixture-\(hostRevision)",
-            onExpandedChange: { hidesNavigation = $0 },
+            onExpandedChange: { hidden in
+                hidesNavigation = hidden
+                // Pinned, the shell's rail follows the screen as `MainTabView.updateLiveTVChrome` makes it in the app.
+                if ProcessInfo.processInfo.arguments.contains("--live-root-pinned-guide") {
+                    pinnedChrome.setStackDepth(hidden ? 1 : 0)
+                }
+            },
             importModel: imports,
             profileID: profiles.activeProfileID,
-            preferencesNamespace: profiles.activeNamespace,
+            preferencesNamespace: LiveTVRootFixtureStorage.filterNamespace ?? profiles.activeNamespace,
             sourceApprovalContext: { [profiles] in LiveTVSourceApprovalContext(profiles: profiles) }
         ) { playback in
             LiveChannelPlayerView(
@@ -473,6 +518,8 @@ struct LiveTVRootFixture: View {
 
     private var guideContent: some View {
         navigationContent
+        .modifier(ReminderToastHost(
+            isEnabled: LiveTVRootFixtureStorage.upcoming, presenter: statusPresenter, log: $toastLog))
         .environment(profiles)
         .transformEnvironment(\.plozzNavigationContentInset) {
             if ProcessInfo.processInfo.arguments.contains("--multiview-navigation-insets") { $0 = 100 }
@@ -521,6 +568,35 @@ struct LiveTVRootFixture: View {
         .background {
             if GuideNavigationRecorder.enabled { GuideNavigationRecorder() }
             else { MultiviewFocusDiagnostics() }
+            if GlassPagesProbe.enabled { GlassPagesProbe() }
+        }
+    }
+}
+
+/// Hosts the app's transient status toast above the guide and records every toast's words, newest last, in a nearly invisible
+/// element (`reminder-toast-probe`): the toast itself is gone after a few seconds, the probe is what the remote tests read.
+private struct ReminderToastHost: ViewModifier {
+    let isEnabled: Bool
+    let presenter: TransientStatusPresenter
+    @Binding var log: [String]
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .transientStatusOverlay(presenter: presenter)
+                .onChange(of: presenter.message) { _, message in
+                    guard let message else { return }
+                    log.append("\(log.count + 1): \(String(localized: message.text))")
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Text(verbatim: log.joined(separator: "\n"))
+                        .font(.system(size: 6))
+                        .opacity(0.02)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("reminder-toast-probe")
+                }
+        } else {
+            content
         }
     }
 }
@@ -723,8 +799,7 @@ private struct MultiviewFocusDiagnostics: UIViewRepresentable {
 
 private struct LiveTVRootFixtureSettings: LiveTVViewSettingsStoring {
     func load() -> LiveTVViewSettings {
-        .init(autoPreview: false, previewAfterWatching: !LiveTVRootFixtureStorage.testsInstantGuideEscape,
-              hasChosenAutoPreview: true)
+        .init(autoPreview: false, hasChosenAutoPreview: true)
     }
     func save(_ settings: LiveTVViewSettings) {}
 }
@@ -737,7 +812,8 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
             return LiveTVPrototypeChannel(id: "row-\($0)", number: $0, name: name, category: "News",
                                    symbol: "tv", accent: 0, source: .iptv, tagline: "",
                                    streamURL: URL(string: "https://example.invalid/row-\($0).m3u8")!)
-        } : MultiviewFixtureCatalog.channels
+        } : LiveTVRootFixtureStorage.headingNavigation ? LiveTVRootFixtureStorage.headingChannels
+            : MultiviewFixtureCatalog.channels
         return LiveTVPlaylistImport(channels: channels, entryCount: channels.count, skippedEntryCount: 0)
     }
 
@@ -758,6 +834,54 @@ private struct LiveTVRootFixtureLoader: LiveTVSourceLoading {
             return LiveTVGuideImport(programs: programs, matchedChannelCount: channels.count,
                 guideChannelCount: channels.count, programCount: programs.count,
                 coverageStart: origin.addingTimeInterval(-3600), coverageEnd: origin.addingTimeInterval(27 * 1800))
+        }
+        if LiveTVRootFixtureStorage.headingNavigation {
+            let origin = LiveTVGuideClock.windowStart(for: now)
+            let length = LiveTVRootFixtureStorage.earlyEnd ? LiveTVGuideClock.slot - 300 : LiveTVGuideClock.slot
+            let programs = channels.flatMap { channel in
+                (-2...24).flatMap { slot in
+                    let start = origin.addingTimeInterval(Double(slot) * LiveTVGuideClock.slot)
+                    // The source scopes channel and programme ids (hashed), so the title carries a token from the channel's
+                    // name ("Row 1" → "row-1") and the start, which the remote test reads off the focused cell's label.
+                    let id = "\(channel.name.lowercased().replacingOccurrences(of: " ", with: "-"))@\(Int(start.timeIntervalSince1970))"
+                    let main = LiveTVPrototypeProgram(
+                        id: id, channelID: channel.id, title: "\(channel.name) \(id)", subtitle: "",
+                        start: start, end: start.addingTimeInterval(length))
+                    guard length < LiveTVGuideClock.slot else { return [main] }
+                    return [main, LiveTVPrototypeProgram(
+                        id: id + "-update", channelID: channel.id, title: "\(channel.name) Update", subtitle: "",
+                        start: main.end, end: start.addingTimeInterval(LiveTVGuideClock.slot))]
+                }
+            }
+            return LiveTVGuideImport(
+                programs: programs, matchedChannelCount: channels.count, guideChannelCount: channels.count,
+                programCount: programs.count, coverageStart: origin.addingTimeInterval(-2 * LiveTVGuideClock.slot),
+                coverageEnd: origin.addingTimeInterval(25 * LiveTVGuideClock.slot))
+        }
+        if LiveTVRootFixtureStorage.upcoming {
+            // The first later programme starts on a half hour at least 25 minutes away; each channel's on-now programme runs to it.
+            var base = (now.timeIntervalSince1970 / 1_800).rounded(.up) * 1_800
+            if base - now.timeIntervalSince1970 < 1_500 { base += 1_800 }
+            let boundary = Date(timeIntervalSince1970: base)
+            let start = now.addingTimeInterval(-300)
+            let later: [(String, String, TimeInterval, TimeInterval)] = [
+                ("evening", "Evening Highlights", 0, 3_600),
+                ("late", "Late Night Sports Roundup Extended Edition", 3_600, 5_400),
+                ("overnight", "Overnight Replay", 5_400, 9_000)
+            ]
+            let programs = channels.flatMap { channel in
+                [LiveTVPrototypeProgram(
+                    id: "final-\(channel.id)", channelID: channel.id, title: "Championship final",
+                    subtitle: "Live coverage", start: start, end: boundary)]
+                + later.map { id, title, from, to in
+                    LiveTVPrototypeProgram(
+                        id: "\(id)-\(channel.id)", channelID: channel.id, title: title, subtitle: "",
+                        start: boundary.addingTimeInterval(from), end: boundary.addingTimeInterval(to))
+                }
+            }
+            return LiveTVGuideImport(
+                programs: programs, matchedChannelCount: channels.count, guideChannelCount: channels.count,
+                programCount: programs.count, coverageStart: start, coverageEnd: boundary.addingTimeInterval(9_000))
         }
         let start = now.addingTimeInterval(-300)
         let end = now.addingTimeInterval(3_600)
@@ -1201,7 +1325,162 @@ private struct GuideNavigationRecorder: UIViewRepresentable {
     }
 }
 
+/// `--glass-pages-fixture`: what the guide's pages leave behind them, read by `LiveTVGlassPagesRemoteTests`.
+///
+/// `glass-pages-guide` is the guide list's identity, scroll offset, row count and drawn opacity (its presentation layer and every
+/// ancestor), so a test can tell a hidden guide from a rebuilt one. `glass-pages-timing` holds, per Select or Menu press, the time
+/// from the press (`UIPress.timestamp`) to the first display frame at which native focus had moved (`focus`) and at which the guide
+/// was drawn again after being hidden (`guide`), in milliseconds; `-` when it did not happen within three seconds.
+private struct GlassPagesProbe: UIViewRepresentable {
+    static let enabled = ProcessInfo.processInfo.arguments.contains("--glass-pages-fixture")
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) {}
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.stop() }
+
+    @MainActor
+    final class Probe: UIView {
+        static weak var active: Probe?
+        private static let intercept: Void = {
+            let original = class_getInstanceMethod(UIApplication.self, #selector(UIApplication.sendEvent(_:)))!
+            let observed = class_getInstanceMethod(UIApplication.self, #selector(UIApplication.glassPagesSendEvent(_:)))!
+            method_exchangeImplementations(original, observed)
+        }()
+
+        private struct Measurement {
+            let sequence: Int
+            let kind: String
+            let pressedAt: TimeInterval
+            let focusAtPress: ObjectIdentifier?
+            let guideHiddenAtPress: Bool
+            var focus: Double?
+            var guide: Double?
+            var entry: String {
+                let format = { (value: Double?) in value.map { String(format: "%.1f", $0) } ?? "-" }
+                return "\(sequence):\(kind):focus=\(format(focus)):guide=\(format(guide))"
+            }
+        }
+
+        private let guideLabel = UILabel()
+        private let timingLabel = UILabel()
+        private weak var guide: UICollectionView?
+        private var link: CADisplayLink?
+        private var pending: Measurement?
+        private var finished: [String] = []
+        private var sequence = 0
+
+        private final class Clock: NSObject {
+            weak var probe: Probe?
+            init(_ probe: Probe) { self.probe = probe }
+            @objc func tick(_ link: CADisplayLink) {
+                guard let probe else { link.invalidate(); return }
+                MainActor.assumeIsolated { probe.tick(link) }
+            }
+        }
+
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            for (label, identifier) in [(guideLabel, "glass-pages-guide"), (timingLabel, "glass-pages-timing")] {
+                label.accessibilityIdentifier = identifier
+                label.text = identifier
+                label.textColor = .clear
+                label.isUserInteractionEnabled = false
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            stop()
+            guard let window else { return }
+            Self.active = self
+            _ = Self.intercept
+            // Two points in the corner, transparent: readable by the test, invisible in its screenshots.
+            guideLabel.frame = CGRect(x: 0, y: 0, width: 2, height: 2)
+            timingLabel.frame = CGRect(x: 2, y: 0, width: 2, height: 2)
+            window.addSubview(guideLabel)
+            window.addSubview(timingLabel)
+            let link = CADisplayLink(target: Clock(self), selector: #selector(Clock.tick(_:)))
+            self.link = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+            guideLabel.removeFromSuperview()
+            timingLabel.removeFromSuperview()
+        }
+
+        func presses(_ event: UIEvent) {
+            guard let event = event as? UIPressesEvent, let window else { return }
+            for press in event.allPresses where press.phase == .began && (press.type == .select || press.type == .menu) {
+                finish()
+                sequence += 1
+                pending = Measurement(
+                    sequence: sequence, kind: press.type == .select ? "select" : "menu", pressedAt: press.timestamp,
+                    focusAtPress: UIFocusSystem.focusSystem(for: window)?.focusedItem.map(ObjectIdentifier.init),
+                    guideHiddenAtPress: guideState(in: window).opacity < 0.99)
+            }
+        }
+
+        private func finish() {
+            guard let pending else { return }
+            finished.append(pending.entry)
+            self.pending = nil
+            timingLabel.accessibilityValue = finished.joined(separator: ";")
+        }
+
+        private func guideState(in window: UIWindow) -> (list: UICollectionView?, opacity: Float) {
+            if guide?.window !== window {
+                func find(_ view: UIView) -> UICollectionView? {
+                    if let list = view as? UICollectionView,
+                       list.collectionViewLayout is PrototypeGuideCollectionLayout { return list }
+                    return view.subviews.lazy.compactMap(find).first
+                }
+                guide = find(window)
+            }
+            guard let guide else { return (nil, 0) }
+            var opacity: Float = 1
+            var layer: CALayer? = guide.layer.presentation() ?? guide.layer
+            while let current = layer {
+                opacity *= current.isHidden ? 0 : current.opacity
+                layer = current.superlayer
+            }
+            return (guide, opacity)
+        }
+
+        fileprivate func tick(_ link: CADisplayLink) {
+            guard let window else { return }
+            let state = guideState(in: window)
+            let guideValue = state.list.map { list in
+                "list=\(UInt(bitPattern: ObjectIdentifier(list).hashValue)) offset=\(Int(list.contentOffset.x)),\(Int(list.contentOffset.y))"
+                    + " rows=\(list.numberOfSections > 0 ? list.numberOfItems(inSection: 0) : 0)"
+                    + " opacity=\(String(format: "%.2f", state.opacity))"
+            } ?? "list=none"
+            if guideLabel.accessibilityValue != guideValue { guideLabel.accessibilityValue = guideValue }
+            guard var measurement = pending else { return }
+            let elapsed = (link.timestamp - measurement.pressedAt) * 1_000
+            if measurement.focus == nil,
+               UIFocusSystem.focusSystem(for: window)?.focusedItem.map(ObjectIdentifier.init) != measurement.focusAtPress {
+                measurement.focus = elapsed
+            }
+            if measurement.guide == nil, measurement.guideHiddenAtPress, state.opacity >= 0.99 { measurement.guide = elapsed }
+            pending = measurement
+            if elapsed > 3_000 { finish() }
+            timingLabel.accessibilityValue = (finished + [measurement.entry]).joined(separator: ";")
+        }
+    }
+}
+
 private extension UIApplication {
+    @objc func glassPagesSendEvent(_ event: UIEvent) {
+        GlassPagesProbe.Probe.active?.presses(event)
+        glassPagesSendEvent(event) // The original implementation after the fixture-only exchange.
+    }
+
     @objc func guideProfileSendEvent(_ event: UIEvent) {
         GuideNavigationRecorder.Recorder.active?.presses(event)
         guideProfileSendEvent(event) // The original implementation after the fixture-only exchange.

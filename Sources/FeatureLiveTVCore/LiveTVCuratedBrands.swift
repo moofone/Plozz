@@ -65,7 +65,7 @@ public enum LiveTVCuratedBrands {
         row("NOOVO", tmdb: 4161, descriptors: true),                   // TMDB 4161 "Noovo", CA, logo; "NOOVO V-TELE"
         row("TV5", tmdb: 1533, country: "CA"),                         // TMDB 1533 "TV5 Québec Canada", CA, logo; "TV5 HD", "TV 5 QUÉBEC" (the Philippines' 42 and Finland's 6736 are other TV5s)
         row("TV5 MONDE", tmdb: 2922, descriptors: true),               // TMDB 2922 "TV5Monde", FR, logo; "TV5 MONDE INFO", "TV5 MONDE STYLE"
-        row("CITY NEWS", qid: "Q5122969", country: "CA"),              // Wikidata Q5122969 "CityNews" (Toronto newscast), P154; "CITY NEWS TORONTO ON"
+        row("CITY NEWS", qid: "Q5122969", descriptors: true, country: "CA"), // Wikidata Q5122969 "CityNews", CA, P154; "CITY NEWS TORONTO ON", "CITYNEWS 24/7"
         row("CITY NEWS TORONTO ON", qid: "Q5122969", country: "CA"),  // same item; "ON" is not in the place list because it is also a word
         row("TRACE URBAN", qid: "Q1755296"),                           // Wikidata Q1755296 "Trace Urban", P154 (Africa, Naija and Toca have no Wikidata item)
         row("MEZZO", qid: "Q854003", descriptors: true),               // Wikidata Q854003 "Mezzo TV", FR, P154; "MEZZO LIVE HD"
@@ -73,7 +73,7 @@ public enum LiveTVCuratedBrands {
         row("ENGLISH CLUB TV", qid: "Q2152911"),                       // Wikidata Q2152911 "English Club TV", P154
         row("CTV NEWS LIVE EVENTS", tmdb: 673, descriptors: true),      // TMDB 673 "CTV News Channel", CA, logo; 6 channels "CTV NEWS LIVE EVENTS 1-6"
         row("SPORTSNET PPV", tmdb: 1019),                              // TMDB 1019 "Sportsnet", CA, logo; "CA EN: SPORTSNET PPV HD" (a channel, not a PPV group)
-        row("SUPER CHANNEL", tmdb: 783, descriptors: true),             // TMDB 783 "Super Channel", CA, logo; 3 channels (FUSE, HEART & HOME, VAULT)
+        row("SUPER CHANNEL", tmdb: 783, qid: "Q1325023", descriptors: true, country: "CA"), // TMDB 783 + Wikidata Q1325023 "Super Channel (Canada)", CA, P154 (PD)
         row("ICI TELE", tmdb: 141, descriptors: true),                  // TMDB 141 "ICI Radio-Canada Télé", CA, logo; 9 regional "ICI TELE <city>" channels
         row("RDI", tmdb: 2290),                                        // TMDB 2290 "ICI RDI", CA, logo
         row("TSN", tmdb: 641, descriptors: true),                       // TMDB 641 "The Sports Network", CA, logo (verified 2026-11-16); TSN 1-5, "TSN RDS EXTRA n"
@@ -103,20 +103,71 @@ public enum LiveTVCuratedBrands {
         row("NESN", qid: "Q3338942", descriptors: true),                // Wikidata Q3338942 "New England Sports Network", US, P154
         row("COURT TV", tmdb: 4138, descriptors: true),                 // TMDB 4138 "Court TV", US, logo
         // US: premium cable families ("STARZ ENCORE BLACK", "SHOWTIME NEXT", "CINEMAX ACTION", "HBO HITS EAST")
-        row("STARZ", tmdb: 318, descriptors: true),                     // TMDB 318 "STARZ", US, logo; 26 channels
-        row("SHOWTIME", tmdb: 67, descriptors: true),                   // TMDB 67 "Showtime", US, logo
-        row("CINEMAX", tmdb: 359, descriptors: true),                   // TMDB 359 "Cinemax", US, logo
-        row("HBO", tmdb: 49, descriptors: true),                        // TMDB 49 "HBO", US, logo
+        row("STARZ", tmdb: 318, qid: "Q2422698", descriptors: true),    // TMDB 318 + Wikidata Q2422698 "Starz", US, P154 (PD)
+        row("SHOWTIME", tmdb: 67, qid: "Q23589", descriptors: true),    // TMDB 67 + Wikidata Q23589 "Showtime", US, P154 (PD)
+        row("CINEMAX", tmdb: 359, qid: "Q249892", descriptors: true),   // TMDB 359 + Wikidata Q249892 "Cinemax", US, P154 (PD)
+        row("HBO", tmdb: 49, qid: "Q23633", descriptors: true),         // TMDB 49 + Wikidata Q23633 "HBO", US, P154 (PD)
         row("EPIX", tmdb: 922, descriptors: true),                      // TMDB 922 "Epix", US, logo
         row("TUDN", qid: "Q6156913", descriptors: true),                // Wikidata Q6156913 "Univision Deportes Network", US, P154; "TUDN EXTRA 1-11"
         row("ZONA TUDN", qid: "Q6156913"),                             // same
-        row("DAZN", tmdb: 2558, descriptors: true),                     // TMDB 2558 "DAZN", no origin set, logo; DAZN COMBAT, RISE…
+        row("DAZN", tmdb: 2558, qid: "Q30133334", descriptors: true),   // TMDB 2558 + Wikidata Q30133334 "DAZN", P154 (PD)
         row("MLB NETWORK", tmdb: 748, descriptors: true),               // TMDB 748 "MLB Network", US, logo; "MLB NETWORK ALT."
-        row("BET", tmdb: 24, descriptors: true),                        // TMDB 24 "BET", US, logo; BET GOSPEL, BET JAMS
+        row("BET", tmdb: 24, qid: "Q880256", descriptors: true),        // TMDB 24 + Wikidata Q880256 "BET", US, P154 (PD)
         row("OXYGEN TRUE CRIME", tmdb: 132),                           // TMDB 132 "Oxygen", US, logo
-        row("CNNI", tmdb: 373),                                        // TMDB 373 "CNN International", US, logo
+        row("CNNI", tmdb: 373, qid: "Q1282786"),                        // TMDB 373 + Wikidata Q1282786 "CNN International", P154 (PD)
         row("BBC NEWS", tmdb: 375),                                    // TMDB 375 "BBC News", GB, logo (carried on US lineups)
         row("SKY NEWS", tmdb: 480),                                    // TMDB 480 "Sky News", GB, logo
-        row("THE MOVIE CHANNEL", tmdb: 651, descriptors: true)          // TMDB 651 "The Movie Channel", US, logo; "THE MOVIE CHANNEL XTRA"
+        row("THE MOVIE CHANNEL", tmdb: 651, descriptors: true),         // TMDB 651 "The Movie Channel", US, logo; "THE MOVIE CHANNEL XTRA"
+        // Verified global/US/GB/FR Wikidata brands (P154 + Commons PD/CC BY-SA verified 2026-12-06)
+        row("PBS", qid: "Q215616", descriptors: true, country: "US"),   // Wikidata Q215616 "PBS", US, P154 (PD); avoids WHUT-TV station photo
+        row("CBS NEWS", qid: "Q861764", descriptors: true, country: "US"), // Wikidata Q861764 "CBS News", US, P154 (PD); regional CBS News feeds
+        row("AMC", qid: "Q294660", descriptors: true),                  // Wikidata Q294660 "AMC", US, P154 (PD); AMC+, AMC Thrillers
+        row("ESPN+", qid: "Q46996011", descriptors: true),              // Wikidata Q46996011 "ESPN+", US, P154 (PD)
+        row("ESPN", qid: "Q217776", descriptors: true, country: "US"),  // Wikidata Q217776 "ESPN", US, P154 (PD); fallback for ESPN Ocho, etc.
+        row("ABC NEWS LIVE", qid: "Q2819007", descriptors: true),       // Wikidata Q2819007 "ABC News Live", P154 (PD)
+        row("MARQUEE SPORTS NETWORK", qid: "Q65121496", descriptors: true), // Wikidata Q65121496 "Marquee Sports Network", P154 (PD)
+        row("COOKING CHANNEL", qid: "Q2711805"),                        // Wikidata Q2711805 "Cooking Channel", P154 (PD)
+        row("NAT GEO WILD", qid: "Q138709", descriptors: true),         // Wikidata Q138709 "Nat Geo Wild", P154 (PD)
+        row("DISCOVERY SCIENCE", qid: "Q3602222", descriptors: true),   // Wikidata Q3602222 "Discovery Science", P154 (PD)
+        row("SCIENCE CHANNEL", qid: "Q845056"),                         // Wikidata Q845056 "Science Channel", P154 (PD)
+        row("DISCOVERY TURBO", qid: "Q5281982"),                        // Wikidata Q5281982 "Discovery Turbo", P154 (PD)
+        row("LOVE NATURE", qid: "Q3347892", descriptors: true),         // Wikidata Q3347892 "Love Nature", P154 (PD)
+        row("STINGRAY", qid: "Q3094527", descriptors: true),            // Wikidata Q3094527 "Stingray Music", P154 (PD)
+        row("BEIN SPORTS", qid: "Q13473", descriptors: true),           // Wikidata Q13473 "beIN Sports", P154 (PD)
+        row("BEIN SPORT", qid: "Q13473", descriptors: true),            // singular spelling
+        row("BEIN MAX", qid: "Q13473", descriptors: true),              // beIN Sports Max
+        row("EUROSPORT", qid: "Q21484379", descriptors: true),          // Wikidata Q21484379 "Eurosport", P154 (PD) (also covers "EURO SPORT")
+        row("NETFLIX", qid: "Q907311", descriptors: true),              // Wikidata Q907311 "Netflix", P154 (PD)
+        row("HULU", qid: "Q1630304", descriptors: true),                // Wikidata Q1630304 "Hulu", P154 (PD)
+        row("HBO MAX", qid: "Q65359104", descriptors: true),            // Wikidata Q65359104 "HBO Max", P154 (PD)
+        row("DISNEY+", qid: "Q54958752", descriptors: true),            // Wikidata Q54958752 "Disney+", P154 (PD)
+        row("APPLE TV+", qid: "Q62446736", descriptors: true),          // Wikidata Q62446736 "Apple TV+", P154 (PD)
+        row("PRIME VIDEO", qid: "Q4740856", descriptors: true),         // Wikidata Q4740856 "Prime Video", P154 (PD)
+        row("AMAZON PRIME", qid: "Q4740856", descriptors: true),        // same brand
+        row("PARAMOUNT+", qid: "Q27903045", descriptors: true),         // Wikidata Q27903045 "Paramount+", P154 (PD)
+        row("TENNIS CHANNEL", qid: "Q2747964", descriptors: true),      // Wikidata Q2747964 "Tennis Channel", P154 (PD)
+        row("VIAPLAY", qid: "Q18246842", descriptors: true),            // Wikidata Q18246842 "Viaplay", P154 (PD)
+        row("BLOOMBERG", qid: "Q13975", descriptors: true),             // Wikidata Q13975 "Bloomberg Television", P154 (PD)
+        row("E!", qid: "Q830215"),                                      // Wikidata Q830215 "E!", P154 (PD); avoids Q3045680 Bravo logo in FR
+        // GB verified Wikidata brand families
+        row("SKY SPORTS", qid: "Q1340204", descriptors: true, country: "GB"), // Wikidata Q1340204 "Sky Sports", GB, P154 (PD)
+        row("SKY CINEMA", qid: "Q2033167", descriptors: true, country: "GB"), // Wikidata Q2033167 "Sky", GB, P154 (PD); sub-channels lack P154
+        row("SKY", qid: "Q2033167", descriptors: true, country: "GB"),  // Wikidata Q2033167 "Sky", GB, P154 (PD); fallback after specific Sky channels
+        row("ITV", qid: "Q220072", descriptors: true, country: "GB"),   // Wikidata Q220072 "ITV", GB, P154 (PD); fallback for ITV2/4/Be
+        row("BBC RED BUTTON", qid: "Q795594", descriptors: true, country: "GB"), // Wikidata Q795594 "BBC Red Button", GB, P154 (PD)
+        row("BBC IPLAYER", qid: "Q2557489", descriptors: true, country: "GB"), // Wikidata Q2557489 "BBC iPlayer", GB, P154 (PD)
+        row("BFBS", qid: "Q81617", descriptors: true, country: "GB"),   // Wikidata Q81617 "BFBS", GB, P154 (PD)
+        // FR verified Wikidata brand families
+        row("BFM", qid: "Q517444", country: "FR"),                      // Wikidata Q517444 "BFM TV", FR, P154 (PD); beats BFM Business altLabel
+        row("BEIN", qid: "Q13473", descriptors: true, country: "FR"),   // Wikidata Q13473 "beIN Sports", P154 (PD); BEIN OD / ACTION
+        row("PARAMOUNT CHANNEL", qid: "Q47460738", descriptors: true, country: "FR"), // Wikidata Q47460738 "Paramount Network", P154 (PD)
+        row("CANAL+", qid: "Q1032540", descriptors: true, country: "FR"), // Wikidata Q1032540 "Canal+", FR, P154 (PD); Canal+ Live 1..19, Box Office
+        row("CINE+", qid: "Q125936151", descriptors: true, country: "FR"), // Wikidata Q125936151 "Ciné+ OCS", FR, P154 (PD)
+        row("OCS", qid: "Q125936151", descriptors: true, country: "FR"), // Wikidata Q125936151 "Ciné+ OCS", FR, P154 (PD)
+        row("ORANGE CINEMA", qid: "Q125936151", descriptors: true, country: "FR"), // same
+        row("RMC SPORT", qid: "Q28494638", descriptors: true, country: "FR"), // Wikidata Q28494638 "RMC Sport", FR, P154 (CC BY-SA 4.0)
+        row("RMC ACCESS SPORT", qid: "Q28494638", descriptors: true, country: "FR"), // same
+        row("L'EQUIPE", qid: "Q1662140", descriptors: true, country: "FR"), // Wikidata Q1662140 "L'Équipe", FR, P154 (CC BY-SA 4.0)
+        row("CSTAR", qid: "Q1952735", descriptors: true, country: "FR") // Wikidata Q1952735 "CStar", FR, P154 (PD)
     ]
 }

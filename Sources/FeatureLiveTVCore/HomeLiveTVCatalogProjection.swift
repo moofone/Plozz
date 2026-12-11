@@ -46,8 +46,8 @@ public enum HomeLiveTVCatalogProjection {
                     serverAuthorizationID: serverAuthorizationID
                 ),
                 name: channel.name, sourceName: sourceName,
-                // Home's card shows a number only when it is above zero; hidden numbers are zero.
-                number: model.showsChannelNumbers ? channel.number : 0,
+                // Home's card shows a number only when it is above zero; channel numbers are not shown.
+                number: 0,
                 logoURL: model.effectiveLogoURL(for: channel), organizationMetadata: channel.organizationMetadata
             )
         }

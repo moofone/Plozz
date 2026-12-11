@@ -121,6 +121,18 @@ same `SeerConnectionsView` and authentication implementation.
   secure store; expiration requires sign-in, never fallback to an administrator key.
   Uninitialized servers must be configured in Seerr itself.
 
+## Season episode lists
+
+Season episode lists use the metadata source selected in Seerr. Its TVDB adapter
+can put the episode count in the season header; Plozz recognizes that response
+only when the episode rows corroborate the requested series and season. TVDB
+episode IDs match TVDB IDs from the library, not TMDb IDs. A conflicting roster
+does not replace the server's own episodes or establish missing-episode counts.
+
+When a season is deleted or no longer tracked, a completed Seerr request does
+not prevent requesting it again. Current season availability and other requests
+for the same season and quality still apply. Re-requesting does not remove history.
+
 ## Defaults and authorization
 
 The secure ledger is keyed by Plozz profile ID. Legacy API-key settings migrate
@@ -141,8 +153,55 @@ live identity are rechecked before a request is sent. Profile or credential
 changes invalidate pending authentication, selection, and request results.
 Results from another destination must not become availability overrides for
 the server currently being browsed.
+Request options are explicit. `requestDestinations(for:)` lists the non-4K
+Radarr or Sonarr servers, their quality profiles and root folders only for an
+account whose fresh `/auth/me` permissions include Admin, Manage Requests or
+Advanced Requests. `request(_:seasons:identity:options:)` sends the chosen
+server, profile and folder instead of the account defaults; the permission is
+checked again before sending. Options carry the Seerr server identity they came
+from and are refused for any other server; a request never falls back to the
+default quality after one was chosen. Quality and language rules, such as
+"1080p or better, prefer French", belong in the Radarr/Sonarr profile.
+Requests without options keep the behavior above.
+
+Movie requests can ask for one audio format (`MediaRequestAudio`). Each format
+maps by name to a quality profile on the default Radarr server (a profile named
+for both Atmos and TrueHD counts as Atmos); Best Available sends no profile.
+A chosen format without a matching profile fails the request rather than
+downloading other audio. The default is stored per Plozz profile and a pick
+lasts for one title; explicit options win, and TV requests ignore audio.
+`requestAudioState(for:)` reports the open request's format from its
+`profileId`. `switchToBestAvailable(_:)` moves that request to the default
+profile with `PUT /request/{id}`, which Seerr allows only while the request is
+pending: an approved request has already reached Radarr, so Plozz names its
+format but offers no switch.
+
+Movie and series requests can also ask for a resolution (`MediaRequestVideo`:
+4K, 1080p or 720p), which maps by name to a profile on the default Radarr or
+Sonarr server ("4K", "2160p", "UHD" and "Ultra-HD" count as 4K; a name
+with two resolutions counts as none); the menu calls them "Up to 4K" and so on,
+since such a profile takes the best release up to that resolution.
+`MediaRequestQualityCatalog` resolves a resolution and audio pair to one profile
+named for both. When the default profile's first word is a family shared by
+other profiles ("Plozz Best", "Plozz 4K", "Plozz Best · Atmos"), only that
+family counts, so the admin's profiles win over built-ins such as "Ultra-HD";
+without a family every profile counts. Best Available sends no profile. Its
+resolution is the default profile's, so the menu leaves that resolution out, and
+an audio format is a profile at it or one naming no resolution. A missing pair
+fails the request instead of downloading another quality. Defaults and
+one-title picks work like audio. 4K comes from a profile on the regular server;
+Seerr's separate 4K servers (`is4k`) stay unused.
+
 Upcoming uses the selected connection's server-bound request identity for both
 loading and cache ownership, including after changing an API-key request user.
+It validates the personal request list before fetching title details, then reads
+up to four details at a time without changing their order. For up to 128 titles
+it keeps a decoded summary and the server's ETag in memory, scoped to the
+connection, viewer, and language. Every refresh still checks Seerr: only a
+`304 Not Modified` reuses a summary. Changed or untagged titles use the full
+response; errors never return stale data. A permission check
+or an unchanged conflict does not refresh Upcoming. A successful mutation or an
+uncertain result after sending one still triggers a refresh.
 It includes pending and approved personal movie and TV requests, deduplicating
 season requests by media type and TMDB ID. Title details may omit `mediaType`;
 the requested endpoint supplies it, while an explicit conflicting type is rejected.

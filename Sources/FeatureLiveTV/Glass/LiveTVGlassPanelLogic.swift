@@ -121,15 +121,19 @@ struct LiveTVGlassListMetrics: Equatable {
 
 /// What a quick-menu entry is. The menu draws only the entries it is given.
 enum LiveTVGlassQuickMenuKind: Equatable {
-    /// Saved favorite filter row (large).
+    /// Saved Smart Guide row (large).
     case favoriteFilter
-    /// "New Favorite Filter": a large row with a trailing plus, offered only while there are no favorite filters.
+    /// "New Smart Guide": a large row with a leading plus, after the filters.
     case newFilter
-    /// "My Channels": the first row, as large as a favourite filter.
+    /// "Set Up My Channels": a large row with leading sliders, after New Smart Guide. Opens the country lineup.
+    case setUpMyChannels
+    /// "Search": a large row with a leading magnifier, the last row.
+    case search
+    /// "My Channels": the first row, as large as a Smart Guide.
     case myChannels
-    /// "Edit Favorite Filters": a regular row, the pencil leading and a chevron trailing.
+    /// "Edit Smart Guides": a regular row, the pencil leading and a chevron trailing.
     case facet
-    /// Round tool button in the tools row (Search, Multiview, Set Up My Channels).
+    /// Round tool button in the tools row. The Live TV list no longer supplies any (Search is a row); kept for the hosted renders.
     case tool
 }
 
@@ -208,15 +212,9 @@ enum LiveTVGlassTextMeasure {
 }
 
 /// Frames, in menu-local coordinates, of the quick menu: one list on one sheet of glass (the mockup's `listPanel`, native):
-/// My Channels and the favourite filters in large rows, "Edit Favourite Filters" (or "New Favourite Filter" when there are none),
+/// My Channels and the Smart Guides in large rows, "Edit Smart Guides" (or "New Smart Guide" when there are none),
 /// a divider, and the round tools with the guide's last update beside them.
 struct LiveTVGlassQuickMenuLayout: Equatable {
-    /// Where focus lands when the menu is shown again after the page it opened (Set Up My Channels, Favourite Filters, the new-filter
-    /// picker) closes: on the row that opened it. Nil for entries that do not open a page.
-    static func returnFocusID(afterOpeningEntry id: String) -> String? {
-        ["manage", "editFilters", "newFilter"].contains(id) ? id : nil
-    }
-
     static let minWidth: CGFloat = 520
     static let padding: CGFloat = 14
     static let cornerRadius: CGFloat = 45
@@ -261,7 +259,7 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
             order.append(entry)
             y += height
         }
-        let hasFavorites = supplied.contains { $0.kind == .favoriteFilter }
+        let actions = supplied.filter { $0.kind == .newFilter || $0.kind == .setUpMyChannels || $0.kind == .search }
         let tools = supplied.filter { $0.kind == .tool }
 
         let captionWidth = ([caption].compactMap { $0 }.map { LiveTVGlassTextMeasure.width($0, size: Self.captionFontSize, bold: false) }
@@ -272,17 +270,18 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
 
         for entry in supplied where entry.kind == .myChannels { row(entry, height: Self.largeRowHeight, width: inner) }
         for entry in supplied where entry.kind == .favoriteFilter { row(entry, height: Self.largeRowHeight, width: inner) }
-        if !hasFavorites {
-            for entry in supplied where entry.kind == .newFilter { row(entry, height: Self.largeRowHeight, width: inner) }
-        }
         for entry in supplied where entry.kind == .facet { row(entry, height: Self.rowHeight, width: inner) }
 
         var captionFrame: CGRect?
         var dividerFrame: CGRect?
-        if !tools.isEmpty {
+        // One hairline between the filters and what follows them: New Smart Guide and Search (large rows), then any tools.
+        if !actions.isEmpty || !tools.isEmpty {
             dividerFrame = CGRect(
                 x: pad + Self.rowInset, y: y + (Self.dividerHeight / 2).rounded(), width: inner - 2 * Self.rowInset, height: 1)
             y += Self.dividerHeight
+        }
+        for entry in actions { row(entry, height: Self.largeRowHeight, width: inner) }
+        if !tools.isEmpty {
             // Each glyph sits on the leading-icon column above it: the first exactly under those icons.
             let iconColumn = (Self.toolFontSize * 1.2).rounded()
             let firstX = pad + Self.rowInset + (iconColumn / 2 - Self.toolSize / 2).rounded()
@@ -332,10 +331,11 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
     /// The heading pill's width as the guide draws it (title, count, chevron, padding), for sizing the sheet over it.
     static func headingWidth(title: String, count: String) -> CGFloat {
         #if os(tvOS)
-        let size = PrototypeGlassHero.buttonFontSize
-        return (2 * PrototypeGlassHeading.horizontalPadding + LiveTVGlassTextMeasure.width(title, size: size, weight: .semibold) + 10
-            + LiveTVGlassTextMeasure.width(count, size: size, weight: .semibold) + PrototypeGlassHeading.chevronGap
-            + PrototypeGlassHeading.chevronSize).rounded(.up)
+        // One line: the name, the count beside it, then the chevron.
+        let name = LiveTVGlassTextMeasure.width(title, size: PrototypeGlassHeading.fontSize, weight: .bold)
+        let number = LiveTVGlassTextMeasure.width(count, size: PrototypeGlassHeading.countFontSize, weight: .medium)
+        return (2 * PrototypeGlassHeading.horizontalPadding + name + PrototypeGlassHeading.countGap + number
+            + PrototypeGlassHeading.chevronGap + PrototypeGlassHeading.chevronSize).rounded(.up)
         #else
         (2 * 22 + LiveTVGlassTextMeasure.width(title, size: 28, bold: true) + 10
             + LiveTVGlassTextMeasure.width(count, size: 22, bold: false) + 4 + 21).rounded(.up)
@@ -381,8 +381,8 @@ struct LiveTVGlassContextEntry: Identifiable, Equatable {
 }
 
 enum LiveTVGlassContextMenuGeometry {
-    /// Left edge never goes under the rail column; right edge keeps the screen margin.
-    static let minX: CGFloat = 144
+    /// Left edge keeps the guide's leading screen margin (the rail is hidden on Live TV); right edge keeps the screen margin.
+    static let minX: CGFloat = LiveTVGlassLayout.hd1080.leadingInset
     static let rightMargin: CGFloat = 80
     static let bottomMargin: CGFloat = 24
     static let anchorGap: CGFloat = 14
@@ -582,5 +582,37 @@ enum LiveTVGlassChannelPanelLayout {
             used += cost
         }
         return rows
+    }
+}
+
+// MARK: - Left press on the channel panel (I1, I3)
+
+/// What a Left press means in the right channel panel, decided from the focus the press STARTED from (remote map I1/I3).
+///
+/// The press is decided before the focus engine moves, by a press recognizer (`LiveTVGlassPanelLeftPress`), never by a
+/// `.onMoveCommand` handler reading `@FocusState`: the same press also moves native focus, and which of the two happens first is
+/// not defined. Under load the handler saw the focus AFTER the move, so Left from Watch (native: to Remind Me) closed the panel.
+enum LiveTVGlassPanelLeftPress {
+    /// The stops a Left press can start from that the panel cares about. Every other control is `nil` (a stop nobody registered).
+    enum Stop: Equatable, Sendable {
+        /// The panel's first button (Remind Me for a later programme, else Watch): nothing lies to its left inside the panel.
+        case firstControl
+        /// An Upcoming row.
+        case upcomingRow
+    }
+
+    /// True when the press closes the panel and is consumed; false leaves it to native focus (Left between buttons walks).
+    static func closesPanel(startingAt stop: Stop?) -> Bool {
+        switch stop {
+        case .firstControl, .upcomingRow: true
+        case nil: false
+        }
+    }
+
+    /// The registered stop whose frame holds the focused item's centre, in one coordinate space; nil when focus is on none of them.
+    static func stop(forFocusedFrame focused: CGRect, among stops: [(stop: Stop, frame: CGRect)]) -> Stop? {
+        guard !focused.isNull, !focused.isInfinite, !focused.isEmpty else { return nil }
+        let centre = CGPoint(x: focused.midX, y: focused.midY)
+        return stops.first { $0.frame.contains(centre) }?.stop
     }
 }
