@@ -80,6 +80,10 @@ enum PrototypePlayingGlass {
         hasPicture && !isMultiview && !reduceTransparency && !increasedContrast && sdkHasLiquidGlass
     }
 
+    static func showsIdleBackdrop(guideVisible: Bool, hasMountedPicture: Bool, retainingPicture: Bool) -> Bool {
+        guideVisible && !hasMountedPicture && !retainingPicture
+    }
+
     /// Whether the guide's rows sit on the frosted sheet: with or without a picture under them, unless Multiview, Reduce
     /// Transparency or increased contrast keep the plain look. Over a picture, the sheet is also system glass (`usesSDKGlass`).
     static func showsGuideFrost(isMultiview: Bool, reduceTransparency: Bool, increasedContrast: Bool) -> Bool {
@@ -144,6 +148,40 @@ extension EnvironmentValues {
 }
 
 #if os(tvOS)
+struct IdleGuideBackdrop: View {
+    var body: some View {
+        LinearGradient(
+            colors: [Color(white: 0.035), Color(white: 0.22), Color(white: 0.06),
+                     Color(white: 0.25), Color(white: 0.03)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
+        .overlay {
+            EllipticalGradient(colors: [.black.opacity(0.76), .clear], center: UnitPoint(x: 0.7, y: 0.3))
+            EllipticalGradient(colors: [.cyan.opacity(0.25), .clear],
+                               center: UnitPoint(x: 0.99, y: 0.46), endRadiusFraction: 0.14)
+            EllipticalGradient(colors: [.pink.opacity(0.18), .clear],
+                               center: UnitPoint(x: 0.03, y: 0.62), endRadiusFraction: 0.13)
+            // The silver edge and its two glints share a single tilted plane.
+            ZStack {
+                EllipticalGradient(stops: [
+                    .init(color: .clear, location: 0.58),
+                    .init(color: .white.opacity(0.13), location: 0.82),
+                    .init(color: .white.opacity(0.48), location: 0.91),
+                    .init(color: .clear, location: 1)
+                ], center: UnitPoint(x: 0.32, y: -0.16), endRadiusFraction: 0.46)
+                EllipticalGradient(colors: [.pink.opacity(0.4), .clear],
+                                   center: UnitPoint(x: 0.24, y: 0.25), endRadiusFraction: 0.07)
+                EllipticalGradient(colors: [.cyan.opacity(0.43), .clear],
+                                   center: UnitPoint(x: 0.46, y: 0.24), endRadiusFraction: 0.065)
+            }
+            .mask(LinearGradient(colors: [.clear, .white, .white, .clear], startPoint: .leading,
+                                 endPoint: UnitPoint(x: 0.64, y: 0.5)))
+            .rotationEffect(.degrees(-11))
+        }
+        .clipped()
+    }
+}
+
 extension View {
     /// The panels' system glass (`.regular` tinted black, FeaturePlayback `PanelGlassBackground`'s 12% rim) drawn behind this view.
     /// Reduce Transparency and earlier systems get the opaque panel fill.
@@ -188,7 +226,7 @@ struct PrototypeGuideBacking: View {
     let frame: CGRect
     let cornerRadius: CGFloat
     let canvasWidth: CGFloat
-    /// A picture plays under the guide: the sheet is system glass under its frost.
+    /// The sheet uses system glass over live video or the idle reflections.
     var isGlass = true
     /// The origin of the screen's coordinates in this layer's (the layout's `bounds.origin`).
     let origin: CGPoint
