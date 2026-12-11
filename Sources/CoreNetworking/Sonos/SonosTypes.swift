@@ -122,6 +122,24 @@ public protocol SonosControlling: Sendable {
     func state(of player: SonosPlayer) async throws -> SonosLiveState
     /// Booleans are 0 / 1.
     func set(_ setting: SonosSetting, to value: Int, on player: SonosPlayer) async throws
+    /// Only the level and mute: two small reads, fast enough to poll several times a second.
+    func volume(of player: SonosPlayer) async throws -> SonosVolumeReading
+}
+
+public struct SonosVolumeReading: Sendable, Equatable {
+    public var volume: Int
+    public var isMuted: Bool
+    public init(volume: Int, isMuted: Bool) {
+        self.volume = volume
+        self.isMuted = isMuted
+    }
+}
+
+public extension SonosControlling {
+    func volume(of player: SonosPlayer) async throws -> SonosVolumeReading {
+        let state = try await state(of: player)
+        return SonosVolumeReading(volume: state.volume, isMuted: state.isMuted)
+    }
 }
 
 public enum SonosError: Error, Sendable, Equatable {

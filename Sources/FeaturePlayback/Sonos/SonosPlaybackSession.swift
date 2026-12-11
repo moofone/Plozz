@@ -34,6 +34,7 @@ public final class SonosPlaybackSession {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var toastGeneration = 0
+    @ObservationIgnored private var readsSinceFullState = 0
 
     public init(
         player: SonosPlayer,
@@ -42,7 +43,7 @@ public final class SonosPlaybackSession {
         nightEnds: String = "07:00",
         showsVolume: Bool = true,
         showsFormat: Bool = true,
-        interval: Duration = .seconds(1),
+        interval: Duration = .milliseconds(250),
         toastDuration: Duration = .milliseconds(1600),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
@@ -59,12 +60,12 @@ public final class SonosPlaybackSession {
 
     // MARK: Polling
 
-    /// Starts the once-a-second read. Call when the player appears; idempotent.
+    /// Starts the quick volume read (four times a second). Call when the player appears; idempotent.
     public func beginPolling() {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self, interval, sleep] in
             while !Task.isCancelled {
-                await self?.refresh(announce: true)
+                await self?.poll(announce: true)
                 guard self != nil else { return }
                 try? await sleep(interval)
             }
@@ -89,6 +90,29 @@ public final class SonosPlaybackSession {
             }
         } catch {
             if isReachable { PlozzLog.playback.debug("Sonos speaker did not answer a state read.") }
+            isReachable = false
+        }
+    }
+
+    /// One poll: the volume and mute only, with the full state (the format line, Night) read every 20th time or when
+    /// nothing is known yet. The full read is many requests and waits for the slowest, which made the toast lag.
+    public func poll(announce: Bool) async {
+        guard live != nil, readsSinceFullState < 20 else {
+            readsSinceFullState = 0
+            await refresh(announce: announce)
+            return
+        }
+        readsSinceFullState += 1
+        do {
+            let reading = try await controller.volume(of: player)
+            isReachable = true
+            guard var updated = live, updated.volume != reading.volume || updated.isMuted != reading.isMuted else { return }
+            updated.volume = reading.volume
+            updated.isMuted = reading.isMuted
+            live = updated
+            if announce, showsVolume { showVolumeToast() }
+        } catch {
+            if isReachable { PlozzLog.playback.debug("Sonos speaker did not answer a volume read.") }
             isReachable = false
         }
     }

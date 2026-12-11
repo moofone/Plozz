@@ -18,7 +18,7 @@ enum SonosVolumeMonitor {
         store: any SonosSoundProfilesStoring = SonosSoundProfilesStore(namespace: nil),
         discovery: any SonosDiscovering = SonosClient(),
         controller: any SonosControlling = SonosClient(),
-        interval: Duration = .seconds(1),
+        interval: Duration = .milliseconds(250),
         retry: Duration = .seconds(20),
         present: @MainActor (SonosPlaybackSession?) -> Void
     ) async {
@@ -40,7 +40,7 @@ enum SonosVolumeMonitor {
                     continue
                 }
             }
-            await session?.refresh(announce: SonosPlaybackActivity.runningSessions == 0)
+            await session?.poll(announce: SonosPlaybackActivity.runningSessions == 0)
             try? await Task.sleep(for: interval)
         }
     }

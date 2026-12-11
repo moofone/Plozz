@@ -94,6 +94,19 @@ final class SonosPlaybackSessionTests: XCTestCase {
         )
     }
 
+    func testAQuickVolumeReadShowsTheToastAndKeepsTheFormat() async {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        let session = session(fake)
+        await session.poll(announce: true)
+        XCTAssertNil(session.toast, "the first poll reads the full state as the baseline")
+        await fake.setVolume(11)
+        await session.poll(announce: true)
+        XCTAssertEqual(
+            session.toast,
+            .volume(room: "Living Room", level: 11, isMuted: false, format: "Dolby Atmos", nightLimit: nil, nightUntil: nil)
+        )
+    }
+
     func testToastIsSilentWhenVolumeOnScreenIsOff() async {
         let fake = FakeSpeaker(speaker(volume: 12))
         let session = session(fake, showsVolume: false)

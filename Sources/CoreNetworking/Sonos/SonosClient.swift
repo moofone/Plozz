@@ -135,6 +135,22 @@ public struct SonosClient: SonosDiscovering, SonosControlling {
 
     // MARK: Control
 
+    public func volume(of player: SonosPlayer) async throws -> SonosVolumeReading {
+        async let volumeOutput = soap.call(
+            host: player.host, service: .renderingControl, action: "GetVolume",
+            arguments: [("InstanceID", "0"), ("Channel", "Master")]
+        )
+        async let muteOutput = try? soap.call(
+            host: player.host, service: .renderingControl, action: "GetMute",
+            arguments: [("InstanceID", "0"), ("Channel", "Master")]
+        )
+        guard let volume = (try await volumeOutput)["CurrentVolume"].flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }) else {
+            throw SonosError.badResponse
+        }
+        let muted = await muteOutput?["CurrentMute"]?.trimmingCharacters(in: .whitespaces) == "1"
+        return SonosVolumeReading(volume: volume, isMuted: muted)
+    }
+
     public func state(of player: SonosPlayer) async throws -> SonosLiveState {
         async let volumeOutput = soap.call(
             host: player.host, service: .renderingControl, action: "GetVolume",
