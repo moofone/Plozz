@@ -43,11 +43,26 @@ public struct LiveTVChannelTagIndex: Sendable {
 
     /// The positions of the channels that match `tagIDs`, ascending: tags of one section widen (a channel needs any of them), different
     /// sections narrow (it needs one from each) — English + Canada + United States is English channels from either country
-    /// (`LiveTVFilterTagCatalog.groups(of:)`). An empty list of tags matches nothing.
+    /// (`LiveTVFilterTagCatalog.groups(of:)`). Exclusion tags (`No 24/7`) then remove the channels carrying the tag they exclude;
+    /// with only exclusion tags, every channel but those matches. An empty list of tags matches nothing.
     public func positions(
         matching tagIDs: [String], channels: [LiveTVPrototypeChannel], live: LiveTVLiveTagMembers
     ) -> [Int] {
         guard !tagIDs.isEmpty else { return [] }
+        let excluded = tagIDs.compactMap(LiveTVFilterTagCatalog.excludedTagID(for:)).compactMap { postings[$0] }
+        let included = tagIDs.filter { LiveTVFilterTagCatalog.excludedTagID(for: $0) == nil }
+        var candidates = included.isEmpty
+            ? Array(0..<min(channelCount, channels.count))
+            : includedPositions(matching: included, channels: channels, live: live)
+        if !excluded.isEmpty {
+            candidates.removeAll { position in excluded.contains { Self.contains($0, Int32(position)) } }
+        }
+        return candidates
+    }
+
+    private func includedPositions(
+        matching tagIDs: [String], channels: [LiveTVPrototypeChannel], live: LiveTVLiveTagMembers
+    ) -> [Int] {
         // A group of stored tags is the union of their lists; a group with a live tag is checked per candidate.
         var storedLists: [[Int32]] = []
         var liveGroups: [[String]] = []
