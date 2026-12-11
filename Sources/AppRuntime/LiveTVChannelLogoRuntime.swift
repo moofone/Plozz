@@ -54,7 +54,7 @@ extension LiveTVChannelLogoRuntime {
         store.onLocalChange = publish
         return .init(
             schema: .liveTVLogosV1, stateFileURL: stateFileURL,
-            captureRecords: { fallback in LiveTVChannelLogoSync.capture(store) ?? fallback },
+            captureRecords: { published in LiveTVChannelLogoSync.capture(store, published: published) ?? published },
             applyRecords: { changes in LiveTVChannelLogoSync.apply(changes, to: store) },
             isHydrated: { store.isLoaded },
             applySnapshot: { snapshot in LiveTVChannelLogoSync.apply(snapshot.changes, to: store) }
