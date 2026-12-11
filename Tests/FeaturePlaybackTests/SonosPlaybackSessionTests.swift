@@ -107,6 +107,19 @@ final class SonosPlaybackSessionTests: XCTestCase {
         )
     }
 
+    func testAPushedVolumeChangeShowsTheToastAtOnce() async {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        let session = session(fake)
+        await session.refresh(announce: true)
+        session.receive(SonosVolumeEvent(volume: 12))
+        XCTAssertNil(session.toast, "an event with the same level is not a change")
+        session.receive(SonosVolumeEvent(volume: 16))
+        XCTAssertEqual(
+            session.toast,
+            .volume(room: "Living Room", level: 16, isMuted: false, format: "Dolby Atmos", nightLimit: nil, nightUntil: nil)
+        )
+    }
+
     func testToastIsSilentWhenVolumeOnScreenIsOff() async {
         let fake = FakeSpeaker(speaker(volume: 12))
         let session = session(fake, showsVolume: false)

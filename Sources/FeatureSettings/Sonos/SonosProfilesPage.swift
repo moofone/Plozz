@@ -28,7 +28,6 @@ struct SonosProfilesPage: View {
         SonosTableLayout.make(isNight: tab == .night, settings: settings, canAdd: !model.addable(in: tab).isEmpty)
     }
     private var isTwoColumn: Bool { tab != .now && layout.isTwoColumn }
-    private var artKind: SonosArtKind { SonosSpeakerArt.kind(for: model.room?.modelName ?? "Arc") }
 
     var body: some View {
         let ink = SonosInk(scheme: scheme)
@@ -88,11 +87,6 @@ struct SonosProfilesPage: View {
 
     private func room(_ ink: SonosInk) -> some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: 137)
-                .overlay {
-                    SonosSpeakerArt(kind: artKind, opacity: isOff ? 0.4 : 1)
-                        .frame(height: artKind == .soundbar ? 297 : 137)
-                }
             VStack(spacing: 2) {
                 if let name = model.roomName {
                     Text(verbatim: name)
@@ -112,7 +106,6 @@ struct SonosProfilesPage: View {
                 .frame(height: 28)
             }
             .opacity(isOff ? 0.45 : 1)
-            .padding(.top, 24)
             .accessibilityElement(children: .combine)
         }
     }

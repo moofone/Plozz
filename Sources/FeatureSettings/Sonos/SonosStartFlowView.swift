@@ -184,12 +184,14 @@ private struct SonosRoomsView: View {
             .frame(maxWidth: 1300)
             .padding(.top, 150 - 36)
 
-            HStack(alignment: .top, spacing: model.rooms.count > 2 ? 40 : 0) {
+            // Columns of one width, centred as a group: each speaker sits over its own room pill.
+            HStack(alignment: .top, spacing: model.rooms.count > 2 ? 40 : 80) {
                 ForEach(model.rooms) { room in
                     roomColumn(room, ink: ink)
-                        .frame(maxWidth: .infinity)
+                        .frame(width: columnWidth)
                 }
             }
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 120)
             .padding(.top, 40)
 
@@ -237,15 +239,24 @@ private struct SonosRoomsView: View {
         }
     }
 
+    /// Wide enough for the room pill; narrower with more rooms so they all fit across the screen.
+    private var columnWidth: CGFloat {
+        switch model.rooms.count {
+        case ...1: 760
+        case 2: 640
+        default: 420
+        }
+    }
+
     private func roomColumn(_ room: SonosPlayer, ink: SonosInk) -> some View {
         let mine = isConnected && room.id == chosenID
         let gone = isConnected && !mine
         let kind = SonosSpeakerArt.kind(for: room.modelName)
-        let artWidth: CGFloat = kind == .soundbar ? (model.rooms.count > 2 ? 420 : 900) : 270
+        let artWidth: CGFloat = kind == .soundbar ? columnWidth : min(270, columnWidth)
         return VStack(spacing: 0) {
             SonosSpeakerArt(kind: kind, opacity: gone ? 0.25 : 1)
                 .frame(width: artWidth)
-                .frame(height: 260)
+                .frame(width: columnWidth, height: 260)
             Button { model.choose(room) } label: {
                 HStack(spacing: 14) {
                     Text(verbatim: room.roomName).font(.system(size: 26, weight: .semibold))

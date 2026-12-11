@@ -35,6 +35,13 @@ public final class SonosPlaybackSession {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var toastGeneration = 0
     @ObservationIgnored private var readsSinceFullState = 0
+    /// True while the speaker pushes its volume changes (`SonosVolumeEventHub`); polling then only backs it up.
+    @ObservationIgnored var hasEvents = false
+    /// The app-wide session stays quiet while a player shows its own toast.
+    @ObservationIgnored var isAppWide = false
+    /// Changes Plozz itself just wrote are not announced as volume changes.
+    @ObservationIgnored private var quietUntil = ContinuousClock.now
+    @ObservationIgnored private var eventsTask: Task<Void, Never>?
 
     public init(
         player: SonosPlayer,
@@ -43,7 +50,7 @@ public final class SonosPlaybackSession {
         nightEnds: String = "07:00",
         showsVolume: Bool = true,
         showsFormat: Bool = true,
-        interval: Duration = .milliseconds(250),
+        interval: Duration = .seconds(1),
         toastDuration: Duration = .milliseconds(1600),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
@@ -60,14 +67,16 @@ public final class SonosPlaybackSession {
 
     // MARK: Polling
 
-    /// Starts the quick volume read (four times a second). Call when the player appears; idempotent.
+    /// Starts reading the speaker: once a second until its events arrive, then a slow check every 15 s. Call when the player appears; idempotent.
     public func beginPolling() {
         guard pollTask == nil else { return }
+        attachEvents()
         pollTask = Task { [weak self, interval, sleep] in
             while !Task.isCancelled {
                 await self?.poll(announce: true)
                 guard self != nil else { return }
-                try? await sleep(interval)
+                let wait = self?.hasEvents == true ? Duration.seconds(15) : interval
+                try? await sleep(wait)
             }
         }
     }
@@ -75,6 +84,40 @@ public final class SonosPlaybackSession {
     public func endPolling() {
         pollTask?.cancel()
         pollTask = nil
+        detachEvents()
+    }
+
+    // MARK: Events
+
+    /// Subscribes to the speaker's volume events so the toast follows a change at once.
+    func attachEvents() {
+        guard eventsTask == nil else { return }
+        eventsTask = Task { [weak self] in
+            guard let self else { return }
+            // Events count as working once the first one arrives (`receive`); until then polling stays quick.
+            _ = await SonosVolumeEventHub.shared.attach(self)
+        }
+    }
+
+    func detachEvents() {
+        eventsTask?.cancel()
+        eventsTask = nil
+        hasEvents = false
+        SonosVolumeEventHub.shared.detach(self)
+    }
+
+    /// A pushed volume or mute change.
+    func receive(_ event: SonosVolumeEvent) {
+        if eventsTask != nil { hasEvents = true }
+        guard var updated = live else { return }
+        let volume = event.volume ?? updated.volume
+        let muted = event.isMuted ?? updated.isMuted
+        guard volume != updated.volume || muted != updated.isMuted else { return }
+        updated.volume = volume
+        updated.isMuted = muted
+        live = updated
+        let announce = isAppWide ? SonosPlaybackActivity.runningSessions == 0 : true
+        if announce, showsVolume, ContinuousClock.now >= quietUntil { showVolumeToast() }
     }
 
     /// One read. A change of volume or mute shows the toast when `announce` is set.
@@ -86,6 +129,7 @@ public final class SonosPlaybackSession {
             isReachable = true
             if announce, showsVolume, let previous,
                previous.volume != fresh.volume || previous.isMuted != fresh.isMuted {
+                SonosEventTrace.note("full read caught volume=\(fresh.volume) (events \(hasEvents ? "on" : "off"))")
                 showVolumeToast()
             }
         } catch {
@@ -97,7 +141,8 @@ public final class SonosPlaybackSession {
     /// One poll: the volume and mute only, with the full state (the format line, Night) read every 20th time or when
     /// nothing is known yet. The full read is many requests and waits for the slowest, which made the toast lag.
     public func poll(announce: Bool) async {
-        guard live != nil, readsSinceFullState < 20 else {
+        // With pushed events the poll is only a slow check of the rest of the state (the format line, Night).
+        guard live != nil, !hasEvents, readsSinceFullState < 20 else {
             readsSinceFullState = 0
             await refresh(announce: announce)
             return
@@ -107,6 +152,7 @@ public final class SonosPlaybackSession {
             let reading = try await controller.volume(of: player)
             isReachable = true
             guard var updated = live, updated.volume != reading.volume || updated.isMuted != reading.isMuted else { return }
+            SonosEventTrace.note("poll caught volume=\(reading.volume) (events \(hasEvents ? "on" : "off"))")
             updated.volume = reading.volume
             updated.isMuted = reading.isMuted
             live = updated
@@ -217,6 +263,7 @@ public final class SonosPlaybackSession {
     }
 
     private func send(_ writes: [SonosPlaybackChange]) async {
+        quietUntil = ContinuousClock.now + .milliseconds(1500)
         for change in writes {
             do {
                 try await controller.set(change.setting, to: change.value, on: player)

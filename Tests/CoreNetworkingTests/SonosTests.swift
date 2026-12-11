@@ -420,3 +420,19 @@ private final class LockedBox<Value>: @unchecked Sendable {
         XCTAssertEqual(players.first?.host, "10.0.0.2:1400")
     }
 }
+
+final class SonosEventParserTests: XCTestCase {
+    func testAVolumeMessageCarriesTheLevelAndMute() {
+        let text = #"[{"namespace":"playerVolume:1","playerId":"RINCON_1","name":"playerVolume","type":"playerVolume"},{"_objectType":"playerVolume","volume":23,"muted":false,"fixed":false}]"#
+        XCTAssertEqual(SonosEventParser.volumeEvent(fromMessage: text), SonosVolumeEvent(volume: 23, isMuted: false))
+    }
+
+    func testOtherMessagesAreIgnored() {
+        XCTAssertNil(SonosEventParser.volumeEvent(fromMessage: #"[{"type":"groupVolume"},{"volume":5}]"#))
+        XCTAssertNil(SonosEventParser.volumeEvent(fromMessage: "not json"))
+    }
+
+    func testTheSubscribeMessageNamesThePlayer() {
+        XCTAssertTrue(SonosEventParser.subscribeMessage(playerID: "RINCON_1").contains(#""playerId":"RINCON_1""#))
+    }
+}
