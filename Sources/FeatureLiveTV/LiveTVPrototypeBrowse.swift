@@ -128,6 +128,7 @@ struct PrototypeBrowser: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.prototypeGuideAnimationsPaused) private var animationsPaused
     @Environment(\.liveTVGuideStationMarks) private var stationMarks
+    @Environment(\.renameGuideChannel) private var renameChannel
     @Environment(\.changeChannelLogo) private var changeLogo
 
     /// One row and the gap under it, as the list lays rows out. On the glass sheet it is the sheet's own pitch, so the
@@ -1027,7 +1028,7 @@ struct PrototypeBrowser: View {
             offersReminders: onProgramRemind != nil, isLight: palette.isLight,
             isRightToLeft: layoutDirection == .rightToLeft, locale: locale, timeZone: timeZone, calendar: calendar,
             isEnabled: isEnabled, animatesBars: !reduceMotion && !animationsPaused,
-            actions: [hideChannel != nil, changeLogo != nil, previewChannel != nil, onChannelSelect != nil,
+            actions: [hideChannel != nil, renameChannel != nil, changeLogo != nil, previewChannel != nil, onChannelSelect != nil,
                       onProgramHold != nil, openLibraryItem != nil]))
     }
 
@@ -1072,6 +1073,7 @@ struct PrototypeBrowser: View {
         actions.guideTime = openGuideTime
         actions.toggleFavorite = { model.toggleFavoriteWithFeedback(channel.id) }
         actions.hide = hideChannel.map { action in { action(channel, row) } }
+        if let renameChannel, channel.source == .iptv { actions.renameChannel = { renameChannel(channel) } }
         if let changeLogo, model.canChangeLogo(of: channel) { actions.changeLogo = { changeLogo(channel) } }
         actions.openLibraryItem = openLibraryItem
         actions.selectForPreview = previewChannel.map { action in { action(row) } }
@@ -2191,6 +2193,7 @@ private struct PrototypeChannelActions: View {
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
     /// The channel the menu is for; "Change Logo…" is offered when the host can change it.
     var channel: LiveTVPrototypeChannel?
+    @Environment(\.renameGuideChannel) private var renameChannel
     @Environment(\.changeChannelLogo) private var changeLogo
     @Environment(LiveTVPrototypeModel.self) private var logoModel: LiveTVPrototypeModel?
 
@@ -2208,6 +2211,9 @@ private struct PrototypeChannelActions: View {
         )
         if !isSelection, let libraryItem, let openLibraryItem {
             LibraryChannelNavigationButton(item: libraryItem, action: openLibraryItem)
+        }
+        if !isSelection, let channel, channel.source == .iptv, let renameChannel {
+            Button("Rename Channel…", systemImage: "pencil") { renameChannel(channel) }
         }
         if !isSelection, let channel, let changeLogo, logoModel?.canChangeLogo(of: channel) == true {
             Button("Change Logo…", systemImage: "photo") { changeLogo(channel) }

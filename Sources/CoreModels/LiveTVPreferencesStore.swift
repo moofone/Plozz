@@ -20,6 +20,8 @@ public struct LiveTVHiddenChannel: Codable, Equatable, Hashable, Identifiable, S
 }
 
 public struct LiveTVChannelMetadataOverride: Codable, Equatable, Sendable {
+    /// Older custom labels are literal display text, not corrections to the provider input.
+    public var parseName: Bool?
     public var name: String?
     public var category: String?
     public var language: String?

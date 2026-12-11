@@ -44,7 +44,7 @@ public enum LiveTVPreferencesIssue: Equatable, Sendable {
 public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let number: Int
-    public let name: String
+    public private(set) var name: String
     public let category: String
     public let symbol: String
     public let accent: Int
@@ -54,7 +54,15 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
     public let streamURL: URL?
     public let logoNeedsDarkBackground: Bool
     public let guideID: String?
-    public let guideName: String?
+    public private(set) var guideName: String?
+
+    fileprivate func applyingName(_ replacement: String?) -> Self {
+        guard source == .iptv, let replacement else { return self }
+        var copy = self
+        copy.name = replacement
+        copy.guideName = replacement
+        return copy
+    }
     public let httpHeaders: [String: String]
     public let playlistSourceID: String?
     public let language: String?
@@ -1161,6 +1169,7 @@ public final class LiveTVPrototypeModel {
             isResolvingLogos = false
             return
         }
+        let overrides = channelOverrides
         let generation = logoGeneration
         let visible = visibleChannels
         let favorites = favoriteIDs
@@ -1168,6 +1177,7 @@ public final class LiveTVPrototypeModel {
         logoTask = Task.detached(priority: .utility) { [weak self] in
             // A lineup republished with the same logo inputs (a guide batch, a filter change, a refetch that changed nothing) has
             // nothing to resolve: its stored results are already applied.
+            let channels = Self.applyingNames(channels, overrides: overrides)
             let fingerprint = Self.logoFingerprint(channels, tmdbEnabled: logoService.isTMDbEnabled, complete: isCompleteLineup)
             if await self?.logoPassIsCurrent(fingerprint) == true {
                 await self?.finishResolvingLogos(generation: generation)
@@ -1556,6 +1566,7 @@ public final class LiveTVPrototypeModel {
         var value = channelOverrides[channelID] ?? .init()
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         value.name = trimmed?.isEmpty == false ? trimmed : nil
+        value.parseName = value.name == nil ? nil : true
         return setMetadataOverride(value == LiveTVChannelMetadataOverride() ? nil : value, channelID: channelID)
     }
 
@@ -1566,6 +1577,8 @@ public final class LiveTVPrototypeModel {
                 !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 512
             }) else { return false }
         }
+        let nameChanged = channelOverrides[channelID]?.name != value?.name
+            || channelOverrides[channelID]?.parseName != value?.parseName
         var updated = channelOverrides
         updated[channelID] = value
         guard persistPreferences(LiveTVPreferences(
@@ -1574,6 +1587,7 @@ public final class LiveTVPrototypeModel {
             browse: browsePreferences, favoriteMultiviews: favoriteMultiviews, organization: organization
         )) else { return false }
         rebuildCatalog()
+        if nameChanged { resolveLogos(isCompleteLineup: logoLineupIsComplete) }
         return true
     }
 
@@ -2305,6 +2319,16 @@ public final class LiveTVPrototypeModel {
 
     /// Placeholders (section markers, idle and ended event slots: `LiveTVPlaceholder`) are classified from the supplied names
     /// on every build and never stored, so a renamed slot reappears at once. None is kept, favourited or not.
+    private nonisolated static func applyingNames(
+        _ channels: [LiveTVPrototypeChannel], overrides: [String: LiveTVChannelMetadataOverride]
+    ) -> [LiveTVPrototypeChannel] {
+        guard !overrides.isEmpty else { return channels }
+        return channels.map { channel in
+            guard let value = overrides[channel.id], value.parseName == true else { return channel }
+            return channel.applyingName(value.name)
+        }
+    }
+
     private nonisolated static func named(
         _ channels: [LiveTVPrototypeChannel],
         overrides channelOverrides: [String: LiveTVChannelMetadataOverride]
@@ -2313,7 +2337,7 @@ public final class LiveTVPrototypeModel {
         #if DEBUG
         if kept.count != channels.count { PlozzLog.app.debug("Excluded \(channels.count - kept.count) section markers from the catalog") }
         #endif
-        let channels = kept
+        let channels = applyingNames(kept, overrides: channelOverrides)
         let eventZones = eventTimeZones(in: channels)
         // Tags are derived from the provider's name (once per catalog build, off the main actor), and the name loses
         // what became a tag.
@@ -2343,7 +2367,7 @@ public final class LiveTVPrototypeModel {
             }
             // An idle or ended event slot is a placeholder (`LiveTVPlaceholder`): never part of the catalog.
             if let slot = eventSlot, LiveTVPlaceholder.isPlaceholder(slot, now: builtAt) { return nil }
-            name = value?.name ?? name
+            if channel.source != .iptv || value?.parseName != true { name = value?.name ?? name }
             if value == nil, name == channel.name, tags == channel.tags,
                language == channel.language, country == channel.country, eventSlot == channel.eventSlot,
                loopTitle == channel.loopTitle { return channel }

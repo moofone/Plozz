@@ -484,6 +484,8 @@ struct PrototypeSheetContent: View {
                     PlaybackDiagnosticDetailsView(report: report)
                 case .multiviewFavorites:
                     LiveTVMultiviewFavoritesView(model: model, open: openMultiview, isPortrait: isPortrait)
+                case .renameChannel(let id):
+                    LiveTVChannelSettingsPage(model: model, channelID: id, isAvailable: canMutate)
                 case .changeLogo(let channel):
                     LiveTVChangeLogoView(model: model, channel: channel)
                 case .filters:
