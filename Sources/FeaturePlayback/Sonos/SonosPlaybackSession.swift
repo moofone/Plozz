@@ -35,6 +35,13 @@ public final class SonosPlaybackSession {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var toastGeneration = 0
     @ObservationIgnored private var readsSinceFullState = 0
+    /// True while the speaker pushes its volume changes (`SonosVolumeEventHub`); polling then only backs it up.
+    @ObservationIgnored var hasEvents = false
+    /// The app-wide session stays quiet while a player shows its own toast.
+    @ObservationIgnored var isAppWide = false
+    /// Changes Plozz itself just wrote are not announced as volume changes.
+    @ObservationIgnored private var quietUntil = ContinuousClock.now
+    @ObservationIgnored private var eventsTask: Task<Void, Never>?
 
     public init(
         player: SonosPlayer,
@@ -63,11 +70,13 @@ public final class SonosPlaybackSession {
     /// Starts the quick volume read (four times a second). Call when the player appears; idempotent.
     public func beginPolling() {
         guard pollTask == nil else { return }
+        attachEvents()
         pollTask = Task { [weak self, interval, sleep] in
             while !Task.isCancelled {
                 await self?.poll(announce: true)
                 guard self != nil else { return }
-                try? await sleep(interval)
+                let wait = self?.hasEvents == true ? Duration.seconds(2) : interval
+                try? await sleep(wait)
             }
         }
     }
@@ -75,6 +84,39 @@ public final class SonosPlaybackSession {
     public func endPolling() {
         pollTask?.cancel()
         pollTask = nil
+        detachEvents()
+    }
+
+    // MARK: Events
+
+    /// Subscribes to the speaker's volume events so the toast follows a change at once.
+    func attachEvents() {
+        guard eventsTask == nil else { return }
+        eventsTask = Task { [weak self] in
+            guard let self else { return }
+            let attached = await SonosVolumeEventHub.shared.attach(self)
+            if !Task.isCancelled { self.hasEvents = attached }
+        }
+    }
+
+    func detachEvents() {
+        eventsTask?.cancel()
+        eventsTask = nil
+        hasEvents = false
+        SonosVolumeEventHub.shared.detach(self)
+    }
+
+    /// A pushed volume or mute change.
+    func receive(_ event: SonosVolumeEvent) {
+        guard var updated = live else { return }
+        let volume = event.volume ?? updated.volume
+        let muted = event.isMuted ?? updated.isMuted
+        guard volume != updated.volume || muted != updated.isMuted else { return }
+        updated.volume = volume
+        updated.isMuted = muted
+        live = updated
+        let announce = isAppWide ? SonosPlaybackActivity.runningSessions == 0 : true
+        if announce, showsVolume, ContinuousClock.now >= quietUntil { showVolumeToast() }
     }
 
     /// One read. A change of volume or mute shows the toast when `announce` is set.
@@ -217,6 +259,7 @@ public final class SonosPlaybackSession {
     }
 
     private func send(_ writes: [SonosPlaybackChange]) async {
+        quietUntil = ContinuousClock.now + .milliseconds(1500)
         for change in writes {
             do {
                 try await controller.set(change.setting, to: change.value, on: player)

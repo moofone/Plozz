@@ -23,16 +23,19 @@ enum SonosVolumeMonitor {
         present: @MainActor (SonosPlaybackSession?) -> Void
     ) async {
         var session: SonosPlaybackSession?
-        defer { present(nil) }
+        defer { session?.detachEvents(); present(nil) }
         while !Task.isCancelled {
             let profiles = store.load()
             guard let roomID = profiles.selectedPlayerID, profiles.showVolumeOnScreen else {
-                if session != nil { session = nil; present(nil) }
+                if session != nil { session?.detachEvents(); session = nil; present(nil) }
                 try? await Task.sleep(for: .seconds(5))
                 continue
             }
             if session?.player.id != roomID || session?.isReachable == false {
+                session?.detachEvents()
                 session = await connect(roomID: roomID, discovery: discovery, controller: controller)
+                session?.isAppWide = true
+                session?.attachEvents()
                 session?.showsFormat = profiles.formatLabelMode != .never
                 present(session)
                 guard session != nil else {
@@ -41,7 +44,7 @@ enum SonosVolumeMonitor {
                 }
             }
             await session?.poll(announce: SonosPlaybackActivity.runningSessions == 0)
-            try? await Task.sleep(for: interval)
+            try? await Task.sleep(for: session?.hasEvents == true ? .seconds(2) : interval)
         }
     }
 
@@ -88,3 +91,76 @@ public extension View {
     }
 }
 #endif
+
+/// One event subscription per speaker, shared by the app-wide session and a player's session.
+@MainActor
+final class SonosVolumeEventHub {
+    static let shared = SonosVolumeEventHub()
+
+    private final class Weak {
+        weak var session: SonosPlaybackSession?
+        init(_ session: SonosPlaybackSession) { self.session = session }
+    }
+
+    private struct Subscription {
+        var events: SonosVolumeEvents?
+        var sessions: [Weak]
+        var starting: Task<Bool, Never>?
+    }
+
+    private var subscriptions: [String: Subscription] = [:]
+
+    /// True once the speaker is sending events to `session`.
+    func attach(_ session: SonosPlaybackSession) async -> Bool {
+        let host = session.player.host
+        var subscription = subscriptions[host] ?? Subscription(events: nil, sessions: [])
+        subscription.sessions.removeAll { $0.session == nil || $0.session === session }
+        subscription.sessions.append(Weak(session))
+        if subscription.events != nil, subscription.starting == nil {
+            subscriptions[host] = subscription
+            return true
+        }
+        if let starting = subscription.starting {
+            subscriptions[host] = subscription
+            return await starting.value
+        }
+        let deliver: @Sendable (SonosVolumeEvent) -> Void = { event in
+            Task { @MainActor in SonosVolumeEventHub.shared.deliver(event, host: host) }
+        }
+        let events = SonosVolumeEvents(onEvent: deliver)
+        subscription.events = events
+        let starting = Task { @MainActor () -> Bool in
+            do {
+                try await events.start(host: host)
+                return true
+            } catch {
+                PlozzLog.playback.debug("Sonos volume events unavailable; polling instead.")
+                return false
+            }
+        }
+        subscription.starting = starting
+        subscriptions[host] = subscription
+        let started = await starting.value
+        guard var current = subscriptions[host], current.events === events else { return started }
+        current.starting = nil
+        if !started { current.events = nil }
+        subscriptions[host] = current
+        return started
+    }
+
+    func detach(_ session: SonosPlaybackSession) {
+        let host = session.player.host
+        guard var subscription = subscriptions[host] else { return }
+        subscription.sessions.removeAll { $0.session == nil || $0.session === session }
+        if subscription.sessions.isEmpty {
+            subscription.events?.stop()
+            subscriptions[host] = nil
+        } else {
+            subscriptions[host] = subscription
+        }
+    }
+
+    func deliver(_ event: SonosVolumeEvent, host: String) {
+        for entry in subscriptions[host]?.sessions ?? [] { entry.session?.receive(event) }
+    }
+}
