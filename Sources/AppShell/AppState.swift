@@ -1792,6 +1792,8 @@ public final class AppState {
         // first because it shares the scheme; outside DEBUG this always
         // declines, so a shipped build falls straight through to Top Shelf.
         if screenshotDirector.handle(url: url) { return }
+        // `plozz://livetv/…`: search, a channel or a Smart Guide, from a link, Siri or a Shortcut (`LiveTVLink`).
+        if LiveTVLinkRouter.shared.handle(url: url) { return }
         if let reference = TopShelf.itemReference(from: url) {
             pendingPlay.enqueue(reference)
         }

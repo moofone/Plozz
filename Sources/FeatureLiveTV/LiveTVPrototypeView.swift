@@ -1462,6 +1462,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .modifier(LiveTVDebugRemoteReceiver(perform: performDebugRemote))
         .task { await churnCatalogForTesting() }
         #endif
+        .modifier(LiveTVLinkReceiver(readiness: linkReadiness, perform: performLink))
+        .task(id: siriSnapshotKey) { await saveSiriSnapshot() }
         #endif
         #if os(tvOS)
         .onChange(of: imports.catalogPhase) { old, new in
@@ -3478,6 +3480,94 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             TVBackConsumption.closePanel("guideToHeading") { guideLeadingExit(fallback: nil)?() }
         case .shell, .player:
             break
+        }
+    }
+    #endif
+
+    #if os(tvOS)
+    /// What a waiting outside request (`LiveTVLinkRouter`) needs before it can be carried out; a change tries it again.
+    private struct LinkReadiness: Equatable {
+        let isActive: Bool
+        let isAuthorized: Bool
+        let isLoading: Bool
+        let catalogRevision: Int
+        let smartGuideIDs: [String]
+    }
+
+    private var linkReadiness: LinkReadiness {
+        LinkReadiness(
+            isActive: isActive && activity.acceptsInteraction, isAuthorized: isProfileAuthorized(),
+            isLoading: isInitialCatalogLoading, catalogRevision: model.catalogRevision,
+            smartGuideIDs: model.favoriteFilterList.map(\.id)
+        )
+    }
+
+    /// Carries out a `plozz://livetv/…` link, a Siri request or a Shortcut through the same paths as the remote: the activity,
+    /// profile and playback checks all still apply. Waits (`retry`) while Live TV is off screen or its catalogue is loading.
+    private func performLink(_ link: LiveTVLink) -> LiveTVLinkReceiver<LinkReadiness>.Outcome {
+        guard isActive, activity.acceptsInteraction else { return .retry }
+        guard isProfileAuthorized() else { return .refused("profile-not-authorized") }
+        if case .open = link { return .done }
+        if isInitialCatalogLoading { return .retry }
+        guard !multiview.isEnabled else { return .refused("multiview") }
+        // From full-screen playback, the guide comes back with the picture behind it, as Back does.
+        func showGuide() {
+            glassTransition(.close)
+            sheet = nil
+            if presentsExpandedPlayer, playback.ownsPlayerPresentation(playback.presentationID) {
+                leavePlaybackForGuide()
+            }
+        }
+        switch link {
+        case .open:
+            return .done
+        case let .search(query):
+            showGuide()
+            openSearch()
+            searchScope = .all
+            model.query = query
+            return .done
+        case let .watch(channelID):
+            guard model.unhiddenCatalogChannels.contains(where: { $0.id == channelID }) else {
+                return .refused("channel-not-available")
+            }
+            if isSearching { closeSearch() }
+            glassTransition(.close)
+            sheet = nil
+            tune(channelID)
+            return .done
+        case let .smartGuide(id):
+            guard model.favoriteFilterList.contains(where: { $0.id == id }) else { return .refused("smart-guide-not-found") }
+            showGuide()
+            if isSearching { closeSearch() }
+            showFavoriteFilter(id)
+            return .done
+        case .myChannels:
+            showGuide()
+            if isSearching { closeSearch() }
+            showCategory(nil)
+            return .done
+        }
+    }
+
+    /// What Siri can name changes with the lineup and the Smart Guides; the snapshot is rewritten after a pause.
+    private var siriSnapshotKey: String {
+        "\(profileID)|\(model.catalogRevision)|\(model.favoriteFilterList.map { "\($0.id)=\(model.favoriteFilters.name(of: $0))" })"
+    }
+
+    private func saveSiriSnapshot() async {
+        guard isProfileAuthorized(), !isInitialCatalogLoading, !model.channels.isEmpty else { return }
+        try? await Task.sleep(for: .seconds(3))
+        guard !Task.isCancelled, isProfileAuthorized() else { return }
+        let snapshot = LiveTVSiriSnapshot(
+            channels: model.unhiddenCatalogChannels.map { (id: $0.id, name: $0.name) },
+            favoriteIDs: model.favoriteIDs,
+            smartGuides: model.favoriteFilterList.map { (id: $0.id, name: model.favoriteFilters.name(of: $0)) }
+        )
+        do {
+            if try LiveTVSiriSnapshotStore.save(snapshot) { LiveTVSiriSnapshotStore.didSave?() }
+        } catch {
+            LiveTVLinkRouter.logSnapshotFailure()
         }
     }
     #endif

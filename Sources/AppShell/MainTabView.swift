@@ -1911,6 +1911,17 @@ struct MainTabView: View {
                 }
             )
         }
+        .background {
+            LiveTVLinkOpenRouter {
+                guard activeNavigationDestinations.contains(.liveTV), isLiveTVProfileAuthorized() else { return false }
+                if navigationStyle == .tabBar {
+                    selectedTab.wrappedValue = .liveTV
+                } else {
+                    libraryNavigationSelection.wrappedValue = .liveTV
+                }
+                return true
+            }
+        }
         #if DEBUG
         .background {
             LiveTVDebugRemoteOpenRouter {
