@@ -3,10 +3,15 @@ import Foundation
 public struct LiveTVGuideMatcher: Sendable {
     private let provider: LiveTVGuideProvider?
     private let aliasSet: LiveTVGuideAliasSet?
+    private let stationDirectory: IPTVOrgStationDirectory
 
-    public init(provider: LiveTVGuideProvider? = nil, aliasSet: LiveTVGuideAliasSet? = nil) {
+    public init(
+        provider: LiveTVGuideProvider? = nil, aliasSet: LiveTVGuideAliasSet? = nil,
+        stationDirectory: IPTVOrgStationDirectory = .shared
+    ) {
         self.provider = provider
         self.aliasSet = aliasSet
+        self.stationDirectory = stationDirectory
     }
 
     public func match(
@@ -50,7 +55,28 @@ public struct LiveTVGuideMatcher: Sendable {
             // A row without a station of its own id is read by name and country, the same way for every country.
             var nameIndex = preparedStations
             var classifier = LiveTVLineupClassifier()
+            // Resolve bundled station identity before heuristic guide-name matching. Prefer
+            // exact guide station IDs with programmes, then the station's recognized source mapping.
             for channel in channels {
+                guard let station = stationDirectory.stationID(for: channel) else { continue }
+                let feedExact = guideChannels.keys.filter { $0.caseInsensitiveCompare(station.rawValue) == .orderedSame }
+                let channelOnly = station.feedID == nil
+                    ? guideChannels.keys.filter { $0.caseInsensitiveCompare(station.channelID) == .orderedSame } : []
+                let exact = feedExact.isEmpty && channelOnly.count == 1 ? channelOnly : feedExact
+                let withListings = exact.first(where: { !(guideChannels[$0] ?? []).isEmpty })
+                if let guideID = withListings ?? exact.first {
+                    result[guideID, default: []].append(channel)
+                    assignments[channel.id] = LiveTVGuideMatch(guideChannelID: guideID, method: .iptvOrg)
+                    continue
+                }
+                let streamProvider = LiveTVStreamIdentity(url: channel.streamURL).provider ?? provider
+                if let streamProvider, let guideID = stationDirectory.guideID(for: station, provider: streamProvider),
+                   let actual = guideChannels.keys.first(where: { $0.caseInsensitiveCompare(guideID) == .orderedSame }) {
+                    result[actual, default: []].append(channel)
+                    assignments[channel.id] = LiveTVGuideMatch(guideChannelID: actual, method: .iptvOrg)
+                }
+            }
+            for channel in channels where assignments[channel.id] == nil {
                 if let override = overrides[channel.id], guideChannels[override] != nil {
                     result[override, default: []].append(channel)
                     assignments[channel.id] = LiveTVGuideMatch(guideChannelID: override, method: .userConfirmed)

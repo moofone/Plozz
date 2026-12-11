@@ -205,6 +205,40 @@ final class LiveTVGuideMatcherTests: XCTestCase {
         XCTAssertEqual(computed, 200_002, "New entries are not retained beyond the bound")
     }
 
+    func testBundledStationIdentityUsesExactIDUniqueNamesAndRejectsAmbiguity() {
+        func station(_ id: String, _ name: String, _ alt: [String] = [], feeds: [String] = []) -> IPTVOrgStationDirectory.Station {
+            .init(id: id, country: "US", name: name, altNames: alt, feeds: feeds, callSigns: [], guides: [:])
+        }
+        let directory = IPTVOrgStationDirectory(stations: [
+            station("ExampleNews.us", "Example News", ["XN News"], feeds: ["East", "West"]),
+            station("Other.us", "Shared Name"), station("Third.us", "Shared Name"),
+            station("ExampleNews.ca", "Example News")
+        ])
+        let exact = channel(id: "exact", name: "renamed", guideID: "ExampleNews.us@West")
+        XCTAssertEqual(directory.stationID(for: exact)?.rawValue, "ExampleNews.us@West")
+        let named = channel(id: "named", name: "XN News", guideID: "unrelated")
+        XCTAssertEqual(directory.stationID(for: named)?.channelID, "ExampleNews.us")
+        XCTAssertNil(directory.stationID(for: channel(id: "ambiguous", name: "Shared Name", guideID: "")))
+        XCTAssertNil(directory.stationID(for: channel(id: "wrong-country", name: "Example News", guideID: "")))
+        XCTAssertNil(directory.stationID(for: channel(id: "bad-feed", name: "renamed", guideID: "ExampleNews.us@+1")))
+    }
+
+    func testIPTVOrgGuideMappingAndMethodLabel() {
+        let mapping = IPTVOrgStationDirectory.GuideMapping(feed: "*", provider: .plex, guideID: "plex-id")
+        let station = IPTVOrgStationDirectory.Station(
+            id: "ExampleNews.us", country: "US", name: "Example News", altNames: [], feeds: [],
+            callSigns: [], guides: ["plex": [mapping]]
+        )
+        let directory = IPTVOrgStationDirectory(stations: [station])
+        let row = channel(id: "row", name: "Example News", guideID: "ExampleNews.us")
+        let matched = LiveTVGuideMatcher(provider: .plex, stationDirectory: directory).matching(
+            channels: [row], guideChannels: ["plex-id": ["Example News"]], trustsGuideIDs: true
+        )
+        XCTAssertEqual(matched.assignments["row"]?.guideChannelID, "plex-id")
+        XCTAssertEqual(matched.assignments["row"]?.method.sourceLabel, "iptv-org")
+        XCTAssertNil(IPTVOrgStationID("ESPN2.HD.us2"))
+    }
+
     private func channel(
         id: String,
         name: String,

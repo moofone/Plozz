@@ -65,7 +65,8 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
     /// name-and-country resolver, and those rows count under `extra`. The provider's guide fills any remaining rows.
     static func measure(
         channels: [LiveTVPrototypeChannel], stations: [String: [String]], stationsWithListings: Set<String>? = nil,
-        extraStations: [String: [String]]? = nil, extraStationsWithListings: Set<String>? = nil
+        extraStations: [String: [String]]? = nil, extraStationsWithListings: Set<String>? = nil,
+        stationDirectory: IPTVOrgStationDirectory = .shared
     ) -> LiveTVGuideCoverage {
         var result = LiveTVGuideCoverage()
         var linear: [LiveTVPrototypeChannel] = []
@@ -114,7 +115,9 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
             result.extraGuideRows = fromExtra.count
         }
         let providerCandidates = fromExtra.isEmpty ? linear : linear.filter { !fromExtra.contains($0.id) }
-        let assignments = LiveTVGuideMatcher().matching(channels: providerCandidates, guideChannels: readable, trustsGuideIDs: true).assignments
+        let assignments = LiveTVGuideMatcher(stationDirectory: stationDirectory).matching(
+            channels: providerCandidates, guideChannels: readable, trustsGuideIDs: true
+        ).assignments
         var classifier = LiveTVLineupClassifier()
         var channelCovered: [String: Bool] = [:]
         var channelCountry: [String: String?] = [:]
