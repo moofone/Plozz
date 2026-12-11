@@ -669,7 +669,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         GeometryReader { proxy in
                             PrototypeGuideBacking(
                                 glass: glassLayout, canvas: layout.bounds.size, origin: layout.bounds.origin,
-                                rowsBottom: list.map { proxy[$0].maxY - layout.bounds.minY }, isGlass: usesGuideSheet)
+                                rowsBottom: list.map { proxy[$0].maxY - layout.bounds.minY }, isGlass: usesGuideSheet || showsIdleBackdrop)
                         }
                         .opacity(expanded || hidesGuideForPopup ? 0 : 1)
                         .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
@@ -729,6 +729,18 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
             }
             #if os(tvOS)
+            .background {
+                if showsIdleBackdrop {
+                    IdleGuideBackdrop()
+                        .frame(width: layout.bounds.width, height: layout.bounds.height)
+                        .position(x: layoutDirection == .rightToLeft
+                            ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
+                                  y: layout.bounds.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.identity)
+                }
+            }
             .settingsPageBackground()
             .environment(\.videoCardFocusMemory, multiviewFocusMemory)
             #elseif os(iOS)
@@ -2657,6 +2669,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         return PrototypePlayingGlass.usesSDKGlass(
             hasPicture: hasPictureFrame, isMultiview: multiview.isEnabled, reduceTransparency: reduceTransparency,
             increasedContrast: colorContrast == .increased, sdkHasLiquidGlass: sdkHasLiquidGlass)
+    }
+
+    private var showsIdleBackdrop: Bool {
+        PrototypePlayingGlass.showsIdleBackdrop(
+            guideVisible: isGuidePresented && showsGuideFrost && !isSearching && !model.guideRowIDs.isEmpty,
+            hasMountedPicture: hasMountedPicture,
+            retainingPicture: multiview.panes.contains { $0.preparation.retainedForReplacement != nil })
     }
 
     /// The rows sit on the frosted sheet, with or without a picture (see `PrototypePlayingGlass.showsGuideFrost`).
