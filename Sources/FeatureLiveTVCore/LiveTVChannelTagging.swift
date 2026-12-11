@@ -11,7 +11,7 @@ import Foundation
 /// - Sport: the sports parser's league, the event-slot rules on an event's name, and sport words in a sports channel's name.
 /// - Network: the mockup's name rules.
 /// - Channels: Live Events (event slots), 4K, 24/7, Pay-per-view (group or name), Radio (provider group only: "ICI RADIO CANADA TELE" is television). Favourite Channels and Recently Watched are live
-///   and never stored.
+///   and never stored; neither is the exclusion tag No 24/7 (`LiveTVFilterTagCatalog.exclusions`).
 struct LiveTVChannelTagging {
     /// Slot → tag identifier, for every distinct tag of the vocabulary.
     static let vocabulary: [String] = {

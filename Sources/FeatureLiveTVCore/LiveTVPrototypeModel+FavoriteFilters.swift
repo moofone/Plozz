@@ -190,6 +190,17 @@ extension LiveTVPrototypeModel {
         }
 
         func constrainedCount(for tag: LiveTVFilterTag, in section: LiveTVFilterTag.Section) -> Int {
+            // `24/7` and `No 24/7` replace each other, so each is counted as if the other were not picked.
+            if hasSelection, let opposite = LiveTVFilterTagCatalog.opposite(of: tag.id), selectedSet.contains(opposite) {
+                let others = selectedTagIDs.filter {
+                    $0 != opposite && LiveTVFilterTagCatalog.section(forMatching: $0) != section
+                }
+                return matchingChannelCount(tagIDs: others + [tag.id])
+            }
+            if let excluded = LiveTVFilterTagCatalog.excludedTagID(for: tag.id) {
+                guard let candidates = constrainedPositions(for: section) else { return counts[tag.id] ?? 0 }
+                return candidates.reduce(0) { $0 + (index.has(excluded, at: $1) ? 0 : 1) }
+            }
             guard let candidates = constrainedPositions(for: section) else {
                 return counts[tag.id] ?? 0
             }

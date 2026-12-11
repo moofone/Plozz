@@ -157,8 +157,11 @@ struct LiveTVGlassTagPickerDraft: Equatable {
 
     func isPicked(_ id: String) -> Bool { tagIDs.contains(id) }
 
+    /// Picking `24/7` unpicks `No 24/7` and the other way round: a guide either leaves the loops out or shows only them.
     mutating func toggle(_ id: String) {
-        if let index = tagIDs.firstIndex(of: id) { tagIDs.remove(at: index) } else { tagIDs.append(id) }
+        if let index = tagIDs.firstIndex(of: id) { tagIDs.remove(at: index); return }
+        if let opposite = LiveTVFilterTagCatalog.opposite(of: id) { tagIDs.removeAll { $0 == opposite } }
+        tagIDs.append(id)
     }
 
     /// The title says what you are doing; the name is in the box below it.
