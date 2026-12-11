@@ -103,8 +103,9 @@ struct SearchLiveTVIntent: ShowInAppSearchResultsIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         // The search reads the time from its words ("smurfs now"), as it does for typed and dictated text.
-        let term = [criteria.term, when?.words].compactMap { $0 }.joined(separator: " ")
-        siriLog("search words=\(term.split(separator: " ").count) when=\(when?.rawValue ?? "none")")
+        let said = LiveTVSiriSnapshot.searchTerm(criteria.term)
+        let term = [said, when?.words].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        siriLog("search said=\(criteria.term.split(separator: " ").count) words=\(term.split(separator: " ").count) when=\(when?.rawValue ?? "none")")
         LiveTVLinkRouter.shared.deliver(.search(term))
         return .result()
     }
