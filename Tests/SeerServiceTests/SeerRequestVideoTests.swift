@@ -140,6 +140,34 @@ final class SeerRequestVideoTests: XCTestCase {
         XCTAssertNil(http.lastSent(pathSuffix: "/request"))
     }
 
+    func testLivePlozzBestServerSendsPlozzProfilesNotBuiltIns() async throws {
+        let http = SeerRecordingHTTPClient()
+        http.stub(pathSuffix: "/auth/me", json: #"{"id":10,"permissions":8224}"#)
+        http.stub(pathSuffix: "/service/radarr", json: """
+        [{"id":0,"name":"Radarr","is4k":false,"isDefault":true,"activeProfileId":14,"activeDirectory":"/data/movies"}]
+        """)
+        http.stub(pathSuffix: "/service/radarr/0", json: """
+        {"server":{"id":0,"name":"Radarr","activeProfileId":14,"activeDirectory":"/data/movies"},
+         "profiles":[{"id":3,"name":"HD-720p"},{"id":4,"name":"HD-1080p"},{"id":5,"name":"Ultra-HD"},
+           {"id":7,"name":"Plozz 720p"},{"id":8,"name":"Plozz 1080p"},{"id":9,"name":"Plozz 4K"},
+           {"id":10,"name":"Plozz Best · Atmos"},{"id":14,"name":"Plozz Best"}],
+         "rootFolders":[{"id":1,"path":"/data/movies"}]}
+        """)
+        http.stub(pathSuffix: "/request", json: #"{"id":42}"#, status: 201)
+        let service = try sessionService(http)
+
+        service.selectRequestVideo(.uhd4K, for: movie)
+        _ = await service.request(movie)
+        XCTAssertEqual(http.lastSent(pathSuffix: "/request")?.json?["profileId"] as? Int, 9, "Plozz 4K, not Ultra-HD")
+
+        service.selectRequestAudio(.dolbyAtmos, for: movie)
+        _ = await service.request(movie)
+        XCTAssertEqual(http.lastSent(pathSuffix: "/request")?.json?["profileId"] as? Int, 10, "Plozz Best · Atmos")
+
+        _ = await service.request(movie)
+        XCTAssertNil(http.lastSent(pathSuffix: "/request")?.json?["profileId"], "Best Available keeps Plozz Best")
+    }
+
     // MARK: - Fixtures
 
     /// The live server's Radarr profiles (default `radarrDefault`) and a

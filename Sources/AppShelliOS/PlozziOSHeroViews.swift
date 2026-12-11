@@ -529,7 +529,7 @@ struct PlozziOSHeroRequestButton: View {
                     }
                 }
                 .pickerStyle(.inline)
-                Text("Best Available uses the quality Seerr requests by default. A specific resolution downloads only that resolution.")
+                Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
             } label: {
                 Label {
                     Text(audio.effectiveVideo.title)
@@ -546,7 +546,7 @@ struct PlozziOSHeroRequestButton: View {
 
     private func videoTitle(_ video: MediaRequestVideo, in audio: MediaRequestAudioState) -> Text {
         if video == .bestAvailable, let best = audio.bestAvailableVideo {
-            return Text("\(Text(video.title)) (\(Text(best.title)))")
+            return Text("\(Text(video.title)) (\(Text(best.shortTitle ?? best.title)))")
         }
         return Text(video.title)
     }

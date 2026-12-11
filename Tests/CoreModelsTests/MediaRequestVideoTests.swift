@@ -1,4 +1,4 @@
-import CoreModels
+@testable import CoreModels
 import XCTest
 
 final class MediaRequestVideoTests: XCTestCase {
@@ -59,6 +59,64 @@ final class MediaRequestVideoTests: XCTestCase {
         XCTAssertNil(catalog.bestAvailableVideo)
         XCTAssertEqual(catalog.videoChoices, [.bestAvailable], "No profile names only a resolution")
         XCTAssertEqual(catalog.audioChoices(for: .bestAvailable), [.bestAvailable, .dolbyAtmos, .dtsHDMA])
+    }
+
+    /// The live server today: "Plozz Best" is the default and the audio
+    /// profiles name no resolution.
+    private let plozzBest = MediaRequestQualityCatalog(profiles: [
+        .init(id: 1, name: "Any"), .init(id: 2, name: "SD"), .init(id: 3, name: "HD-720p"),
+        .init(id: 4, name: "HD-1080p"), .init(id: 5, name: "Ultra-HD"), .init(id: 6, name: "HD - 720p/1080p"),
+        .init(id: 7, name: "Plozz 720p"), .init(id: 8, name: "Plozz 1080p"), .init(id: 9, name: "Plozz 4K"),
+        .init(id: 10, name: "Plozz Best · Atmos"), .init(id: 11, name: "Plozz Best · TrueHD"),
+        .init(id: 12, name: "Plozz Best · DTS-HD MA"), .init(id: 13, name: "Plozz Best · DTS:X"),
+        .init(id: 14, name: "Plozz Best"),
+    ], defaultProfileID: 14)
+
+    func testLivePlozzBestCatalogUsesPlozzProfilesNotBuiltIns() {
+        XCTAssertNil(plozzBest.bestAvailableVideo)
+        XCTAssertEqual(plozzBest.videoChoices, [.bestAvailable, .uhd4K, .fullHD1080p, .hd720p])
+        XCTAssertEqual(plozzBest.resolve(video: .uhd4K, audio: .bestAvailable), .profile(.init(id: 9, name: "Plozz 4K")))
+        XCTAssertEqual(plozzBest.resolve(video: .fullHD1080p, audio: .bestAvailable), .profile(.init(id: 8, name: "Plozz 1080p")))
+        XCTAssertEqual(plozzBest.resolve(video: .hd720p, audio: .bestAvailable), .profile(.init(id: 7, name: "Plozz 720p")))
+        XCTAssertEqual(plozzBest.resolve(video: .bestAvailable, audio: .bestAvailable), .serverDefault)
+    }
+
+    func testLivePlozzBestCatalogOffersAudioOnlyWithBestAvailable() {
+        XCTAssertEqual(plozzBest.audioChoices(for: .bestAvailable), [.bestAvailable, .dolbyAtmos, .trueHD, .dtsX, .dtsHDMA])
+        XCTAssertEqual(
+            plozzBest.resolve(video: .bestAvailable, audio: .dolbyAtmos), .profile(.init(id: 10, name: "Plozz Best · Atmos"))
+        )
+        XCTAssertEqual(
+            plozzBest.resolve(video: .bestAvailable, audio: .dtsX), .profile(.init(id: 13, name: "Plozz Best · DTS:X"))
+        )
+        XCTAssertEqual(plozzBest.audioChoices(for: .fullHD1080p), [.bestAvailable])
+        XCTAssertEqual(plozzBest.resolve(video: .uhd4K, audio: .dolbyAtmos), .missing)
+    }
+
+    func testServerWithoutAFamilyMatchesBuiltInProfiles() {
+        let builtIns = MediaRequestQualityCatalog(profiles: [
+            .init(id: 1, name: "Any"), .init(id: 3, name: "HD-720p"), .init(id: 4, name: "HD-1080p"),
+            .init(id: 5, name: "Ultra-HD"), .init(id: 6, name: "HD - 720p/1080p"),
+        ], defaultProfileID: 4)
+        XCTAssertEqual(builtIns.bestAvailableVideo, .fullHD1080p)
+        XCTAssertEqual(builtIns.videoChoices, [.bestAvailable, .uhd4K, .hd720p])
+        XCTAssertEqual(builtIns.resolve(video: .uhd4K, audio: .bestAvailable), .profile(.init(id: 5, name: "Ultra-HD")))
+        XCTAssertEqual(builtIns.resolve(video: .hd720p, audio: .bestAvailable), .profile(.init(id: 3, name: "HD-720p")))
+    }
+
+    func testFamilyWordSkipsQualityWords() {
+        XCTAssertEqual(MediaRequestQualityCatalog.familyWord(of: "Plozz Best"), "plozz")
+        XCTAssertNil(MediaRequestQualityCatalog.familyWord(of: "HD-1080p"))
+        XCTAssertNil(MediaRequestQualityCatalog.familyWord(of: "Ultra-HD"))
+        XCTAssertNil(MediaRequestQualityCatalog.familyWord(of: "Any"))
+        XCTAssertNil(MediaRequestQualityCatalog.familyWord(of: "4K Remux"))
+    }
+
+    func testResolutionsReadAsUpToAndShortenToTheResolution() {
+        XCTAssertEqual(String(localized: MediaRequestVideo.uhd4K.title), "Up to 4K")
+        XCTAssertEqual(String(localized: MediaRequestVideo.fullHD1080p.title), "Up to 1080p")
+        XCTAssertEqual(MediaRequestVideo.hd720p.shortTitle.map { String(localized: $0) }, "720p")
+        XCTAssertNil(MediaRequestVideo.bestAvailable.shortTitle)
     }
 
     func testPickingAVideoSwapsInItsAudioChoicesAndDropsAMissingPick() {
