@@ -273,7 +273,8 @@ let package = Package(
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
         // 7.77.0 + moofone/feat/live-fast-start (ed46d5c) + liveFastJoin acting witness.
         localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves"]) } ?? .package(
-            path: "/Users/greg/dev/git/wt/AetherEngine/upstream-ours/AetherEngine",
+            url: "https://github.com/moofone/AetherEngine",
+            revision: "a70dab0920f075a06a038bbb749dfb841e156ffd",
             traits: ["DolbyVisionFelCurves"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n8.1.x media libraries) and LibDovi (Dolby Vision
