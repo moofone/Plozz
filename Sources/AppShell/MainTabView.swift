@@ -2089,6 +2089,14 @@ struct MainTabView: View {
                 accounts: currentAccounts()
             )
         })
+        .environment(\.mediaRequestAudio, MediaRequestAudioActions(
+            state: { [seer] item in await seer.requestAudioState(for: item) },
+            select: { [seer] audio, item in seer.selectRequestAudio(audio, for: item) },
+            switchToBestAvailable: { [seer] item in
+                seerRequestResult(await seer.switchToBestAvailable(item), actingName: seer.requestAccountName)
+            },
+            selectVideo: { [seer] video, item in seer.selectRequestVideo(video, for: item) }
+        ))
         .environment(
             \.seasonRequestContextID,
             "\(seer.connectionRevision)|\(activeProfile.id)|\(activeProfile.seerrUserID.map(String.init) ?? "admin")|\(activeProfile.seerrServerIdentity?.canonicalURL ?? "")"

@@ -407,6 +407,15 @@ struct PlozziOSHeroRequest {
     var seasonAvailability: MediaRequestAvailability? = nil
     /// Home and detail heroes open the same season manager.
     var onOpenSeasonRequests: (() -> Void)? = nil
+    /// The Seerr audio choice for a movie; two or more choices add an audio
+    /// menu beside Request. `nil` hides it.
+    var audio: MediaRequestAudioState? = nil
+    var onSelectAudio: ((MediaRequestAudio) -> Void)? = nil
+    /// Moves an open request waiting for one format to Best Available.
+    var onSwitchToBestAvailable: (() -> Void)? = nil
+    /// Picks the resolution Request asks for; with two or more resolutions in
+    /// `audio`, a video menu sits beside Request or Request Seasons.
+    var onSelectVideo: ((MediaRequestVideo) -> Void)? = nil
 }
 
 /// The shared Seerr request / download-status CTA for both the Home and detail
@@ -435,6 +444,7 @@ struct PlozziOSHeroRequestButton: View {
             }
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .primary))
             .accessibilityHint("Choose seasons and review their request status.")
+            videoMenu
         } else {
             switch request.cta {
             case .request:
@@ -453,10 +463,30 @@ struct PlozziOSHeroRequestButton: View {
                         request.actingName.map { Text("Request as \($0)") }
                             ?? Text("Request")
                     )
+                    videoMenu
+                    audioMenu
                 }
             case .requested, .awaitingRelease:
+                // Names the quality even once approved; only a pending request can still switch.
+                let waitingFor = requestedQualityText
                 statusPill {
-                    Label(request.cta.requestStatusTitle, systemImage: request.cta.requestStatusSystemImage)
+                    Label {
+                        if let waitingFor {
+                            Text("\(Text(request.cta.requestStatusTitle)) · \(waitingFor)")
+                        } else {
+                            Text(request.cta.requestStatusTitle)
+                        }
+                    } icon: {
+                        Image(systemName: request.cta.requestStatusSystemImage)
+                    }
+                }
+                if request.audio?.canSwitchToBestAvailable == true, let onSwitch = request.onSwitchToBestAvailable {
+                    Button(action: onSwitch) {
+                        Label("Get Best Available", systemImage: "speaker.wave.2")
+                    }
+                    .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+                    .disabled(request.isRequesting)
+                    .accessibilityHint("Stops waiting for this audio format.")
                 }
             case let .downloading(progress):
                 statusPill {
@@ -477,6 +507,75 @@ struct PlozziOSHeroRequestButton: View {
         Button {} label: { label() }
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
             .disabled(true)
+    }
+
+    /// "4K · Atmos": the open request's resolution and audio format, when named.
+    private var requestedQualityText: Text? {
+        let parts = [request.audio?.requestedVideo?.shortTitle, request.audio?.requested?.shortTitle]
+            .compactMap { $0 }.map { Text($0) }
+        guard let first = parts.first else { return nil }
+        return parts.dropFirst().reduce(first) { Text("\($0) · \($1)") }
+    }
+
+    /// Picks the resolution Request asks for. Hidden unless the server has a
+    /// profile for another resolution.
+    @ViewBuilder
+    private var videoMenu: some View {
+        if let audio = request.audio, audio.offersVideoChoice, let onSelectVideo = request.onSelectVideo {
+            Menu {
+                Picker("Video", selection: Binding(get: { audio.selectedVideo }, set: onSelectVideo)) {
+                    ForEach(audio.videoChoices) { choice in
+                        videoTitle(choice, in: audio).tag(choice)
+                    }
+                }
+                .pickerStyle(.inline)
+                Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
+            } label: {
+                Label {
+                    Text(audio.effectiveVideo.title)
+                } icon: {
+                    Image(systemName: "4k.tv")
+                }
+            }
+            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+            .disabled(request.isRequesting)
+            .accessibilityLabel(Text("Video"))
+            .accessibilityValue(Text(audio.effectiveVideo.title))
+        }
+    }
+
+    private func videoTitle(_ video: MediaRequestVideo, in audio: MediaRequestAudioState) -> Text {
+        if video == .bestAvailable, let best = audio.bestAvailableVideo {
+            return Text("\(Text(video.title)) (\(Text(best.shortTitle ?? best.title)))")
+        }
+        return Text(video.title)
+    }
+
+    /// Picks the audio Request asks for. Hidden unless Radarr has a profile
+    /// for at least one specific format.
+    @ViewBuilder
+    private var audioMenu: some View {
+        if let audio = request.audio, audio.offersChoice, let onSelectAudio = request.onSelectAudio {
+            Menu {
+                Picker("Audio", selection: Binding(get: { audio.selected }, set: onSelectAudio)) {
+                    ForEach(audio.choices) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .pickerStyle(.inline)
+                Text("Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it.")
+            } label: {
+                Label {
+                    Text(audio.selected.shortTitle ?? audio.selected.title)
+                } icon: {
+                    Image(systemName: "speaker.wave.2")
+                }
+            }
+            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+            .disabled(request.isRequesting)
+            .accessibilityLabel(Text("Audio"))
+            .accessibilityValue(Text(audio.selected.title))
+        }
     }
 
     @ViewBuilder

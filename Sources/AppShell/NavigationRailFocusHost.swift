@@ -59,6 +59,7 @@ struct NavigationRailFocusHost<Content: View>: UIViewControllerRepresentable {
             target.detailPlaybackPreparation = source.detailPlaybackPreparation
             target.detailPlaybackPreparationAllowed = source.detailPlaybackPreparationAllowed
             target.seasonRequestContextID = source.seasonRequestContextID
+            target.mediaRequestAudio = source.mediaRequestAudio
             target.libraryPresentationLoader = source.libraryPresentationLoader
             target.profileSourceDestination = source.profileSourceDestination
             target.profileSourcePlaylists = source.profileSourcePlaylists

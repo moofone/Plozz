@@ -1,8 +1,10 @@
 import CoreModels
 import CoreNetworking
 import CoreSecureStore
+import FeatureAuthCore
 import FeaturePlayback
 import Foundation
+import SeerService
 
 /// Seeds a media share from the environment so an automated capture run starts
 /// on a populated Home instead of the onboarding flow.
@@ -50,6 +52,7 @@ enum ScreenshotSeed {
 
         let environment = ProcessInfo.processInfo.environment
         #if targetEnvironment(simulator)
+        connectSeerrIfRequested(appState, environment: environment)
         if environment["PLOZZ_SHOTS_SETTINGS"] == "1" {
             FeatureIntroductionStore().markCompleted(.homeLayout)
             if !appState.profilesModel.firstRunProfileSetupComplete {
@@ -110,6 +113,7 @@ enum ScreenshotSeed {
             appState.profileSettings.navigationStyleModel.style = navigationStyle
             return
         }
+        if signInJellyfinIfRequested(appState, environment: environment) { return }
         #endif
         guard let host = environment["PLOZZ_SHOTS_NFS_HOST"],
               let export = environment["PLOZZ_SHOTS_NFS_EXPORT"],
@@ -248,6 +252,66 @@ enum ScreenshotSeed {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
+        #endif
+    }
+
+    /// Connects Seerr with an API key from `PLOZZ_SHOTS_SEERR_URL` and
+    /// `PLOZZ_SHOTS_SEERR_KEY`, through the same call Settings makes, so a
+    /// capture run can photograph request pages. Simulator only; skipped when
+    /// Seerr is already connected. Waits a moment so a seeded first run has
+    /// picked its profile first. The seed runs only once the app is past the
+    /// diagnostics and iCloud questions, so on a fresh simulator the host
+    /// answers them first: `com.plozz.crashReportingSettings` =
+    /// `{"isEnabled":false,"consentVersion":1}` and
+    /// `com.plozz.syncSetup.onboardingPending` = NO in the app's defaults.
+    @MainActor
+    static func connectSeerrIfRequested(_ appState: AppState, environment: [String: String]) {
+        #if DEBUG && targetEnvironment(simulator)
+        guard let address = environment["PLOZZ_SHOTS_SEERR_URL"], let baseURL = URL(string: address),
+              let key = environment["PLOZZ_SHOTS_SEERR_KEY"], !key.isEmpty
+        else { return }
+        let seer = appState.seerService
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            guard !seer.isConfigured else { return }
+            await seer.connect(baseURL: baseURL, apiKey: key)
+        }
+        #endif
+    }
+
+    /// Signs in to the Jellyfin server named by `PLOZZ_SHOTS_JELLYFIN_URL`,
+    /// `PLOZZ_SHOTS_JELLYFIN_USER` and `PLOZZ_SHOTS_JELLYFIN_PASSWORD` through the
+    /// sign-in screen's own service, then finishes first run as the NFS seed
+    /// does, so a capture run without the NFS share still has Home and Search.
+    /// Simulator only; returns `true` when the variables are set, and signs in
+    /// only while no account exists.
+    @MainActor
+    static func signInJellyfinIfRequested(_ appState: AppState, environment: [String: String]) -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        guard let address = environment["PLOZZ_SHOTS_JELLYFIN_URL"], let baseURL = URL(string: address),
+              let user = environment["PLOZZ_SHOTS_JELLYFIN_USER"],
+              let password = environment["PLOZZ_SHOTS_JELLYFIN_PASSWORD"], !password.isEmpty
+        else { return false }
+        guard appState.accountsProviders.accounts.isEmpty else { return true }
+        let server = MediaServer(id: address, name: "Jellyfin", baseURL: baseURL, provider: .jellyfin)
+        let service = PasswordSignInService(server: server, deviceID: appState.accountsProviders.deviceID)
+        Task { @MainActor in
+            do {
+                let session = try await service.signIn(username: user, password: password)
+                guard appState.didAuthenticate(session) else { return }
+                appState.confirmLibrarySelection()
+                appState.confirmFirstRunProfile()
+                appState.completeFirstRunSeerrSetup()
+                appState.finishThemeSelection()
+                FeatureIntroductionStore().markCompleted(.navigationStyles)
+                appState.finishNavigationSelection()
+            } catch {
+                PlozzLog.boot("Jellyfin capture sign-in failed")
+            }
+        }
+        return true
+        #else
+        return false
         #endif
     }
 }
