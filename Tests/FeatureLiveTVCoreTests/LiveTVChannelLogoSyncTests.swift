@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import CoreModels
 @testable import FeatureLiveTVCore
 
 final class LiveTVChannelLogoSyncTests: XCTestCase {
@@ -185,5 +186,71 @@ final class LiveTVChannelLogoSyncTests: XCTestCase {
         XCTAssertEqual(second.wikidataMatch(for: .init(key: key, nameKey: "citytv")), .logo(qid: "Q5", file: "Citytv logo.svg"))
         XCTAssertNil(second.match(for: .init(key: key, nameKey: "citytv")))
         XCTAssertNil(second.wikidataMatch(for: .init(key: key, nameKey: "renamed")))
+    }
+
+    // MARK: Publishing only what changed
+
+    /// Publishes like the sync service: capture against what iCloud already has, reconcile, and confirm every upload.
+    @discardableResult
+    private func publish(_ store: LiveTVChannelLogoStore, into ledger: inout SyncLedger, at millis: Int64) throws -> SyncPushPlan {
+        let desired = try XCTUnwrap(LiveTVChannelLogoSync.capture(store, published: ledger.syncedValues()))
+        let plan = ledger.reconcileLocal(desired: desired, now: millis)
+        for upload in plan.uploads {
+            ledger.applySendSuccess(
+                recordName: upload.recordName, savedValue: upload.value, savedEditedAt: upload.editedAt, systemFields: Data()
+            )
+        }
+        for name in plan.deletes { ledger.applyDeleteSuccess(name) }
+        return plan
+    }
+
+    /// A TMDB pass records "no match" and a network-list refresh clears it again: the channel ends where it started, with a newer
+    /// time stamp. That is not an edit, so nothing is uploaded (on the Apple TV this re-sent ~1,200 unchanged records each pass).
+    func testARestampWithTheSameChoicesUploadsNothing() throws {
+        let clock = Clock(1_000)
+        let store = makeStore("a", clock: clock)
+        let identity = LiveTVChannelLogoIdentity(key: key, nameKey: "citytv")
+        store.recordWikidataMatches([identity: .logo(qid: "Q5", file: "Citytv logo.svg")])
+        var ledger = SyncLedger()
+        XCTAssertEqual(try publish(store, into: &ledger, at: 1_000).uploads.count, 1)
+
+        clock.set(900_000)
+        store.recordMatches([identity: .none(directoryDate: clock.date)])
+        clock.set(1_800_000)
+        XCTAssertEqual(store.clearNegativeMatches(), 1)
+
+        let plan = try publish(store, into: &ledger, at: 1_800_000)
+        XCTAssertTrue(plan.uploads.isEmpty, "only the time stamp changed")
+        XCTAssertTrue(plan.deletes.isEmpty)
+    }
+
+    /// Past the record limit, the records already in iCloud keep their places. Ranking by recency rotated the set whenever a
+    /// matching pass re-stamped channels, deleting and re-uploading thousands of records.
+    func testTheRecordLimitKeepsTheRecordsAlreadyPublished() throws {
+        let clock = Clock(1_000)
+        let store = makeStore("a", clock: clock)
+        func identity(_ index: Int) -> LiveTVChannelLogoIdentity {
+            .init(key: .init(sourceID: "s", channelID: "c\(index)"), nameKey: "n\(index)")
+        }
+        let total = LiveTVChannelLogoSync.maximumRecords + 20
+        var logos: [LiveTVChannelLogoIdentity: LiveTVWikidataLogoMatch] = [:]
+        for index in 0..<total { logos[identity(index)] = .logo(qid: "Q\(index)", file: "Logo \(index).svg") }
+        store.recordWikidataMatches(logos)
+        var ledger = SyncLedger()
+        let first = try publish(store, into: &ledger, at: 1_000)
+        XCTAssertEqual(first.uploads.count, LiveTVChannelLogoSync.maximumRecords)
+        let published = Set(first.uploads.map(\.recordName))
+
+        // A later pass touches channels that did not fit, so they become the most recent.
+        clock.set(2_000_000)
+        let outside = (0..<total).filter {
+            !published.contains(LiveTVChannelLogoSync.recordName(for: identity($0).key)!)
+        }
+        XCTAssertEqual(outside.count, 20)
+        store.recordMatches(Dictionary(uniqueKeysWithValues: outside.map { (identity($0), LiveTVChannelLogoMatch.network(id: $0, filePath: "/n\($0).png")) }))
+
+        let second = try publish(store, into: &ledger, at: 2_000_000)
+        XCTAssertTrue(second.deletes.isEmpty, "no published record is pushed out")
+        XCTAssertTrue(second.uploads.isEmpty, "channels that did not fit stay out")
     }
 }

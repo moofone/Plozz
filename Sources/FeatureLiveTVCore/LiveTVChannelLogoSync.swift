@@ -68,11 +68,18 @@ public enum LiveTVChannelLogoSync {
 
     /// Every record this device would publish, by record name. `nil` while the store could not be
     /// read, so the caller keeps what iCloud already has instead of deleting it.
-    public static func capture(_ store: LiveTVChannelLogoStore) -> [String: Data]? {
+    ///
+    /// `published` is what iCloud already has (or is about to receive). Two rules keep a publish to real edits:
+    /// - A record whose choices equal its published one, with only a newer time stamp, is returned as published. Matching passes
+    ///   re-stamp channels whose result ends where it started (a "no match" recorded, then cleared by a network-list refresh).
+    /// - Past ``maximumRecords``, a published record keeps its place against an unpublished one of the same rank. Ranking by
+    ///   recency alone rotated the set on every pass, deleting and re-uploading thousands of records.
+    public static func capture(_ store: LiveTVChannelLogoStore, published: [String: Data] = [:]) -> [String: Data]? {
         guard store.isLoaded else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        var ranked: [(rank: Int, modified: Int64, name: String, data: Data)] = []
+        let decoder = JSONDecoder()
+        var ranked: [(rank: Int, held: Bool, modified: Int64, name: String, data: Data)] = []
         for item in store.syncSnapshot() {
             guard let name = recordName(for: item.key) else { continue }
             var record = LiveTVChannelLogoSyncRecord(
@@ -111,14 +118,23 @@ public enum LiveTVChannelLogoSync {
                 }
             }
             guard record.override != nil || record.match != nil || record.wikidata != nil,
-                  let data = try? encoder.encode(record), data.count <= LiveTVChannelLogoSyncRecord.maximumBytes else {
+                  var data = try? encoder.encode(record), data.count <= LiveTVChannelLogoSyncRecord.maximumBytes else {
                 continue
+            }
+            let previous = published[name]
+            if let previous, previous != data,
+               var earlier = try? decoder.decode(LiveTVChannelLogoSyncRecord.self, from: previous),
+               earlier.modifiedAt <= record.modifiedAt {
+                earlier.modifiedAt = record.modifiedAt
+                if earlier == record { data = previous }
             }
             let positive = record.match?.kind == "tmdb" || record.wikidata?.kind == "logo"
             let rank = record.override != nil ? 0 : (positive ? 1 : 2)
-            ranked.append((rank, item.modified, name, data))
+            ranked.append((rank, previous != nil, item.modified, name, data))
         }
-        ranked.sort { ($0.rank, -$0.modified, $0.name) < ($1.rank, -$1.modified, $1.name) }
+        ranked.sort {
+            ($0.rank, $0.held ? 0 : 1, -$0.modified, $0.name) < ($1.rank, $1.held ? 0 : 1, -$1.modified, $1.name)
+        }
         return Dictionary(uniqueKeysWithValues: ranked.prefix(maximumRecords).map { ($0.name, $0.data) })
     }
 

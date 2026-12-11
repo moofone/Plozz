@@ -30,6 +30,28 @@ final class LiveTVSearchResultsRemoteTests: XCTestCase {
                       app.staticTexts["live-tv-search-guide-summary"].label)
     }
 
+    /// Words naming only programmes ("Update"), no channel: the guide still lists the channels airing them, rather than
+    /// saying no channel matches.
+    @MainActor
+    func testTheSearchGuideListsChannelsWhoseNamesDoNotMatch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--live-root-fixture", "--live-root-heading-nav", "--live-root-early-end", "--live-root-search=Update"
+        ]
+        app.launch()
+        addTeardownBlock { app.terminate() }
+        let summary = app.staticTexts["live-tv-search-guide-summary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 20), app.debugDescription)
+        let found = NSPredicate(format: "label BEGINSWITH '24 channels'")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: found, object: summary)], timeout: 20),
+                       .completed, summary.label)
+        let cell = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'live-tv-programme-'")).firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["No matching channels"].exists, app.debugDescription)
+    }
+
     @MainActor
     func testDownWalksTheSearchGuideWhileTheCatalogueChanges() {
         let (path, _) = walkGuide(search: "Row 2", arguments: [Self.churn])

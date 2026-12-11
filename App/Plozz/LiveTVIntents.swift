@@ -1,4 +1,5 @@
 import AppIntents
+import CoreNetworking
 import FeatureLiveTV
 import FeatureLiveTVCore
 
@@ -7,6 +8,12 @@ import FeatureLiveTVCore
 // remote's own paths, so the profile, parental and playback checks all still apply. Channel and Smart Guide names come
 // from the snapshot the Live TV screen keeps (`LiveTVSiriSnapshotStore`); the screen checks every choice against the
 // live lineup before acting on it.
+
+/// One line per Siri request, so a device log shows whether Siri reached Plozz at all. Counts only: never the words said
+/// or a channel name.
+private func siriLog(_ message: String) {  // l10n:content — developer-facing log, never localized
+    PlozzLog.boot("Siri \(message)")
+}
 
 // MARK: - Entities
 
@@ -28,16 +35,22 @@ struct LiveTVChannelEntity: AppEntity {
 struct LiveTVChannelQuery: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [LiveTVChannelEntity] {
         let wanted = Set(identifiers)
-        return LiveTVSiriSnapshotStore.load().channels.filter { wanted.contains($0.id) }.map(LiveTVChannelEntity.init)
+        let found = LiveTVSiriSnapshotStore.load().channels.filter { wanted.contains($0.id) }.map(LiveTVChannelEntity.init)
+        siriLog("channel ids asked=\(identifiers.count) found=\(found.count)")
+        return found
     }
 
     func entities(matching string: String) async throws -> [LiveTVChannelEntity] {
-        LiveTVSiriSnapshot.matching(string, in: LiveTVSiriSnapshotStore.load().channels)
+        let found = LiveTVSiriSnapshot.matching(string, in: LiveTVSiriSnapshotStore.load().channels)
             .prefix(25).map(LiveTVChannelEntity.init)
+        siriLog("channel match chars=\(string.count) found=\(found.count)")
+        return Array(found)
     }
 
     func suggestedEntities() async throws -> [LiveTVChannelEntity] {
-        LiveTVSiriSnapshotStore.load().channels.map(LiveTVChannelEntity.init)
+        let channels = LiveTVSiriSnapshotStore.load().channels
+        siriLog("channel suggestions count=\(channels.count)")
+        return channels.map(LiveTVChannelEntity.init)
     }
 }
 
@@ -90,7 +103,9 @@ struct SearchLiveTVIntent: ShowInAppSearchResultsIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         // The search reads the time from its words ("smurfs now"), as it does for typed and dictated text.
-        let term = [criteria.term, when?.words].compactMap { $0 }.joined(separator: " ")
+        let said = LiveTVSiriSnapshot.searchTerm(criteria.term)
+        let term = [said, when?.words].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        siriLog("search said=\(criteria.term.split(separator: " ").count) words=\(term.split(separator: " ").count) when=\(when?.rawValue ?? "none")")
         LiveTVLinkRouter.shared.deliver(.search(term))
         return .result()
     }
@@ -134,6 +149,7 @@ struct WatchLiveTVChannelIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        siriLog("watch channel")
         LiveTVLinkRouter.shared.deliver(.watch(channelID: channel.id))
         return .result()
     }
@@ -149,6 +165,7 @@ struct OpenLiveTVSmartGuideIntent: OpenIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        siriLog("smart guide")
         LiveTVLinkRouter.shared.deliver(.smartGuide(id: target.id))
         return .result()
     }
@@ -162,6 +179,7 @@ struct ShowMyLiveTVChannelsIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        siriLog("my channels")
         LiveTVLinkRouter.shared.deliver(.myChannels)
         return .result()
     }
@@ -217,6 +235,14 @@ struct PlozzShortcuts: AppShortcutsProvider {
             shortTitle: "My Channels",
             systemImageName: "list.bullet.rectangle"
         )
+        AppShortcut(intent: PlayPlozzVideoIntent(), phrases: ["Play a title in \(.applicationName)"],
+                    shortTitle: "Play a Title", systemImageName: "play.fill")
+        AppShortcut(intent: PlayPlozzTrailerIntent(), phrases: ["Play a trailer in \(.applicationName)"],
+                    shortTitle: "Play a Trailer", systemImageName: "film")
+        AppShortcut(intent: AddToPlozzWatchlistIntent(), phrases: ["Add to my \(.applicationName) watchlist"],
+                    shortTitle: "Add to Watchlist", systemImageName: "bookmark")
+        AppShortcut(intent: RemoveFromPlozzWatchlistIntent(), phrases: ["Remove from my \(.applicationName) watchlist"],
+                    shortTitle: "Remove from Watchlist", systemImageName: "bookmark.slash")
     }
 }
 

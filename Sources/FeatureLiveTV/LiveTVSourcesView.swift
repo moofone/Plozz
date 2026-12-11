@@ -1274,7 +1274,7 @@ struct LiveTVProfileAccountControls: View {
                     } label: {
                         SettingsDisclosureLabel {
                             HStack(spacing: 8) {
-                                Label("Alternate server addresses", systemImage: "network")
+                                Label("Backup server addresses", systemImage: "network")
                                 Spacer(minLength: 8)
                                 Text("\(alternates.count)").settingsRowSecondary()
                             }
@@ -1637,13 +1637,17 @@ private struct LiveTVPlaylistSourceRow: View {
             title: Text(verbatim: source.name),
             contentInsets: liveTVSourceRowInsets,
             icon: {
-                LiveTVPlaylistSourceIcon(source: source, size: iconSize)
+                ProviderSiteIcon(url: source.playlistURL, size: iconSize) {
                     #if os(tvOS)
-                    .font(.body)
+                    Image(systemName: source.importedPlaylistID == nil ? "antenna.radiowaves.left.and.right" : "doc")
+                        .font(.body)
+                        .settingsRowIcon()
                     #else
-                    .font(.system(size: 22))
+                    Image(systemName: source.importedPlaylistID == nil ? "list.bullet.rectangle" : "doc")
+                        .font(.system(size: 22))
+                        .settingsRowIcon()
                     #endif
-                    .settingsRowIcon()
+                }
             },
             secondary: {
                 HStack(spacing: 6) {

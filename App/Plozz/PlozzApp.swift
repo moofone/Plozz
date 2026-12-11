@@ -1,5 +1,6 @@
 import AppIntents
 import SwiftUI
+import UIKit
 import AppShell
 import AppRuntime
 import CoreModels
@@ -20,9 +21,19 @@ struct PlozzApp: App {
     #endif
 
     init() {
+        // First, so the launch is timed from the earliest point Plozz runs (see `LaunchDiagnostics`).
+        LaunchDiagnostics.shared.begin(
+            build: AppInfo.build, prewarmed: ProcessInfo.processInfo.environment["ActivePrewarm"] == "1"
+        )
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { _ in LaunchDiagnostics.shared.noteBackground() }
         if !TopShelfSettingsModel.shared.settings.isEnabled { TopShelfPublisher.revoke() }
         _ = AppInstallation.current
-        _launchProfiles = State(initialValue: SyncSetupLaunchPreparation.prepareProfiles())
+        let profiles = SyncSetupLaunchPreparation.prepareProfiles()
+        _launchProfiles = State(initialValue: profiles)
+        LaunchDiagnostics.shared.mark(.launchPrepared)
+        if profiles == nil { LaunchDiagnostics.shared.finish(screen: .setupUnavailable) }
         ProcessSignalPolicy.ignoreBrokenPipe()
         URLCache.shared = URLCache(
             memoryCapacity: 64 * 1024 * 1024,   // 64 MB in memory

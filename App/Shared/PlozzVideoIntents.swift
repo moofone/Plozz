@@ -45,6 +45,9 @@ struct RemoveFromPlozzWatchlistIntent: AppIntent {
     }
 }
 
+/// An app may declare only one shortcuts provider. tvOS lists these alongside the
+/// Live TV phrases in `PlozzShortcuts`; iOS has no Live TV intents.
+#if os(iOS)
 struct PlozzVideoShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: PlayPlozzVideoIntent(), phrases: ["Play a title in \(.applicationName)"],
@@ -57,3 +60,4 @@ struct PlozzVideoShortcuts: AppShortcutsProvider {
                     shortTitle: "Remove from Watchlist", systemImageName: "bookmark.slash")
     }
 }
+#endif

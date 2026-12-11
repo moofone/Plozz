@@ -121,6 +121,20 @@ final class LiveTVGlassFilterLogicTests: XCTestCase {
         XCTAssertFalse(draft.isPicked("sports"))
     }
 
+    func testDraftPicksEitherTwentyFourSevenOrNoTwentyFourSeven() {
+        let (loop, noLoop) = (LiveTVFilterTagCatalog.twentyFourSevenID, LiveTVFilterTagCatalog.noTwentyFourSevenID)
+        var draft = LiveTVGlassTagPickerDraft(editing: nil)
+        draft.toggle("united-states")
+        draft.toggle(loop)
+        draft.toggle(noLoop)
+        XCTAssertEqual(draft.tagIDs, ["united-states", noLoop], "No 24/7 replaces 24/7")
+        XCTAssertEqual(draft.displayName, "US · No 24/7")
+        draft.toggle(loop)
+        XCTAssertEqual(draft.tagIDs, ["united-states", loop], "and the other way round")
+        draft.toggle(loop)
+        XCTAssertEqual(draft.tagIDs, ["united-states"])
+    }
+
     func testDraftStartsFromTheFilterBeingEdited() {
         let draft = LiveTVGlassTagPickerDraft(editing: LiveTVFavoriteFilter(id: "x", tagIDs: ["canada", "news"]))
         XCTAssertEqual(draft.editingID, "x")

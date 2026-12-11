@@ -109,6 +109,18 @@ targets:
         # opt-in per-branch build sets it to " <slug>" so the separate app reads
         # "Plozz <slug>" and is distinguishable on the Apple TV home screen.
         CFBundleDisplayName: Plozz${PLOZZ_NAME_SUFFIX}
+        # How Siri and VoiceOver say and hear the name. Without these, Siri does not
+        # recognise "Plozz" (it hears "plus") and no App Shortcut phrase can match.
+        # tvOS refuses to install a bundle with more than 3 alternative names.
+        CFBundleSpokenName: Plause
+        INAlternativeAppNames:
+          # One per way people say the vowel: "plaw", "ploh", "plah".
+          - INAlternativeAppName: Plause
+            INAlternativeAppNamePronunciationHint: plawz
+          - INAlternativeAppName: Plohz
+            INAlternativeAppNamePronunciationHint: plohz
+          - INAlternativeAppName: Plahz
+            INAlternativeAppNamePronunciationHint: plahz
         # tvOS expects image-stack names here. actool's alternate-icon setting
         # emits the dictionary used by iOS, which Apple rejects on tvOS.
         CFBundleIcons:
@@ -385,6 +397,18 @@ targets:
       path: App/PlozziOS/Info.plist
       properties:
         CFBundleDisplayName: Plozz${PLOZZ_NAME_SUFFIX}
+        # How Siri and VoiceOver say and hear the name. Without these, Siri does not
+        # recognise "Plozz" (it hears "plus") and no App Shortcut phrase can match.
+        # tvOS refuses to install a bundle with more than 3 alternative names.
+        CFBundleSpokenName: Plause
+        INAlternativeAppNames:
+          # One per way people say the vowel: "plaw", "ploh", "plah".
+          - INAlternativeAppName: Plause
+            INAlternativeAppNamePronunciationHint: plawz
+          - INAlternativeAppName: Plohz
+            INAlternativeAppNamePronunciationHint: plohz
+          - INAlternativeAppName: Plahz
+            INAlternativeAppNamePronunciationHint: plahz
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false

@@ -16,6 +16,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     private let playback: IPTVPlaybackSessions
     private let guideLoader: IPTVGuideLoader?
     private let guideIndex: (any IPTVGuideIndexLoading)?
+    /// Read on every presentation, so a change in Settings applies to the next page the app loads.
+    private let artworkSources: @Sendable () -> ArtworkSourceSettings
     /// Lineup changes committed but not yet returned in a report (a later step threw), and the last lineup reported.
     private let lineupReceipt = Mutex(LineupReceipt())
 
@@ -27,7 +29,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     public init(
         context: ProviderResolutionContext, durableStore: DurableLocalStateStore? = nil,
         cacheDirectory: URL? = nil, configuration: URLSessionConfiguration? = nil,
-        guideLoader: IPTVGuideLoader? = nil, guideIndex: (any IPTVGuideIndexLoading)? = nil
+        guideLoader: IPTVGuideLoader? = nil, guideIndex: (any IPTVGuideIndexLoading)? = nil,
+        artworkSources: @escaping @Sendable () -> ArtworkSourceSettings = { ArtworkSourceSettingsStore().load() }
     ) throws {
         guard context.session.server.provider == .iptv, let local = context.localMediaContext,
               local.accountID == context.accountID else { throw ProviderResolutionError.localMediaContextRequired(.iptv) }
@@ -36,6 +39,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         self.context = context
         self.guideLoader = guideLoader
         self.guideIndex = guideIndex
+        self.artworkSources = artworkSources
         session = context.session
         client = try IPTVClient(
             credential: credential, directory: cacheDirectory, configuration: configuration,
@@ -967,10 +971,18 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         return locator
     }
 
+    /// Every item leaves the provider through here: local watch state and the user's artwork-source order.
     private func applyingWatch(_ items: [MediaItem]) async -> [MediaItem] {
         let records = await watch.records(for: items.map(\.id))
+        let artwork = artworkSources()
+        let played: [String: PlayedStreamFacts]
+        do { played = try await client.playedFacts(for: items) } catch {
+            PlozzLog.playback.error("IPTV played stream facts could not be read")
+            played = [:]
+        }
         return items.map { original in
-            var item = original
+            var item = IPTVArtworkSources.applying(artwork, to: original)
+            if let facts = played[item.id] { item = item.applyingPlayedStreamFacts(facts) }
             item.sourceAccountID = context.accountID
             if let record = records[item.id] {
                 item.resumePosition = record.position
@@ -979,6 +991,14 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 item.runtime = record.duration ?? item.runtime
             }
             return item
+        }
+    }
+}
+
+extension IPTVProvider: PlayedStreamFactsRecording {
+    public func recordPlayedStreamFacts(_ facts: PlayedStreamFacts, itemID: String) async {
+        do { try await client.recordPlayedFacts(facts, itemID: itemID) } catch {
+            PlozzLog.playback.error("IPTV played stream facts could not be kept")
         }
     }
 }
