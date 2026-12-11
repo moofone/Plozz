@@ -85,6 +85,10 @@ struct ProfileSelectionInteractionFixture: View {
             .init(homeUserID: "protected", name: protected.name, requiresPIN: isProtected, pinRequirementVerified: true),
             forPlexAccount: "plex"
         )
+        if arguments.contains("--imported-plex-setup") {
+            protected.plexHomeImportIdentity = .init(ownerUserID: "owner", homeUserID: "protected")
+            protected.needsSetup = true
+        }
         if ProcessInfo.processInfo.arguments.contains("--two-pins") {
             protected.lock = ProfileLock.make(pin: "1234", iterations: 1)
         }
@@ -118,16 +122,28 @@ struct ProfileSelectionInteractionFixture: View {
                     baseURL: URL(string: "https://plex.example")!, provider: .plex
                 ), userID: "owner", userName: "Owner", deviceID: "fixture"
             ), token: "FIXTURE-OWNER")
+            if arguments.contains("--connected-profile-setup") {
+                let source = Account(id: "jellyfin", server: MediaServer(
+                    id: "media", name: "Family Jellyfin", baseURL: URL(string: "https://media.invalid")!, provider: .jellyfin
+                ), userID: "viewer", userName: "Viewer", deviceID: "fixture")
+                try accounts.add(source, token: "fixture")
+                _ = profiles.add(name: "Connected viewer", activeAccountIDs: [source.id], isAwaitingSetup: true)
+            }
         } catch {
             preconditionFailure("Could not create synthetic account: \(error)")
         }
-        if arguments.contains("--switch-profile-theme") {
+        if Self.usesRoot {
             profiles.markFirstRunProfileSetupComplete()
+        }
+        if arguments.contains("--switch-profile-theme") {
             let incoming = ThemeSettingsStore(namespace: protected.settingsNamespace(isDefault: false))
             incoming.save(.dark)
             incoming.saveGradientEnabled(arguments.contains("--incoming-gradient"))
         }
         let model = PlozziOSAppModel(accountStore: accounts, profileStore: store)
+        if arguments.contains("--imported-plex-setup") {
+            model.accountsProviders.registry.register(.plex) { _ in CollectionSettingsProvider() }
+        }
         if arguments.contains("--switch-profile-theme") {
             model.settings.theme.theme = .pureBlack
             model.settings.theme.gradientEnabled = false
@@ -161,11 +177,16 @@ struct ProfileSelectionInteractionFixture: View {
     }
 
     var body: some View {
-        if arguments.contains("--switch-profile-theme") {
+        if Self.usesRoot {
             PlozziOSRootView(appModel: appModel)
         } else {
             selectionFixture
         }
+    }
+
+    private static var usesRoot: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.contains("--root-profile-selection") || arguments.contains("--switch-profile-theme")
     }
 
     private var selectionFixture: some View {

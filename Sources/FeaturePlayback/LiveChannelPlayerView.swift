@@ -428,7 +428,7 @@ public struct LiveChannelPlayerView: View {
                     )
 
                     if sourceMatches, model.networkBlock == nil, !model.continuesExternally {
-                        LiveChannelSubtitleSurface(model: model, viewport: liveSubtitleViewport)
+                        LiveChannelSubtitleSurface(model: model, viewport: liveSubtitleViewport, zoom: model.videoZoom.settings)
                             .allowsHitTesting(false)
                     }
 
@@ -2437,8 +2437,8 @@ final class LiveChannelPlayerModel {
         trackState.setSubtitleStyle(style, engine: engine)
     }
 
-    func setVolumeBoost(_ boost: PlayerVolumeBoost) {
-        engine.setVolumeBoost(boost)
+    func setVolumeBoost(_ boost: PlayerVolumeBoost, replacingSpatialAudio: Bool = false) {
+        engine.setVolumeBoost(boost, replacingSpatialAudio: replacingSpatialAudio)
         volumeBoost = engine.volumeBoost
     }
 
@@ -3058,7 +3058,7 @@ final class LiveChannelPlayerModel {
         let shape: PlaybackDiagnosticJournal.Source
         switch source.input {
         case .libraryChannel: shape = .libraryChannel
-        case .stream(let url, _):
+        case .stream(let url, _), .archive(let url, _, _):
             shape = url.pathExtension.lowercased() == "m3u8" ? .serverHLS : .serverFile
         }
         playbackJournal.record(

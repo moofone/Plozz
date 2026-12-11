@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import CoreModels
 import CoreNetworking
 
 /// The actor-confined SQLite handle for one share catalog: it owns `open`, `close`,
@@ -31,6 +32,7 @@ final class CatalogConnection {
     /// SQLite wants a destructor sentinel for transient (copied) bound text; not
     /// exported into Swift, so reconstruct it.
     static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    static let searchMovieID = "COALESCE('movie:' || COALESCE(movie_group_key, movie_key), 'f:' || rel_path)"
 
     init(url: URL) {
         self.url = url
@@ -178,6 +180,10 @@ final class CatalogConnection {
         """)
         apply("CREATE INDEX IF NOT EXISTS idx_metadata_values_item ON metadata_values(item_id);")
         apply("""
+        CREATE INDEX IF NOT EXISTS idx_movie_studio_candidates ON metadata_values(item_id)
+        WHERE field='studios' AND source IN ('localNFO','filename');
+        """)
+        apply("""
         CREATE TABLE IF NOT EXISTS metadata_enrichment_state(
             item_id TEXT PRIMARY KEY,
             local_version INTEGER,
@@ -249,6 +255,19 @@ final class CatalogConnection {
           COALESCE(movie_group_key, movie_key, rel_path),
           sort_title
         );
+        """)
+        // Disjoint partial indexes: one entry per searchable file, no second
+        // catalog. Keep library first so SQLite chooses the title range over
+        // the existing grid index even on a freshly imported, unanalyzed DB.
+        apply("""
+        CREATE INDEX IF NOT EXISTS idx_assets_search_movies
+        ON assets(library, title COLLATE NOCASE, \(Self.searchMovieID), year)
+        WHERE library='movies' AND kind='movie';
+        """)
+        apply("""
+        CREATE INDEX IF NOT EXISTS idx_assets_search_series
+        ON assets(library, series_title COLLATE NOCASE, series_key, year)
+        WHERE kind='episode' AND series_key IS NOT NULL;
         """)
         if migrationSucceeded, !legacyMetadataMigration(self) {
             migrationSucceeded = false
@@ -407,7 +426,32 @@ final class CatalogConnection {
         ON playable_inventory(last_scan,rel_path);
         """)
         apply("DROP INDEX IF EXISTS idx_playable_inventory_scan;")
+        // Only a scanner upsert writes title. Mtime stamping, movie regrouping and
+        // authoritative series merges must not invalidate metadata. Use OLD so an
+        // undated series left behind by a split loses its ambiguous match too.
+        let oldItem = "(CASE OLD.kind WHEN 'movie' THEN 'f:' || OLD.rel_path ELSE 'series:' || OLD.series_key END)"
+        apply("DROP TRIGGER IF EXISTS invalidate_reclassified_match;")
+        apply("""
+        CREATE TRIGGER IF NOT EXISTS invalidate_reclassified_match_v2 AFTER UPDATE OF title ON assets
+        WHEN OLD.kind IS NOT NEW.kind OR OLD.year IS NOT NEW.year OR OLD.title IS NOT NEW.title
+          OR OLD.series_key IS NOT NEW.series_key OR OLD.series_title IS NOT NEW.series_title
+          OR OLD.season IS NOT NEW.season OR OLD.episode IS NOT NEW.episode
+        BEGIN
+          DELETE FROM enrichment WHERE item_id=\(oldItem);
+          DELETE FROM metadata_values WHERE item_id=\(oldItem) AND source NOT IN ('localNFO','filename','localArtwork');
+          UPDATE metadata_enrichment_state SET external_version=NULL, external_attempts=0 WHERE item_id=\(oldItem);
+        END;
+        """)
         apply("PRAGMA user_version=4;")
+        // Incremental scans skip unchanged directories, so repair their stored keys locally.
+        if !hasMetaFlag("leading_sort_apostrophes_v1") {
+            guard runUpdate("""
+                UPDATE assets SET sort_title=ltrim(sort_title, ?1)
+                WHERE ltrim(sort_title, ?1) NOT IN ('', sort_title);
+                """, bind: { Self.bindText($0, 1, MediaItemSortOrder.leadingApostrophes) })
+            else { return false }
+            apply("INSERT INTO meta(key, value) VALUES('leading_sort_apostrophes_v1', '1');")
+        }
         // One-shot repair: `attempts` was inflated by a bug, not by real background
         // retries. The fast-track path (an item the user opened) intentionally
         // ignores the retry cap, but it was reached through `ShareProvider.item(id:)`
@@ -475,14 +519,17 @@ final class CatalogConnection {
             "extras"
         ]
         var presentTables = Set<String>()
-        query("SELECT name FROM sqlite_master WHERE type='table';") {
+        var hasMatchTrigger = false
+        query("SELECT name, type FROM sqlite_master WHERE type='table' OR (type='trigger' AND name='invalidate_reclassified_match_v2');") {
             if let name = Self.columnText($0, 0) {
-                presentTables.insert(name)
+                if Self.columnText($0, 1) == "table" { presentTables.insert(name) }
+                else { hasMatchTrigger = true }
             }
         }
-        guard requiredTables.isSubset(of: presentTables) else { return false }
+        guard hasMatchTrigger, requiredTables.isSubset(of: presentTables) else { return false }
         return hasColumn(table: "assets", column: "movie_group_key")
             && hasColumn(table: "local_artwork_files", column: "catalog_artwork_id")
+            && hasMetaFlag("leading_sort_apostrophes_v1")
     }
 
     private func open(flags: Int32) -> Bool {
@@ -634,6 +681,39 @@ final class CatalogConnection {
         defer { sqlite3_finalize(stmt) }
         bind(stmt)
         while sqlite3_step(stmt) == SQLITE_ROW { row(stmt) }
+    }
+
+    /// False on interruption or SQL failure; a caller that has enough rows can
+    /// end the read successfully before SQLite scans the rest of the range.
+    func cancellableRead(
+        _ sql: String, bind: (OpaquePointer) -> Void, continueAfterRow: (OpaquePointer) -> Bool
+    ) -> Bool {
+        guard !Task.isCancelled, let db else { return false }
+        let ownsHandler = !isInTransaction // Transactions already own their cancellation handler.
+        if ownsHandler {
+            sqlite3_progress_handler(db, 1_000, { _ in
+                withUnsafeCurrentTask { $0?.isCancelled == true } ? 1 : 0
+            }, nil)
+        }
+        defer { if ownsHandler { sqlite3_progress_handler(db, 0, nil, nil) } }
+        var stmt: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepared == SQLITE_OK, let stmt else {
+            PlozzLog.networking.error("Share title search prepare failed (SQLite \(prepared)).")
+            return false
+        }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt)
+        while !Task.isCancelled {
+            let status = sqlite3_step(stmt)
+            if status == SQLITE_DONE { return true }
+            guard status == SQLITE_ROW else {
+                if !Task.isCancelled { PlozzLog.networking.error("Share title search read failed (SQLite \(status)).") }
+                return false
+            }
+            if !continueAfterRow(stmt) { return !Task.isCancelled }
+        }
+        return false
     }
 
     /// Run a parameterized write statement with a binder; finalizes cleanly.

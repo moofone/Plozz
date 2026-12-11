@@ -251,6 +251,83 @@ final class HomeHeroVisibilityPresentationTests: XCTestCase {
         }
     }
 
+    /// Regression test: a series detail page whose hero fills the compact phone
+    /// viewport must resolve its Play button and opening-episode technical
+    /// badges without scrolling, while keeping `PlozziOSInlineSeriesBrowser`
+    /// lazy and avoiding duplicate episode fetches when the user scrolls later.
+    func testSeriesDetailResolvesPlayButtonAndBadgesWithoutScrolling() async throws {
+        let suite = "com.plozz.tests.no-scroll-detail.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = PlozziOSAppModel(
+            accountStore: AccountStore(secureStore: InMemorySecureStore()),
+            profileStore: ProfileStore(defaults: defaults)
+        )
+        let original = app.profiles.activeProfileID
+        let profile = app.profiles.add(name: "No-scroll detail fixture", isAwaitingSetup: false)
+        app.selectProfile(profile.id)
+        app.settings.heroBackground.settings.detailMode = .off
+        app.settings.spoilers.settings = .default
+        defer {
+            app.selectProfile(original)
+            app.profiles.remove(profile.id)
+        }
+
+        let provider = NoScrollSeriesDetailProvider()
+        let server = MediaServer(
+            id: "no-scroll-fixture", name: "Fixture",
+            baseURL: URL(string: "https://fixture.invalid")!, provider: .jellyfin
+        )
+        let account = Account(
+            id: "no-scroll-fixture", server: server,
+            userID: "fixture", userName: "Fixture", deviceID: "fixture"
+        )
+        app.accountsProviders.registry.register(.jellyfin) { _ in provider }
+        try app.accountsProviders.accountStore.add(account, token: "fixture")
+        app.profiles.setActiveAccountIDs([account.id], for: profile.id)
+        app.accountsProviders.reloadAccounts()
+
+        let content = NavigationStack {
+            PlozziOSItemDetailView(appModel: app, provider: provider, item: provider.show)
+        }
+        .environment(app)
+        .environment(HeroTrailerController())
+        .environment(PlozziOSSidebarGeometryModel())
+
+        try await withWindow(content, sizeClass: .compact) { window in
+            let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+            var text = ""
+            repeat {
+                try await self.settle(window)
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let request = VNRecognizeTextRequest()
+                request.recognitionLanguages = ["en-US"]
+                try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+                text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if text.contains("S1 E1") && text.contains("4K") { break }
+            } while ContinuousClock.now < deadline
+
+            XCTAssertTrue(
+                text.contains("Start watching") || text.contains("Play"),
+                "Hero Play button must resolve without scrolling: \(text)"
+            )
+            XCTAssertTrue(text.contains("S1 E1"), "Hero Play button must bind opening episode without scrolling: \(text)")
+            XCTAssertTrue(text.contains("4K"), "Opening-episode technical badges must resolve without scrolling: \(text)")
+            XCTAssertEqual(provider.seasonChildrenFetchCount(), 1, "Opening season should be fetched once without scrolling.")
+
+            // Scrolling down mounts the lazy episode browser, which must reuse the
+            // ViewModel's already-loaded opening season without refetching.
+            if let scroll = self.scrollViews(in: window).first {
+                let targetY = max(0, scroll.contentSize.height - scroll.bounds.height)
+                scroll.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                try await self.settle(window)
+            }
+            XCTAssertEqual(provider.seasonChildrenFetchCount(), 1, "Scrolling to mount the episode browser must not duplicate the opening-season fetch.")
+        }
+    }
+
     func testHomeLogoWidthExpandsTheReadingColumnWithinTheViewport() async throws {
         let app = PlozziOSAppModel()
         let original = app.profiles.activeProfileID
@@ -418,6 +495,127 @@ final class HomeHeroVisibilityPresentationTests: XCTestCase {
     private final class SizingActions: MediaItemActionHandling {
         func actions(for item: MediaItem, context: MediaItemActionContext) -> [MediaItemAction] { [] }
         func perform(_ action: MediaItemAction, on item: MediaItem, context: MediaItemActionContext) {}
+    }
+
+    func testVisibleUpcomingCopyFetchesThePlayableEpisodeWhenTheOriginalRowIsHidden() async throws {
+        let suite = "HomeEpisodeRelease.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let accounts = AccountStore(secureStore: InMemorySecureStore())
+        let app = PlozziOSAppModel(accountStore: accounts, profileStore: ProfileStore(defaults: defaults))
+        let availableAt = Mutex<Date?>(nil)
+        let provider = ToggleLatestProvider(items: []) {
+            guard availableAt.withLock({ $0.map { $0 <= Date() } == true }) else { return [] }
+            return [MediaItem(id: "e8", title: "Episode 8", kind: .episode,
+                              seasonNumber: 3, episodeNumber: 8, seriesID: "show")]
+        }
+        app.accountsProviders.registry.register(.jellyfin) { _ in provider }
+        try accounts.add(provider.account, token: "fixture")
+        let profile = app.profiles.add(name: "Viewer", activeAccountIDs: [provider.account.id], isAwaitingSetup: false)
+        app.selectProfile(profile.id)
+        app.settings.hero.settings.isEnabled = false
+        let visibility = app.settings.homeVisibility
+        let catalog = HomeSectionCatalog(libraries: [])
+        try visibility.addUpcomingRow(name: "Weekly episodes", categories: [.otherEpisodes], catalog: catalog)
+        try visibility.setHomeSectionVisible(false, id: .global(.upcoming), catalog: catalog)
+        let model = HomeViewModel(accounts: [.init(account: provider.account, provider: provider)],
+                                  layoutStore: InMemoryHomeLayoutStore(), currentVisibility: { visibility.visibility })
+        defer { model.invalidate() }
+        await model.load()
+        let home = NavigationStack {
+            PlozziOSHomeView(appModel: app, viewModel: model, onAddServer: {}, onShowSettings: {})
+        }
+        .environment(app)
+        .environment(HeroTrailerController())
+        .environment(PlozziOSSidebarGeometryModel())
+        .environment(\.scenePhase, .active)
+        try await withWindow(home, sizeClass: .compact) { _ in
+            let air = Date().addingTimeInterval(2)
+            let season = [8, 9].map { number in
+                UpcomingEpisode(seriesIdentity: .external(source: "tvdb", value: "42"), seasonNumber: 3,
+                                episodeNumber: number, airDate: number == 8 ? air : air.addingTimeInterval(7 * 86_400),
+                                datePrecision: .dateAndTime, source: .tvmaze, refreshedAt: Date())
+            }
+            let show = MediaItem(id: "show", title: "Returning series", kind: .series, sourceAccountID: provider.account.id)
+            let releases = UpcomingReleaseBuilder.episodes(season, for: show)
+            availableAt.withLock { $0 = air }
+            await model.upcoming.refresh(scope: "viewer", namespace: nil, isCurrent: { true }) { .init(releases: releases) }
+            XCTAssertEqual(try model.contentSnapshot(for: .upcoming, visibility: visibility.visibility).map(\.id), ["show"])
+            XCTAssertTrue(try model.contentSnapshot(for: .continueWatching, visibility: visibility.visibility).isEmpty)
+            let timeout = ContinuousClock.now + .seconds(12)
+            while model.state.value?.continueWatching.first?.id != "e8", ContinuousClock.now < timeout {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertEqual(try model.contentSnapshot(for: .continueWatching, visibility: visibility.visibility).map(\.id), ["e8"])
+            XCTAssertTrue(try model.contentSnapshot(for: .upcoming, visibility: visibility.visibility).isEmpty)
+        }
+    }
+
+    func testReturningToHomeCatchesAnEpisodeThatAiredWhileCovered() async throws {
+        try await verifyEpisodeReleaseRefresh(coverHome: true)
+    }
+
+    func testEpisodeAiringDuringAnUnpublishedHistoryReadQueuesAFreshRead() async throws {
+        try await verifyEpisodeReleaseRefresh(coverHome: false)
+    }
+
+    private func verifyEpisodeReleaseRefresh(coverHome: Bool) async throws {
+        let firstRead = expectation(description: "Provider captured pre-release history")
+        let gate = HomeHeroLoadingGate()
+        let reads = Mutex(0)
+        let availableAt = Mutex<Date?>(nil)
+        let provider = ToggleLatestProvider(items: []) {
+            let playable = availableAt.withLock { $0.map { $0 <= Date() } == true }
+            let first = reads.withLock { $0 += 1; return $0 == 1 }
+            if first {
+                firstRead.fulfill()
+                if !coverHome { await gate.wait() }
+            }
+            return playable ? [MediaItem(id: "e8", title: "Episode 8", kind: .episode, seriesID: "show")] : []
+        }
+        let model = HomeViewModel(accounts: [.init(account: provider.account, provider: provider)],
+                                  layoutStore: InMemoryHomeLayoutStore())
+        defer { gate.opened.withLock { $0 = true }; model.invalidate() }
+        let load = Task { await model.load() }
+        await fulfillment(of: [firstRead], timeout: 5)
+        if coverHome { await load.value }
+        let observer = Color.clear.refreshHomeAtEpisodeRelease(model, visibility: .default, isVisible: true)
+        var air = Date()
+        try await withWindow(observer, sizeClass: .compact) { window in
+            air = Date().addingTimeInterval(1)
+            availableAt.withLock { $0 = air }
+            let episode = UpcomingEpisode(seriesIdentity: .external(source: "tvdb", value: "42"),
+                                          seasonNumber: 3, episodeNumber: 8, airDate: air,
+                                          datePrecision: .dateAndTime, source: .tvmaze, refreshedAt: Date())
+            let releases = UpcomingReleaseBuilder.episodes([episode], for: MediaItem(
+                id: "show", title: "Returning series", kind: .series, sourceAccountID: provider.account.id
+            ))
+            await model.upcoming.refresh(scope: "viewer", namespace: nil, isCurrent: { true }) { .init(releases: releases) }
+            try await self.settle(window)
+            XCTAssertLessThan(Date(), air)
+            if !coverHome {
+                try await Task.sleep(for: .seconds(max(0, air.timeIntervalSinceNow)))
+                try await self.settle(window)
+                gate.opened.withLock { $0 = true }
+                await load.value
+                try await self.assertPlayableEpisode(on: model)
+            }
+        }
+        if coverHome {
+            try await Task.sleep(for: .seconds(max(0, air.timeIntervalSinceNow)))
+            XCTAssertEqual(reads.withLock { $0 }, 1, "A covered Home must not fetch at air time")
+            try await withWindow(observer, sizeClass: .compact) { _ in
+                try await self.assertPlayableEpisode(on: model)
+            }
+        }
+    }
+
+    private func assertPlayableEpisode(on model: HomeViewModel) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.state.value?.continueWatching.first?.id != "e8", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(model.state.value?.continueWatching.map(\.id), ["e8"])
     }
 
     func testPaintedHeroRetiresWhenAConfirmedEmptyCurationArrives() async throws {
@@ -1166,7 +1364,12 @@ private final class ToggleLatestProvider: MediaProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var latestItems: [MediaItem]
 
-    init(items: [MediaItem]) { latestItems = items }
+    private let history: @Sendable () async -> [MediaItem]
+
+    init(items: [MediaItem], history: @escaping @Sendable () async -> [MediaItem] = { [] }) {
+        latestItems = items
+        self.history = history
+    }
 
     func setItems(_ newItems: [MediaItem]) {
         lock.lock(); defer { lock.unlock() }
@@ -1178,7 +1381,7 @@ private final class ToggleLatestProvider: MediaProvider, @unchecked Sendable {
     func libraries() async throws -> [MediaLibrary] {
         [MediaLibrary(id: "movies", title: "Movies", kind: .movie)]
     }
-    func continueWatching(limit: Int) async throws -> [MediaItem] { [] }
+    func continueWatching(limit: Int) async throws -> [MediaItem] { await history() }
     func latest(limit: Int) async throws -> [MediaItem] {
         lock.lock(); defer { lock.unlock() }
         return latestItems
@@ -1237,5 +1440,85 @@ private final class HomeHeroLoadingGate: Sendable {
             catch { return }
         }
     }
+}
+
+private final class NoScrollSeriesDetailProvider: MediaProvider, @unchecked Sendable {
+    let kind: ProviderKind = .jellyfin
+    private let seasonFetches = Mutex(0)
+
+    var session: UserSession {
+        UserSession(
+            server: .init(
+                id: "no-scroll-fixture", name: "Fixture",
+                baseURL: URL(string: "https://fixture.invalid")!, provider: kind
+            ),
+            userID: "fixture", userName: "Fixture", deviceID: "fixture", accessToken: ""
+        )
+    }
+
+    var show: MediaItem {
+        MediaItem(
+            id: "no-scroll-show", title: "Northern Lights", kind: .series,
+            overview: "A quiet Arctic observatory tracks geomagnetic storms through the winter.",
+            allowsTitleBasedMetadataMatching: false,
+            sourceAccountID: "no-scroll-fixture"
+        )
+    }
+
+    var season: MediaItem {
+        MediaItem(
+            id: "no-scroll-season-1", title: "Season 1", kind: .season,
+            parentTitle: show.title, seasonNumber: 1, seriesID: show.id,
+            allowsTitleBasedMetadataMatching: false,
+            sourceAccountID: "no-scroll-fixture"
+        )
+    }
+
+    var episode: MediaItem {
+        MediaItem(
+            id: "no-scroll-ep-1", title: "First Night", kind: .episode,
+            overview: "The winter crew arrives at the station.",
+            parentTitle: show.title, seasonNumber: 1, episodeNumber: 1,
+            seriesID: show.id, seasonID: season.id,
+            runtime: 2_700,
+            allowsTitleBasedMetadataMatching: false,
+            mediaInfo: MediaSourceMetadata(video: .init(width: 3840, height: 2160)),
+            sourceAccountID: "no-scroll-fixture"
+        )
+    }
+
+    func seasonChildrenFetchCount() -> Int {
+        seasonFetches.withLock { $0 }
+    }
+
+    func libraries() async throws -> [MediaLibrary] { [] }
+    func continueWatching(limit: Int) async throws -> [MediaItem] { [] }
+    func latest(limit: Int) async throws -> [MediaItem] { [] }
+    func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
+        MediaPage(items: [], startIndex: 0, totalCount: 0)
+    }
+    func item(id: String) async throws -> MediaItem {
+        switch id {
+        case show.id: return show
+        case season.id: return season
+        case episode.id: return episode
+        default: throw AppError.notFound
+        }
+    }
+    func children(of itemID: String) async throws -> [MediaItem] {
+        switch itemID {
+        case show.id:
+            return [season]
+        case season.id:
+            seasonFetches.withLock { $0 += 1 }
+            return [episode]
+        default:
+            return []
+        }
+    }
+    func search(query: String, limit: Int) async throws -> [MediaItem] { [] }
+    func playbackInfo(for itemID: String) async throws -> PlaybackRequest { throw AppError.notFound }
+    func reportPlayback(_ progress: PlaybackProgress, event: PlaybackEvent) async throws {}
+    func imageURL(itemID: String, kind: ImageKind, maxWidth: Int?) -> URL? { nil }
 }
 #endif

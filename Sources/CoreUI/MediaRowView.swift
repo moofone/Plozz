@@ -47,6 +47,7 @@ public struct MediaRowHeader: View {
     @Environment(\.themePalette) private var palette
     @Environment(\.plozzNavigationContentInset) private var navigationContentInset
     @Environment(\.mediaRowHeaderTrailingInset) private var trailingInset
+    @Environment(\.mediaRowHeaderAccessory) private var accessory
 
     public init(
         title: Text, leadingInset: CGFloat = PlozzTheme.Metrics.screenPadding,
@@ -72,12 +73,19 @@ public struct MediaRowHeader: View {
                             if focused { onFocusEntered?() }
                         }
                 }
+                .accessibilityIdentifier("media-row-title")
+                .padding(.trailing, leadingInset + trailingInset)
+            } else if let accessory {
+                HStack {
+                    headingWithStatus.accessibilityIdentifier("media-row-title")
+                    Spacer()
+                    accessory
+                }
                 .padding(.trailing, leadingInset + trailingInset)
             } else {
-                headingWithStatus
+                headingWithStatus.accessibilityIdentifier("media-row-title")
             }
         }
-        .accessibilityIdentifier("media-row-title")
         .padding(.leading, leadingInset + navigationContentInset)
         .modifier(PlozzRowTitlePosition())
     }
@@ -114,6 +122,7 @@ public struct MediaRowHeader: View {
 }
 
 extension EnvironmentValues {
+    @Entry public var mediaRowHeaderAccessory: AnyView?
     @Entry public var plozzStagedPosterShelf: StagedPosterShelf? = nil
 }
 
@@ -307,6 +316,7 @@ public struct MediaRowView: View {
     /// marks sequels/spin-offs as "Continues"). The row owns card construction,
     /// so callers need this seam rather than rebuilding the whole rail.
     private let statusCue: ((MediaItem) -> Text?)?
+    private var captionSubtitle: ((MediaItem) -> LocalizedStringResource?)?
     /// Cards retained by a stale Watchlist row after their removal was accepted.
     private let pendingRemovalIDs: Set<String>
     /// Stable lookup tables so focus/prefetch hot paths avoid repeated linear scans.
@@ -346,6 +356,12 @@ public struct MediaRowView: View {
     public func adaptingPersonalVideoSlots(_ enabled: Bool) -> Self {
         var copy = self
         copy.hasWidePersonalVideoSlots = enabled && presentation == .poster && items.contains(where: \.isPersonalVideo)
+        return copy
+    }
+
+    public func cardSubtitles(_ subtitle: @escaping (MediaItem) -> LocalizedStringResource?) -> Self {
+        var copy = self
+        copy.captionSubtitle = subtitle
         return copy
     }
 
@@ -680,7 +696,7 @@ public struct MediaRowView: View {
                                 }
                             }
                             ForEach(liveChannels) { channel in
-                                HomeLiveTVCard(channel: channel, width: cardSlotWidth) { focused in
+                                HomeLiveTVCard(channel: channel, width: cardSlotWidth, isPoster: presentation == .poster) { focused in
                                     activity.pendingReport?.cancel()
                                     activity.pendingReport = nil
                                     onFocusEntered?()
@@ -987,6 +1003,7 @@ public struct MediaRowView: View {
                     artworkPolicy: artworkPolicy,
                     spoilerSettings: spoilerSettings,
                     showsSeriesArtwork: showsSeriesArtwork,
+                    captionSubtitle: captionSubtitle?(item),
                     statusCue: statusCue?(item),
                     playsOnSelect: playsOnSelect,
                     showsResumeChip: showsResumeChip,
@@ -1071,6 +1088,11 @@ public struct MediaRowView: View {
     /// row's title.
     private var cardsLeadingInset: CGFloat {
         guard presentation != .episodeColumn else { return leadingInset }
+        #if os(iOS)
+        if presentation == .poster {
+            return PlozziOSMediaRailLayout.artworkAlignedInset(leadingInset, metrics: layoutMetrics, cardStyle: cardStyle)
+        }
+        #endif
         return layoutMetrics.cardRowLeadingPadding(leadingInset, cardStyle: cardStyle)
     }
 
@@ -1079,6 +1101,8 @@ public struct MediaRowView: View {
         // Full-bleed artwork still needs a scrollable tail for the last card's
         // native focus lift. A parent may already have consumed the safe area.
         PlozzTheme.Metrics.screenPadding + max(trailingSafeInset, pageTrailingSafeInset)
+        #elseif os(iOS)
+        presentation == .poster ? cardsLeadingInset : PlozzTheme.Metrics.screenPadding
         #else
         PlozzTheme.Metrics.screenPadding
         #endif
@@ -1096,6 +1120,8 @@ public struct MediaRowView: View {
                 leadingInset: leadingInset,
                 cardStyle: cardStyle, showsCaption: showsRailCaption
             )
+            #elseif os(iOS)
+            return layoutMetrics.cardSlotWidth(for: .poster, cardStyle: cardStyle)
             #else
             return metrics.posterWidth
             #endif

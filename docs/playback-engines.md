@@ -4,6 +4,11 @@ Plozz uses two playback engines, automatically selected per-item based on
 container, codecs, and subtitle requirements. The goal is maximum format coverage
 with the best possible quality (Dolby Vision, spatial audio, full-timeline seek).
 
+On SMB, a file cursor can outlive its connection during an app switch. If an
+established channel reports a disconnect, Plozz opens a new channel for that
+cursor, revalidates the file, and reads the same byte range once. Cancellation,
+changed files, and denied access do not trigger recovery.
+
 ## Media-share Blu-ray folders
 
 Recognized `BDMV` folders appear as one movie in indexed libraries and normal
@@ -781,15 +786,30 @@ precedence; the hint never applies to movies, episodes, or HLS child resources.
 
 When neither an extension nor a declaration identifies an HTTP live stream,
 `PlozzigenLiveSourceProbe` examines a bounded response prefix before choosing the
-route. HLS manifest bytes retain native playback, including fMP4; three framed
+route. HLS manifest bytes identify a playlist; three framed
 MPEG-TS sync bytes select ingest even with a generic MIME type. Undetermined
 non-playlist bytes use Aether's container probe, not its HLS bypass. This adds one
 sequential, cancelled-after-inspection GET for opaque addresses, with a 1,024-byte
-consumption cap and 15-second deadline. It never buffers an entire live stream.
+format-identification cap and 15-second deadline. A watched channel with local
+rewind on (or a tvOS guide preview preparing that role) can also inspect up to
+512 KiB per playlist, at most a master and one rendition. Clear rolling TS uses
+ingest unless the provider already offers the full 30-minute rewind horizon
+beyond holdback. When the authenticated relay
+already has a fresh rewritten root manifest, the probe uses those bytes without
+issuing another root GET. If preconnect finishes while that GET is in flight,
+the probe uses the published bytes when the relay sends its headers, instead
+of reading the playlist byte by byte again. For a master, the probe may read the
+selected rendition. The authenticated relay hands a small, clear rolling media
+playlist to the player's first full GET of that exact rendition for up to one
+second. Later refreshes, byte ranges, keys and segments still go upstream.
+The probe never buffers an entire live stream.
 The authenticated proxy serializes this request with subsequent root playback;
 redirected account headers remain origin-scoped. Stops and replacement loads
 cancel the inspection, and HTTP refusals remain typed rather than triggering
-decoder retries. Declared HLS/raw streams and on-demand playback are unchanged.
+decoder retries. Declared raw streams and on-demand playback skip this inspection.
+The live IPTV relay streams finite, identity-encoded HLS child responses with
+their original content length, including byte ranges. Live roots and child bodies
+with unknown or encoded lengths keep chunked transfer.
 
 Authenticated IPTV relay refusals are retained by exact loopback URL for the
 current live attempt. This preserves HTTP 451 access restrictions, authentication
@@ -799,7 +819,19 @@ evidence until that attempt ends. Recoverable request failures are not latched
 as terminal engine errors. The relay does not automatically retry a provider
 refusal or substitute an unadvertised stream format.
 
-Raw live transport streams (`ts`, `m2ts`, `mts`) use Aether's supported `fastZap`
+Single-channel Live TV requests Aether's fast join when the buffer is Automatic,
+including when local rewind is on. On tvOS, probed SDR H.264 in raw MPEG-TS
+takes the direct sample-buffer route. Other codecs keep their normal routing,
+including native playback for Dolby Vision Profile 5. iPhone and iPad keep
+automatic routing so a native-capable channel can send video over AirPlay even
+when the receiver is selected after tuning. With rewind enabled, the direct host
+plays from its bounded packet ring rather than waiting for loopback HLS segments.
+If the ring runs dry before building its normal audio lead, the first refill can
+resume at the rewind-off startup threshold. Later stalls keep the DVR policy. HLS
+keeps its playlist-based route selection. Multiview and manual buffers do not
+opt into fast join. A stream probe takes precedence over the URL extension.
+
+On the ingest route, raw live transport streams (`ts`, `m2ts`, `mts`) use Aether's `fastZap`
 join profile. Unlike HLS, these sources have no existing playlist window to
 fetch: the standard full-holdback gate can wait longer than AVPlayer's initial
 playlist timeout on a long-GOP channel. Fast start permits a shallower initial
@@ -817,8 +849,9 @@ at least a minute, the live timeline seeks through it — remote left/right in
 commit together; a target at the edge becomes Go Live. The timeline reaches back
 past the current programme's start to cover the window (at most four hours),
 split at the guide's earlier programme boundaries, with the seekable part filled.
-The ingest and software routes still load with `dvrWindowSeconds: nil`, so they
-keep pause and Go Live only. Playback Info's LIVE section shows the route, delay
+The watched channel can also seek through Aether's bounded local history on
+ingest and software routes. See [local rewind policy](../Sources/FeaturePlayback/README.md#live-rewind-scrubbing)
+for role transitions, route selection and storage limits. Playback Info's LIVE section shows the route, delay
 behind the newest segment, window length, playlist clock, start-up cost (AVPlayer's
 own `startupTime` beside tune-to-first-frame) and segment delivery from the
 access and error logs.
@@ -856,17 +889,49 @@ headers when updating the vendored sources, and update sources, public headers,
 binary checksums, and bundled notices together.
 
 Plozz pins the playback-corrected
-[AetherEngine fork](https://github.com/brandomoore/AetherEngine/tree/6c5bc85ad3507cea9cfff762e2090dd0d45d5813)
-at commit `6c5bc85ad3507cea9cfff762e2090dd0d45d5813`, integrating upstream
-**7.75.0** (`1257b90d759f3bc3f0026f167b19db9eb6d5e201`).
-Playback diagnostics show `AetherEngine v7.75.0`, read from the linked engine
+[AetherEngine fork](https://github.com/brandomoore/AetherEngine/tree/83952cfc9c29a3ef4812a290e46f81526cb986bc)
+at commit `83952cfc9c29a3ef4812a290e46f81526cb986bc`, integrating upstream
+**7.78.0** (`be269bb8ce92bd983bb9210636accbbc88060b70`).
+Playback diagnostics show `AetherEngine v7.78.0`, read from the linked engine
 rather than a duplicated version constant. The exact fork commit remains in
 attributions because the upstream version does not identify Plozz's patches.
+This fork applies Volume Boost on decoded soundtracks and progressive native tracks.
+For audio-only channels, the native host keeps its Now Playing `AVPlayer` and applies
+gain on the selected track. The software host uses its existing PCM renderer. Neither
+path restarts the station, and shared-audio previews do not apply the profile's gain.
+On OS 27 a dedicated audio queue feeds the decoded output of eligible HLS items,
+including player-managed streams, against the original video clock. For a remux,
+spatial consent follows the selected source track; PCM uses the format actually
+served by the muxer. Older systems can decode the selected audio from a local
+remux's cached fragments. For on-demand playback, the opening video timestamp
+of the buffered run anchors boosted audio after a seek. Live playback uses the
+offset stated by the item's first playlist. For direct HLS on earlier systems,
+the relay indexes the playlists AVPlayer requests and decodes the selected audio
+on a worker. It retains up to 4 MiB of fragment data before Boost and up to
+64 MiB with a reader; evicted fragments can be fetched through the same
+credential scope. Repaired HEVC uses the same initialization as the player.
+A subtitle-wrapped progressive movie is range-read from the original container.
+None of these paths replaces or seeks the playing item to change gain.
+Protected media, receiver-owned playback, and ambiguous rendition matches keep
+native audio. On pre-27 iOS, AVFoundation also does not expose audio samples
+from OS-managed offline HLS packages; ordinary downloaded files are unaffected.
+Software playback reprocesses queued audio from the playhead, including while
+paused, without seeking the video. If a discontinuity or retention limit leaves
+part of the queue unrecoverable, turning Boost off restores original audio from
+the first available sample rather than continuing to play amplified audio.
 Native audio readback and subtitle selection use bounded off-main media-selection
 reads, so an unresponsive media service does not block the UI actor. Plozz treats
 AVFoundation's media-services reset as one fresh same-engine recovery, not a
 codec failure, and retains numeric audio-session failure evidence.
-The 7.75.0 integration advances FFmpegBuild to 3.19.1; LibDovi remains at 2.2.0.
+The 7.78.0 integration uses FFmpegBuild 3.19.3 and LibDovi 2.2.0.
+The fork preserves authored seek intervals alongside the upstream HLS timeline
+origin and reports native subtitle selection from the bounded readback. MetalFX
+spatial scaling requires tvOS 27.2; earlier systems retain their existing fallback.
+The fork also backports the [software VOD read-ahead fix](https://github.com/superuser404notfound/AetherEngine/commit/f9db2e897a1e762af56034d5f15b5229f1e8bf50):
+when video packets are stored far ahead of audio in a file, the decoder can read
+on to reach the audio without repeatedly buffering. Live playback keeps its packet cap.
+Plozz opts out of the engine's new progressive-segment default except for the
+existing eligible remote-file route; read-ahead and live buffering remain unchanged.
 Plozz keeps reading embedded fonts at open so the overlay and frame renderer
 both have the authored typefaces for the first subtitle.
 VC-1 and WMV3 software decoding now uses frame threads. The fork retains
@@ -924,23 +989,27 @@ Large offsets do not imply full-range live PCM coverage; unavailable samples
 still require the deferred seek/reload. Advanced on-demand audio reads farther
 ahead without moving the video/subtitle clock or expanding the PCM replay cap.
 
-Automatic selects Animation for anime identities or animation genres/tags,
-otherwise Standard. Episodes can use their exact same-account series metadata;
-the ordinary player uses a two-second cooperative timeout for that lookup and logs a
-Standard fallback if unavailable. Classification uses metadata, not visual
+Automatic enhances only sources at most 1280 pixels wide and 720 pixels tall.
+Higher resolutions (including cropped 1080p movies) use normal display scaling.
+The cap applies to both the initial probe and subsequent decoded size changes.
+Within that limit Automatic uses the animation scaler for anime identities or animation
+genres/tags and the general-purpose scaler otherwise. Episodes can use their exact
+same-account series metadata, with a two-second cooperative timeout. If that lookup
+fails, the player logs the failure and keeps the general-purpose scaler. Classification uses metadata, not visual
 analysis, and cannot reliably distinguish drawn animation from CGI. Explicit
 Standard and Animation override classification. Raw IPTV without item metadata
-uses Standard in Automatic; library channels use the playing item's metadata.
+uses the general-purpose scaler in Automatic; library channels use the playing item's metadata.
 Bitrate is not used as a quality threshold for this selection.
 
-Standard uses VideoToolbox super resolution where supported, followed by
-MetalFX spatial scaling where available, for 8-bit SDR whose coded width is
-below 1920 and height below 1080. Animation requests Anime4K for drawn content
+Standard scales eligible 1080p SDR (8- or 10-bit, including cropped movies)
+to a larger display with Lanczos-3. For lower-resolution 8-bit SDR it uses
+VideoToolbox super resolution where supported and MetalFX spatial scaling
+where available. Animation requests Anime4K for drawn content
 up to 1920x1080 inclusive, including 10-bit SDR. Neither mode enhances 4K.
 The engine retains responsibility for OS/GPU support, larger-display checks,
 HDR/Dolby Vision and wireless AirPlay exclusions, source-route eligibility,
 and frame-budget degradation or disablement. OS 26 is required; MetalFX on TV
-also requires tvOS 27.1. Enabling the preference does not guarantee enhancement
+also requires tvOS 27.2. Enabling the preference does not guarantee enhancement
 on every source or prove physical-device picture quality or performance.
 The engine uses upstream's single privacy manifest, including local-media file
 timestamps; FFmpeg's applicable frameworks now carry their own manifests.
@@ -1075,6 +1144,12 @@ channel PCM, including for E-AC-3/JOC sources; native E-AC-3/JOC stream-copy rem
 unaffected. Explicit track selections, language preferences, buffering and
 progressive segment delivery defaults are unchanged.
 
+Native E-AC-3/JOC stream-copy keeps spatial audio until the viewer chooses
+**Keep on** in the Volume Boost alert. On a compatible OS 27 local remux, the
+player reads 5.1 or 7.1 PCM from the same item. Native audio continues until
+the boosted surround renderer is ready. **Disable for spatial audio** keeps
+the original mix without changing boost on ordinary videos. The choice carries
+to other eligible tracks for the same profile on this device.
 Compatible native spatial audio remains system-owned. Plozz does not override
 the OS's Spatial Audio or head-tracking choices. Source format labels do not
 promise separate height-channel output. Diagnostic parsing retains recognized
@@ -1212,6 +1287,17 @@ for every remaining video or audio feature. The engine still includes Dolby-rela
 code, including MEL metadata conversion. Open-source licensing and Apple API availability
 are not a substitute for reviewing the actual shipped implementation and applicable
 third-party rights.
+
+## Remote HEVC Matroska startup
+
+When playing an original HTTP(S) file identified as HEVC in Matroska,
+Plozzigen lets AVPlayer read fragments of each local HLS segment as they are
+written. Otherwise, a high-bitrate opening with widely spaced keyframes can
+keep a playable movie waiting for a complete segment until the 30-second
+startup watchdog abandons it. Neither the watchdog nor the media probe changes.
+Live streams, server renditions, downloads, and custom network-file readers
+keep their existing delivery. A connection slower than the video may still
+need to buffer during playback.
 
 ## Remote AV1 Matroska startup
 
@@ -1427,6 +1513,23 @@ Typed failures are captured before teardown; output codec/range are separate
 from source metadata and negotiated output. Live playback records the existing
 typed failure evidence even when there is no server reporting callback; unknown
 live provider identity remains unknown rather than being labelled IPTV.
+
+On demand, `loading.positionSeconds` is the effective start passed to the engine
+after resume rewind. `firstFrame` and `stopped` record the engine clock in whole
+seconds only when it is ready. Native failure snapshots distinguish an item
+with no buffered media at capture time from a missing or unread item.
+Network-file failures in both the error details and the submitted journal distinguish
+source resolution, a failed byte read, and a player failure without an outstanding
+read error. They record whether bytes reached the player, a fixed classification
+of the file prefix (for example EBML or HTML), and any available demux error code.
+WebDAV evidence identifies the last opening request or failed read,
+its HTTP status, redirect/delivery mode, requested and returned ranges, byte counts
+and validator checks. Missing fields mean no observation, not a successful check.
+No URLs, filenames, header values, media bytes or raw errors are exported.
+Stalls, rebuffering and stops include available pipeline counters, including
+dropped video frames; the journal's `discarded` count refers to diagnostic
+entries, not frames. A missing journal before first playback is normal;
+corrupt or unreadable files still produce a storage error.
 
 Recording neither reads AVPlayer logs nor performs disk I/O. A utility queue
 coalesces writes, retaining at most 256 entries and 128 KiB for 48 hours.

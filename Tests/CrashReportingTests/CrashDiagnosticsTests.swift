@@ -59,7 +59,7 @@ final class CrashDiagnosticsTests: XCTestCase {
                     return SentryId()
                 },
                 captureFeedback: { _ in SentryId() }
-            ), enabled)
+            ).isQueued, enabled)
             XCTAssertEqual(exports, enabled ? 1 : 0)
             XCTAssertEqual(searchExports, enabled ? 1 : 0)
             XCTAssertEqual(captures, enabled ? 1 : 0)
@@ -70,10 +70,17 @@ final class CrashDiagnosticsTests: XCTestCase {
     func testPlaybackEvidenceSharesTheConsentedAttachment() async {
         let journal = PlaybackDiagnosticJournal(url: nil)
         let scope = DiagnosticExportScope()
+        var file = NetworkFilePlaybackEvidence(stage: .read)
+        file.transport = .webDAV
+        file.reason = .unsupportedRange
+        file.request = .init(.rangeRead, start: 4096, end: 8191)
+        file.request?.status = 200
+        let issue = PlaybackDiagnosticReport.onDemand(error: .playback(.init(kind: .unknown)),
+                                                      provider: .mediaShare, engine: .plozzigen, stage: .opening, networkFile: file)
         journal.record(
             .failed, session: UUID(), attempt: UUID(),
-            facts: .init(provider: .plex, engine: .plozzigen),
-            failure: .init(.serverHTTP(503)),
+            facts: .init(provider: .mediaShare, engine: .plozzigen),
+            failure: .init(.playback(.init(kind: .unknown)), networkFile: file),
             pipeline: .init(.init(bufferedSecondsAhead: 0.25, audioPipelineDescription: "PRIVATE-PIPELINE"))
         )
         await journal.flush()
@@ -87,7 +94,7 @@ final class CrashDiagnosticsTests: XCTestCase {
         for enabled in [false, true] {
             var captures = 0
             XCTAssertEqual(CrashDiagnostics.send(
-                note: "Playback failed", isEnabled: enabled,
+                note: "Playback failed", isEnabled: enabled, issue: issue,
                 sourceDiagnostics: { self.sourceExport(scope: scope) },
                 playbackDiagnostics: playback,
                 captureEvent: { _, attachment in
@@ -98,14 +105,19 @@ final class CrashDiagnosticsTests: XCTestCase {
                     let snapshots = playback?["failureSnapshots"] as? [[String: Any]]
                     let failures = snapshots?.first?["entries"] as? [[String: Any]]
                     XCTAssertEqual(failures?.first?["event"] as? String, "failed")
-                    XCTAssertEqual((failures?.first?["failure"] as? [String: Any])?["httpStatus"] as? Int, 503)
+                    let file = (failures?.first?["failure"] as? [String: Any])?["networkFile"] as? [String: Any]
+                    XCTAssertEqual(file?["reason"] as? String, "unsupportedRange")
+                    XCTAssertEqual((file?["request"] as? [String: Any])?["status"] as? Int, 200)
+                    let details = self.payload(attachment)["issueDetails"] as? String
+                    XCTAssertTrue(details?.contains("file_request_start=4096") == true)
+                    XCTAssertTrue(details?.contains("file_http_status=200") == true)
                     XCTAssertEqual((failures?.first?["pipeline"] as? [String: Any])?["bufferedSeconds"] as? Double, 0.25)
                     XCTAssertFalse(String(decoding: attachment.data ?? Data(), as: UTF8.self).contains("PRIVATE-PIPELINE"))
                     XCTAssertLessThanOrEqual(attachment.data?.count ?? Int.max, 4 * 1_024 * 1_024)
                     return SentryId()
                 },
                 captureFeedback: { _ in SentryId() }
-            ), enabled)
+            ).isQueued, enabled)
             XCTAssertEqual(captures, enabled ? 1 : 0)
         }
     }
@@ -131,7 +143,7 @@ final class CrashDiagnosticsTests: XCTestCase {
             },
             captureEvent: { _, _ in XCTFail("No consent"); return .empty },
             captureFeedback: { _ in XCTFail("No consent"); return .empty }
-        ))
+        ).isQueued)
         XCTAssertEqual(snapshots, 0)
         XCTAssertTrue(CrashDiagnostics.send(
             note: "Sources disappeared", isEnabled: true,
@@ -141,13 +153,14 @@ final class CrashDiagnosticsTests: XCTestCase {
                 return SentryId()
             },
             captureFeedback: { _ in SentryId() }
-        ))
+        ).isQueued)
         XCTAssertEqual(snapshots, 1)
     }
 
     @MainActor
     func testSubmissionLinksExplicitFeedbackWithoutIncludingItInTheTechnicalAttachment() {
         let capturedID = SentryId()
+        var attachmentReference: String?
         var didCaptureEvent = false
         var didCaptureFeedback = false
 
@@ -164,6 +177,8 @@ final class CrashDiagnosticsTests: XCTestCase {
                 XCTAssertEqual(attachment.contentType, "application/json")
                 XCTAssertEqual(self.payload(attachment)["format"] as? String, "plozz-user-diagnostics-2")
                 XCTAssertNil(self.payload(attachment)["issueDetails"], "Settings sends have no selected error.")
+                attachmentReference = self.payload(attachment)["reference"] as? String
+                XCTAssertEqual(SentryCrashReporter.prepareEvent(event)?.tags?["report.reference"], attachmentReference)
                 XCTAssertFalse(String(decoding: attachment.data ?? Data(), as: UTF8.self).contains("Sources disappeared"))
                 return capturedID
             },
@@ -177,11 +192,18 @@ final class CrashDiagnosticsTests: XCTestCase {
                 XCTAssertEqual(payload["message"] as? String, "Sources disappeared")
                 XCTAssertEqual(payload["source"] as? String, "custom")
                 XCTAssertEqual(payload["associated_event_id"] as? String, capturedID.sentryIdString)
+                XCTAssertEqual(SentryCrashReporter.prepareEvent(feedback)?.tags?["report.reference"], attachmentReference)
                 return SentryId()
             }
         )
 
-        XCTAssertTrue(sent)
+        guard case .queued(let reference) = sent else { return XCTFail("Expected a queued reference") }
+        XCTAssertEqual(reference.code, attachmentReference)
+        XCTAssertEqual(reference.code.count, 5)
+        XCTAssertEqual(URLComponents(url: reference.issueDraftURL, resolvingAgainstBaseURL: false)?.queryItems, [
+            URLQueryItem(name: "template", value: "bug_report.yml"),
+            URLQueryItem(name: "report-code", value: reference.code)
+        ])
         XCTAssertTrue(didCaptureEvent)
         XCTAssertTrue(didCaptureFeedback)
     }
@@ -208,14 +230,14 @@ final class CrashDiagnosticsTests: XCTestCase {
                     return SentryId()
                 }
             )
-            XCTAssertEqual(sent, expected)
+            XCTAssertEqual(sent.isQueued, expected)
             XCTAssertEqual(captured, expected)
         }
     }
 
     @MainActor
     func testInactiveReportingSubmitsNeitherEventNorFeedback() {
-        XCTAssertFalse(CrashDiagnostics.send(
+        XCTAssertEqual(CrashDiagnostics.send(
             note: "note", isEnabled: false,
             captureEvent: { _, _ in
                 XCTFail("Inactive reporting must not capture diagnostics.")
@@ -225,13 +247,13 @@ final class CrashDiagnosticsTests: XCTestCase {
                 XCTFail("Inactive reporting must not capture feedback.")
                 return .empty
             }
-        ))
+        ), .failed)
     }
 
     @MainActor
     func testRejectedEventDoesNotReportSuccessOrSubmitUnlinkedFeedback() {
         var didCaptureEvent = false
-        XCTAssertFalse(CrashDiagnostics.send(
+        XCTAssertEqual(CrashDiagnostics.send(
             note: "note", isEnabled: true,
             sourceDiagnostics: { self.sourceExport() },
             captureEvent: { _, _ in
@@ -242,14 +264,14 @@ final class CrashDiagnosticsTests: XCTestCase {
                 XCTFail("Rejected diagnostics must not create feedback.")
                 return .empty
             }
-        ))
+        ), .failed)
         XCTAssertTrue(didCaptureEvent)
     }
 
     @MainActor
     func testRejectedFeedbackDoesNotReportSuccess() {
         var didCaptureFeedback = false
-        XCTAssertFalse(CrashDiagnostics.send(
+        let result = CrashDiagnostics.send(
             note: "note", isEnabled: true,
             sourceDiagnostics: { self.sourceExport() },
             captureEvent: { _, _ in SentryId() },
@@ -257,7 +279,8 @@ final class CrashDiagnosticsTests: XCTestCase {
                 didCaptureFeedback = true
                 return .empty
             }
-        ))
+        )
+        guard case .reportWithoutMessage = result else { return XCTFail("Expected a partial submission") }
         XCTAssertTrue(didCaptureFeedback)
     }
 
@@ -298,7 +321,7 @@ final class CrashDiagnosticsTests: XCTestCase {
                     XCTFail("No feedback without a message")
                     return .empty
                 }
-            ))
+            ).isQueued)
         }
     }
 
@@ -329,7 +352,7 @@ final class CrashDiagnosticsTests: XCTestCase {
                 XCTAssertEqual(feedback.context?["feedback"]?["message"] as? String, "Playback failed")
                 return SentryId()
             }
-        ))
+        ).isQueued)
         XCTAssertTrue(didCaptureFeedback)
     }
 
@@ -394,7 +417,7 @@ final class CrashDiagnosticsTests: XCTestCase {
             sourceDiagnostics: { self.sourceExport() },
             captureEvent: { _, _ in SentryId() },
             captureFeedback: { client.capture(event: $0) }
-        ))
+        ).isQueued)
         XCTAssertTrue(didPrepareFeedback)
     }
 
@@ -532,7 +555,7 @@ final class CrashDiagnosticsTests: XCTestCase {
                 XCTAssertEqual(feedback.context?["feedback"]?["message"] as? String, "My report message")
                 return SentryId()
             }
-        ))
+        ).isQueued)
     }
 
     private func sourceExport(scope: DiagnosticExportScope = DiagnosticExportScope()) -> LiveTVSourceDiagnostics.Export {

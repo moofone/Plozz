@@ -68,7 +68,7 @@ public struct PlaybackVersionChoiceView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark") { model.cancel() }
+                            Button("Close", systemImage: "xmark") { model.cancelPrompt(prompt.id) }
                                 .labelStyle(.iconOnly)
                                 .accessibilityIdentifier("version-choice-cancel")
                         }
@@ -78,18 +78,51 @@ public struct PlaybackVersionChoiceView: View {
             #else
             VStack(spacing: 0) {
                 PlaybackVersionChoiceContent(model: model, prompt: prompt)
-                Button("Cancel") { model.cancel() }
+                Button("Cancel") { model.cancelPrompt(prompt.id) }
                     .plozzActionButton(role: .secondary)
                     .accessibilityIdentifier("version-choice-cancel")
                     .padding()
             }
             #if os(tvOS)
-            .onExitCommand { model.cancel() }
+            .onExitCommand { model.cancelPrompt(prompt.id) }
             #endif
             #endif
         }
     }
 }
+
+#if os(iOS)
+/// The full-screen player can inherit a browsing NavigationStack. Keep its Close
+/// action inside the player rather than installing it on that stack's toolbar.
+public struct PlayerVersionChoiceOverlay: View {
+    let model: PlaybackVersionChoiceModel
+    @Environment(\.themePalette) private var palette
+
+    public init(model: PlaybackVersionChoiceModel) { self.model = model }
+
+    public var body: some View {
+        if let prompt = model.prompt {
+            PlaybackVersionChoiceContent(model: model, prompt: prompt)
+                .safeAreaInset(edge: .top) {
+                    HStack {
+                        Button("Close", systemImage: "xmark") { model.cancelPrompt(prompt.id) }
+                            .plozziOSPageAction()
+                            .accessibilityIdentifier("version-choice-cancel")
+                        if !prompt.needsIntroduction {
+                            Text("Choose a version")
+                                .font(.headline)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                }
+                .background(palette.backgroundBase.ignoresSafeArea())
+                .tint(palette.accent)
+        }
+    }
+}
+#endif
 
 private struct PlaybackVersionChoiceContent: View {
     let model: PlaybackVersionChoiceModel
@@ -100,7 +133,6 @@ private struct PlaybackVersionChoiceContent: View {
             FirstUseChoiceView(
                 symbol: "square.stack",
                 title: "How should versions be selected?",
-                message: "Ask each time, let Plozz choose, or use the server's first version.",
                 actions: [
                     .init("Ask every time", identifier: "version-choice-ask") {
                         model.chooseMode(.askEveryTime, promptID: prompt.id)
@@ -113,7 +145,7 @@ private struct PlaybackVersionChoiceContent: View {
                     }
                 ],
                 footer: "Change this any time in Settings > Playback > Version selection.",
-                messageAccessory: AnyView(AutomaticVersionInfoButton())
+                titleAccessory: AnyView(AutomaticVersionInfoButton())
             )
         } else {
             PlaybackVersionChoiceList(prompt: prompt) {
@@ -167,6 +199,7 @@ private struct PlaybackVersionChoiceList: View {
         }
         #if os(tvOS)
         .defaultFocus($focusedID, prompt.selectedVersionID ?? prompt.versions.first?.id, priority: .userInitiated)
+        .onAppear { focusedID = prompt.selectedVersionID ?? prompt.versions.first?.id }
         #endif
     }
 }

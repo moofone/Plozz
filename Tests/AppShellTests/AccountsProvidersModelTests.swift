@@ -111,6 +111,43 @@ final class AccountsProvidersModelTests: XCTestCase {
         XCTAssertTrue(model.activeAccountIDs.isSubset(of: ["a", "b"]))
     }
 
+    func testUpgradeKeepsLegacySignInsWhenOneShareCredentialIsUnavailable() throws {
+        let secrets = InMemorySecureStore()
+        let original = AccountStore(
+            secureStore: secrets, mediaCredentialVault: MediaCredentialVault(secureStore: secrets),
+            credentialJournal: try CredentialMutationJournal(store: DurableLocalStateStore(secureStore: InMemorySecureStore()))
+        )
+        for (id, kind) in [("plex", ProviderKind.plex), ("jellyfin", .jellyfin), ("emby", .emby),
+                           ("disabled", .plex), ("removed", .emby), ("share", .mediaShare)] {
+            try original.add(account(id: id, host: "\(id).example", provider: kind), token: "fixture-\(id)")
+        }
+        original.setActiveAccountIDs(["plex", "jellyfin", "emby", "removed", "share"])
+        let profileStore = ProfileStore(defaults: makeDefaults())
+        let viewer = Profile(id: "legacy", name: "Viewer")
+        let restricted = Profile(id: "restricted", name: "Restricted")
+        profileStore.saveProfiles([viewer, restricted])
+        profileStore.setActiveProfileID(viewer.id)
+        profileStore.setActiveAccountIDs([], forProfile: restricted.id)
+
+        func launch(_ store: AccountStore) -> AccountsProvidersModel {
+            let hub = AccountsProvidersModel(accountStore: store, registry: ProviderRegistry(),
+                                             profilesModel: ProfilesModel(store: profileStore), removedAccountIDs: { ["removed"] })
+            hub.tokenResolver = { store.token(for: $0) }
+            for kind in [ProviderKind.plex, .emby, .jellyfin] {
+                hub.registry.register(kind) { LiveTVAccountsTestProvider(session: $0.session) }
+            }
+            hub.reloadAccounts()
+            return hub
+        }
+
+        let degraded = launch(AccountStore(secureStore: secrets))
+        XCTAssertEqual(Set(degraded.homeAccounts.map(\.account.id)), ["plex", "jellyfin", "emby"])
+        XCTAssertNil(degraded.provider(forAccountID: "share"))
+        XCTAssertEqual(Set(profileStore.activeAccountIDs(forProfile: viewer.id) ?? []), ["plex", "jellyfin", "emby", "share"])
+        XCTAssertEqual(profileStore.activeAccountIDs(forProfile: restricted.id), [])
+        XCTAssertEqual(launch(original).activeAccountIDs, ["plex", "jellyfin", "emby", "share"])
+    }
+
     private func makeHistoryModel() throws -> (AccountsProvidersModel, ProfilesModel) {
         let (model, store, profiles) = try makeModel(accountIDs: [("server", "server.test")])
         try store.add(account(id: "a", host: "share.test", provider: .mediaShare), token: "fixture")
@@ -388,6 +425,44 @@ final class AccountsProvidersModelTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(model.provider(forAccountID: "a") as? LiveTVAccountsTestProvider) === first)
     }
 
+    func testReloadPreservesUnchangedSharesAndRetiresChangedOrDisabledShares() throws {
+        let (model, store, profiles) = try makeModel(accountIDs: [])
+        let smb = account(id: "smb", host: "smb.test", provider: .mediaShare)
+        var webDAV = account(id: "webdav", host: "webdav.test", provider: .mediaShare)
+        webDAV.server.baseURL = URL(string: "https://webdav.test/media")!
+        try store.add(smb, token: "original")
+        try store.addMediaShare(webDAV, credential: .init(transport: .webDAV, authentication: .anonymous))
+        let profileID = profiles.activeProfileID
+        profiles.setActiveAccountIDs([smb.id, webDAV.id], for: profileID)
+        model.registry.register(.mediaShare) { LiveTVAccountsTestProvider(session: $0.session) }
+        model.tokenResolver = { store.token(for: $0) }
+        model.reloadAccounts()
+        let originalSMB = try XCTUnwrap(model.provider(forAccountID: smb.id) as? LiveTVAccountsTestProvider)
+        let originalWebDAV = try XCTUnwrap(model.provider(forAccountID: webDAV.id) as? LiveTVAccountsTestProvider)
+        XCTAssertEqual(originalWebDAV.session.accessToken, "")
+
+        for _ in 0..<3 {
+            model.reloadAccounts()
+            XCTAssertTrue((model.provider(forAccountID: smb.id) as? LiveTVAccountsTestProvider) === originalSMB)
+            XCTAssertTrue((model.provider(forAccountID: webDAV.id) as? LiveTVAccountsTestProvider) === originalWebDAV)
+        }
+
+        try store.add(smb, token: "replacement")
+        model.reloadAccounts()
+        let replacement = try XCTUnwrap(model.provider(forAccountID: smb.id) as? LiveTVAccountsTestProvider)
+        XCTAssertFalse(replacement === originalSMB)
+        XCTAssertEqual(replacement.session.accessToken, "replacement")
+        XCTAssertTrue((model.provider(forAccountID: webDAV.id) as? LiveTVAccountsTestProvider) === originalWebDAV)
+
+        profiles.setActiveAccountIDs([smb.id], for: profileID)
+        model.reloadAccounts()
+        XCTAssertNil(model.provider(forAccountID: webDAV.id))
+        profiles.setActiveAccountIDs([smb.id, webDAV.id], for: profileID)
+        model.reloadAccounts()
+        let reenabled = try XCTUnwrap(model.provider(forAccountID: webDAV.id) as? LiveTVAccountsTestProvider)
+        XCTAssertFalse(reenabled === originalWebDAV)
+    }
+
     func testAccountRecoveryRechecksProfileAndReloadsOnlyAfterSaving() throws {
         let (model, store, profiles) = try makeModel(accountIDs: [("a", "a.test")])
         model.reloadAccounts()
@@ -548,26 +623,6 @@ final class AccountsProvidersModelTests: XCTestCase {
         XCTAssertNil(model.primaryActiveAccount)
         XCTAssertTrue(model.activeAccountIDs.isEmpty)
         XCTAssertTrue(model.navigationAccounts.isEmpty)
-    }
-
-    func testSavedSignInRequiresVerifiedEndpointAccountAndCurrentMembership() throws {
-        let (model, _, profiles) = try makeModel(accountIDs: [("mine", "shared.test"), ("other", "shared.test")])
-        profiles.setActiveAccountIDs(["mine"], for: profiles.activeProfileID)
-        model.reloadAccounts()
-        let mine = try XCTUnwrap(model.accounts.first { $0.id == "mine" })
-        let other = try XCTUnwrap(model.accounts.first { $0.id == "other" })
-        XCTAssertEqual(model.savedSignIns(for: mine.server), [mine])
-        XCTAssertTrue(model.savedSignIns(for: other.server).isEmpty)
-        var alias = mine.server
-        alias.baseURL.appendPathComponent("another-instance")
-        XCTAssertTrue(model.savedSignIns(for: alias).isEmpty)
-        alias = mine.server
-        alias.id = mine.server.baseURL.absoluteString
-        XCTAssertTrue(model.savedSignIns(for: alias).isEmpty)
-        XCTAssertNoThrow(try model.confirmSavedSignIn(mine, for: mine.server))
-        profiles.select(profiles.add(name: "Other", activeAccountIDs: ["other"]).id)
-        XCTAssertThrowsError(try model.confirmSavedSignIn(mine, for: mine.server))
-        XCTAssertTrue(model.savedSignIns(for: mine.server).isEmpty)
     }
 
     func testStagedPlexIsNotAGrantAndFirstRunRetryRemainsAvailable() throws {

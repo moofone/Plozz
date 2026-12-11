@@ -3,12 +3,11 @@ import FeatureLiveTVCore
 import Foundation
 
 extension AccountsProvidersModel {
-    /// Settings model for per-provider IPTV backup server addresses; saving rebuilds that account's provider.
     public func makeLiveTVAlternateAddressesModel() -> LiveTVAlternateAddressesModel {
         LiveTVAlternateAddressesModel(
             load: { [weak self] in self?.alternateAddresses(accountID: $0) },
             save: { [weak self] accountID, urls in
-                guard let self else { return }
+                guard let self else { throw AppError.unauthorized }
                 try self.saveAlternateAddresses(accountID: accountID, urls: urls)
             }
         )

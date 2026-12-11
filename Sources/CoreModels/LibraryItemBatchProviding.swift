@@ -10,12 +10,31 @@ public protocol LibraryItemBatchProviding: MediaProvider {
     func libraryItems(ids: [String]) async throws -> [MediaItem]
 }
 
-/// Exact metadata batches include the same physical file versions as per-item
-/// detail. Only these providers can use a card batch as a download inventory.
-public protocol DownloadVersionBatchProviding: LibraryItemBatchProviding {}
+/// Exact file metadata requested by the download chooser, not by browsing cards.
+public protocol DownloadVersionBatchProviding: LibraryItemBatchProviding {
+    func downloadVersionItem(id: String) async throws -> MediaItem
+    func downloadVersionItems(ids: [String]) async throws -> [MediaItem]
+}
 
-/// A library can suggest local records for a page of catalog titles in one
-/// request. A title hit is not proof of identity or playback access.
-public protocol LibraryTitleBatchProviding: MediaProvider {
-    func libraryCandidates(titles: [String], kind: MediaItemKind) async throws -> [MediaItem]
+public extension DownloadVersionBatchProviding {
+    func downloadVersionItem(id: String) async throws -> MediaItem { try await item(id: id) }
+}
+
+/// Suggest viewer-scoped local records for up to 20 catalog titles of one kind.
+/// The caller still verifies identity, library visibility and playback access.
+public protocol LibraryCatalogCandidateProviding: MediaProvider {
+    func libraryCandidates(for items: [MediaItem], kind: MediaItemKind, excludingLibraries: [String]) async throws -> [MediaItem]
+}
+
+public extension MediaItem {
+    var catalogLookupTitles: [String] {
+        var titles: [String] = []
+        for value in [title, originalTitle].compactMap({ $0 }) {
+            let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !term.isEmpty && !titles.contains(where: { $0.caseInsensitiveCompare(term) == .orderedSame }) {
+                titles.append(term)
+            }
+        }
+        return titles
+    }
 }

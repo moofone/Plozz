@@ -85,6 +85,17 @@ public struct Profile: Codable, Hashable, Identifiable, Sendable {
     /// played as (see `plexHomeUserBindings`). Decoded with `decodeIfPresent`
     /// so older profile JSON without this field migrates to `nil` cleanly.
     public var avatarImageURL: String?
+    public var avatarPhotoSource: ProfilePhotoSource?
+    /// Credential-free public URL for a source-backed photo. Synced in place of a
+    /// device-local cached thumbnail so peers can render it before their own refresh.
+    public var avatarPhotoFallbackURL: String?
+    /// True for an explicit non-photo choice, false for the untouched suggested
+    /// avatar. Legacy profiles have no marker; don't replace their custom tiles.
+    public var avatarPhotoDeclined: Bool?
+    // Keep an older peer's wire representation until the next avatar edit.
+    // These are receiver-local, not part of ProfileSyncDTO.
+    var omitsSyncedPhotoChoice: Bool?
+    var omitsSyncedPhotoFallback: Bool?
 
     /// Optional emoji used as the profile avatar (opt-in). When non-nil the
     /// avatar renders this emoji as text on the colored tile — native Apple
@@ -349,6 +360,7 @@ public struct Profile: Codable, Hashable, Identifiable, Sendable {
         plexHomeUserAvatarURL: String? = nil,
         plexHomeUserBindings: [String: PlexHomeUserBinding]? = nil,
         avatarImageURL: String? = nil,
+        avatarPhotoSource: ProfilePhotoSource? = nil,
         avatarEmoji: String? = nil,
         avatarEmojiColorIndex: Int? = nil,
         seerrUserID: Int? = nil,
@@ -377,6 +389,8 @@ public struct Profile: Codable, Hashable, Identifiable, Sendable {
         self.plexHomeUserAvatarURL = plexHomeUserAvatarURL
         self.plexHomeUserBindings = plexHomeUserBindings
         self.avatarImageURL = avatarImageURL
+        self.avatarPhotoSource = avatarPhotoSource
+        self.avatarPhotoFallbackURL = Self.photoFallback(avatarImageURL, source: avatarPhotoSource, publicURL: nil)
         self.avatarEmoji = avatarEmoji
         self.avatarEmojiColorIndex = avatarEmojiColorIndex
         self.seerrUserID = seerrUserID
@@ -854,6 +868,32 @@ extension Profile {
             requiresPIN: plexHomeUserRequiresPIN,
             pinRequirementVerified: nil
         )
+    }
+
+    /// Sets the photo with its subscription. The fallback comes from `publicURL`,
+    /// or from a public `url`; a device-local cached thumbnail never travels.
+    public mutating func setAvatarPhoto(_ url: String?, source: ProfilePhotoSource?, publicURL: String? = nil) {
+        let fallback = Self.photoFallback(url, source: source, publicURL: publicURL)
+        if source != avatarPhotoSource || url != avatarImageURL || fallback != avatarPhotoFallbackURL {
+            omitsSyncedPhotoFallback = nil
+        }
+        omitsSyncedPhotoChoice = nil
+        avatarImageURL = url
+        avatarPhotoSource = source
+        avatarPhotoFallbackURL = fallback
+        if url != nil || source != nil { avatarPhotoDeclined = nil }
+    }
+
+    /// Only an unclaimed tile may start following its linked server user.
+    public var awaitsServerPhoto: Bool {
+        guard avatarImageURL == nil, avatarPhotoSource == nil else { return false }
+        if let avatarPhotoDeclined { return !avatarPhotoDeclined }
+        return avatarEmoji == nil && avatarSymbol == Self.defaultAvatarSymbols[0]
+    }
+
+    private static func photoFallback(_ url: String?, source: ProfilePhotoSource?, publicURL: String?) -> String? {
+        guard source != nil else { return nil }
+        return SyncURLSanitizer.sanitize(string: publicURL ?? (ProfilePhotoSource.isCachedPhotoURL(url) ? nil : url))
     }
 
     /// Writes (or clears) the Plex Home-user binding for `accountID`. Returns

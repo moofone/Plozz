@@ -1,6 +1,6 @@
 # AppShell
 
-Mobile Downloads, Discover, and Music use a large leading title beside their
+Mobile Downloads and Music use a large leading title beside their
 circular page actions. This single header row scrolls with the content. More
 navigation and the regular-width sidebar toggle retain their native bar.
 Profiles, the Downloads gear and Discover filter share
@@ -9,13 +9,16 @@ separate page-specific top or horizontal padding.
 
 Search uses the same header and action geometry, including its editing Cancel
 button. Its field, section headings, and artwork share the header's horizontal
-inset. The title still collapses while searching, and results scroll behind the
-transparent field header without replacing the text field.
+inset. In Discover, the title and actions scroll away; the same field stays
+at the top while posters scroll behind it. Editing also collapses the title.
 
 On iOS, tapping the selected navigation item returns the current page's vertical
 scroller to the top, including with the opaque tab bar. Switching destinations
-preserves their scroll positions. Horizontal media rows remain untouched, Settings
-remains an action, and native navigation/delegate handling is preserved.
+preserves their scroll positions. Tapping Search a second time also focuses
+the field without clearing the query. Horizontal media rows remain untouched,
+and Settings remains an action.
+On iOS 18, Home keeps the native bottom tab bar background visible over artwork.
+Top tabs and the overlapping sidebar retain their transparent treatment.
 
 The composition root. Wires every other module into a single running app
 and owns the top-level navigation, profile selection, and provider
@@ -122,19 +125,22 @@ registry.
   Live-only IPTV profiles default to Live TV, including when discovery is
   configured; actual movie/show libraries retain the normal Home default.
 
-- **Discover is optional and adult-profile-only.** Every navigation style uses
-  the shared navigation policy: Seerr configuration enables Discover by default,
-  while explicit Show/Hide choices survive connection changes. Child profiles
-  cannot expose it through navigation customization or a restored selection;
+- **Discover is part of Search, not a separate tab.** A restored Discover
+  selection resolves to Search. Under **Screens & Navigation → Search**, adults
+  can turn off **Show Discover in Search** for their profile. Feeds default on
+  even without Seerr or if the retired Discover tab was hidden. Child profiles
+  cannot expose them through navigation customization or a restored selection;
   a parental Settings unlock does not override this restriction.
   TV and mobile reuse their existing media rails and detail/request flows.
   The shared page offers Trending, Popular Movies, Upcoming Movies, Popular
   Series, and Upcoming Series, with profile-scoped Available now and Hide watched
   filters in the standard filter menu. Upcoming Series means first premieres,
-  not returning seasons. On iPhone and iPad, the profile action occupies the
-  trailing primary toolbar position, with filters to its left.
+  not returning seasons. Browse filters apply before a query; they do not
+  narrow typed library results.
   Available now requires verified access through the
   active profile's enabled libraries, never Seerr's global availability alone.
+  An empty or stale identity index does not prevent Plex, Jellyfin, or Emby
+  from finding a verified local copy on a new Discover page.
   Available now hides both upcoming feeds and suspends their page requests;
   turning it off restores their retained pages or loads their first page.
   Changing filters resets each horizontal rail to its leading edge without
@@ -142,7 +148,7 @@ registry.
   Identity-index updates revalidate loaded cards without resetting pagination.
   Pending profile-scoped watched changes survive revalidation and pagination;
   confirmed optimistic changes retire so later server updates remain authoritative.
-  With Seerr disconnected, manually enabled Discover browses public metadata.
+  With Seerr disconnected, Discover browses public metadata.
   Public requests reload the household's saved TMDb credential off the UI thread;
   requesting still requires Seerr. A configured but unreachable Seerr reports
   retryable errors rather than silently switching services.
@@ -451,9 +457,44 @@ registry.
 
 ## Appearance onboarding
 
-Apple TV first-run and new-profile setup share Theme then Navigation. Continue
-or Menu on Navigation completes appearance setup, including the durable profile
-resume marker and Plex identity reconciliation. There is no Home layout setup
+On Apple TV, iPhone, and iPad, the app verifies the saved household before
+starting sign-in. The remembered viewer is resolved against that same roster.
+If the roster or a still-authoritative legacy parental PIN cannot be read, Retry
+reloads them without replacing the viewer or changing which servers they can use.
+
+On Apple TV, iPhone, and iPad, Continue saves the profile details and opens the
+first-run provider picker if the profile has no sources. Back revisits the previous
+step: the same profile can be renamed, a connected source does not require another
+sign-in, and library and appearance choices are retained. Close pauses setup at the
+profile picker. Reopening the profile resumes the first unfinished step on that
+device, even after revisiting an earlier page or restarting the app. A resume marker
+never grants source access or skips a PIN. Standalone users can choose Not Now to continue
+without a source and return later to connect Plex to the same named profile.
+When connecting all Plex Home users, the viewer chooses
+their identity before import so an unmatched viewer keeps their local profile.
+Pausing at the Plex Home chooser retains only that profile's local account and
+credential-revision references. Resuming verifies them and fetches the roster
+again; the paused choice itself never connects a source.
+Profiles that already have sources keep their Libraries step; another
+profile's memberships are never inherited. On Apple TV, a protected Plex
+viewer's library list loads after PIN approval without reopening the page.
+
+On iPhone and iPad, first-run and new-profile setup preview the selected theme and
+Gradient Backgrounds setting directly on the Appearance page. Both choices are
+saved to the active profile and can be changed later in Settings.
+Imported Plex Home viewers still confirm their own libraries before watchlist import.
+Mobile setup waits for viewer verification and the profile picker to finish before
+showing Libraries; it does not ask an already mapped viewer to add another Plex login.
+
+Apple TV first-run and new-profile setup share Theme then Navigation. In added-profile
+setup, Menu goes back from Navigation to Theme; Continue advances to the PIN offer.
+The PIN offer uses the same Back/Close header, leaving only No PIN and Create PIN
+in the action row. Back from the keypad returns to the offer.
+Pages with a Back/Close header start focus in the page, not the header. On Choose
+your libraries, focus starts on the first library when available. Choose later
+remains usable during discovery. If you move up to the header while waiting,
+new rows do not steal focus; Down enters the list.
+First-run Navigation still accepts Continue or Menu to finish. There is no Home layout setup
 step or upgrade introduction. Existing navigation introductions remain available.
 
 Fresh profiles use the hero above Showcase rows. Settings > Home exposes

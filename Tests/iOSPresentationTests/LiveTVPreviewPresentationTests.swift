@@ -921,8 +921,8 @@ private final class PreviewState {
     var showsPreview = false
 }
 
-private struct PreviewGuideFixture: View {
-    let state: PreviewState
+struct PreviewGuideFixture: View {
+    private let state: PreviewState
     @State private var model = LiveTVPrototypeModel()
     @State private var imports = LiveTVPrototypeImportModel(configuration: .empty)
     @State private var selection = LiveTVGuideHeroSelection()
@@ -931,6 +931,17 @@ private struct PreviewGuideFixture: View {
     @State private var offset: TimeInterval = 0
     @State private var time = Date()
     @State private var timeline: CGFloat = 0
+
+    fileprivate init(state: PreviewState) {
+        self.state = state
+    }
+
+    init(model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel, now: Date) {
+        state = PreviewState()
+        _model = State(initialValue: model)
+        _imports = State(initialValue: imports)
+        _time = State(initialValue: now)
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -954,7 +965,7 @@ private struct PreviewGuideFixture: View {
                         isRestoringFocus: false, restoresPlaybackFocus: false, watchOrigin: nil,
                         focusRestored: { _ in }, tune: { _ in }, details: { _ in },
                         openControls: {}, openSources: {}, openGuideTime: {}, openToolbar: nil,
-                        isLoading: false, loadFailed: false, reload: {}
+                        isLoading: model.channels.isEmpty && imports.isLoading, loadFailed: false, reload: {}
                     )
                 }
             }

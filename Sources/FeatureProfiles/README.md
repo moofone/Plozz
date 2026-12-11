@@ -46,7 +46,18 @@ household multi-user UI on top of `CoreModels.ProfileStore`.
   unlock state, source enablement, or Kids restrictions. It does not add a local
   PIN gate; live Plex checks still decide whether authorization is required.
 - `ProfilePhotoCandidate` — value type for profile photos borrowed from
-  connected accounts and Plex Home users.
+  connected accounts and Plex Home users. A choice follows the server identity,
+  even when its photo moves to a different URL. Both apps refresh eligible
+  connected sources at launch and on foreground return. Emby/Jellyfin and
+  Subsonic supply authenticated image bytes; Plex and Silo supply image URLs.
+  An unchanged URL can return new pixels. Thumbnails are cached locally without
+  credentials. Offline or failed requests keep the last photo; a confirmed
+  removal restores the fallback without forgetting the selection.
+  When Plex refuses Home roster access with a server-scoped token, saved
+  public Plex thumbnails can refresh without switching users. An untouched
+  suggested avatar follows the linked identity, or a single explicitly selected
+  non-Plex login when there is no other identity. An ambiguous household
+  selection never chooses a photo. Picking a symbol or emoji opts out.
 - `ProfileActionsList` — shared profile management actions. Settings pages use
   separate native groups for appearance/locks/Kids, device-wide automatic sign-in,
   and deletion; mobile groups own row insets rather than wrapping padded rows.
@@ -85,6 +96,9 @@ household multi-user UI on top of `CoreModels.ProfileStore`.
   household accounts. Saved IDs remain available for sync and reconnection.
   New profiles start empty. On upgrade, a legacy profile without a selection
   keeps the accounts it previously used; it does not gain later additions.
+  Migration reads the saved account IDs, not the credentials for each server.
+  An unavailable network share cannot hide other servers or block the restore
+  of a profile's already selected servers.
   If conversion is interrupted before a viewer's selection is available, sync
   keeps its last known copy without granting access from it. A retry that finds
   conversion already finished reloads each viewer's saved selection, including

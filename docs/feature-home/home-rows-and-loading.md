@@ -8,7 +8,16 @@ its first content, together over 350 ms. Skeletons and page controls remain
 visible while waiting. Refreshing, scrolling and returning from detail or
 playback do not start another fade. Reduce Motion skips the animation.
 
-## Upcoming and Coming Soon
+Both shells construct Home from prepared memory only. If the profile's files
+are cold, the existing Home load prepares the rows, hero and exposure history
+off the main actor before fetching providers. It checks authorization and load
+ownership again before publishing. The active reader retains its prepared values
+if another profile evicts them from the shared cache, but respects later writes
+and clears for its own profile. Both shells seed the hero from the prepared
+lineup before live curation. If the first refresh fails, restored discovery rows
+remain visible; Continue Watching still waits for live data.
+
+## Upcoming
 
 `UpcomingFeedLoader` builds the personal release agenda from the active profile's
 authorized accounts, resolved universal watchlist and own Seerr requests. It reads
@@ -160,7 +169,7 @@ date rails; native focus brings the header back into view. On mobile, Calendar
 and Filters remain in the native navigation toolbar while the agenda scrolls,
 without a duplicate page title. The shared
 active-profile Settings control sits separately to their right, both in the
-Upcoming tab and when opened from Coming Soon.
+Upcoming tab and when opened from a Home row.
 The partial-refresh footer applies to the entire feed, not the final date:
 it preserves Retry when history, requests, or release-date lookups fail, even
 when other sources supplied usable releases.
@@ -197,11 +206,9 @@ shared `MediaRowScroll` layout and focus-lift clearance. Date rails live in a la
 vertical stack, matching Home's scrolling structure. Release IDs remain the card
 identity, preserving separate releases of the same title, episode captions, and
 Hide title actions. Episode numbers or grouped episode counts appear in the
-poster's subtitle, without extra containers
-or changes to the underlying detail-navigation item. Coming Soon uses full-size landscape
-media cards on both platforms, with the shared Home headings, spacing, captions
-and mobile row footprint. Dates and episode information use the shared artwork
-status cue rather than a separate compact-row design.
+poster's subtitle, without extra containers or changes to the underlying
+detail-navigation item. The Upcoming Home row uses the artwork cards
+described below.
 
 On TV, a seven-day calendar sits above the date rails and scrolls away with them.
 Initial entry focuses the selected day so the strip remains visible.
@@ -224,7 +231,7 @@ actual focus retains the much stronger native highlight and contrasting text.
 
 The presentation hosts support `--upcoming-capture-fixture` (Upcoming) and
 `--upcoming-capture-fixture --capture-home` (the production Home screen with
-Continue Watching, Coming Soon and Recently Added). These previews use sample
+Continue Watching, Upcoming and Recently Added). These previews use sample
 dates/history and public artwork, not a signed-in account; Home's hero is disabled.
 Mobile previews mount the production `PlozziOSTabShell`, including its navigation
 and appearance bridges, with a seeded feed loader rather than live release lookup.
@@ -300,10 +307,54 @@ fallback failures remain distinguishable from that result.
 Unavailable listings are not cached as authoritative negatives, so Retry
 can recover subject to the provider's existing outage cooldown.
 
-Coming Soon is an ordinary Home row, enabled by default while respecting explicit
-hiding, renaming and saved ordering. It previews the next announced event per
-title, at most 20 cards, independently of agenda filters. Its See All action
-opens Upcoming even when that destination is hidden from primary navigation.
+Home has one Upcoming row by default. It shows the next matching event for each
+title, ordered by date: digital movie releases, series premieres, season premieres,
+and other episodes. In Home rows, edit Upcoming to choose which categories it
+includes. In **Add row → Custom row → Content**, choosing **Upcoming** alone creates another independently named and
+positioned row; for example, keep movies and premieres together and put weekly
+episodes in their own row. Each row filters before taking its first 20 titles.
+All copies skip episodes the active viewer has watched. While a playable episode
+is in the viewer's visible Continue Watching row, Home omits that show's next date.
+Home uses the current history row for that decision, even if the calendar was
+loaded earlier. Once the viewer catches up, the next announced release can return.
+A visible Home rechecks provider history at a listed episode's air time, or at the
+local day boundary for a date-only listing. If Home was covered, it catches up on
+return. If an older history read is still running, Home fetches again after it finishes.
+A release date alone never creates a
+playable card or overrides the viewer's Next Up settings. An episode with
+a known air time drops out at that time; a date-only episode stays eligible through
+its local air date unless the viewer's episode history rules it out. A batch shows
+only its remaining episodes and counts as a premiere while it includes the opener.
+The full calendar keeps the original release dates and complete batches.
+Upcoming rows default to artwork cards. On iPhone and iPad their
+artwork matches landscape Continue Watching's series-artwork width, height,
+and gaps at the same density and text size. Apple TV retains its 4:3 layout. Like Continue Watching,
+they mirror the bottom edge of the picture beneath the logo (or text title),
+release cue, and date. The mirror starts at the same height proportion as on
+landscape Continue Watching cards, regardless of footer text size. The join stays
+sharp; the reflection gradually softens near its foot. Reduce Transparency keeps
+the whole reflection sharp. The release cue sits 12 pt below the logo or
+fallback title. It uses the same text size as Continue Watching's episode
+label, but with medium rather than semibold weight.
+A subtle gradient replaces a solid text background.
+On iPhone and iPad, Home remembers each artwork row's leading release while the
+page is open. If a refresh temporarily removes the row, it reopens on that
+release when it is still present, without retaining the old feed.
+The date has two lines: an abbreviated weekday for the viewer’s current calendar
+week, or an abbreviated month otherwise, above the day number. The lines align
+at their visible trailing edges, including for narrow digits. The number always
+shares its baseline with the release cue. The footer places that baseline and
+both side edges at the Continue Watching content inset. These are part of the card,
+not optional captions. Editing a row can restore Posters or Landscape independently,
+or select Featured; saved overrides are not migrated. Poster and Landscape keep
+their usual caption policy. Showcase still reports the focused release to the hero.
+The calendar keeps its date headings
+even with labels off; its poster captions describe the episode or premiere without
+repeating the heading date.
+Each row respects hidden titles but not agenda filters. Removing the built-in
+Coming Soon row doesn't combine saved preferences or change the calendar.
+See All on any Upcoming row opens the full Upcoming
+agenda even when that destination is hidden from primary navigation.
 The destination participates in all TV navigation styles and mobile's existing
 tab/More/sidebar arrangement. The TV Home row uses the shared native media rail,
 including Showcase card-focus reporting and the standard browse action.
@@ -357,8 +408,8 @@ cannot wait indefinitely for a slow source. Measure from the **profile tap**,
 including the transition, rather than starting the clock when Home is revealed.
 
 Mobile Home evaluates its `HOMEFRAME` diagnostic key only when fan-out tracing
-is enabled. Building that key can read and decode the persisted Home snapshot
-on the UI thread; normal scrolling does not need that diagnostic read.
+is enabled. Its snapshot flag reports prepared content; checking it never opens
+a cold profile's snapshot file.
 
 Home shares its measured viewport width with loaded and skeleton rails.
 `PlozziOSHomeRowSlot` reserves each row's footprint using the real card sizing
@@ -378,13 +429,18 @@ read the active profile's selected-version download index; mounting a card does
 not start a registry task or scan unrelated downloads for a source ID. Detail-art prewarming validates the current viewer
 once and uses that same scope for both the snapshot cache and bitmap replay.
 
+On iPhone, landscape Continue Watching and the default release rows show one full
+picture and half the next at Default density and standard text size. The fit
+excludes the leading inset and the gap between pictures, including frame insets.
+Compact densities retain their smaller widths; larger density or text settings
+can show less of the next picture.
 On iPad, landscape Continue Watching fits complete cards and matches the next
 poster card's visible peek at the same viewport width. Standard density uses
 four cards in wide windows, three at intermediate widths, and two in narrow
 windows. Density and larger text can change that count to retain readable cards.
 Series-artwork and episode-thumbnail modes share this width policy, including
 their loading and reserved footprints. Poster-layout Continue Watching, other
-poster and landscape rails, iPhone sizing, and Mac's existing fitting policy are
+poster and landscape rails, and Mac's existing fitting policy are
 unchanged.
 
 Mobile landscape playback chips give up the play glyph before compressing their
@@ -672,8 +728,14 @@ server addresses, credentials, media IDs/titles or response bodies.
   bounds provider fan-out to three, adapts page sizes for overlap, and caps scans
   instead of draining a library to fill a default preview. Cancellation commits no cursor
   changes; partial source failures retain usable cards and remain retryable.
-  Custom Home rows share one three-request lane and reuse identical preview
-  pages during a Home load. Their work does not occupy native Home feed lanes.
+  Custom Home rows that access a server share one three-request lane and reuse
+  identical preview pages during a Home load. Rows built entirely from Home
+  snapshots don't wait for that lane or issue their own server requests.
+  Each custom row waits only for the shared feeds it reads. A Watchlist-only
+  row can appear while Recently Added is loading; a row combining the two waits
+  for both. Each shared feed still settles across all participating accounts.
+  Release rows use the supplied calendar snapshot, and an explicitly sorted or
+  filtered Recently Added source reads its own inventory, not the global preview.
   **See all** uses the same composition in the poster grid. Recently Added
   retains native full-feed paging rather than stopping at the Home preview;
   Watchlist and Continue Watching use profile-curated runtime snapshots.
@@ -681,7 +743,10 @@ server addresses, credentials, media IDs/titles or response bodies.
   Name, Date Added, Release Date or Runtime with a direction, plus movie/show and
   Unwatched/In Progress filters. Preview, Home and the initial grid use the same
   query. Source order preserves curated playlists; the TV Shows filter includes
-  seasons and episodes in feeds that admit them. A Watchlist-only row uses its
+  seasons and episodes in feeds that admit them. Name sorts those cards under
+  their show when known; the item's own sort name orders cards within the same
+  show. This does not change library Browse or the shelf's default order.
+  A Watchlist-only row uses its
   saved-added dates rather than library-added dates.
   Explicit queries read complete membership before projecting results, not just
   the first page. Large sources consequently cost more network I/O and memory.
@@ -690,6 +755,20 @@ server addresses, credentials, media IDs/titles or response bodies.
   cannot complete. Changing queries in one editor reuses its scoped inventory;
   Retry or changing credentials, sources or visibility starts a new traversal.
   Recently Added queries expand the native feed beyond the Home preview.
+  For indexed file shares, an explicit sort or filter reads the visible
+  libraries in one grouped catalog snapshot; later pages don't reread earlier
+  titles. **Date Added** uses the first discovery of the movie or series.
+  **Source order** still lets a newly indexed episode move its series forward.
+  Browse Files and Personal Videos enumerate the selected directory once per
+  traversal, not once per page. Their Date Added is the file creation time
+  (modification time when unavailable); a personal file is not a movie or a
+  TV show. Library Next Up pages reuse the same earned successors and their
+  indexed discovery dates. A grouped movie in Continue Watching retains the
+  earliest discovery date across its versions, just like its library card.
+  Starting the first episode qualifies a show for
+  In Progress even when no episode has been completed.
+  If a provider cancels the current preview, the editor offers Retry. Cancelling
+  a superseded preview does not change the replacement's state.
   Watch mutations reproject retained candidates and collection refreshes retain
   full membership for queried rows. Durable Home snapshots keep only the
   already-projected preview, never a truncated inventory posing as complete.
@@ -755,7 +834,11 @@ server addresses, credentials, media IDs/titles or response bodies.
   These are observed conventions, not a prevalence survey or an exhaustive
   multilingual dictionary. Names do not establish that a collection is a watchlist,
   and this does not add support for third-party plugins with separate watchlist storage.
-  Featured is available only for authored collection rows. Large artwork cards
+  Except for Continue Watching, each row can override its native layout with
+  Posters, Landscape, or Featured. Select Default on a built-in row to restore
+  its native presentation without changing its name, feed, or position.
+  Libraries still open libraries, Live TV tunes channels without video previews,
+  and Upcoming retains its release dates. Large media artwork cards
   place the title logo (or text fallback) and real metadata at the lower left.
   On tvOS, Classic rows retain these large cards with or without the Home hero.
   Showcase and Hero + Showcase instead render standard poster cards, leaving
@@ -792,6 +875,8 @@ server addresses, credentials, media IDs/titles or response bodies.
   local/server trailer, using the profile's Home trailer enable/mute preferences.
   A shared coordinator arbitrates visible rails and borrows the existing hero
   player; it never creates per-card players or performs online trailer extraction.
+  Only eligible mobile previews track distance from the viewport center. That
+  ranking updates the nomination, not the card row; tvOS uses focus alone.
   Scrolling away, navigation, backgrounding, source changes and full playback
   cancel the preview. Reduce Motion keeps the cards static. Missing or failed
   trailers retain artwork. Mixed feeds, filters and library-page placement are

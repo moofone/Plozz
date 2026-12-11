@@ -246,6 +246,9 @@ public protocol MediaProvider: Sendable {
     /// guard against stale responses, so this need only perform a single query.
     func search(query: String, limit: Int) async throws -> [MediaItem]
 
+    /// True only when a keystroke cannot trigger network search or catalog synchronization.
+    var searchesOnDevice: Bool { get }
+
     /// Search, **excluding** the given libraries — used to keep **app-wide
     /// disabled** libraries out of Search results. `disabledLibraryIDs` are the
     /// provider-local library ids the user turned off app-wide; an empty array
@@ -257,6 +260,10 @@ public protocol MediaProvider: Sendable {
     /// that can't (Jellyfin) scope the query to the *remaining enabled* libraries
     /// and tag results. The default ignores the exclusions (safe fail-open).
     func search(query: String, limit: Int, excludingLibraries disabledLibraryIDs: [String]) async throws -> [MediaItem]
+
+    /// Interactive Search may also retrieve titles credited to a matching person.
+    /// Return the matching native credits in `people` and keep the same library scope.
+    func searchIncludingCredits(query: String, limit: Int, excludingLibraries disabledLibraryIDs: [String]) async throws -> MediaSearchPage
 
     // MARK: Playback
 
@@ -687,13 +694,20 @@ public extension MediaProvider {
     /// Default: no person records to search by name.
     func person(named name: String) async throws -> MediaPerson? { nil }
 
-    /// Default: ignore the exclusions and run the unscoped search. Providers that
-    /// can attribute results to a library (Plex `librarySectionID`) or scope the
-    /// query (Jellyfin `ParentId`) override this; everyone else inherits this
-    /// pass-through, so enabling app-wide "disable" only affects Search where the
-    /// provider can actually honour it.
+    var searchesOnDevice: Bool { false }
+
+    func searchIncludingCredits(query: String, limit: Int, excludingLibraries disabledLibraryIDs: [String]) async throws -> MediaSearchPage {
+        let titles = try await search(query: query, limit: limit, excludingLibraries: disabledLibraryIDs)
+        return MediaSearchPage(candidates: titles, query: LibrarySearchQuery(query), limit: limit)
+    }
+
+    /// Providers with scoped server queries can filter before retrieval. A sparse
+    /// unscoped row cannot prove membership when a library is explicitly excluded.
     func search(query: String, limit: Int, excludingLibraries disabledLibraryIDs: [String]) async throws -> [MediaItem] {
-        try await search(query: query, limit: limit)
+        let hits = try await search(query: query, limit: limit)
+        guard !disabledLibraryIDs.isEmpty else { return hits }
+        let disabled = Set(disabledLibraryIDs)
+        return hits.filter { $0.libraryID.map { !disabled.contains($0) } ?? false }
     }
 
     func remoteSubtitleSearch(itemID: String, language: String, preference: SubtitleSearchPreference) async throws -> [RemoteSubtitle] { [] }
@@ -845,6 +859,8 @@ public enum SortField: String, CaseIterable, Codable, Sendable {
     case name
     /// When the item was added to the library.
     case dateAdded
+    /// When the newest addition among a series' episodes entered the library.
+    case lastEpisodeDateAdded
     /// The item's original release/premiere date.
     case releaseDate
     /// Audience/community score.
@@ -877,6 +893,11 @@ public enum SortField: String, CaseIterable, Codable, Sendable {
                 "sortField.dateAdded",
                 defaultValue: "Date Added",
                 comment: "Library sort menu option."
+            )
+        case .lastEpisodeDateAdded:
+            return LocalizedStringResource(
+                "sortField.lastEpisodeDateAdded", defaultValue: "Last Episode Date Added",
+                comment: "Sort shows by when an episode was last added to the library, not by air date."
             )
         case .releaseDate:
             return LocalizedStringResource(

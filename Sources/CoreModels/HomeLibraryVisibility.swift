@@ -32,6 +32,49 @@ public struct LibraryMatchScope: Equatable, Sendable {
         return !disabledKeys.contains { $0.hasPrefix("\(accountID):") }
     }
 
+    /// A sparse episode may inherit a verified parent's library, but not a
+    /// different show's library or a grant belonging to another server user.
+    public func allowsPlaybackTarget(_ target: MediaItem, for item: MediaItem) -> Bool {
+        guard let owner = item.sourceAccountID, target.sourceAccountID == owner else { return false }
+        let parentID: String?
+        if target.id == item.id && target.kind == item.kind { parentID = item.id }
+        else if target.kind == .episode && item.kind == .series { parentID = target.seriesID }
+        else if target.kind == .episode && item.kind == .season { parentID = target.seasonID }
+        else { return false }
+        if let parentID, parentID != item.id { return false }
+        return allows(accountID: owner, libraryID: target.libraryID ?? (parentID == item.id ? item.libraryID : nil))
+    }
+
+    /// Validate a live hierarchy response before borrowing identity or library from its parent.
+    public func linkedChild(_ child: MediaItem, of parent: MediaItem) -> MediaItem? {
+        guard let owner = parent.sourceAccountID, child.sourceAccountID.map({ $0 == owner }) != false,
+              child.locallyValidatedPlayableSource, child.scheduledAirDate == nil else { return nil }
+        let parentID: String?
+        switch (parent.kind, child.kind) {
+        case (.series, .season), (.series, .episode):
+            parentID = child.seriesID
+        case (.season, .episode):
+            if let show = parent.seriesID, let other = child.seriesID, show != other { return nil }
+            if let season = parent.seasonNumber, let other = child.seasonNumber, season != other { return nil }
+            parentID = child.seasonID
+        default: return nil
+        }
+        if let parentID, parentID != parent.id { return nil }
+        if let library = parent.libraryID, let other = child.libraryID, library != other { return nil }
+        let library = child.libraryID ?? (parentID == parent.id ? parent.libraryID : nil)
+        guard allows(accountID: owner, libraryID: library) else { return nil }
+        var result = child.taggingSource(owner)
+        result.libraryID = library
+        if parent.kind == .season {
+            result.seriesID = parent.seriesID ?? child.seriesID
+            result.seasonID = parent.id
+            result.seasonNumber = parent.seasonNumber ?? child.seasonNumber
+        } else {
+            result.seriesID = parent.id
+        }
+        return result
+    }
+
     public func scopedIndex(
         _ lookup: @escaping @Sendable (MediaItem) -> [MediaSourceRef]
     ) -> @Sendable (MediaItem) -> [MediaSourceRef] {
@@ -76,6 +119,36 @@ public struct HomeLibraryVisibility: Codable, Equatable, Sendable {
     public var dismissedEmptyHomeRows: Set<HomeRowID>
     /// Profile-owned labels keyed by stable row identity, independent of layout presets.
     public private(set) var homeRowNames: [String: String] = [:]
+    private var homeRowAppearances: [String: HomeRowAppearance] = [:]
+    private var upcomingFilters: [String: Set<UpcomingHomeCategory>] = [:]
+
+    public var upcomingCopies: [HomeRowChoice] {
+        upcomingFilters.keys.compactMap(UUID.init(uuidString:)).sorted { $0.uuidString < $1.uuidString }
+            .map(HomeRowChoice.upcomingCopy)
+    }
+
+    public func upcomingCategories(for id: HomeRowID) -> Set<UpcomingHomeCategory> {
+        if case let .upcomingCopy(uuid) = id { return upcomingFilters[uuid.uuidString] ?? UpcomingHomeCategory.all }
+        return upcomingFilters[HomeGlobalRow.upcoming.rawValue] ?? UpcomingHomeCategory.all
+    }
+
+    public mutating func setUpcomingCategories(_ categories: Set<UpcomingHomeCategory>, for id: HomeRowID) {
+        if case let .upcomingCopy(uuid) = id {
+            upcomingFilters[uuid.uuidString] = categories
+        } else if id == .global(.upcoming) {
+            upcomingFilters[HomeGlobalRow.upcoming.rawValue] = categories == UpcomingHomeCategory.all ? nil : categories
+        }
+    }
+
+    public func homeRowAppearance(for id: HomeRowID) -> HomeRowAppearance {
+        homeRowAppearances[id.presentationID] ?? .init()
+    }
+
+    public mutating func setHomeRowAppearance(_ appearance: HomeRowAppearance, for id: HomeRowID) {
+        guard id != .global(.continueWatching) else { return }
+        if case .section = id { return }
+        homeRowAppearances[id.presentationID] = appearance.style == nil ? nil : appearance
+    }
 
     public func homeRowName(for id: HomeRowID) -> String? {
         homeRowNames[id.presentationID]
@@ -298,7 +371,7 @@ public struct HomeLibraryVisibility: Codable, Equatable, Sendable {
         switch id {
         case let .global(row): return isGlobalRowEnabled(row)
         case .libraries: return true
-        case .server, .liveTV, .section: return false
+        case .server, .liveTV, .section, .discovery, .upcomingCopy: return false
         case let .library(key, _):
             return !mergeLibrariesOnHome
                 && id.libraryKind.map { isLibraryRowEnabled(key, kind: $0) } == true
@@ -421,6 +494,7 @@ public struct HomeLibraryVisibility: Codable, Equatable, Sendable {
     // MARK: - Codable (backward compatible)
 
     private enum CodingKeys: String, CodingKey {
+        case hasSeparateReleaseRows
         case mergeLibrariesOnHome
         case disabledKeys
         case explicitlyEnabledKeys
@@ -438,6 +512,8 @@ public struct HomeLibraryVisibility: Codable, Equatable, Sendable {
         case hideWatchedRecentlyAdded
         case dismissedEmptyHomeRows
         case homeRowNames
+        case homeRowAppearances
+        case upcomingFilters
     }
 
     /// Decodes leniently so a pre-existing blob still loads: missing fields fall
@@ -478,6 +554,18 @@ public struct HomeLibraryVisibility: Codable, Equatable, Sendable {
             ContinueWatchingAction.self, forKey: .continueWatchingAction
         ) ?? .default
         self.rowCustomization = try container.decodeIfPresent(HomeRowCustomization.self, forKey: .rowCustomization)
+        if !container.contains(.hasSeparateReleaseRows) {
+            // The former Coming Soon switch controlled both types of release.
+            if disabledGlobalHomeRows.contains(HomeGlobalRow.comingSoon.rawValue) {
+                disabledGlobalHomeRows.insert(HomeGlobalRow.upcoming.rawValue)
+            }
+            if rowCustomization?.hidden.contains(.global(.comingSoon)) == true {
+                rowCustomization?.hidden.insert(.global(.upcoming))
+            }
+            if let index = rowCustomization?.order.firstIndex(of: .global(.comingSoon)) {
+                rowCustomization?.order.insert(.global(.upcoming), at: index + 1)
+            }
+        }
         self.collectionSections = try container.decodeIfPresent([CollectionSection].self, forKey: .collectionSections) ?? []
         self.mergeNextUpIntoContinueWatching = try container.decodeIfPresent(
             Bool.self, forKey: .mergeNextUpIntoContinueWatching
@@ -494,10 +582,13 @@ public struct HomeLibraryVisibility: Codable, Equatable, Sendable {
             let name = $0.trimmingCharacters(in: .whitespacesAndNewlines)
             return name.isEmpty ? nil : name
         }
+        homeRowAppearances = try container.decodeIfPresent([String: HomeRowAppearance].self, forKey: .homeRowAppearances) ?? [:]
+        upcomingFilters = try container.decodeIfPresent([String: Set<UpcomingHomeCategory>].self, forKey: .upcomingFilters) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(true, forKey: .hasSeparateReleaseRows)
         try container.encode(mergeLibrariesOnHome, forKey: .mergeLibrariesOnHome)
         try container.encode(disabledKeys.sorted(), forKey: .disabledKeys)
         try container.encode(explicitlyEnabledKeys.sorted(), forKey: .explicitlyEnabledKeys)
@@ -510,6 +601,10 @@ public struct HomeLibraryVisibility: Codable, Equatable, Sendable {
         try container.encode(continueWatchingAction, forKey: .continueWatchingAction)
         try container.encodeIfPresent(rowCustomization, forKey: .rowCustomization)
         if !homeRowNames.isEmpty { try container.encode(homeRowNames, forKey: .homeRowNames) }
+        if !homeRowAppearances.isEmpty { try container.encode(homeRowAppearances, forKey: .homeRowAppearances) }
+        if !upcomingFilters.isEmpty {
+            try container.encode(upcomingFilters.mapValues { $0.map(\.rawValue).sorted() }, forKey: .upcomingFilters)
+        }
         if !collectionSections.isEmpty { try container.encode(collectionSections, forKey: .collectionSections) }
         try container.encode(mergeNextUpIntoContinueWatching, forKey: .mergeNextUpIntoContinueWatching)
         try container.encode(hideWatchedRecentlyAdded, forKey: .hideWatchedRecentlyAdded)
@@ -543,14 +638,19 @@ public enum ContinueWatchingAction: String, CaseIterable, Codable, Sendable {
 public enum HomeGlobalRow: String, CaseIterable, Codable, Sendable {
     case continueWatching
     case comingSoon
+    case upcoming
     case watchlist
     case recentlyAdded
+
+    public static let selectable = allCases.filter { $0 != .comingSoon }
 
     /// The row's display heading (matches ``HomeRowKind`` titles).
     public var title: LocalizedStringResource {
         switch self {
         case .comingSoon:
             return "Coming Soon"
+        case .upcoming:
+            return "Upcoming"
         case .continueWatching:
             return LocalizedStringResource(
                 "homeRow.continueWatching",

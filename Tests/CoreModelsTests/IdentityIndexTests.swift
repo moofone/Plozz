@@ -18,6 +18,22 @@ import XCTest
 ///  - a cold (empty) index degrades to the caller's own sources — never dropping
 ///    a write.
 final class IdentityIndexTests: XCTestCase {
+    func testSpellingLookupAbstainsOnAmbiguityAndDropsPriorSnapshotOnReplacement() async throws {
+        let query = try XCTUnwrap(SearchTitleTypo(LibrarySearchQuery("Hallowen")))
+        let titles = ["halloween", "hallowed"].enumerated().map { index, title in
+            IndexedSource(accountID: "a", itemID: "\(index)", libraryID: "\(index)", kind: .movie, normalizedTitle: title)
+        }
+        let store = IdentityIndexSnapshotStore(.init(byIdentity: [.sameItemID("fixture"): titles]))
+        let index = store.titleLookup()
+        let ambiguous = try await index.correction(query, accountID: "a", scope: .unrestricted, otherwise: "halloween")
+        XCTAssertNil(ambiguous)
+        let scoped = try await index.correction(query, accountID: "a", scope: .init(accountIDs: ["a"], disabledKeys: ["a:1"]), otherwise: nil)
+        XCTAssertEqual(scoped, "halloween")
+        store.update(.empty)
+        let afterSwitch = try await store.titleLookup().correction(query, accountID: "a", scope: .unrestricted, otherwise: nil)
+        XCTAssertNil(afterSwitch)
+    }
+
     // MARK: Builders
 
     private func movie(_ id: String, account: String, tmdb: String) -> MediaItem {
@@ -820,7 +836,10 @@ final class IdentityIndexTests: XCTestCase {
             var ids: [String] = []
             func record(_ id: String) { ids.append(id) }
         }
-        for failure in [AppError.rateLimited(retryAfter: 120), .unauthorized, .cancelled] {
+        let failures: [AppError] = [
+            .rateLimited(retryAfter: 120), .unauthorized, .profilePINRequired(accountID: "silo", revision: .init()), .cancelled
+        ]
+        for failure in failures {
             let calls = Calls()
             let items = (0..<200).map { guidlessPlexSeries("p\($0)", account: "plex") }
             let result = await IdentityEnrichment.prepare(items, concurrency: 1) { item in

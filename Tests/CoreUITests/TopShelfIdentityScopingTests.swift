@@ -86,25 +86,37 @@ final class TopShelfIdentityScopingTests: XCTestCase {
             id: "latest", title: "Latest", items: [.init(id: "1", accountID: "plex", title: "Alice only")]
         )])
         snapshot.authorizationID = UUID()
+        snapshot.displayOwner = Data("alice".utf8)
         try alice.save(snapshot)
         XCTAssertEqual(alice.load()?.sections.first?.items.first?.title, "Alice only")
         XCTAssertNil(bob.load())
 
         let file = TopShelf.snapshotFileName
-        let bytes = try Data(contentsOf: alice.directory.appendingPathComponent(file))
         var other = TopShelfSnapshot(sections: [])
         other.authorizationID = UUID()
+        other.displayOwner = Data("bob".utf8)
         try bob.save(other)
-        try bytes.write(to: bob.directory.appendingPathComponent(file))
-        XCTAssertNil(bob.load(), "A foreign snapshot must not match this system user's grant")
+        XCTAssertFalse(bob.isAuthorized(snapshot), "A foreign snapshot must not match this system user's grant")
+        let grant = "topshelf-authorization"
+        let foreign = try Data(contentsOf: alice.directory.appendingPathComponent(grant))
+        try foreign.write(to: bob.directory.appendingPathComponent(grant))
+        XCTAssertNil(bob.load(), "A copied selection cannot authorize a different user's saved shelf")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let bytes = try encoder.encode(snapshot)
         alice.revoke()
         XCTAssertFalse(alice.isAuthorized(snapshot), "A reader which already loaded it must reject it too")
         try bytes.write(to: alice.directory.appendingPathComponent(file))
         XCTAssertNil(alice.load(), "An orphan snapshot is not a grant")
 
         try bob.save(other)
+        var unowned = other
+        unowned.displayOwner = nil
+        XCTAssertFalse(bob.isAuthorized(unowned), "An older grant does not establish a display owner")
         let legacy = Data(#"{"generatedAt":"2025-01-01T00:00:00Z","sections":[]}"#.utf8)
         try legacy.write(to: bob.directory.appendingPathComponent(file))
+        try Data(XCTUnwrap(other.authorizationID).uuidString.utf8)
+            .write(to: bob.directory.appendingPathComponent("topshelf-authorization"))
         XCTAssertNil(bob.load(), "Pre-authorization snapshots cannot be displayed after upgrade")
     }
 }

@@ -18,7 +18,7 @@ struct PlayerOptionsActions {
     var setDolbyVisionFELConversion: (Bool) -> Void = { _ in }
     var setVideoUpscaling: (VideoUpscaling) -> Void = { _ in }
     var setAudioDelay: (TimeInterval) -> Void = { _ in }
-    var setVolumeBoost: (PlayerVolumeBoost) -> Void = { _ in }
+    var setVolumeBoost: (PlayerVolumeBoost, Bool) -> Void = { _, _ in }
     var setAudioDelayLive: (TimeInterval) -> Bool = { _ in false }
     var setSubtitleDelay: (TimeInterval) -> Void = { _ in }
     var setDialogEnhance: (Bool) -> Void = { _ in }
@@ -279,11 +279,6 @@ struct PlayerControls: View {
     /// climb toward the top edge while staying pinned to the bottom cluster.
     @State private var availableHeight: CGFloat = 0
 
-    /// Measured height of the transport block (scrubber + button row). Combined
-    /// with `availableHeight`, it lets the Style panel's top margin match its side
-    /// margin exactly rather than relying on hand-tuned constants.
-    @State private var transportHeight: CGFloat = 0
-
     /// Bumped to step the open Subtitles menu back one screen (Menu).
     @State private var panelBackRequest = 0
 
@@ -366,7 +361,6 @@ struct PlayerControls: View {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 bottomCluster
-                    .opacity(model.controlsVisible ? 1 : 0)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.controlsVisible)
             .animation(.easeInOut(duration: 0.3), value: styleEditing)
@@ -694,7 +688,10 @@ struct PlayerControls: View {
     // MARK: Bottom cluster (title / options panel + scrubber + tab row + Info card)
 
     private var bottomCluster: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let timelineVisible = model.controlsVisible || model.showsJumpTimeline
+        // A jump fades only the timeline. Fading the stack against its children
+        // briefly exposes the other controls on both edges of the animation.
+        return VStack(alignment: .leading, spacing: 18) {
             // The context slot directly above the scrub bar: normally the now-playing
             // title/description; when an options panel opens it cross-fades to the
             // panel (the title/description are repetitive with it, so they fade out).
@@ -709,15 +706,16 @@ struct PlayerControls: View {
             // and the panel simply never appeared.
             VStack(alignment: .leading, spacing: 18) {
                 titleAndControlsRow
+                    .opacity(model.controlsVisible ? 1 : 0)
                 scrubberRow
                     .reportSubtitleControlsFrame(
                         in: model.subtitleLayout, region: .timeline,
-                        isVisible: model.controlsVisible && !chromeHidden && !infoMode
+                        isVisible: timelineVisible && !chromeHidden && !infoMode
                     )
                     // The transport steps aside for the Info card: faded in
                     // place rather than removed, so the tab and its card never
                     // shift as it goes.
-                    .opacity(infoMode ? 0 : 1)
+                    .opacity(timelineVisible && !infoMode ? 1 : 0)
                     // The scrub bar does NOT fade for the card. It travels.
                     //
                     // It used to fade out as the card opened, which meant that on
@@ -738,7 +736,7 @@ struct PlayerControls: View {
                     .opacity(chromeHidden ? 0 : 1)
                     .animation(.easeInOut(duration: 0.3), value: chromeHidden)
                 tabRow
-                    .opacity(chromeHidden ? 0 : 1)
+                    .opacity(model.controlsVisible && !chromeHidden ? 1 : 0)
                     .animation(.easeInOut(duration: 0.3), value: chromeHidden)
             }
             .reportSubtitleControlsFrame(
@@ -765,6 +763,7 @@ struct PlayerControls: View {
             // reflows, so no part can arrive on its own clock. (Same approach as the
             // series-detail hero/browser reveal; see SeriesEpisodeBrowserLayout.)
             infoCard
+                .opacity(model.controlsVisible ? 1 : 0)
                 .reportSubtitleControlsFrame(
                     in: model.subtitleLayout, region: .card,
                     isVisible: model.controlsVisible && !chromeHidden && infoMode
@@ -800,7 +799,7 @@ struct PlayerControls: View {
         // place. Nothing moves relative to anything else, which is what stops the
         // card reading as detached from the transport above it.
         .offset(y: infoMode ? 0 : Self.infoCardLift)
-        .onPreferenceChange(TransportHeightKey.self) { transportHeight = $0 }
+        .onPreferenceChange(TransportHeightKey.self) { model.controlBar.transportHeight = $0 }
         // The reveal's clock, and — deliberately — the ONLY animation modifier at
         // cluster level that can fire while it runs. Anything else here retimes the
         // travel mid-flight, however unrelated it looks: every other fade is scoped
@@ -1330,13 +1329,17 @@ struct PlayerControls: View {
     /// measured height until the first measurement lands.
     private var menuBottomInset: CGFloat {
         guard controlsBottom > 0, trackControlsTop > 0, controlsBottom > trackControlsTop else {
-            return transportHeight + Self.bottomMargin + Self.panelLift
+            return Self.overlayBottomInset(above: model.controlBar)
         }
         // BOTH edges in global space. The layer is inset by the tvOS safe area, so its
         // height (960) is 60pt short of its bottom edge (1020) — subtracting the
         // buttons' global top from the layer's HEIGHT put every menu 60pt too low,
         // landing it on the buttons it belongs above.
         return controlsBottom - trackControlsTop + Self.panelLift
+    }
+
+    static func overlayBottomInset(above bar: ControlBarEntryModel) -> CGFloat {
+        bar.transportHeight + bottomMargin + panelLift
     }
 
     /// A thin focusable strip just above the Info tab, present only while the card

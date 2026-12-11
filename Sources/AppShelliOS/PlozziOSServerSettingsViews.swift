@@ -163,10 +163,6 @@ private struct PlozziOSMyLibrariesContent: View {
 
     var body: some View {
         SettingsPageList {
-            ProfileLibrariesSummary(profile: appModel.profiles.activeProfile)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 16, trailing: 0))
             if searchRequest?.targetID == "watcher-plex-user",
                searchGroup(for: "watcher-plex-user") == nil {
                 Text("Add a Plex server to choose a Plex user.")
@@ -176,28 +172,22 @@ private struct PlozziOSMyLibrariesContent: View {
                 Text("Add a media server to choose who you watch as.")
                     .settingsSearchAnchor("watcher-server-user")
             }
-            if groups.isEmpty {
-                SettingsSectionGroup {
-                    Text("No sources are available on this \(deviceName).")
-                        .plozzForeground(.secondary)
-                }
-            } else {
-                ForEach(groups, id: \.serverKey) { group in
-                    if group.transportKind == .smb {
-                        SMBProfileLibrarySection(
-                            group: group, libraries: Dictionary(grouping: discovery.state.value ?? [], by: \.accountID),
-                            visibility: appModel.settings.homeVisibility,
-                            included: { appModel.activeAccountIDs(for: profileID).contains($0) },
-                            setIncluded: { appModel.setAccount($0, enabled: $1, for: profileID) },
-                            failures: libraryFailures, retry: { await loadLibraries() },
-                            first: group.serverKey == groups.first?.serverKey
-                        )
-                    } else {
-                        serverGroup(group)
-                    }
+            ForEach(groups, id: \.serverKey) { group in
+                if group.transportKind == .smb {
+                    SMBProfileLibrarySection(
+                        group: group, libraries: Dictionary(grouping: discovery.state.value ?? [], by: \.accountID),
+                        visibility: appModel.settings.homeVisibility,
+                        included: { appModel.activeAccountIDs(for: profileID).contains($0) },
+                        setIncluded: { appModel.setAccount($0, enabled: $1, for: profileID) },
+                        failures: libraryFailures, retry: { await loadLibraries() },
+                        first: group.serverKey == groups.first?.serverKey
+                    )
+                } else {
+                    serverGroup(group)
                 }
             }
-            if presentation == .settings || groups.isEmpty {
+            if (presentation == .settings || groups.isEmpty),
+               appModel.permitsSourceSetup(generation: appModel.profiles.selectionGeneration) {
                 SettingsSectionGroup {
                     Button(action: onAddServer) {
                         Label {
@@ -207,12 +197,10 @@ private struct PlozziOSMyLibrariesContent: View {
                         }
                     }
                     .accessibilityIdentifier("libraries-add-source")
-                } footer: {
-                    Text("Adds a source to this profile.")
                 }
             }
         }
-        .navigationTitle(SettingsCopy.libraries)
+        .navigationTitle("Libraries for \(appModel.profiles.activeProfile.name)")
         .task(id: appModel.navigationLibrariesScopeKey) {
             await loadLibraries()
         }
@@ -261,7 +249,9 @@ private struct PlozziOSMyLibrariesContent: View {
             )
 
             if isWatching(group) {
-                identityControl(for: group)
+                if !isImportedPlexIdentity(in: group) {
+                    identityControl(for: group)
+                }
 
                 if let account = activeAccount(in: group),
                    discovery.refreshingAccountIDs.contains(account.id),
@@ -302,7 +292,19 @@ private struct PlozziOSMyLibrariesContent: View {
     private func libraryFailure(for group: ServerAccountGroup) -> some View {
         let account = activeAccount(in: group)
         let failure = account.flatMap { libraryFailures[$0.id] } ?? .serverUnreachable
-        return HStack {
+        return VStack(alignment: .leading) {
+            libraryFailureActions(account: account, failure: failure)
+            if let account {
+                PlozziOSPlexNetworkRecovery(server: account.server, failure: failure) {
+                    await loadLibraries()
+                }
+                .id(appModel.navigationLibrariesScopeKey)
+            }
+        }
+    }
+
+    private func libraryFailureActions(account: Account?, failure: AppError) -> some View {
+        HStack {
             Label {
                 if failure == .serverUnreachable {
                     Text("Can't reach this server — it may be offline.")
@@ -314,6 +316,7 @@ private struct PlozziOSMyLibrariesContent: View {
             }
             .plozzForeground(.secondary)
             Spacer()
+            ProfileUnlockButton(failure)
             if failure.requiresSignIn, let account,
                account.server.provider.supportsAccountReauthentication, let providerSetupRouter {
                 Button("Sign In Again") { providerSetupRouter.reauthenticationAccount = account }
@@ -402,6 +405,15 @@ private struct PlozziOSMyLibrariesContent: View {
         }
     }
 
+    private func isImportedPlexIdentity(in group: ServerAccountGroup) -> Bool {
+        let profile = appModel.profiles.activeProfile
+        guard presentation == .profileSetup, group.providerKind == .plex,
+              let account = activeAccount(in: group), let imported = profile.plexHomeImportIdentity,
+              imported.ownerUserID == account.userID,
+              let binding = profile.homeUserBinding(forPlexAccount: account.id) else { return false }
+        return imported.homeUserID == binding.homeUserID
+    }
+
     private func plexIdentityName(for account: Account) -> String {   // l10n:content — Plex user name
         let homeName = appModel.profiles.activeProfile
             .homeUserBinding(forPlexAccount: account.id)?
@@ -417,11 +429,9 @@ private struct PlozziOSMyLibrariesContent: View {
     }
 
     private func plexIdentityAvatarURL(for account: Account) -> URL? {
-        let bindingURL = appModel.profiles.activeProfile
-            .homeUserBinding(forPlexAccount: account.id)?
-            .avatarURL
-            .flatMap(URL.init(string:))
-        return bindingURL ?? account.avatarURL
+        guard let binding = appModel.profiles.activeProfile.homeUserBinding(forPlexAccount: account.id)
+        else { return account.displayPhotoURL }
+        return account.homePhotoURL(userID: binding.homeUserID, fallback: binding.avatarURL.flatMap(URL.init(string:)))
     }
 
     private func isWatching(_ group: ServerAccountGroup) -> Bool {

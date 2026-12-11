@@ -5,20 +5,37 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
     public enum Source: Equatable, Sendable {
         case home(HomeRow)
         case library(HomeLibrarySectionGroup.Row)
+        case releases([UpcomingRelease])
         case liveTV([HomeLiveTVChannel])
     }
 
     public let choice: HomeRowChoice
     public let source: Source
+    public let appearance: HomeRowAppearance
     public var id: HomeRowID { choice.id }
 
-    public init(choice: HomeRowChoice, source: Source) {
+    public init(choice: HomeRowChoice, source: Source, appearance: HomeRowAppearance = .init()) {
         self.choice = choice
         self.source = source
+        self.appearance = choice.collectionSection.map { .init(style: $0.cardStyle, titleLogo: $0.titleLogo) } ?? appearance
     }
 
     public var canBrowse: Bool {
         supportsBrowsing()
+    }
+
+    public var showsHomeMedia: Bool {
+        switch source {
+        case let .home(row):
+            !row.items.isEmpty || (!row.libraries.isEmpty && row.loadingPlaceholderCount == 0)
+        case let .library(row):
+            row.failure == nil && row.issue == nil && !row.section.items.isEmpty
+                && (!row.isLoading || row.collectionCardStyle == .featured)
+        case let .liveTV(channels):
+            !channels.isEmpty
+        case let .releases(releases):
+            !releases.isEmpty
+        }
     }
 
     /// A loaded-count threshold changes the browse action, not the rail's items or paging.
@@ -33,6 +50,8 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
                 && row.failure == nil && row.issue == nil
         case .liveTV:
             return false
+        case let .releases(releases):
+            return !releases.isEmpty
         }
     }
 
@@ -45,7 +64,7 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
     public static func displayState(
         _ state: LoadState<HomeViewModel.Content>,
         liveTV: HomeLiveTVSnapshot, visibility: HomeLibraryVisibility,
-        upcoming: [UpcomingRelease] = []
+        upcoming: UpcomingHomeReleases = .init([])
     ) -> LoadState<HomeViewModel.Content> {
         if case .empty = state,
            !resolve(rows: [], content: .init(), visibility: visibility, liveTV: liveTV, upcoming: upcoming).isEmpty {
@@ -57,7 +76,7 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
     public static func resolve(
         rows: [HomeRow], content: HomeViewModel.Content, visibility: HomeLibraryVisibility,
         liveTV: HomeLiveTVSnapshot = .empty,
-        upcoming: [UpcomingRelease] = [],
+        upcoming: UpcomingHomeReleases = .init([]),
         presentation: LibraryPresentationSettings = .default,
         showsEmptySectionMessages: Bool = true,
         serverInfo: [String: SourceServerInfo] = [:],
@@ -78,30 +97,19 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
                 row.hasMore = preview.hasMore
                 guard !row.isEmptyOnHome else { return nil }
             }
-            let id: HomeRowID
-            if row.kind == .libraries {
-                id = .libraries
-            } else if let kind = HomeGlobalRow(rawValue: row.kind.rawValue) {
-                id = .global(kind)
-            } else {
-                return nil
-            }
-            guard let choice = shared.first(where: { $0.id == id }) else { return nil }
+            guard let choice = shared.first(where: { $0.id == row.kind.rowID }) else { return nil }
             return Self(choice: choice, source: .home(row))
         }
         var available = rows.filter { $0.kind != .libraries }.compactMap(entry)
-        if !upcoming.isEmpty, let choice = shared.first(where: { $0.id == .global(.comingSoon) }) {
-            available.insert(Self(
-                choice: choice,
-                source: .library(.init(
-                    section: LibrarySection(
-                        id: "comingSoon", title: "Coming Soon", localizedTitle: "Coming Soon",
-                        style: .landscape, items: upcoming.map(\.item), hasMore: true
-                    ),
-                    isLoading: false, failure: nil
-                ))
-            ), at: min(1, available.count))
+        let releaseRows = shared.filter(\.id.isUpcoming) + visibility.upcomingCopies
+        let previews = releaseRows.compactMap { choice -> Self? in
+            guard visibility.isHomeRowVisible(choice) else { return nil }
+            let releases = upcoming.releases(including: visibility.upcomingCategories(for: choice.id))
+            guard !releases.isEmpty else { return nil }
+            return Self(choice: choice, source: .releases(releases))
         }
+        let afterContinueWatching = available.firstIndex { $0.id == .global(.continueWatching) }.map { $0 + 1 } ?? 0
+        available.insert(contentsOf: previews, at: afterContinueWatching)
         if !liveTV.channels.isEmpty, let choice = shared.first(where: { $0.id == .liveTV }) {
             available.append(Self(choice: choice, source: .liveTV(liveTV.channels)))
         }
@@ -178,6 +186,8 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
             row.definition = definition
             row = row.resolving(home: [
                 .continueWatching: content.continueWatching,
+                .comingSoon: upcoming.comingSoon.map(\.item),
+                .upcoming: upcoming.releases(including: visibility.upcomingCategories(for: .global(.upcoming))).map(\.item),
                 .watchlist: content.watchlist,
                 .recentlyAdded: HomeRecentlyAddedPolicy.items(
                     content.recentlyAddedCandidates ?? content.latest,
@@ -217,7 +227,7 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
                     browseItem = row.browseItem
                     style = row.section.style
                     collectionCardStyle = row.collectionCardStyle
-                case .liveTV: continue
+                case .liveTV, .releases: continue
                 }
             }
             available.removeAll { $0.id == issue.id }
@@ -239,12 +249,14 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
         return ordered.compactMap { byID[$0] }.map { entry in
             let name = visibility.homeRowName(for: entry.id)
             let choice = name.map { entry.choice.renamed(to: $0) } ?? entry.choice
+            let appearance = choice.collectionSection != nil ? entry.appearance : visibility.homeRowAppearance(for: entry.id)
             switch entry.source {
             case var .home(row):
                 row.customTitle = name
-                return Self(choice: choice, source: .home(row))
-            case .liveTV:
-                return Self(choice: choice, source: entry.source)
+                row.layoutOverride = appearance.style
+                return Self(choice: choice, source: .home(row), appearance: appearance)
+            case .liveTV, .releases:
+                return Self(choice: choice, source: entry.source, appearance: appearance)
             case let .library(row):
                 var section = row.section.resolvingCollectionCovers(presentation.collectionCoverLayout(
                     at: LibraryPresentationSettings.collectionCoverAddress(for: entry.id)
@@ -264,8 +276,8 @@ public struct HomePresentationRow: Identifiable, Equatable, Sendable {
                 return Self(choice: choice, source: .library(.init(
                     section: section,
                     isLoading: row.isLoading, failure: row.failure, browseItem: row.browseItem,
-                    issue: issue, collectionCardStyle: row.collectionCardStyle
-                )))
+                    issue: issue, collectionCardStyle: appearance.style ?? row.collectionCardStyle
+                )), appearance: appearance)
             }
         }
     }

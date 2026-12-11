@@ -1,5 +1,10 @@
 # Native Silo provider
 
+Movie studio search uses the profile's [scoped studio facet and rule query](https://github.com/Silo-Server/silo-server/blob/82d2a3b4265292df4242058ffd04a97eb7f43ed6/internal/apiv2/catalog_items.go),
+not title search. The selected facet value is an exact `studio is` rule in the same
+movie library. Pages use `seek` and exact totals; a server without the facet offers
+no studio suggestions.
+
 Per-library Recently Added reads the scoped library section, not the series
 catalog sorted by `added_at`. Episode and series cards keep their server order
 and identity, including when a series has a separate playable episode ID.
@@ -45,7 +50,12 @@ ring and the same sign-in code shown by current Silo versions. Profile selection
 component and scroll card as Plex server-user selection, including focus-aware
 PIN indicators. These are Silo server profiles, not new Plozz household profiles.
 On mobile, browser approval stays primary and manual/QR alternatives share one
-disclosure instead of repeating the same instructions.
+disclosure instead of repeating the same instructions. Setup and recovery enter
+four digits on the shared profile keypad, like Silo's Apple client. PINs set
+outside that client with letters or a different length cannot be entered here.
+If the saved login itself needs renewal and cannot be recovered, the keypad
+returns to account sign-in. A profile lock stops queued Home and catalog reads
+for that account; it does not prevent other accounts from loading.
 
 If Silo advertises a configured public alias, Plozz keeps approval on the selected
 server's documented `/activate` page, including its reverse-proxy base path.
@@ -175,8 +185,15 @@ These Home and device-login contracts were checked at upstream revision
   JWT; this client recovery policy is not a claim that Silo refresh is single-use.
   A refresh proven by transport metrics not to have been transmitted
   restores the original credential for a later retry after an outage; missing
-  evidence is never treated as proof. Library errors retain their real cause,
-  so expired authentication offers sign-in rather than an endless offline retry.
+  evidence is never treated as proof. When Silo explicitly refuses renewal
+  with `503 provider_unavailable` or `503 dependency_unavailable`, it guarantees
+  the session is still valid. Plozz keeps the login and honors `Retry-After`
+  across app restarts (one minute when absent) before the next request can
+  renew it. An unrecognized 503 does not carry that guarantee.
+  An exact native `403 profile_verification_required` on a library read
+  asks for the saved server profile's PIN, not a new account sign-in. Verification
+  is never automatically retried. Only the proof is replaced, and only while
+  the viewer is authorized and the original login and credential still match.
   Silo logins are not cloned through device-to-device transfer or iCloud Keychain.
   With iCloud Sync enabled, the shared encrypted provider channel can use an
   existing login to approve an independent permanent device session. This
@@ -371,6 +388,11 @@ episode relationships. Matches from enabled libraries take turns filling the
 result limit so a full movie library cannot hide TV results. Duplicate content IDs appear once. Disabled Plozz
 libraries are not queried. Authentication and server failures remain errors,
 not empty successful searches.
+
+For two- and three-character alphanumeric queries, native `q` only matches
+exact titles. Plozz keeps those hits and supplements them with one bounded
+`title contains` page per movie/series kind in each enabled library, using
+the same profile. It does not enumerate the catalog or expand episode titles.
 
 Catalog cursor sequences keep their initial page size (at most 200), including
 after a short nonterminal page. Silo binds `limit` into the cursor scope, so a

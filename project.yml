@@ -80,6 +80,7 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: App/Plozz
+      - path: App/Shared
       - path: App/Privacy/tvOS/PrivacyInfo.xcprivacy
         buildPhase: resources
       - path: App/Resources/Assets.xcassets
@@ -221,6 +222,7 @@ targets:
         # default (e.g. a contributor without the key), which disables the TVDB tier
         # and leaves the keyless providers powering enrichment. Attribution required.
         TVDBAPIKey: "$(TVDB_API_KEY)"
+        OpenSubtitlesAPIKey: "$(OPENSUBTITLES_API_KEY)"
         # Public client ID for secretless PKCE/device-code OAuth.
         # Config/Secrets.local.xcconfig supplies the registration-specific value.
         TraktClientID: "$(TRAKT_CLIENT_ID)"
@@ -366,6 +368,7 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: App/PlozziOS
+      - path: App/Shared
       - path: App/Privacy/iOS/PrivacyInfo.xcprivacy
         buildPhase: resources
       - path: App/Resources/CommunityAssets.xcassets
@@ -441,7 +444,7 @@ targets:
           - "OpenDyslexic-Italic.otf"
           - "OpenDyslexic-Bold.otf"
           - "OpenDyslexic-BoldItalic.otf"
-        NSLocalNetworkUsageDescription: "Plozz uses your local network to discover media servers and network shares."
+        NSLocalNetworkUsageDescription: "Plozz uses your local network to connect to your media server or network shares and to find nearby devices for setup."
         NSMotionUsageDescription: "Plozz uses device motion to follow your phone's landscape direction during playback."
         NSBonjourServices:
           - _jellyfin._tcp
@@ -460,6 +463,7 @@ targets:
         # the Apple TV looked fine — roughly half of a mainstream library rendered
         # blank with no error anywhere.
         TVDBAPIKey: "$(TVDB_API_KEY)"
+        OpenSubtitlesAPIKey: "$(OPENSUBTITLES_API_KEY)"
         LastFmAPIKey: "$(LASTFM_API_KEY)"
         LastFmSharedSecret: "$(LASTFM_SHARED_SECRET)"
         NSAppTransportSecurity:
@@ -520,6 +524,7 @@ targets:
       - path: Tests/HomePresentationSupport/ContentRefreshReturnFixture.swift
       - path: Tests/iOSPresentationHost/DetailInformationFixture.swift
       - path: Tests/DiscoverPresentationSupport/DiscoverBrowseFixture.swift
+      - path: Tests/DiscoverPresentationSupport/SearchFixtureCatalog.swift
       - path: Tests/PlaybackPresentationSupport/PlaybackFailureFixture.swift
       - path: Tests/PlaybackPresentationSupport/DiscReviewFixture.swift
       - path: Tests/LiveTVPresentationSupport/IPTVOrganizationFixture.swift
@@ -558,12 +563,14 @@ targets:
         basedOnDependencyAnalysis: false
     sources:
       - path: Tests/iOSPresentationHost
+      - path: Tests/DiscoverPresentationSupport/SearchStudioFixture.swift
       - path: Tests/TrackingPresentationSupport/TrackerHistoryImportFixture.swift
       - path: Tests/HomePresentationSupport/UpcomingCaptureFixture.swift
       - path: Tests/HomePresentationSupport/DetailSelectionFixture.swift
       - path: Tests/HomePresentationSupport/ContentRefreshReturnFixture.swift
       - path: Tests/DiscoverPresentationSupport/DiscoverBrowseFixture.swift
       - path: Tests/AuthPresentationSupport/MobileServerOnboardingFixture.swift
+      - path: Tests/DiscoverPresentationSupport/SearchFixtureCatalog.swift
       - path: Tests/AuthPresentationSupport/OnboardingPreviewHTTP.swift
       - path: Tests/FeatureLiveTVRemoteTests/SourceOnboardingFixture.swift
       - path: Tests/PlaybackPresentationSupport/PlaybackFailureFixture.swift
@@ -590,6 +597,7 @@ targets:
         NSLocalNetworkUsageDescription: "The live onboarding test discovers the selected media server on your local network."
         NSBonjourServices:
           - _emby._tcp
+          - ${PLOZZ_PAIRING_SERVICE_TYPE}
         NSMotionUsageDescription: "Plozz uses device motion to follow your phone's landscape direction during playback."
         BGTaskSchedulerPermittedIdentifiers:
           - "$(PRODUCT_BUNDLE_IDENTIFIER).downloads.*"
@@ -790,6 +798,8 @@ targets:
     sources:
       - path: Tests/PlaybackPresentationSupport/FLACMusicPlaybackHostedTests.swift
       - path: Tests/FocusIntegrationTests
+      - path: Tests/DiscoverPresentationSupport/SearchStudioFixture.swift
+      - path: Tests/EnginePlozzigenTests/HLSSampleDecryptionTests.swift
       - path: Tests/PlaybackPresentationSupport/PlayerSongLayoutPreviewTests.swift
       - path: Tests/PlaybackPresentationSupport/PlayerContinueWatchingPresentationTests.swift
       - path: Tests/CoreModelsTests/ContinueWatchingInPlayerSettingsTests.swift

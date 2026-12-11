@@ -31,7 +31,7 @@ protocol SubtitleTrackControllerHost: AnyObject {
     func trackApplySubtitleStyle(_ style: SubtitleStyle)
     func trackRememberedSubtitle(for item: MediaItem) -> RememberedSubtitleSelection?
     func trackEffectiveSubtitleRule(for item: MediaItem) -> SubtitlePolicy.Rule
-    func trackRecordAudioSelection(language: String?, request: PlaybackRequest?)
+    func trackRecordAudioSelection(_ track: MediaTrack, request: PlaybackRequest?)
     @discardableResult func trackSelectAudioTrack(_ track: MediaTrack) -> Bool
     func trackRecordSubtitleSelection(_ selection: RememberedSubtitleSelection?)
     func trackRefreshSubtitleDelayAvailability()
@@ -72,7 +72,7 @@ final class SubtitleTrackController {
     }
 
     private var activeAudioTrackID: Int? {
-        if let request = host?.trackRequest, request.isTranscoding, let streaming = request.streamingOptions {
+        if let request = host?.trackRequest, let streaming = request.serverRenditionAudioOptions {
             return streaming.selectedAudio(in: request.audioTracks)?.id
         }
         return host?.trackEngine.currentAudioTrackID
@@ -80,8 +80,14 @@ final class SubtitleTrackController {
 
     func streamSnapshot() -> StreamSnapshot {
         let subtitles = selectableSubtitles
+        let tracks = host?.trackEngine.audioTracks ?? []
+        var audio = tracks.first { $0.id == selectedAudioTrackID }
+        if let host, let request = host.trackRequest, let selected = audio,
+           request.independentAudioIDs(engine: host.trackEngineKind) {
+            audio = request.providerAudioTrack(for: selected, in: tracks, engine: host.trackEngineKind)
+        }
         return StreamSnapshot(
-            audio: host?.trackEngine.audioTracks.first { $0.id == selectedAudioTrackID },
+            audio: audio,
             primary: subtitles.first { $0.id == selectedSubtitleTrackID },
             secondary: subtitles.first { $0.id == selectedSecondarySubtitleTrackID }
         )
@@ -95,6 +101,9 @@ final class SubtitleTrackController {
         guard let host else { return false }
         func match(_ track: MediaTrack?, in tracks: [MediaTrack]) -> MediaTrack? {
             guard let track else { return nil }
+            if track.kind == .audio, let request = host.trackRequest, request.independentAudioIDs(engine: host.trackEngineKind) {
+                return request.decoderAudioTrack(for: track, in: tracks)
+            }
             if track.kind == .subtitle, track.isExternal || track.providerSubtitleID != nil {
                 return track.matchingDeliveredSubtitle(in: tracks)
             }
@@ -170,10 +179,9 @@ final class SubtitleTrackController {
     /// True once the viewer manually changed the **subtitle** track this session.
     private(set) var viewerChangedSubtitleThisSession = false
 
-    /// A cross-server-imported audio language awaiting application — set when
-    /// reconcile finds a remembered choice from another server but the engine's
-    /// audio tracks aren't known yet. Applied on the next tracks arrival.
-    private var crossServerAudioImportLanguage: String?
+    /// Keep rich imports across provisional inventories; only a manual pick supersedes them.
+    private var crossServerAudioImport: RememberedSeriesAudio?
+    private var lastImportedAudioInventory: [MediaTrack]?
 
     /// Content-detected subtitle languages, keyed by track id. Filled when a text
     /// subtitle with no provider language tag is parsed for the overlay, so the
@@ -220,16 +228,12 @@ final class SubtitleTrackController {
             }
         }
         #endif
-        // Enrich the engine's demuxed tracks with the provider's probe of the
-        // same file (matched by stream id), filling in any language/codec/title
-        // the demuxer dropped. For the native engine the two lists are identical,
-        // so this is a no-op there; it only adds data on the advanced engine.
+        // Keep decoder selection IDs even when missing metadata comes from a provider ordinal.
         let providerAudio = host.trackRequest?.audioTracks ?? []
         let providerSubs = host.trackRequest?.subtitleTracks ?? []
 
-        let audio = engine.audioTracks.map { track in
-            track.enriched(withProvider: providerAudio.first { $0.id == track.id })
-        }
+        let played = engine.audioTracks
+        let audio = host.trackRequest?.enrichedAudioTracks(played, engine: host.trackEngineKind) ?? played
         traceAudioTracksIfChanged(
             engine: engine,
             engineTracks: audio,
@@ -376,7 +380,9 @@ final class SubtitleTrackController {
 
     func recordManualAudioSelection(_ track: MediaTrack, request: PlaybackRequest?) {
         viewerChangedAudioThisSession = true
-        host?.trackRecordAudioSelection(language: track.language, request: request)
+        crossServerAudioImport = nil
+        lastImportedAudioInventory = nil
+        host?.trackRecordAudioSelection(track, request: request)
     }
 
     /// Applies a pending cross-server audio import once the engine's audio tracks
@@ -384,29 +390,38 @@ final class SubtitleTrackController {
     /// arrival) and at the end of `playResolved` (native). No-ops when the
     /// matching track is already active or no pending import is set.
     func applyImportedAudioIfPossible() {
-        guard let host, let language = crossServerAudioImportLanguage else { return }
+        guard let host, let choice = crossServerAudioImport else { return }
         let engine = host.trackEngine
         #if canImport(UIKit)
         guard engine.discMenu == nil else { return }
         #endif
-        guard let track = engine.audioTracks.first(where: {
-            LanguageMatch.matches($0.language, language)
-        }) else { return }
-        guard track.id != activeAudioTrackID, track.id != pendingAudioTrackID else {
-            crossServerAudioImportLanguage = nil
-            return
+        let played = engine.audioTracks
+        let tracks = host.trackRequest?.enrichedAudioTracks(played, engine: host.trackEngineKind) ?? played
+        guard tracks != lastImportedAudioInventory else { return }
+        lastImportedAudioInventory = tracks
+        let match = choice.hasMix ? choice.match(in: tracks)
+            : choice.language.flatMap { AudioLanguagePolicy.matchingTrack($0, in: tracks) }
+        guard let track = match else { return }
+        if track.id != activeAudioTrackID, track.id != pendingAudioTrackID {
+            guard let actual = played.first(where: { $0.id == track.id }), host.trackSelectAudioTrack(actual) else {
+                lastImportedAudioInventory = nil
+                return
+            }
+            pendingAudioTrackID = track.id
+            selectedAudioTrackID = track.id
+            loadTrackOptions()
         }
-        guard host.trackSelectAudioTrack(track) else { return }
-        crossServerAudioImportLanguage = nil
-        pendingAudioTrackID = track.id
-        selectedAudioTrackID = track.id
-        loadTrackOptions()
+        if !choice.hasMix {
+            crossServerAudioImport = nil
+            lastImportedAudioInventory = nil
+        }
     }
 
     /// Queue a cross-server audio import (from series-memory reconcile) and try
     /// to apply it immediately.
-    func queueImportedAudio(language: String) {
-        crossServerAudioImportLanguage = language
+    func queueImportedAudio(_ choice: RememberedSeriesAudio) {
+        crossServerAudioImport = choice
+        lastImportedAudioInventory = nil
         applyImportedAudioIfPossible()
     }
 
@@ -890,6 +905,7 @@ final class SubtitleTrackController {
     /// NOT reset — the image-sub resolve path seeds it before `playResolved`.)
     func resetForNewLoad() {
         guard let host else { return }
+        lastImportedAudioInventory = nil
         selectedSecondarySubtitleTrackID = nil
         host.trackControls.secondarySubtitleStatus = .idle
         #if DEBUG

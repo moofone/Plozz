@@ -75,6 +75,19 @@ public enum DetailPlaybackSelection {
         return false
     }
 
+    public static func showsPlayPlaceholder(
+        for item: MediaItem,
+        hasPlayTarget: Bool,
+        childrenLoaded: Bool,
+        seriesResolution: SeriesPlayResolution
+    ) -> Bool {
+        guard !hasPlayTarget,
+              item.kind == .series || item.kind == .season,
+              item.hasPlayableLibraryTarget() else { return false }
+        if !childrenLoaded { return true }
+        return seriesResolution.isPending
+    }
+
     public static func resumeItem(for item: MediaItem, in continueWatching: [MediaItem]) -> MediaItem? {
         guard let account = item.sourceAccountID else { return nil }
         return continueWatching.first { candidate in
@@ -142,23 +155,27 @@ public enum DetailPlaybackSelection {
     public static func versions(
         for item: MediaItem,
         sources: [MediaSourceRef],
-        activeAccountID: String?,
-        preserveServerOrder: Bool = false
+        activeAccountID: String?
     ) -> [MediaVersion] {
-        guard let activeAccountID else {
-            return preserveServerOrder ? item.versions : item.versions.sortedForPicker()
+        let inventory = providerOrderedVersions(for: item, sources: sources, activeAccountID: activeAccountID)
+        // Separate single-file items discovered by Plozz have no provider version order.
+        if inventory.count > 1, inventory.allSatisfy({ $0.playbackMediaSourceID == nil }) {
+            return inventory.sortedForPicker()
         }
-        var active = sources.filter {
+        return inventory
+    }
+
+    private static func providerOrderedVersions(
+        for item: MediaItem, sources: [MediaSourceRef], activeAccountID: String?
+    ) -> [MediaVersion] {
+        guard let activeAccountID else { return item.versions }
+        let active = sources.filter {
             $0.accountID == activeAccountID && ($0.kind == nil || $0.kind == item.kind)
         }
-        guard !active.isEmpty else {
-            return preserveServerOrder ? item.versions : item.versions.sortedForPicker()
-        }
-        if preserveServerOrder {
-            // Discovery order must not put another edition ahead of the opened item.
-            active = active.filter { $0.itemID == item.id } + active.filter { $0.itemID != item.id }
-        }
-        let versions = active.flatMap { source -> [MediaVersion] in
+        guard !active.isEmpty else { return item.versions }
+        // Keep each item's inventory intact, with the opened item's files ahead of discovered editions.
+        let ordered = active.filter { $0.itemID == item.id } + active.filter { $0.itemID != item.id }
+        let versions = ordered.flatMap { source -> [MediaVersion] in
             guard source.versions.isEmpty,
                   source.itemID == item.id, source.accountID == item.sourceAccountID else {
                 return source.selectableVersions
@@ -168,8 +185,7 @@ public enum DetailPlaybackSelection {
                 $0.qualified(accountID: source.accountID, itemID: source.itemID, edition: item.edition)
             }
         }
-        let result = versions.isEmpty ? item.versions : versions
-        return preserveServerOrder ? result : result.sortedForPicker()
+        return versions.isEmpty ? item.versions : versions
     }
 
     public static func preferredVersionID(
@@ -209,10 +225,9 @@ public enum DetailPlaybackSelection {
             candidates = versions
         }
         if mode == .serverOrder {
-            let ordered = Self.versions(
+            let ordered = providerOrderedVersions(
                 for: item, sources: sources ?? item.sources,
-                activeAccountID: candidates.first?.sourceAccountID ?? item.sourceAccountID,
-                preserveServerOrder: true
+                activeAccountID: candidates.first?.sourceAccountID ?? item.sourceAccountID
             )
             for version in ordered where !version.isExternalSource {
                 if let match = matchingVersion(version.id, in: candidates, for: item) {

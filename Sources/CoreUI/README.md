@@ -68,9 +68,10 @@ with `browsingRow`; existing collection-detail `onSeeAll` headers elsewhere keep
 their behavior. Passing `nil` opts into Home browsing without showing an action
 or falling back to the old header action. Browse actions carry no media identity
 or context-menu actions.
-Horizontal card rails fit a whole number of cards plus one quarter of the next
-visible card. Density and text size select the number of cards; they must not
-scale away the quarter-card preview. On Apple TV, Text Size scales row headings
+Horizontal card rails normally fit a whole number of cards plus one quarter of the next
+visible card. On iPhone, landscape Continue Watching and the default release rows instead
+show one full card and half of the next at Default density and standard text size.
+On Apple TV, Text Size scales row headings
 and captions; portrait, Libraries, ordinary landscape and Featured rows make
 room for larger labels by fitting fewer cards. Two neighboring text settings
 can therefore have different type sizes but the same card width. Continue
@@ -216,7 +217,7 @@ not presented-frame timing; see [diagnostic interpretation](../../docs/performan
 `PlozzMetrics.desktop` supplies artwork width limits for the iOS-on-Mac shell
 without scaling touch controls, captions, or overlays with the artwork.
 `fittingDesktopRail` resolves those limits against the content viewport, leaving
-a quarter of the next picture at every width. The iPhone and iPad rails
+a quarter of the next picture at every width. Touch rails using the quarter-card fit
 also choose a whole-card count before fitting the artwork; frame insets
 and gaps do not count toward the preview. Native view alignment keeps the
 same leading inset between swipes and leaves the final card reachable.
@@ -414,8 +415,17 @@ Grouped checkable rows leave that outer clearance to the group on TV; their
 mobile hit-area inset ownership is unchanged. Horizontal `SettingsInputRow`
 uses the shared form layout so its label joins the other control labels.
 `SettingsFocusButtonStyle` is only for labels that already supply their own
-control geometry. Standalone and inline actions use `plozzActionButton`; do not
-use a text-height focus strip as a smaller action-button variant.
+control geometry. Standalone actions use `plozzActionButton`. For regular
+inline actions, use `plozzInlineActionButton` on either a `Button` or a `Link`;
+pass `iconOnly: true` for a circular action. Both layouts use the same native
+secondary style and mobile tap target. On mobile the circle matches the capsule's
+height; the capsule keeps its content inside the curved ends and spaces the
+icon and title independently. For a full-width mobile action, apply
+`plozzPageActionLabel()` **inside** the button and `plozzPageActionButton` to
+the button. Pass `size: .regular` to match the inline capsule's height or omit
+it for a large page action. The native face fills the parent's padded width
+and centers the label, including when it wraps. Do not use a text-height focus strip
+as a smaller action-button variant.
 The text-height disclosure-row treatment is deprecated: never apply
 `SettingsFocusButtonStyle` directly to a compact label such as
 `HomeEditorRowLabel`. Use a full-row wrapper such as `HomeEditorLink`, or a
@@ -637,6 +647,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   actions. Existing callers keep the reorder-and-hide behavior by default.
   On mobile, an empty hidden or disabled section is a dotted drop target with
   a centered hint. Only items have reorder handles, never the heading or hint.
+  Leave more space above the heading than below it. Hidden destination symbols
+  use the same secondary foreground as their titles; rows remain interactive.
   Rows can opt into `providerMarkInSubtitle` to place their provider/transport
   mark beside the secondary source name; other callers retain leading marks.
   Menu edge moves stay within the item's current section and preserve peer order.
@@ -678,9 +690,9 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   touch targets and cap glyph scaling at XXX Large; text buttons continue to
   honor the full accessibility text size.
 
-- **Portrait mobile hero artwork** — `HeroStageMetrics` reserves 24pt at the
-  top for a softly faded reflection, shifting the original artwork below more
-  of the status-bar chrome without moving metadata or growing the hero.
+- **Portrait mobile hero artwork** — With status-bar chrome above the artwork,
+  `HeroStageMetrics` reserves 24pt for a softly faded top reflection. With
+  the native vertical toolbar, the original picture starts at the top instead.
   Home and Details share this still-image layout, including swipe reflections.
   Home and Details share progressive blur across the top reflection, with the
   same sharp fallback when Reduce Transparency is enabled.
@@ -758,7 +770,10 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   animations at the TV app root without removing layout offsets or replacing
   view identity. Native hero artwork uses a crossfade instead of a parallax wipe;
   changing the system preference finishes an in-flight wipe. Timeline-driven
-  liquid backgrounds and player-menu marquees also stop their decorative motion.
+  liquid backgrounds and focus-driven marquees also stop their decorative motion.
+  SwiftUI card captions and player rows share `FocusedMarqueeMotion`: only the
+  focused label owns a scrolling view, so moving focus restores its resting text
+  without animating the enclosing card or its mask.
   Native focus feedback and meaningful playback/countdown progress remain available.
 
 - **First-use choices** — `FirstUseChoiceView` shares the Live TV preview and
@@ -767,7 +782,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   records a mode. Mobile uses a vertically stacked, scrolling adaptation.
   The shared prompt supplies the palette's accent tint to its native controls,
   including the focused TV fill, rather than relying on a host's inherited tint.
-  Description accessories center beside the text without shrinking their hit target.
+  The version prompt places its Info button beside the title, above the three
+  choices. The Live TV prompt keeps its explanatory text below the title.
 
 - **Settings row typography** — `SettingsRowMetrics.titleFont` is the shared
   body-size label for navigation rows, TV switch variants, and labeled controls.
@@ -779,7 +795,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
 - **Settings form geometry** — `settingsFormRowLayout()` gives links, On/Off
   rows, and compact inline steppers the same content padding and minimum height.
   TV form groups use a uniform 16pt focus inset. The contained focus radius is
-  the 28pt group radius minus that inset (12pt), including illustrated groups.
+  the group radius minus that inset: 12pt for ordinary rows, 28pt for illustrated
+  groups so their 16pt artwork corners stay concentric inside the card's 12pt padding.
   Headings, compact labels, helper copy and ordinary dividers share the control
   text keyline: 16pt group inset plus 12pt row padding. Groups provide
   `settingsFormTextInset`; `settingsFormTextLayout()` consumes it for static
@@ -943,7 +960,7 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
 - **Grouped settings navigation** — `SettingsDisclosureLabel` supplies a
   direction-aware disclosure indicator and optional value without adding row
   padding. `SettingsSectionGroup` owns those insets; do not nest a separately
-  padded `SettingsRowLabel` in it. Inline actions use `plozzActionButton`, not
+  padded `SettingsRowLabel` in it. Regular inline actions use `plozzInlineActionButton`, not
   the group's full-width row-button style. Place a standalone native action in
   a layout container so its accessibility bounds do not include the row's
   noninteractive space.
@@ -991,8 +1008,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   binoculars fit the same density-scaled square and corner clearance as the
   watched badge: 21pt on standard touch cards, 42pt on standard TV cards.
   Symbol bounds, not font point sizes, determine their footprint; mobile marks
-  never inherit TV's 36pt minimum. Their existing grey/white treatment and
-  ownership/request meanings are unchanged. In-player credits use the same
+  never inherit TV's 36pt minimum. The clock and plus use white hands or strokes
+  on a single translucent grey disc, with no separate rim. In-player credits use the same
   renderer with their card-width-scaled size.
 - **Theme** — `Theme`, `ThemeOption` (System / Dark / Pure Black / Light) and
   the per-profile theme model, observed at the app root.
@@ -1050,9 +1067,10 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   confirmed. After PIN entry the keypad stays in place until Home appears.
   Only selections that never presented a PIN use the centered avatar.
   The portrait stack and landscape columns scroll at constrained heights.
-  During submission a small indicator appears beside the mobile profile name.
-  It scales with the text and has reserved space, so neither the name nor the
-  keypad moves. Prompts without an identity use the PIN dots instead.
+  The mobile PIN row groups the avatar, name and vertically centered lock.
+  The submission indicator reserves space outside that group, so it neither
+  separates the avatar from the name nor shifts the keypad when it appears.
+  Prompts without an identity use the PIN dots instead.
   The detail information band retains its darker 40%-opaque surface.
   Compact mobile detail metadata and actions reveal the page gradient instead
   of covering it with a solid rectangle, including with Reduce Transparency:
@@ -1203,10 +1221,11 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   keeps the summary/source concise and wraps native recovery actions at narrow
   widths. Detailed explanations stay behind Details. Inline Settings warnings
   reuse the status content without adopting Home's full rail header.
-- **Mobile media corners** — posters and Continue Watching share a 12pt artwork
+- **Mobile media corners** — posters, Continue Watching, Featured and release cards share a 12pt artwork
   radius at every display size and responsive width. Borderless cards use that
   radius directly; glass frames add their inset to remain concentric. Loaded
-  artwork, missing-art placeholders, and skeletons agree. TV rounding is unchanged.
+  artwork, missing-art placeholders, and skeletons agree. Apple TV keeps its
+  native focus clipping and uses the TV media radius for custom clips.
   Regular artwork progress bars use the shared Detailed bar metric described
   above, including its density and Dynamic Type scaling.
   Mobile library, episode, and download artwork uses the same metric, keeping
@@ -1407,6 +1426,9 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   lane. Neither focus callbacks nor touch scrolling await any preparation.
   Textless lookups coalesce per title; cancelling speculative work cannot cancel
   a visible consumer or turn an unfinished lookup into a cached miss.
+  A card builds one account-, series- and provider-qualified textless key per
+  rendering when its artwork policy needs one. Readiness, backdrop and logo
+  decisions share that key but always read the current answer.
   `TextlessBackdropIndex` keeps synchronous first-frame reads, but JSON encoding
   and atomic persistence run on a utility serial queue, never the main actor.
   One in-flight snapshot and coalesced pending changes preserve newest-answer
@@ -1424,8 +1446,9 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   the selected artwork when queued; existing offline artwork is not re-fetched
   after a settings change. Clip-specific extra thumbnails, people, channel
   branding, and spoiler protection retain their separate semantics.
-  When card captions are hidden, folder and missing-art placeholders carry the
-  existing spoiler-safe title inside the artwork slot. Loaded art remains
+  Poster cards keep a blank artwork slot while the source is being selected or
+  loaded. Only when no usable artwork remains does the fallback icon appear,
+  with the existing spoiler-safe title inside the slot if captions are hidden. Loaded art remains
   label-free, visible captions are not duplicated, and loading/failure never
   changes card height. Spoiler blur applies to images, not fallback names.
   The mobile series episode rail and Episode Info use `EpisodeArtworkSource`.
@@ -1664,7 +1687,9 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   A resting-only rounded clip preserves their corners while native effects are
   disarmed. It is removed before focus, so it never trims enlargement or tilt;
   stale animation completions cannot restore it during a newer transition.
-  Ordinary native poster artwork and placeholders are opaque rectangles. Pre-rounded alpha
+  Ordinary native poster artwork and placeholders are opaque rectangles. While artwork
+  loads, the image view stretches one shared dark-gray pixel to the card bounds
+  instead of rasterizing a placeholder at each layout size. Pre-rounded alpha
   pixels beneath the focused native mask create
   a second corner silhouette that can separate from the highlight. Transparent
   sources receive the same dark backing as missing artwork.

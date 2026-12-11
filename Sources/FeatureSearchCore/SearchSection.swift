@@ -1,6 +1,136 @@
 import Foundation
 import CoreModels
 
+public struct SearchPerson: Identifiable, Equatable, Sendable {
+    public private(set) var person: MediaPerson
+    public let accountID: String?
+    public var id: String { "\(accountID ?? ""):\(person.id)" }
+    public private(set) var sources: SearchPersonSources
+    public private(set) var distinguishingCredit: String?
+    private var creditTitle: String?
+    private var works: Set<String>
+    private var plexID: String?
+    private let nameKey: String
+
+    init(restoring person: MediaPerson, accountID: String?, sources: SearchPersonSources, credit: String?) {
+        self.init(person: person, accountID: accountID)
+        self.sources = sources
+        distinguishingCredit = credit
+    }
+
+    init(person: MediaPerson, accountID: String?, credits: [MediaItem] = []) {
+        self.person = person
+        self.accountID = accountID
+        nameKey = person.name.lowercased()
+        plexID = person.externalID.flatMap { $0.isEmpty ? nil : $0 }
+        let prefix = "tmdb:person:"
+        let tmdb = [person.creditIdentity, person.id].compactMap { value -> Int? in
+            guard let value, value.hasPrefix(prefix), let id = Int(value.dropFirst(prefix.count)), id > 0 else { return nil }
+            return id
+        }.first
+        sources = .init(nativeIDs: accountID.map { [$0: [person.id]] } ?? [:], tmdbID: tmdb,
+                        knownFor: accountID == nil ? credits : [])
+        creditTitle = credits.first?.title
+        // Count works, not aliases for one work, alternate copies or episodes of the same series.
+        works = Set(credits.compactMap(MediaSearchPage.creditWorkID))
+    }
+
+    static func candidates(in page: MediaSearchPage, accountID: String?) -> [Self] {
+        guard !page.people.isEmpty else { return [] }
+        if accountID == nil {
+            let titles = Dictionary(page.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return page.people.map { person in
+                Self(person: person, accountID: nil, credits: (page.knownForByPerson[person.id] ?? []).compactMap { titles[$0] })
+            }
+        }
+        let ids = Set(page.people.map(\.id))
+        var credits: [String: [MediaItem]] = [:]
+        for item in page.items {
+            for id in Set(item.people.map(\.id)) where ids.contains(id) { credits[id, default: []].append(item) }
+        }
+        return page.people.map { person in
+            var hit = Self(person: person, accountID: accountID, credits: credits[person.id] ?? [])
+            if let omitted = page.omittedCreditWorkIDs[person.id] { hit.works.formUnion(omitted) }
+            return hit
+        }
+    }
+
+    static func matches(_ candidates: [Self], query: LibrarySearchQuery, limit: Int) -> [Self] {
+        guard query.canSearchCredits else { return [] }
+        let hits = candidates.filter { !$0.person.id.isEmpty && query.matchesPerson($0.person.name) }
+        // Resolve native/global aliases before asking whether credits corroborate two sources.
+        let identified = grouped(hits, byCredits: false)
+        var result = grouped(identified, byCredits: true)
+        let names = Dictionary(grouping: result, by: \.nameKey)
+        for i in result.indices where (names[result[i].nameKey]?.count ?? 0) > 1 {
+            result[i].distinguishingCredit = result[i].sources.knownFor.first?.title ?? result[i].creditTitle
+        }
+        // Keep the first library route, but rank the merged person, not the account that answered first.
+        let catalogOrder = Dictionary(hits.enumerated().compactMap { index, hit -> (Int, Int)? in
+            guard hit.accountID == nil, let id = hit.sources.tmdbID else { return nil }
+            return (id, index)
+        }, uniquingKeysWith: min)
+        let ranked = result.map { hit in
+            let exact = hit.person.name.compare(query.text, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+            let order = hit.sources.tmdbID.flatMap { catalogOrder[$0] } ?? Int.max
+            return (hit, (exact ? 0 : 1, order, -hit.works.count))
+        }.sorted { $0.1 < $1.1 }
+        return ranked.prefix(max(0, limit)).map(\.0)
+    }
+
+    private static func grouped(_ hits: [Self], byCredits: Bool) -> [Self] {
+        let keys = hits.map { hit -> [String] in
+            if byCredits { return hit.works.count >= 2 ? [hit.nameKey] : [] }
+            return ["local:\(hit.id)", hit.sources.tmdbID.map { "tmdb:\($0)" }, hit.plexID.map { "plex:\($0)" }].compactMap { $0 }
+        }
+        var index: [String: [Int]] = [:]
+        for i in hits.indices {
+            for key in keys[i] { index[key, default: []].append(i) }
+        }
+        func corroborated(_ lhs: Int, _ rhs: Int) -> Bool { hits[lhs].works.intersection(hits[rhs].works).count >= 2 }
+        var remaining = Set(hits.indices)
+        var output: [(Int, Self)] = []
+        for first in hits.indices where remaining.remove(first) != nil {
+            var indices = [first]
+            var cursor = 0
+            while cursor < indices.count {
+                let current = indices[cursor]
+                for key in keys[current] {
+                    for next in index[key] ?? [] where remaining.contains(next) && (!byCredits || corroborated(current, next)) {
+                        remaining.remove(next)
+                        indices.append(next)
+                    }
+                }
+                cursor += 1
+            }
+            guard indices.count > 1 else { output.append((first, hits[first])); continue }
+            let members = indices.sorted().map { hits[$0] }
+            let accounts = members.flatMap { $0.sources.nativeIDs.keys }
+            // Reject the whole ambiguous bridge rather than picking whichever namesake arrived first.
+            guard Set(members.compactMap(\.sources.tmdbID)).count <= 1,
+                  Set(members.compactMap(\.plexID)).count <= 1,
+                  !byCredits || (Set(accounts).count == accounts.count && indices.enumerated().allSatisfy { offset, lhs in
+                      indices.dropFirst(offset + 1).allSatisfy { corroborated(lhs, $0) }
+                  }) else {
+                output.append(contentsOf: indices.map { ($0, hits[$0]) })
+                continue
+            }
+            var hit = hits[first]
+            for other in members.dropFirst() {
+                hit.person.imageURL = hit.person.imageURL ?? other.person.imageURL
+                hit.sources.tmdbID = hit.sources.tmdbID ?? other.sources.tmdbID
+                hit.plexID = hit.plexID ?? other.plexID
+                hit.sources.knownFor += other.sources.knownFor
+                hit.sources.nativeIDs.merge(other.sources.nativeIDs) { old, new in old + new.filter { !old.contains($0) } }
+                hit.creditTitle = hit.creditTitle ?? other.creditTitle
+                hit.works.formUnion(other.works)
+            }
+            output.append((first, hit))
+        }
+        return output.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+}
+
 /// A titled group of search results (e.g. "Movies", "TV Shows", "Episodes"),
 /// rendered as one section of the results grid.
 public struct SearchSection: Identifiable, Equatable, Sendable {
@@ -13,9 +143,11 @@ public struct SearchSection: Identifiable, Equatable, Sendable {
     /// view model rebuild a section (watched-state flips, availability
     /// enrichment) without round-tripping through display text.
     public enum Kind: String, Hashable, Sendable, CaseIterable {
+        case topResults
         case movies
         case tvShows
         case episodes
+        case castAndCrew
         case other
         case notInLibrary
 
@@ -29,6 +161,8 @@ public struct SearchSection: Identifiable, Equatable, Sendable {
         /// still extracts key, default value and comment automatically.
         public var title: LocalizedStringResource {
             switch self {
+            case .topResults:
+                return LocalizedStringResource("Top Results", comment: "The strongest search matches across media types.")
             case .movies:
                 return LocalizedStringResource(
                     "search.section.movies",
@@ -47,6 +181,8 @@ public struct SearchSection: Identifiable, Equatable, Sendable {
                     defaultValue: "Episodes",
                     comment: "Header for the search-results section listing individual episodes."
                 )
+            case .castAndCrew:
+                return "Cast & Crew"
             case .other:
                 return LocalizedStringResource(
                     "search.section.other",
@@ -66,14 +202,89 @@ public struct SearchSection: Identifiable, Equatable, Sendable {
     public var id: Kind { kind }
     public let kind: Kind
     public let items: [MediaItem]
+    public let people: [SearchPerson]
 
     /// The localized section header. Derived from `kind`, never stored, so it can
     /// never disagree with identity or go stale after a language change.
     public var title: LocalizedStringResource { kind.title }
 
-    public init(kind: Kind, items: [MediaItem]) {
+    public init(kind: Kind, items: [MediaItem], people: [SearchPerson] = []) {
         self.kind = kind
         self.items = items
+        self.people = people
+    }
+
+    public static func scopes(in sections: [SearchSection]) -> [Kind] {
+        sections.map(\.kind)
+    }
+
+    public static func results(in sections: [SearchSection], scope: Kind?) -> [MediaItem] {
+        sections.first { $0.kind == (scope ?? .topResults) }?.items ?? []
+    }
+
+    static func rankedSections(library: [MediaItem], discovery: [MediaItem],
+                               query: LibrarySearchQuery, limit: Int, totalLimit: Int? = nil,
+                               people: [SearchPerson] = [], knownForIDs: Set<String> = []) -> [SearchSection] {
+        let names = Set(people.map(\.person.name).filter(query.matchesFullPersonName))
+        let surnamePeople = people.filter { query.matchesCompleteSurname($0.person.name) }
+        let featured = Dictionary(surnamePeople.enumerated().flatMap { order, hit in
+            hit.sources.knownFor.compactMap(MediaSearchPage.creditWorkID).map { ($0, order) }
+        }, uniquingKeysWith: min)
+        func knownForSurname(_ item: MediaItem) -> Bool {
+            !featured.isEmpty && MediaSearchPage.creditWorkID(item).flatMap { featured[$0] } != nil
+        }
+        let discoveryRanked = query.ranked(discovery, preservingWholeTitles: !surnamePeople.isEmpty,
+                                           prioritizingCredit: { knownForIDs.contains($0.id) || knownForSurname($0) })
+        let outside = notInLibrarySection(discoveryResults: discoveryRanked, libraryResults: library, limit: limit)
+        let requestable = outside?.items ?? []
+        let personSearch = !names.isEmpty
+        func capped(_ items: [MediaItem]) -> [MediaItem] {
+            totalLimit.map { Array(items.prefix($0)) } ?? items
+        }
+        let top, all: [MediaItem]
+        if personSearch {
+            let playable = query.ranked(library, prioritizingCredit: { item in item.people.contains { names.contains($0.name) } })
+            // A late title-text match belongs in its media filter, not ahead of a filmography or portrait.
+            top = capped(playable + requestable.filter { knownForIDs.contains($0.id) })
+            all = capped(playable + requestable)
+        } else if !surnamePeople.isEmpty {
+            // A surname can also be a movie title. Keep exact titles, then the
+            // person's playable work, without removing incidental catalog matches.
+            let names = Dictionary(surnamePeople.enumerated().map { ($1.person.name, $0) }, uniquingKeysWith: min)
+            func creditOrder(_ item: MediaItem) -> (Int, Int)? {
+                let known = MediaSearchPage.creditWorkID(item).flatMap { featured[$0] }
+                let listed = item.people.compactMap { names[$0.name] }.min()
+                guard let person = [known, listed].compactMap({ $0 }).min() else { return nil }
+                return (person, known == person ? 0 : 1)
+            }
+            let localIDs = Set(library.map(\.stablePresentationID))
+            let ranked = query.ranked(library + requestable).map { item -> (MediaItem, (Int, Int, Int)) in
+                if query.matchesWholeDisplayTitle(item) { return (item, (0, 0, 0)) }
+                if let (person, evidence) = creditOrder(item) {
+                    return (item, (localIDs.contains(item.stablePresentationID) ? 1 : 2, person, evidence))
+                }
+                return (item, (3, 0, 0))
+            }.sorted { $0.1 < $1.1 }
+            all = capped(ranked.map(\.0))
+            top = all
+        } else {
+            all = capped(query.ranked(library + requestable))
+            top = all
+        }
+        guard !all.isEmpty || !people.isEmpty else { return [] }
+        var result = [SearchSection(kind: .topResults, items: top, people: people)]
+        let cast = SearchSection(kind: .castAndCrew, items: [], people: people)
+        if personSearch { result.append(cast) }
+        result += sections(from: all)
+        if !personSearch, !people.isEmpty { result.append(cast) }
+        if let outside {
+            if totalLimit == nil { result.append(outside) } else {
+                let visible = Set(all.map(\.id))
+                let items = outside.items.filter { visible.contains($0.id) }
+                if !items.isEmpty { result.append(SearchSection(kind: outside.kind, items: items)) }
+            }
+        }
+        return result
     }
 
     /// Groups a flat result list into stably-ordered sections by kind, dropping

@@ -603,6 +603,7 @@ public struct PlexClient: Sendable {
     func itemsWithPersonTag(field: String, id: String, limit: Int) async throws -> [PlexMetadata] {
         let query = [
             URLQueryItem(name: field, value: id),
+            URLQueryItem(name: "includeGuids", value: "1"),
             URLQueryItem(name: "type", value: "1,2"),
             URLQueryItem(name: "X-Plex-Container-Start", value: "0"),
             URLQueryItem(name: "X-Plex-Container-Size", value: String(max(0, limit))),
@@ -782,7 +783,8 @@ public struct PlexClient: Sendable {
         sort: CoreModels.SortDescriptor,
         filters: LibraryFilters = .all,
         genreID: String? = nil,
-        includeCollections: Bool = false
+        includeCollections: Bool = false,
+        includeStreams: Bool = true
     ) async throws -> PlexMediaContainer {
         var query = containerQuery(start: start, size: size)
         if let type {
@@ -792,9 +794,10 @@ public struct PlexClient: Sendable {
         query.append(URLQueryItem(name: "includeCollections", value: includeCollections ? "1" : "0"))
         query += try Self.libraryFilterQuery(filters, genreID: genreID)
         let path = "/library/sections/\(sectionID)/all"
-        if includeCollections {
+        if includeCollections || sort.field == .lastEpisodeDateAdded || !includeStreams {
             // Even optional Stream enrichment can silently omit collection cards
             // and reduce totalSize in HTTP 200 responses while keeping members hidden.
+            // Series ordered by their episodes also need no per-file stream payload.
             let container = try await decode(
                 PlexMediaContainerResponse.self,
                 Endpoint(path: path, queryItems: query, headers: headers)
@@ -833,6 +836,24 @@ public struct PlexClient: Sendable {
         ).MediaContainer.Directory ?? []
     }
 
+    func studioPage(sectionID: String, value: String, prefix: Bool, start: Int, limit: Int,
+                    sort: CoreModels.SortDescriptor = .default) async throws -> PlexMediaContainer {
+        var pageHeaders = headers
+        pageHeaders["X-Plex-Container-Start"] = String(start)
+        pageHeaders["X-Plex-Container-Size"] = String(limit)
+        // PMS advertises string operators `<=` (begins with) and `==` (is).
+        // The last `=` is the query separator, not part of the query item name.
+        var query: [URLQueryItem] = [.init(name: "type", value: "1"),
+                                     .init(name: prefix ? "studio<" : "studio=", value: value)]
+        if !prefix {
+            query += [.init(name: "sort", value: try Self.sortQuery(for: sort) + ",id:asc"),
+                      .init(name: "includeCollections", value: "0"), .init(name: "includeGuids", value: "1")]
+        }
+        let endpoint = Endpoint(path: "/library/sections/\(sectionID)/\(prefix ? "studio" : "all")",
+                                queryItems: query, headers: pageHeaders)
+        return try await decode(PlexMediaContainerResponse.self, endpoint).MediaContainer
+    }
+
     /// `GET /hubs/sections/{id}` — the library's promoted "hubs" (Recently Added,
     /// On Deck, "More in <Genre>", "Because you watched…", Top Rated, …).
     ///
@@ -851,6 +872,16 @@ public struct PlexClient: Sendable {
                 path: "/hubs/sections/\(sectionID)",
                 query: query
             ).MediaContainer.Hub ?? []
+        }
+    }
+
+    /// Discover a shelf's native paging key without requesting stream details for every hub.
+    func sectionHubIndex(sectionID: String) async throws -> [PlexHub] {
+        try await HTTPResponseDiagnostics.$route.withValue(.libraryHubs) {
+            try await decode(PlexMediaContainerResponse.self, Endpoint(
+                path: "/hubs/sections/\(sectionID)", queryItems: [.init(name: "count", value: "1")],
+                headers: headers, allowsRequestCoalescing: true
+            )).MediaContainer.Hub ?? []
         }
     }
 
@@ -874,7 +905,7 @@ public struct PlexClient: Sendable {
     }
 
     func homeShelfPage(key: String, startIndex: Int, limit: Int) async throws
-        -> (items: [PlexMetadata], nextOffset: Int?) {
+        -> (items: [PlexMetadata], nextOffset: Int?, total: Int?) {
         // Native Home recovery also reads the bounded 100-item filtering window.
         guard startIndex >= 0, limit > 0, limit <= 100,
               startIndex < Int.max - limit,
@@ -914,7 +945,7 @@ public struct PlexClient: Sendable {
         }
         let more = total.map { startIndex + items.count < $0 } ?? (hub?.more ?? (items.count == limit))
         guard !more || !items.isEmpty else { throw AppError.invalidResponse }
-        return (items, more ? startIndex + items.count : nil)
+        return (items, more ? startIndex + items.count : nil, total)
     }
 
     func promotedHubs(sectionID: String, count: Int) async throws -> [PlexHub] {
@@ -1200,8 +1231,26 @@ public struct PlexClient: Sendable {
             .MediaContainer.Directory ?? []
     }
 
-    /// `GET /search?query=…` — global server search across libraries. Returns a
-    /// flat `Metadata` list of matching movies/shows/episodes.
+    /// PMS `/hubs/search` uses `limit` (not the Home hubs' `count`) per result type.
+    /// `sectionId` is a relevance hint, not an authorization boundary.
+    func searchHubs(query: String, limitPerHub: Int) async throws -> [PlexHub]? {
+        do {
+            return try await decodeStreamEnriched(
+                PlexMediaContainerResponse.self,
+                path: "/hubs/search",
+                query: [
+                    URLQueryItem(name: "query", value: query),
+                    URLQueryItem(name: "limit", value: String(limitPerHub)),
+                    URLQueryItem(name: "includeGuids", value: "1")
+                ]
+            ).MediaContainer.Hub
+        } catch AppError.notFound, AppError.invalidResponse, AppError.decoding {
+            try Task.checkCancellation()
+            return nil
+        }
+    }
+
+    /// Older PMS versions provide only the flat, mixed-kind search page.
     func search(query: String, limit: Int) async throws -> [PlexMetadata] {
         var items = containerQuery(start: 0, size: limit)
         items.append(URLQueryItem(name: "query", value: query))
@@ -2434,6 +2483,10 @@ public struct PlexClient: Sendable {
             field = "titleSort"
         case .dateAdded:
             field = "addedAt"
+        case .lastEpisodeDateAdded:
+            // Ascending on this Plex key selects each show's *earliest* addition.
+            guard sort.direction == .descending else { throw AppError.invalidResponse }
+            field = "episode.addedAt"
         case .releaseDate:
             field = "originallyAvailableAt"
         case .communityRating:

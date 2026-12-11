@@ -148,6 +148,10 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// paused; it stays paused on landing until you explicitly resume. This makes
     /// accidental seeks impossible while playing.
     public var seekWithoutPausing: Bool
+    /// A light tap on the Apple TV remote controls transport visibility.
+    public var showsControlsOnTap: Bool
+    /// A fixed-time jump on Apple TV leaves an already-hidden transport hidden.
+    public var jumpWithoutShowingControls: Bool
 
     /// Whether finishing an episode automatically starts the next one.
     ///
@@ -173,21 +177,10 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// when the viewer launched playback from a playlist.
     public var autoPlayNextPlaylistItem: Bool
 
-    /// Whether the "Up Next" card is offered during an episode's closing credits
-    /// when a next episode is queued. ON (default) shows a spoiler-safe card with
-    /// the next episode's thumbnail so you can advance with one press (and it
-    /// supersedes the Skip Credits button, since skipping to a black final frame
-    /// is pointless when intent is "play next"). OFF never shows the card; credits
-    /// fall back to the normal Skip Credits / natural-end auto-advance behaviour.
-    /// Only ever applies to episodes with a next episode — movies are unaffected.
+    /// Offers the next queued video independently of marker skipping and autoplay.
     public var showUpNextCard: Bool
 
-    /// How many seconds before the end the Up Next card appears for content with
-    /// **no** closing-credits marker — local/SMB files (and anything the server
-    /// never analysed for segments). Server-marker content (Jellyfin/Plex) still
-    /// triggers on its real credits segment and ignores this. There's no reliable
-    /// way to detect where credits start in a bare file, so this mirrors how Kodi's
-    /// Up Next and Infuse behave: a fixed, user-tunable lead time. Default 30s.
+    /// How far before the end to offer Up Next unless the final credits start sooner.
     public var upNextLeadSeconds: Int
 
     /// The profile's default audio-language preference: original spoken language
@@ -201,10 +194,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// `.original`, `false` → `.device`), migrated in the decoder below.
     public var audioLanguagePreference: AudioLanguagePreference
 
-    /// Remember the chosen **audio language** per series: switching audio on any
-    /// episode makes that language stick for every other episode of that series
-    /// (per profile). Stored by language, re-resolved to a concrete track per
-    /// episode. ON by default (mirrors Plex/Jellyfin).
+    /// Remember a manual soundtrack choice per series and profile; match the next
+    /// episode by language, role and mix rather than a file-local stream index.
     public var rememberAudioTrackPerSeries: Bool
 
     /// Remember the chosen **subtitle language (or Off)** per series, the subtitle
@@ -216,6 +207,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     public var identifySongs: Bool
     public var dolbyVisionFELConversion: Bool
     public var videoUpscaling: VideoUpscaling
+    public var localLiveRewind: Bool
 
     /// Optional player tabs, per profile. Availability still depends on content.
     public var chaptersInPlayer: Bool
@@ -255,6 +247,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         discPlayback: DiscPlaybackBehavior = .playVideo,
         syncWatchAcrossServers: Bool = true,
         seekWithoutPausing: Bool = true,
+        showsControlsOnTap: Bool = true,
+        jumpWithoutShowingControls: Bool = true,
         autoPlayNextEpisode: Bool = true,
         autoPlayNextPlaylistItem: Bool = true,
         showUpNextCard: Bool = true,
@@ -265,6 +259,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         identifySongs: Bool = true,
         dolbyVisionFELConversion: Bool = true,
         videoUpscaling: VideoUpscaling = .default,
+        localLiveRewind: Bool = true,
         chaptersInPlayer: Bool = true,
         castInPlayer: Bool = true,
         episodesInPlayer: Bool = true,
@@ -302,6 +297,8 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.discPlayback = discPlayback
         self.syncWatchAcrossServers = syncWatchAcrossServers
         self.seekWithoutPausing = seekWithoutPausing
+        self.showsControlsOnTap = showsControlsOnTap
+        self.jumpWithoutShowingControls = jumpWithoutShowingControls
         self.autoPlayNextEpisode = autoPlayNextEpisode
         self.autoPlayNextPlaylistItem = autoPlayNextPlaylistItem
         self.showUpNextCard = showUpNextCard
@@ -312,6 +309,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.identifySongs = identifySongs
         self.dolbyVisionFELConversion = dolbyVisionFELConversion
         self.videoUpscaling = videoUpscaling
+        self.localLiveRewind = localLiveRewind
         self.chaptersInPlayer = chaptersInPlayer
         self.castInPlayer = castInPlayer
         self.episodesInPlayer = episodesInPlayer
@@ -488,6 +486,8 @@ public extension PlaybackSettings {
         case rememberVersionPerSeries
         case syncWatchAcrossServers
         case seekWithoutPausing
+        case showsControlsOnTap
+        case jumpWithoutShowingControls
         case autoPlayNextEpisode
         case autoPlayNextPlaylistItem
         case showUpNextCard
@@ -501,6 +501,7 @@ public extension PlaybackSettings {
         case identifySongs
         case dolbyVisionFELConversion
         case videoUpscaling
+        case localLiveRewind
         case chaptersInPlayer
         case castInPlayer
         case episodesInPlayer
@@ -612,6 +613,10 @@ public extension PlaybackSettings {
         self.seekWithoutPausing =
             (try? container.decodeIfPresent(Bool.self, forKey: .seekWithoutPausing))
             .flatMap { $0 } ?? defaults.seekWithoutPausing
+        self.showsControlsOnTap = try container.decodeIfPresent(Bool.self, forKey: .showsControlsOnTap)
+            ?? defaults.showsControlsOnTap
+        self.jumpWithoutShowingControls = try container.decodeIfPresent(Bool.self, forKey: .jumpWithoutShowingControls)
+            ?? defaults.jumpWithoutShowingControls
         // Defaults ON for upgrading installs, which is the behaviour they already
         // had — this setting only ever takes something away.
         self.autoPlayNextEpisode =
@@ -650,6 +655,8 @@ public extension PlaybackSettings {
             .flatMap { $0 } ?? defaults.dolbyVisionFELConversion
         self.videoUpscaling = try container.decodeIfPresent(VideoUpscaling.self, forKey: .videoUpscaling)
             ?? defaults.videoUpscaling
+        self.localLiveRewind = try container.decodeIfPresent(Bool.self, forKey: .localLiveRewind)
+            ?? defaults.localLiveRewind
         self.chaptersInPlayer =
             (try? container.decodeIfPresent(Bool.self, forKey: .chaptersInPlayer))
             .flatMap { $0 } ?? defaults.chaptersInPlayer
@@ -715,6 +722,8 @@ public extension PlaybackSettings {
         try container.encode(rememberVersionPerSeries, forKey: .rememberVersionPerSeries)
         try container.encode(syncWatchAcrossServers, forKey: .syncWatchAcrossServers)
         try container.encode(seekWithoutPausing, forKey: .seekWithoutPausing)
+        try container.encode(showsControlsOnTap, forKey: .showsControlsOnTap)
+        try container.encode(jumpWithoutShowingControls, forKey: .jumpWithoutShowingControls)
         try container.encode(autoPlayNextEpisode, forKey: .autoPlayNextEpisode)
         try container.encode(autoPlayNextPlaylistItem, forKey: .autoPlayNextPlaylistItem)
         try container.encode(showUpNextCard, forKey: .showUpNextCard)
@@ -725,6 +734,7 @@ public extension PlaybackSettings {
         try container.encode(identifySongs, forKey: .identifySongs)
         try container.encode(dolbyVisionFELConversion, forKey: .dolbyVisionFELConversion)
         try container.encode(videoUpscaling, forKey: .videoUpscaling)
+        try container.encode(localLiveRewind, forKey: .localLiveRewind)
         try container.encode(chaptersInPlayer, forKey: .chaptersInPlayer)
         try container.encode(castInPlayer, forKey: .castInPlayer)
         try container.encode(episodesInPlayer, forKey: .episodesInPlayer)

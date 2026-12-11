@@ -83,7 +83,7 @@ struct PlozziOSSettingsView: View {
             .presentationSizing(.page)
         }
         .plozzSheet(item: $providerSetupRouter.reauthenticationAccount) { account in
-            PlozziOSAccountReauthenticationView(appModel: appModel, account: account)
+            PlozziOSAccountReauthenticationView(appModel: appModel, account: account, profilePINOnly: providerSetupRouter.profilePINOnly)
                 .presentationSizing(.page)
         }
         .onChange(of: appModel.profiles.activeProfileID) { _, _ in
@@ -156,7 +156,9 @@ struct PlozziOSSettingsView: View {
         .plozzFullScreenCover(isPresented: Binding(
             get: { appModel.isPresentingProfileOnboarding(from: .settings) },
             set: { if !$0 { appModel.cancelProfileOnboarding() } }
-        )) {
+        ), onDismiss: {
+            if appModel.mustChooseProfile { onClose() }
+        }) {
             PlozziOSProfileOnboardingCover(appModel: appModel)
         }
     }
@@ -183,7 +185,7 @@ struct PlozziOSSettingsView: View {
         Binding<PlexHomeUsersModel.PendingPlexUserSelection?>
     {
         Binding(
-            get: { appModel.plexHomeUsers.pendingPlexUserSelection },
+            get: { appModel.profileSetupOwnsSourcePresentation ? nil : appModel.plexHomeUsers.pendingPlexUserSelection },
             set: { selection in
                 if selection == nil {
                     appModel.cancelPlexUserSelectionDuringOnboarding()
@@ -196,7 +198,7 @@ struct PlozziOSSettingsView: View {
         Binding<PlexHomeUsersModel.PlexPINRequest?>
     {
         Binding(
-            get: { appModel.plexPINRequestForAppPresentation },
+            get: { appModel.profileSetupOwnsSourcePresentation ? nil : appModel.plexPINRequestForAppPresentation },
             set: { request in
                 if request == nil {
                     appModel.plexHomeUsers.dismissPlexPINIfPresented()
@@ -209,7 +211,7 @@ struct PlozziOSSettingsView: View {
         Binding<PlozziOSAppModel.PendingLibrarySelection?>
     {
         Binding(
-            get: { appModel.pendingLibrarySelection },
+            get: { appModel.profileSetupOwnsSourcePresentation ? nil : appModel.pendingLibrarySelection },
             set: { selection in
                 if selection == nil {
                     appModel.completeLibrarySelection()
@@ -397,6 +399,7 @@ private struct PlozziOSProfileSettingsPage: View {
             )
         case .subtitles:
             PlozziOSSubtitleSettingsView(
+                profileID: appModel.profiles.activeProfileID,
                 behavior: appModel.settings.subtitleBehavior, policy: appModel.settings.subtitlePolicy,
                 style: appModel.settings.subtitleStyle, playback: appModel.settings.playback
             )
@@ -1499,6 +1502,7 @@ private struct PlozziOSSettingsSearchDestination: View {
                 contentRatings: appModel.settings.contentRatings, spoilers: appModel.settings.spoilers
             )
         case .navigation: PlozziOSNavigationSettingsView(appModel: appModel)
+        case .searchScreen: SearchScreenSettingsView().environment(appModel.settings.navigation)
         case .heroTrailers:
             TrailersAndMusicSettingsView(
                 background: appModel.settings.heroBackground, themeMusic: appModel.settings.themeMusic
@@ -2044,13 +2048,14 @@ private struct PlozziOSScreensNavigationSettingsView: View {
     @State private var destination: Page?
 
     private enum Page: String, CaseIterable, Identifiable {
-        case home, libraries, navigation, detail, allScreens
+        case home, libraries, navigation, detail, allScreens, search
         var id: Self { self }
         var title: LocalizedStringResource {
             switch self {
             case .home: "Home"
             case .libraries: "Libraries"
             case .navigation: "App navigation"
+            case .search: "Search"
             case .detail: "Movie & show details"
             case .allScreens: "All screens"
             }
@@ -2072,7 +2077,7 @@ private struct PlozziOSScreensNavigationSettingsView: View {
                 .accessibilityIdentifier("screens-all-screens")
             }
             SettingsSectionGroup {
-                ForEach([Page.home, .libraries, .detail]) { page in
+                ForEach([Page.home, .libraries, .detail] + (appModel.settings.navigation.allowsDiscover ? [.search] : [])) { page in
                     Button { destination = page } label: {
                         SettingsDisclosureLabel { Text(page.title) }
                     }
@@ -2100,6 +2105,8 @@ private struct PlozziOSScreensNavigationSettingsView: View {
                 .id(ObjectIdentifier(appModel.settings.homeVisibility))
             case .navigation:
                 PlozziOSNavigationSettingsView(appModel: appModel)
+            case .search:
+                SearchScreenSettingsView().environment(appModel.settings.navigation)
             case .libraries:
                 LibraryPresentationSettingsView(
                     model: appModel.settings.libraryPresentation, cards: appModel.settings.cardStyle,
@@ -2209,7 +2216,7 @@ private struct PlozziOSNavigationSettingsView: View {
                 NavigationLibrariesDetailView(
                     scope: navigationLibrariesScope,
                     navigation: appModel.settings.navigation,
-                    excludedKeys: appModel.music == nil ? [NavigationLibraryLayout.musicKey] : []
+                    excludedKeys: appModel.music?.availability.hasMusic == true ? [] : [NavigationLibraryLayout.musicKey]
                 )
                 .id(appModel.navigationLibrariesScopeKey)
             }
@@ -2498,11 +2505,6 @@ struct PlozziOSPlaybackSettingsView: View {
     @State private var showsSkipMarkerSettings = false
 
     private static let policyCategories: [ContentCategory] = [.movie, .tvShow, .anime]
-    private static let audioOptions: [AudioLanguagePreference] =
-        [.original, .device] + SubtitleLanguageCatalog.languages.map {
-            .language($0.code)
-        }
-
     var body: some View {
         List {
             ForEach(PlaybackFormSection.allCases, id: \.self) { section in
@@ -2591,13 +2593,13 @@ struct PlozziOSPlaybackSettingsView: View {
             .settingsSearchGroup(["ask-before-resuming", "resume-rewind"])
         case .seeking:
             SettingsSectionGroup(section.title) {
-                Picker("Skip backward", selection: $model.settings.skipBackwardInterval) {
+                Picker("Jump back", selection: $model.settings.skipBackwardInterval) {
                     ForEach(SkipInterval.allCases, id: \.self) {
                         Text(verbatim: $0.title(locale: locale)).tag($0)
                     }
                 }
                 .settingsSearchAnchor("skip-backward")
-                Picker("Skip forward", selection: $model.settings.skipForwardInterval) {
+                Picker("Jump forward", selection: $model.settings.skipForwardInterval) {
                     ForEach(SkipInterval.allCases, id: \.self) {
                         Text(verbatim: $0.title(locale: locale)).tag($0)
                     }
@@ -2617,21 +2619,21 @@ struct PlozziOSPlaybackSettingsView: View {
                 Toggle("Autoplay next playlist item", isOn: $model.settings.autoPlayNextPlaylistItem)
                     .settingsSearchAnchor("autoplay-next-playlist")
             } second: {
-                Toggle("Show Up Next card", isOn: $model.settings.showUpNextCard)
-                    .settingsSearchAnchor(
-                        "show-up-next-card", fallbackFor: model.settings.showUpNextCard ? [] : ["up-next-lead"]
-                    )
+                SettingsDescribedControl {
+                    Toggle("Show Up Next card", isOn: $model.settings.showUpNextCard)
+                        .settingsSearchAnchor(
+                            "show-up-next-card", fallbackFor: model.settings.showUpNextCard ? [] : ["up-next-lead"]
+                        )
+                } description: {
+                    Text("When the credits start, a card appears to play the next video.")
+                }
                 if model.settings.showUpNextCard {
-                    SettingsDescribedControl {
-                        Picker("Time before the end", selection: $model.settings.upNextLeadSeconds) {
-                            ForEach(PlaybackSettings.upNextLeadSecondsOptions, id: \.self) {
-                                Text("\($0) sec").tag($0)
-                            }
+                    Picker("Show at least", selection: $model.settings.upNextLeadSeconds) {
+                        ForEach(PlaybackSettings.upNextLeadSecondsOptions, id: \.self) {
+                            Text("\($0) sec before the end").tag($0)
                         }
-                        .settingsSearchAnchor("up-next-lead")
-                    } description: {
-                        Text("When credits can't be detected")
                     }
+                    .settingsSearchAnchor("up-next-lead")
                 }
             }
             .settingsSearchGroup(["autoplay-next-episode", "autoplay-next-playlist", "show-up-next-card", "up-next-lead"])
@@ -2646,8 +2648,10 @@ struct PlozziOSPlaybackSettingsView: View {
                     .settingsSearchAnchor("read-ahead")
                 LivePlaybackBufferControl()
                     .settingsSearchAnchor("live-buffer")
+                LocalLiveRewindControl(isOn: $model.settings.localLiveRewind)
+                    .settingsSearchAnchor("local-live-rewind")
             }
-            .settingsSearchGroup(["video-upscaling", "read-ahead", "live-buffer"])
+            .settingsSearchGroup(["video-upscaling", "read-ahead", "live-buffer", "local-live-rewind"])
         case .streaming:
             PlozziOSStreamingSettings(
                 settings: $model.settings.streaming, hasCompatibleServer: hasStreamingServer,
@@ -2715,7 +2719,7 @@ struct PlozziOSPlaybackSettingsView: View {
     @ViewBuilder private var audioLanguageControls: some View {
         if audioPolicy.overrides.isEmpty {
             Picker("Preferred audio language", selection: $model.settings.audioLanguagePreference) {
-                ForEach(Self.audioOptions, id: \.self) { preference in
+                ForEach(AudioLanguagePreference.pickerOptions, id: \.self) { preference in
                     audioName(preference).tag(preference)
                 }
             }
@@ -2732,7 +2736,7 @@ struct PlozziOSPlaybackSettingsView: View {
                     ? $model.settings.audioLanguagePreference
                     : audioBinding(for: category)
                 ) {
-                    ForEach(Self.audioOptions, id: \.self) { preference in
+                    ForEach(AudioLanguagePreference.pickerOptions, id: \.self) { preference in
                         audioName(preference).tag(preference)
                     }
                 } label: {
@@ -2741,7 +2745,7 @@ struct PlozziOSPlaybackSettingsView: View {
                 .settingsSearchAnchor(category == .other ? "audio-language" : "audio-language-\(category.rawValue)")
             }
         }
-        Toggle("Remember audio language per series", isOn: $model.settings.rememberAudioTrackPerSeries)
+        Toggle("Remember audio per series", isOn: $model.settings.rememberAudioTrackPerSeries)
             .settingsSearchAnchor("remember-audio")
     }
 
@@ -2776,7 +2780,7 @@ struct PlozziOSPlaybackSettingsView: View {
             return Text("Device language")
         case .language(let code):
             return Text(
-                verbatim: SubtitleLanguageCatalog.displayName(
+                verbatim: TrackLabeling.trackLanguageName(
                     forCode: code,
                     in: locale
                 ) ?? code
@@ -2786,12 +2790,15 @@ struct PlozziOSPlaybackSettingsView: View {
 }
 
 private struct PlozziOSSubtitleSettingsView: View {
+    let profileID: String
+    @Environment(\.locale) private var locale
     @Bindable var behavior: SubtitleBehaviorModel
     @Bindable var policy: SubtitlePolicyModel
     @Bindable var style: SubtitleStyleModel
     @Bindable var playback: PlaybackSettingsModel
     @State private var showsSubtitleStyle = false
     @State private var showsLiveSubtitleStyle = false
+    @State private var showsMoreLanguages = false
 
     private static let policyCategories: [SubtitleContentCategory] =
         [.movie, .tvShow, .anime]
@@ -2852,25 +2859,8 @@ private struct PlozziOSSubtitleSettingsView: View {
                 }
                 Toggle("Remember subtitles per series", isOn: $playback.settings.rememberSubtitleTrackPerSeries)
                     .settingsSearchAnchor("subtitle-remember")
-                Toggle(
-                    "Download subtitles automatically",
-                    isOn: $behavior.settings.autoDownloadSubtitles
-                ).settingsSearchAnchor("subtitle-download")
-                SettingsInputRow("Preferred language code") {
-                    TextField(
-                        "Preferred language code",
-                        text: Binding(
-                            get: { behavior.settings.preferredSubtitleLanguage ?? "" },
-                            set: {
-                                behavior.settings.preferredSubtitleLanguage =
-                                    $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? nil
-                                    : $0
-                            }
-                        )
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                SubtitleLanguagePicker(selection: $behavior.settings.preferredSubtitleLanguage) {
+                    showsMoreLanguages = true
                 }
                 .settingsSearchAnchor("subtitle-language")
                 SettingsDescribedControl {
@@ -2889,11 +2879,15 @@ private struct PlozziOSSubtitleSettingsView: View {
                 .settingsSearchAnchor("subtitle-sdh")
             }
             .settingsSearchGroup(
-                ["subtitle-default", "subtitle-separate", "subtitle-remember", "subtitle-download", "subtitle-language", "subtitle-sdh"]
+                ["subtitle-default", "subtitle-separate", "subtitle-remember", "subtitle-language", "subtitle-sdh"]
                     + Self.policyCategories.map { "subtitle-default-\($0.rawValue)" }
             )
 
-            SettingsSectionGroup("Subtitle search") {
+            SettingsSectionGroup("Downloading subtitles") {
+                Toggle(
+                    "Download subtitles automatically",
+                    isOn: $behavior.settings.autoDownloadSubtitles
+                ).settingsSearchAnchor("subtitle-download")
                 Picker(
                     "Forced subtitles",
                     selection: $behavior.settings.forcedSearchPreference
@@ -2902,11 +2896,15 @@ private struct PlozziOSSubtitleSettingsView: View {
                         Text($0.displayName).tag($0)
                     }
                 }.settingsSearchAnchor("subtitle-forced-search")
+                OpenSubtitlesSettingsLink(profileID: profileID, enabled: $behavior.settings.useOpenSubtitles)
             }
-            .settingsSearchGroup(["subtitle-forced-search"])
+            .settingsSearchGroup(["subtitle-download", "subtitle-forced-search"])
         }
         .settingsPageSurface()
         .navigationTitle("Subtitles")
+        .navigationDestination(isPresented: $showsMoreLanguages) {
+            SubtitleLanguageList(locale: locale, selection: $behavior.settings.preferredSubtitleLanguage)
+        }
         .navigationDestination(isPresented: $showsSubtitleStyle) {
             SubtitleStyleSettingsView(style: $style.style)
         }
@@ -2941,6 +2939,80 @@ private struct PlozziOSSubtitleSettingsView: View {
                 policy.overrides[category] = rule
             }
         )
+    }
+}
+
+private struct SubtitleLanguagePicker: View {
+    @Binding var selection: String?
+    let showMoreLanguages: () -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        Menu {
+            Picker("Subtitle language", selection: $selection) {
+                Text("Device Default").tag(String?.none)
+                ForEach(SubtitleLanguageCatalog.languages, id: \.code) { language in
+                    Text(verbatim: locale.localizedString(forLanguageCode: language.code) ?? language.name)
+                        .tag(Optional(language.code))
+                }
+                if let selection, !SubtitleLanguageCatalog.languages.contains(where: { $0.code == selection }) {
+                    currentLanguage.tag(Optional(selection))
+                }
+            }
+            .pickerStyle(.inline)
+            Button("More languages", action: showMoreLanguages)
+        } label: {
+            SettingsMenuLabel("Subtitle language", value: currentLanguage)
+        }
+        .settingsActionRow()
+        .accessibilityLabel("Subtitle language")
+        .accessibilityValue(currentLanguage)
+    }
+
+    private var currentLanguage: Text {
+        guard let selection else { return Text("Device Default") }
+        return Text(verbatim: locale.localizedString(forIdentifier: selection) ?? selection)
+    }
+}
+
+private struct SubtitleLanguageList: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding private var selection: String?
+    @State private var query = ""
+    private let languages: [(code: String, name: String)]
+
+    init(locale: Locale, selection: Binding<String?>) {
+        _selection = selection
+        let codes = Set(Locale.LanguageCode.isoLanguageCodes.map(\.identifier))
+            .union(Locale.availableIdentifiers.map { $0.replacingOccurrences(of: "_", with: "-") })
+        languages = codes.compactMap { code in
+            locale.localizedString(forIdentifier: code).map { (code: code, name: $0) }
+        }.sorted { $0.name.compare($1.name, options: .caseInsensitive, locale: locale) == .orderedAscending }
+    }
+
+    var body: some View {
+        let matches = query.isEmpty ? languages : languages.filter {
+            $0.name.localizedStandardContains(query) || $0.code.localizedStandardContains(query)
+        }
+        SettingsGroupedSheetList {
+            ForEach(matches, id: \.code) { language in
+                Button {
+                    selection = language.code
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(verbatim: language.name)
+                        Spacer()
+                        if selection == language.code { Image(systemName: "checkmark").accessibilityHidden(true) }
+                    }
+                }
+                .accessibilityAddTraits(selection == language.code ? .isSelected : [])
+            }
+        }
+        .overlay { if matches.isEmpty { ContentUnavailableView.search(text: query) } }
+        .navigationTitle("Subtitle language")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query)
     }
 }
 

@@ -88,7 +88,10 @@ and discussions before [filing a report](https://github.com/brandomoore/Plozz/is
 Reuse matching issues; distinguish related problems and post-release regressions.
 
 - **Bug report:** describe expected and actual behavior, reproduction steps when
-  known, affected media source, app version/build, and device/OS.
+  known, affected media source, app version/build, and device/OS. If you sent
+  diagnostics from **Settings → Help & Diagnostics → Send Diagnostics**, include
+  the five-character **Report code** in your GitHub issue or Discord bug post.
+  Sending diagnostics is optional.
 - **Feature request:** explain the problem and intended outcome.
 - **Translation correction:** include the language, screen, current wording, and
   suggested correction.
@@ -144,9 +147,11 @@ Keep attribution with the change, not only in a PR comment or the README:
   the original contribution and its integration. Do not silently rewrite
   published history to repair credit.
 
-Update [CONTRIBUTORS.md](../CONTRIBUTORS.md) for newly credited contributors and
-adapted work. Its persistent source references complement Git history; they
-do not replace it. The app-delivery issue rules above still apply.
+Before landing **each merged or adopted community PR**, link it under its author's
+entry in [CONTRIBUTORS.md](../CONTRIBUTORS.md), even if the original commits are
+retained or the author is already listed. Count each PR once. For a first
+contribution, add the README portrait and its provenance; keep the contributor
+order in sync when counts change. The app-delivery issue rules above still apply.
 
 ## Building & running
 

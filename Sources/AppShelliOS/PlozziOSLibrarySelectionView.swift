@@ -11,11 +11,15 @@ import SwiftUI
 struct PlozziOSLibrarySelectionView: View {
     let appModel: PlozziOSAppModel
     let accountIDs: [String]
+    var selectionID: UUID?
     var hostsGuideProgress = true
     @Environment(\.themePalette) private var palette
 
     private var visibility: HomeLibraryVisibilityModel { appModel.settings.homeVisibility }
-    private func onContinue() { appModel.completeLibrarySelection() }
+    private func onContinue() {
+        guard selectionID == nil || appModel.pendingLibrarySelection?.id == selectionID else { return }
+        appModel.completeLibrarySelection()
+    }
 
     @State private var libraries: [AggregatedLibrary] = []
     @State private var isLoading = true
@@ -98,6 +102,21 @@ struct PlozziOSLibrarySelectionView: View {
             }
             .navigationTitle(libraries.isEmpty && !guides.isEmpty ? Text("Live TV") : Text("Choose Your Libraries"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let step = appModel.profileOnboardingStep, appModel.profileSetupOwnsSourcePresentation,
+                   let selection = appModel.pendingLibrarySelection {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Back", systemImage: "chevron.backward") {
+                            appModel.goBackInProfileSetup(from: step, generation: selection.profileGeneration)
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Close", systemImage: "xmark") {
+                            appModel.pauseProfileSetup(from: step, generation: selection.profileGeneration)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -119,6 +138,7 @@ struct PlozziOSLibrarySelectionView: View {
                         : "rectangle.stack"
                 )
                 if loadFailed {
+                    failedServers
                     Button("Try Again", systemImage: "arrow.clockwise") {
                         Task { await loadLibraries() }
                     }
@@ -154,11 +174,23 @@ struct PlozziOSLibrarySelectionView: View {
 
             if loadFailed {
                 Section {
-                    Label(
-                        "Some servers could not be reached. Their libraries can be configured later in Settings.",
-                        systemImage: "exclamationmark.triangle"
-                    )
-                    .plozzForeground(.secondary)
+                    failedServers
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var failedServers: some View {
+        ForEach(appModel.accounts.filter { accountIDs.contains($0.id) }) { account in
+            if let failure = failures[account.id] {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: appModel.profiles.activeProfile.sourceDisplayName(for: account))
+                        .font(.headline)
+                    Text(failure.userMessage).plozzForeground(.secondary)
+                    PlozziOSPlexNetworkRecovery(server: account.server, failure: failure) {
+                        await loadLibraries()
+                    }
+                    .id(loadID)
                 }
             }
         }

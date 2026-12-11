@@ -272,9 +272,26 @@ checks, not an atomic transaction with either remote service.
   `HomeRowPage.totalCountHint` and observed terminal pages constrain speculation
   but never override actual continuation, including after server page caps or
   visibility filtering. Changed strides drain and discard noncontiguous
-  lookahead before resuming at the actual offset. Home feeds retain sequential
-  60-item requests and ordinary browsing retains its small adaptive pages. Failure or cancellation
+  lookahead before resuming at the actual offset. Home feeds use sequential
+  60-item requests except when a pinned Plex shelf supplies a total and stable
+  offsets; it can use the same three-request budget. Ordinary browsing retains
+  its small adaptive pages. Failure or cancellation
   never commits a partial sorted inventory.
+  Expanded global Recently Added stays on the provider's native shelf. Plex
+  advances `/library/recentlyAdded` by raw container offsets before filtering.
+  Jellyfin and Emby expose a grouped, limit-only `/Items/Latest`: the loader
+  widens each full shelf geometrically, with up to four libraries in flight.
+  It deduplicates the final responses in library order rather than joining slices
+  from differently grouped responses. A short native
+  shelf is not replaced with a catalog sorted by series creation date. Other
+  providers retain their existing Home page and watch-state contracts.
+  A sorted or filtered library Recently Added row can also pin a native inventory
+  to the current loader session. The editor and opened grid keep bounded and
+  expanded traversals separate, even when the bounded feed has reached its end.
+  Subsequent explicit sorts and filters reuse the expanded inventory. A failed
+  lookahead page past the confirmed end does not invalidate a row. Required-page
+  failures, cancellation, and account-wide denials still stop traversal. Home shares
+  the inventory across saved rows for one refresh, never across accounts or profiles.
 
 ## Public surface, at a glance
 
@@ -289,8 +306,8 @@ is evaluated as HDR10 under the adapter's base-layer policy; other Dolby Vision
 base layers require explicit compatibility metadata. No extra points promise
 FEL reconstruction, height-channel conversion or lossless passthrough.
 This is a metadata estimate, not a playback/performance or display-format test.
-Remembered/explicit choices, source locality/provider precedence, displayed
-file-size ordering and provider negotiation remain independent and unchanged.
+Remembered/explicit choices, source locality/provider precedence, provider
+version order and playback negotiation are independent of this recommendation.
 
 Technical badges use the same stream classifier for detail heroes, version
 pickers, and cached share facts. Confirmed Dolby Vision compatibility is one

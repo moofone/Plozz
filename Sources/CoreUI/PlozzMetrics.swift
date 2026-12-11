@@ -195,10 +195,33 @@ public struct PlozzMetrics: Equatable, Sendable {
     /// Leg length of the "unwatched" corner flag, density-scaled and floored at
     /// `PlozzTheme.Metrics.unwatchedFlagMinSize` so it grows with the display-size
     /// setting yet never shrinks below a clearly-visible minimum on tiny cards.
-    public let unwatchedFlagSize: CGFloat
+    public private(set) var unwatchedFlagSize: CGFloat
 
     /// Density-scaled watched check: a 20pt minimum on touch, 36pt on TV.
-    public let watchedBadgeSize: CGFloat
+    public private(set) var watchedBadgeSize: CGFloat
+    private var fittedPosterIndicatorWidth: CGFloat?
+
+    public func posterLibraryMarkLayout(badgeInset: CGFloat) -> (diameter: CGFloat, inset: CGFloat) {
+        if let width = fittedPosterIndicatorWidth {
+            return (min(width * 3 / 7, 28 * scale).rounded(), 2 * scale)
+        }
+        return (watchedBadgeSize, floatingBadgeInset(minimum: badgeInset))
+    }
+
+    func floatingBadgeInset(minimum: CGFloat) -> CGFloat {
+        max(minimum, MediaWatchIndicatorStyle.floatingInset(for: watchedBadgeSize))
+    }
+
+    /// A purely proportional mark disappears into a small poster's rounded corner.
+    /// Keep the whole flag or badge legible without using the full-card minimum.
+    public func fittingPosterIndicators(toWidth width: CGFloat) -> Self {
+        var result = self
+        result.fittedPosterIndicatorWidth = width
+        let fraction = width / PlozzTheme.Metrics.posterWidth
+        result.unwatchedFlagSize = min(unwatchedFlagSize, max(24 * scale, PlozzTheme.Metrics.unwatchedFlagSize * fraction))
+        result.watchedBadgeSize = min(watchedBadgeSize, max(18 * scale, PlozzTheme.Metrics.watchedBadgeSize * fraction))
+        return result
+    }
     public var folderNavigationBadgeSize: CGFloat {
         max((PlozzTheme.Metrics.watchedBadgeSize * scale * geometryScale).rounded(),
             PlozzTheme.Metrics.watchedBadgeMinSize)
@@ -450,22 +473,32 @@ public struct PlozzMetrics: Equatable, Sendable {
 
     public func fittingContinueWatchingRail(
         in viewportWidth: CGFloat, leadingInset: CGFloat,
-        spacing: CGFloat, cardStyle: CardStyle
+        spacing: CGFloat, cardStyle: CardStyle, isPhone: Bool = false
     ) -> Self {
         guard !usesDesktopSizing, viewportWidth.isFinite, viewportWidth > 0 else { return self }
         let margin = cardStyle == .framed ? cardInset : borderlessCardSideMargin
         let available = viewportWidth - leadingInset
         let strideOverhead = spacing + 2 * margin
-        // Narrow windows retain two cards; wider windows approach a 220-point
-        // minimum before adding columns. Density and text growth can reduce the count.
-        let standardColumns = min(4, max(2, floor(available / (220 + strideOverhead))))
         let standardLandscapeWidth = (PlozzTheme.Metrics.landscapeWidth * geometryScale).rounded()
         let standardWidth = (standardLandscapeWidth * ContinueWatchingCardShape.widthScale).rounded()
         let sizeScale = continueWatchingTargetWidth / standardWidth
-        let columns = max(1, floor(standardColumns / sizeScale))
-        let artworkWidth = max(1, MediaRailLayout.slotWidth(
-            available: available, count: Int(columns), spacing: spacing, sideMargin: margin
-        ) - 2 * margin)
+        let artworkWidth: CGFloat
+        if isPhone {
+            let span = available - strideOverhead
+            // Default shows one full picture and half the next, excluding the gap.
+            // Keep the compact densities at their existing readable widths.
+            let target = scale < 1
+                ? continueWatchingTargetWidth / scale * ((1 + scale) / 2)
+                : span / 1.5 * sizeScale
+            artworkWidth = max(1, min(span, target))
+        } else {
+            // iPad retains whole columns and a quarter of the next picture, including in Split View.
+            let standardColumns = min(4, max(2, floor(available / (220 + strideOverhead))))
+            let columns = max(1, Int(floor(standardColumns / sizeScale)))
+            artworkWidth = max(1, MediaRailLayout.slotWidth(
+                available: available, count: columns, spacing: spacing, sideMargin: margin
+            ) - 2 * margin)
+        }
         var result = self
         result.continueWatchingWidth = artworkWidth
         result.landscapeWidth = artworkWidth

@@ -29,6 +29,27 @@ public struct HTTPRequestNotSentError: Error, Sendable {
     }
 }
 
+public extension HTTPURLResponse {
+    static func validRevalidationTag(_ tag: String?) -> Bool {
+        guard let tag, tag.utf8.count <= 512 else { return false }
+        let quoted = tag.hasPrefix("W/") ? tag.dropFirst(2) : tag[...]
+        return quoted.count >= 2 && quoted.first == "\"" && quoted.last == "\"" &&
+            quoted.dropFirst().dropLast().utf8.allSatisfy { $0 == 33 || (35...126).contains($0) }
+    }
+
+    func validateSuccessStatus() throws {
+        HTTPResponseDiagnostics.recordHTTPFailure(status: statusCode)
+        switch statusCode {
+        case 200...299: return
+        case 401, 403: throw AppError.unauthorized
+        case 404: throw AppError.notFound
+        case 409: throw AppError.conflict
+        case 429: throw AppError.rateLimited(retryAfter: value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
+        default: throw AppError.invalidResponse
+        }
+    }
+}
+
 /// Opt-in discovery signal: a rejected TLS identity must not trigger HTTP fallback.
 public struct HTTPServerTrustFailure: Error, Sendable {
     public init() {}
@@ -112,13 +133,19 @@ public extension HTTPClient {
         decoder: JSONDecoder = .plozz
     ) async throws -> (value: T, response: HTTPURLResponse) {
         let (data, response) = try await send(endpoint, baseURL: baseURL)
+        return (try decodeBody(type, data: data, response: response, endpoint: endpoint, decoder: decoder), response)
+    }
+
+    func decodeBody<T: Decodable>(
+        _ type: T.Type, data: Data, response: HTTPURLResponse, endpoint: Endpoint, decoder: JSONDecoder = .plozz
+    ) throws -> T {
         let diagnostic = PerformanceDiagnostics.shared.begin(
             .serverDecode, provider: PerformanceDiagnostics.provider, metrics: .init(bytes: data.count)
         )
         do {
             let value = try decoder.decode(T.self, from: data)
             diagnostic?.finish(.succeeded)
-            return (value, response)
+            return value
         } catch {
             diagnostic?.finish(.failed)
             HTTPResponseDiagnostics.recordDecodeFailure(error, data: data, response: response)
@@ -186,24 +213,8 @@ public struct URLSessionHTTPClient: HTTPClient {
 
     public func send(_ endpoint: Endpoint, baseURL: URL) async throws -> (Data, HTTPURLResponse) {
         let (data, http) = try await sendRaw(endpoint, baseURL: baseURL)
-        HTTPResponseDiagnostics.recordHTTPFailure(status: http.statusCode)
-        switch http.statusCode {
-        case 200...299:
-            return (data, http)
-        case 401, 403:
-            throw AppError.unauthorized
-        case 404:
-            throw AppError.notFound
-        case 409:
-            throw AppError.conflict
-        case 429:
-            throw AppError.rateLimited(
-                retryAfter: http.value(forHTTPHeaderField: "Retry-After")
-                    .flatMap(Double.init)
-            )
-        default:
-            throw AppError.invalidResponse
-        }
+        try http.validateSuccessStatus()
+        return (data, http)
     }
 
     /// Transport path shared by `send`: performs the request and returns
@@ -443,6 +454,17 @@ final class SameOriginHTTPRedirectDelegate: HTTPDeliveryTaskDelegate, @unchecked
 }
 
 public extension URLSession {
+    /// PIN polls and credential exchanges must not populate shared caches or cookie storage.
+    static let plozzSignIn: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 20
+        return OfflineNetworkSession.make(configuration: config)
+    }()
+
     /// Session tuned for tvOS: short-ish timeouts so the UI can fail fast and
     /// show a graceful "server unreachable" state instead of hanging.
     static let plozzDefault: URLSession = {

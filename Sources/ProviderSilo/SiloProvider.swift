@@ -2,7 +2,26 @@ import Foundation
 import CoreModels
 import CoreNetworking
 
-public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFieldProviding, ServerAddressUpdating, Sendable {
+extension SiloProvider: ServerProfilePhotoProviding {
+    public func currentProfilePhoto() async throws -> ServerProfilePhoto? {
+        var cursor: String?
+        var seen = Set<String>()
+        repeat {
+            let page: SiloCollection<SiloProfile> = try await client.request(
+                "/profiles", query: cursor.map { [.init(name: "cursor", value: $0)] } ?? [])
+            if let profile = page.items.first(where: { $0.id == client.profileID }) {
+                guard let raw = profile.avatar_url, !raw.isEmpty else { return nil }
+                guard let url = resourceURL(raw) else { throw AppError.invalidResponse }
+                return .publicURL(url)
+            }
+            cursor = try page.nextCursor()
+            if let cursor, !seen.insert(cursor).inserted { throw AppError.invalidResponse }
+        } while cursor != nil
+        throw AppError.notFound
+    }
+}
+
+public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFieldProviding, ServerAddressUpdating, ServerProfilePINVerifying, Sendable {
     public let kind: ProviderKind = .silo
     public let session: UserSession
     public let accountID: String
@@ -15,6 +34,10 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     public func updateServerAddresses(_ alternatives: [URL]) {
         client.addressResolver.updateAlternatives(alternatives)
+    }
+
+    public func verifyProfilePIN(_ pin: String) async throws -> @Sendable () throws -> Void {
+        try await client.verifyProfilePIN(pin)
     }
 
     public init(
@@ -52,6 +75,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     public func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
         guard page.startIndex >= 0, page.limit > 0 else { throw AppError.invalidResponse }
+        if page.sort.field == .lastEpisodeDateAdded && kind != .series { throw AppError.invalidResponse }
         return try await catalogPage(
             [URLQueryItem(name: "library_id", value: containerID),
              URLQueryItem(name: "type", value: kind.rawValue)],
@@ -153,10 +177,21 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
     }
 
     public func continueWatching(limit: Int, inLibraries libraryIDs: [String]?) async throws -> [MediaItem] {
+        try await historyItems(limit: limit, libraryIDs: libraryIDs, forHome: false)
+    }
+
+    public func homeContinueWatching(
+        limit: Int, inLibraries libraryIDs: [String]?, separateNextUp: Bool
+    ) async throws -> [MediaItem] {
+        try await historyItems(limit: limit, libraryIDs: libraryIDs, forHome: true)
+    }
+
+    private func historyItems(limit: Int, libraryIDs: [String]?, forHome: Bool) async throws -> [MediaItem] {
         guard limit > 0 else { return [] }
         let scopes: [String?] = libraryIDs.map { $0.map(Optional.some) } ?? [nil]
         guard !scopes.isEmpty else { return [] }
         var result: [MediaItem] = []
+        var briefByID: [String: MediaItem] = [:]
         var seen = Set<String>()
         var requested = Set<String>()
         for scope in scopes {
@@ -202,8 +237,14 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                         }
                         return items
                     }
-                    scopeCount += items.count
-                    for item in items where seen.insert(item.id).inserted { result.append(item) }
+                    for item in items {
+                        if forHome, !ContinueWatchingPolicy.admits(item) {
+                            briefByID[item.id] = item
+                        } else if seen.insert(item.id).inserted {
+                            scopeCount += 1
+                            result.append(item)
+                        }
+                    }
                 }
                 cursor = try page.nextCursor()
                 if let cursor, (page.items.isEmpty || !cursors.insert(cursor).inserted) { throw AppError.invalidResponse }
@@ -221,6 +262,12 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                     parentSeries[summary.id] = parent
                 }
                 let playableID = dto.play_content_id ?? dto.content_id
+                if let brief = briefByID[playableID] {
+                    if section.section_type == "next_up", brief.kind == .episode, seen.insert(playableID).inserted {
+                        result.append(ContinueWatchingPolicy.presentingNextUp(brief))
+                    }
+                    continue
+                }
                 guard !seen.contains(playableID), !requested.contains(playableID) else { continue }
                 var candidate = summary
                 if let target = dto.play_content_id, target != dto.content_id {
@@ -235,6 +282,13 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                     candidate.libraryID = membership
                 }
                 guard candidate.kind == .movie || candidate.kind == .episode else { continue }
+                if forHome, section.section_type == "next_up" {
+                    candidate = ContinueWatchingPolicy.presentingNextUp(candidate)
+                }
+                guard !forHome || ContinueWatchingPolicy.admits(candidate) else {
+                    briefByID[candidate.id] = candidate
+                    continue
+                }
                 if seen.insert(candidate.id).inserted { result.append(candidate) }
             }
         }
@@ -261,29 +315,117 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
     }
 
     public func search(query: String, limit: Int, excludingLibraries disabled: [String]) async throws -> [MediaItem] {
-        guard limit > 0 else { return [] }
+        try await search(query: query, limit: limit, excludingLibraries: disabled, includeCredits: false).items
+    }
+
+    public func searchIncludingCredits(query: String, limit: Int, excludingLibraries disabled: [String]) async throws -> MediaSearchPage {
+        try await search(query: query, limit: limit, excludingLibraries: disabled, includeCredits: true)
+    }
+
+    private func search(query: String, limit: Int, excludingLibraries disabled: [String], includeCredits: Bool) async throws -> MediaSearchPage {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard limit > 0, !query.isEmpty else { return .init() }
+        let shortTitle = (2...3).contains(query.count) && query.allSatisfy { $0.isLetter || $0.isNumber }
         var groups: [[MediaItem]] = []
         let available = try await libraries()
+        let term = LibrarySearchQuery(query)
+        var people: [MediaPerson] = []
+        if includeCredits, term.canSearchCredits, available.contains(where: { !disabled.contains($0.id) }) {
+            do {
+                let page: SiloCollection<SiloSearchPerson> = try await client.request("/catalog/people", query: [
+                    .init(name: "q", value: query), .init(name: "limit", value: String(min(4, limit))),
+                    .init(name: "media_scope", value: "video")
+                ])
+                people = page.items.prefix(4).filter { term.matchesPerson($0.name) }.map {
+                    MediaPerson(id: $0.id, name: $0.name, imageURL: resourceURL($0.photo_url),
+                                creditIdentity: $0.tmdb_id.map { "tmdb:person:\($0)" })
+                }
+            } catch let error as AppError where !error.deniesLibraryAccess && !error.interruptsAccountReads {
+                PlozzLog.networking.debug("Silo people search unavailable; retaining native title search.")
+            }
+        }
         let diagnostic = SearchDiagnosticJournal.currentSource
         diagnostic?.libraries(available: available.count, excluded: available.filter { disabled.contains($0.id) }.count)
         for (index, library) in available.enumerated() where !disabled.contains(library.id) {
             diagnostic?.beginLibrary(index: index)
-            let matches = try await catalogItems(
+            var matches = try await catalogItems(
                 [URLQueryItem(name: "library_id", value: library.id),
                  URLQueryItem(name: "q", value: query)],
                 limit: limit, libraryID: library.id)
+            if shortTitle {
+                // Native q is exact-title-only for a token under four characters.
+                // Keep its episode matches; supplement only movie and series titles.
+                let kinds: [MediaItemKind] = library.kind == .video ? [.movie, .series] : [library.kind]
+                for kind in kinds {
+                    try Task.checkCancellation()
+                    do {
+                        matches += try await shortTitleMatches(query, kind: kind, libraryID: library.id, limit: limit)
+                    } catch AppError.notFound {
+                        PlozzLog.networking.debug("Silo structured search unavailable; retaining scoped native results.")
+                        break
+                    }
+                }
+            }
+            for person in people {
+                try Task.checkCancellation()
+                let credits: [MediaItem]
+                do {
+                    credits = try await personCredits(person.id, libraryID: library.id, limit: limit)
+                } catch let error as AppError where !error.deniesLibraryAccess && !error.interruptsAccountReads {
+                    PlozzLog.networking.debug("Silo person credits unavailable; retaining scoped title matches.")
+                    continue
+                }
+                for var credit in credits {
+                    if let index = matches.firstIndex(where: { $0.id == credit.id }) {
+                        if !matches[index].people.contains(where: { $0.id == person.id }) { matches[index].people.append(person) }
+                    } else {
+                        if !credit.people.contains(where: { $0.id == person.id }) { credit.people.append(person) }
+                        matches.append(credit)
+                    }
+                }
+            }
             if !matches.isEmpty { groups.append(matches) }
         }
+
         var result: [MediaItem] = []
         var seen = Set<String>()
         for offset in 0..<(groups.map(\.count).max() ?? 0) {
             for group in groups where group.indices.contains(offset) {
                 let item = group[offset]
                 if seen.insert(item.id).inserted { result.append(item) }
-                if result.count == limit { return result }
             }
         }
-        return result
+        if includeCredits { return .init(candidates: result, query: term, limit: limit, personRecords: people) }
+        guard result.count > limit else { return .init(items: result) }
+        return .init(items: Array(term.ranked(result).prefix(limit)))
+    }
+
+    private struct SiloSearchPerson: Decodable, Sendable {
+        let id: String
+        let name: String
+        let photo_url: String?
+        let tmdb_id: String?
+    }
+
+    public func items(withPerson personID: String, limit: Int) async throws -> [MediaItem] {
+        try await personCredits(personID, libraryID: nil, limit: limit)
+    }
+
+    private func personCredits(_ id: String, libraryID: String?, limit: Int) async throws -> [MediaItem] {
+        var query = [URLQueryItem(name: "source", value: "person"), .init(name: "person_id", value: id),
+                     .init(name: "type", value: "video")]
+        if let libraryID { query.append(.init(name: "library_id", value: libraryID)) }
+        return try await catalogItems(query, limit: limit, libraryID: libraryID)
+    }
+
+    private func shortTitleMatches(_ title: String, kind: MediaItemKind, libraryID: String, limit: Int) async throws -> [MediaItem] {
+        struct Page: Decodable { let items: [SiloItem] }
+        let budget = min(limit, SiloCatalogRuleQuery.maximumLimit)
+        let query = SiloCatalogRuleQuery(library_id: libraryID, type: kind.rawValue, limit: budget,
+                                         groups: [.init(rules: [.init(field: "title", op: "contains", value: title)])],
+                                         skip_total: true)
+        let page: Page = try await client.request("/catalog/query", method: .post, body: JSONEncoder().encode(query))
+        return page.items.prefix(budget).map { mapCatalogItem($0, libraryID: libraryID) }
     }
 
     public func imageURL(itemID: String, kind: ImageKind, maxWidth: Int?) -> URL? {
@@ -302,6 +444,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         if kind == .collection { return [.name] }
         return [.name, .year, .releaseDate] + (libraryRatings.contains("rt_critic") ? [.criticRating] : [])
             + [.communityRating, .contentRating, .runtime, .progress, .plays, .lastPlayed, .dateAdded]
+            + (kind == .series ? [.lastEpisodeDateAdded] : [])
     }
 
     public func mediaSegments(for itemID: String) async throws -> [MediaSegment] {
@@ -326,6 +469,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         switch page.sort.field {
         case .name: field = "title"
         case .dateAdded: field = "added_at"
+        case .lastEpisodeDateAdded: field = "latest_episode_added"
         case .releaseDate: field = "release_date"
         case .communityRating: field = libraryRatings.contains("rt_audience") ? "rating_rt_audience" : "rating_imdb"
         case .criticRating:
@@ -354,7 +498,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         try await catalogDTOs(query, limit: limit).map { mapCatalogItem($0, libraryID: libraryID) }
     }
 
-    private func mapCatalogItem(_ dto: SiloItem, libraryID: String?) -> MediaItem {
+    func mapCatalogItem(_ dto: SiloItem, libraryID: String?) -> MediaItem {
         var item = map(dto, libraryID: libraryID)
         // Native catalog ID fields carry the same available IDs as detail.
         // An encoded content-ID anchor alone still needs the legacy fallback.
@@ -400,8 +544,12 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
     }
 
     func resourceURL(_ value: String?) -> URL? {
+        Self.resourceURL(value, relativeTo: client.baseURL)
+    }
+
+    static func resourceURL(_ value: String?, relativeTo baseURL: URL) -> URL? {
         guard let value, !value.isEmpty,
-              let url = URL(string: value, relativeTo: client.baseURL)?.absoluteURL,
+              let url = URL(string: value, relativeTo: baseURL)?.absoluteURL, url.host?.isEmpty == false,
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.user == nil, url.password == nil else { return nil }
         return url

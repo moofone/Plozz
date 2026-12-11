@@ -12,6 +12,16 @@ struct PlozziOSPlaybackRequest: Identifiable {
     let item: MediaItem
     var startPosition: TimeInterval
     let playlist: VideoPlaylistPlaybackContext?
+    let hasResolvedLinkSource: Bool
+
+    // The link resolver already validated this physical item and, when
+    // specified, its provider-native file ID. Do not rediscover alternatives.
+    init(resolvedLinkItem item: MediaItem) {
+        self.item = item
+        self.startPosition = item.resumePosition ?? 0
+        self.playlist = nil
+        self.hasResolvedLinkSource = true
+    }
 
     /// Resolves the show's remembered version HERE, so no play path can skip it.
     /// See `PlayRequest` on tvOS — same reasoning, and the same four paths had
@@ -30,10 +40,12 @@ struct PlozziOSPlaybackRequest: Identifiable {
         )
         self.startPosition = startPosition
         self.playlist = playlist
+        self.hasResolvedLinkSource = false
     }
 }
 
 struct PlozziOSPlayerView: View {
+    @Environment(\.plozziOSMediaLinkIsCurrent) private var isMediaLinkCurrent
     @Environment(HeroTrailerController.self) private var trailerController
     @Environment(PlozziOSAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
@@ -49,6 +61,7 @@ struct PlozziOSPlayerView: View {
     @State private var playbackSession: PlozziOSAppModel.PlaybackSession?
     @State private var playerIdentity = UUID()
     @State private var handoffTask: Task<Void, Never>?
+    @State private var showedPrePlayChooser = false
     @State private var isPresented = false
     @State private var heroPlaybackOwner: UUID?
     @State private var streamingNetwork: StreamingNetwork = .unknown
@@ -93,10 +106,7 @@ struct PlozziOSPlayerView: View {
                 onPlayPause: { keyboardActions.playPause?() }
             )
 
-            if versionChoice.prompt != nil {
-                PlaybackVersionChoiceView(model: versionChoice)
-                    .plozzDialogSurface()
-            } else if let viewModel {
+            if let viewModel {
                 PlayerView(
                     viewModel: viewModel,
                     showDiagnostics: appModel.settings.diagnostics.settings.isEnabled,
@@ -105,7 +115,9 @@ struct PlozziOSPlayerView: View {
                     onDismiss: orientation.close
                 )
                 .id(playerIdentity)
-                if viewModel.phase == .ready, !viewModel.showBringUpSpinner,
+                .disabled(versionChoice.prompt != nil)
+                .accessibilityHidden(versionChoice.prompt != nil)
+                if versionChoice.prompt == nil, viewModel.phase == .ready, !viewModel.showBringUpSpinner,
                    (!viewModel.isDiscMenuPlayback ||
                     viewModel.videoEngine.discMenu.map({ !$0.presentsMenu }) ?? true) {
                     PlozziOSPlayerControlsOverlay(
@@ -117,13 +129,19 @@ struct PlozziOSPlayerView: View {
                         onClose: { dismiss() }
                     )
                     .id(playerIdentity)
-                } else {
+                } else if versionChoice.prompt == nil {
                     closeButton
                 }
-            } else {
+            } else if versionChoice.prompt == nil {
                 closeButton
             }
+            if versionChoice.prompt != nil {
+                PlayerVersionChoiceOverlay(model: versionChoice)
+                    .transition(.opacity)
+            }
         }
+        // The portrait pre-play list fades to black before the player rotates.
+        .animation(orientation.isPlaybackActive ? nil : .easeInOut(duration: 0.2), value: versionChoice.prompt?.id)
         .overlay { loadingOverlay }
         .statusBarHidden()
         .playerTouchLevelSession(isActive: viewModel?.externalPlaybackRouteName == nil)
@@ -169,6 +187,8 @@ struct PlozziOSPlayerView: View {
             do {
                 if let activeItem {
                     item = activeItem
+                } else if request.hasResolvedLinkSource {
+                    item = request.item
                 } else {
                     item = try await prepareVersion(request.item, session: session)
                 }
@@ -179,6 +199,12 @@ struct PlozziOSPlayerView: View {
             } catch {
                 showVersionChoiceFailure(error)
                 return
+            }
+            if showedPrePlayChooser {
+                showedPrePlayChooser = false
+                // Let the portrait chooser finish fading before the player rotates.
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled, isPresented, isCurrentPlaybackSession else { return }
             }
             guard usesStreamingQuality else {
                 if viewModel == nil {
@@ -212,6 +238,7 @@ struct PlozziOSPlayerView: View {
         }
         .onChange(of: versionChoice.prompt?.id) { _, id in
             if id != nil { viewModel?.setPaused(true) }
+            if id != nil, !orientation.isPlaybackActive { showedPrePlayChooser = true }
         }
         .alert("Couldn't load versions", isPresented: $versionChoiceFailed) {
             Button("Close player") { dismiss() }
@@ -245,6 +272,7 @@ struct PlozziOSPlayerView: View {
                   handoffTask == nil else {
                 return
             }
+            let previousCancellation = versionChoice.lastPromptCancelledByViewer
             handoffTask = Task { @MainActor in
                 let next: MediaItem
                 do {
@@ -252,6 +280,9 @@ struct PlozziOSPlayerView: View {
                     next = try await prepareVersion(candidate, session: session)
                 } catch is CancellationError {
                     handoffTask = nil
+                    if versionChoice.lastPromptCancelledByViewer != previousCancellation, !Task.isCancelled,
+                       isPresented, isCurrentPlaybackSession, viewModel === outgoing,
+                       outgoing.restoreUpNextAfterCancelledChoice() { return }
                     if isPresented { dismiss() }
                     return
                 } catch {
@@ -265,7 +296,7 @@ struct PlozziOSPlayerView: View {
                     handoffTask = nil
                     return
                 }
-                await outgoing.stop()
+                await outgoing.stop(advancingTo: candidate)
                 guard !Task.isCancelled, isPresented, viewModel === outgoing,
                       isCurrentPlaybackSession else {
                     handoffTask = nil
@@ -343,6 +374,7 @@ struct PlozziOSPlayerView: View {
                   let outgoing = viewModel,
                   let next = outgoing.pendingPlaylistSelection?.item,
                   handoffTask == nil else { return }
+            let previousCancellation = versionChoice.lastPromptCancelledByViewer
             handoffTask = Task { @MainActor in
                 let selected: MediaItem
                 do {
@@ -350,11 +382,18 @@ struct PlozziOSPlayerView: View {
                     selected = try await prepareVersion(next, session: session)
                 } catch is CancellationError {
                     handoffTask = nil
+                    if versionChoice.lastPromptCancelledByViewer != previousCancellation, !Task.isCancelled,
+                       isPresented, isCurrentPlaybackSession, viewModel === outgoing,
+                       outgoing.restoreUpNextAfterCancelledChoice() { return }
                     if isPresented { dismiss() }
                     return
                 } catch {
                     handoffTask = nil
                     showVersionChoiceFailure(error)
+                    return
+                }
+                guard !Task.isCancelled, isPresented, isCurrentPlaybackSession, viewModel === outgoing else {
+                    handoffTask = nil
                     return
                 }
                 await outgoing.stop()
@@ -533,7 +572,7 @@ struct PlozziOSPlayerView: View {
     }
 
     private var isCurrentPlaybackSession: Bool {
-        playbackSession.map { appModel.isCurrentPlaybackSession($0) } ?? false
+        isMediaLinkCurrent() && (playbackSession.map { appModel.isCurrentPlaybackSession($0) } ?? false)
     }
 
     private func makeViewModel(
@@ -571,11 +610,13 @@ struct PlozziOSPlayerView: View {
             spoilerSettings: appModel.settings.spoilers.settings,
             seriesTrackStore: appModel.seriesTrackStore,
             seriesAccountFallbackID: item.sourceAccountID,
+            subtitleProfileID: appModel.profiles.activeProfileID,
             startPosition: startPosition,
             scrobbler: session.scrobbler,
             engineFactory: PlozziOSPlaybackEngineComposition.engineFactory(
                 networkFileResolver: appModel.mediaShareRuntime.networkFileResolver,
-                authenticatedHTTPResolver: resolver
+                authenticatedHTTPResolver: resolver,
+                playbackPreferences: PlaybackPreferencesStore(namespace: appModel.profiles.activeNamespace)
             ),
             authenticatedHTTPResolver: resolver,
             neighborResolver: neighborResolver,

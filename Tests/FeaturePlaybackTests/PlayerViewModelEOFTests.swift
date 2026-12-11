@@ -37,7 +37,7 @@ final class PlayerViewModelEOFTests: XCTestCase {
                 XCTAssertEqual(model.controls.upscaling.selection, selection)
                 XCTAssertNil(model.controls.upscaling.error)
             }
-            XCTAssertEqual(engine.upscalingChanges, [.off, .animation, .animation])
+            XCTAssertEqual(engine.upscalingChanges, [.off, .animation, .automatic(isAnimation: true)])
             XCTAssertEqual(engine.loadCount, 1)
             XCTAssertEqual(engine.currentTime, 137)
             XCTAssertTrue(engine.isPaused)
@@ -327,7 +327,7 @@ final class PlayerViewModelEOFTests: XCTestCase {
                 XCTAssertEqual(model.phase, .ready)
                 XCTAssertEqual(
                     engine.lastLoadedRequest?.videoUpscaling,
-                    mode == .automatic ? .standard : mode
+                    PlaybackVideoUpscaling(mode)
                 )
                 await model.stop()
             }
@@ -354,7 +354,7 @@ final class PlayerViewModelEOFTests: XCTestCase {
                 )
                 await model.load()
                 XCTAssertEqual(model.phase, .ready)
-                XCTAssertEqual(engine.lastLoadedRequest?.videoUpscaling, mode == .automatic ? .animation : .standard)
+                XCTAssertEqual(engine.lastLoadedRequest?.videoUpscaling, mode == .automatic ? .automatic(isAnimation: true) : .standard)
                 await model.stop()
             }
         }
@@ -378,7 +378,7 @@ final class PlayerViewModelEOFTests: XCTestCase {
                 XCTAssertNil(engine.lastLoadedRequest)
             } else {
                 XCTAssertEqual(model.phase, .ready)
-                XCTAssertEqual(engine.lastLoadedRequest?.videoUpscaling, .standard)
+                XCTAssertEqual(engine.lastLoadedRequest?.videoUpscaling, .automatic(isAnimation: false))
             }
             await model.stop()
         }
@@ -409,10 +409,17 @@ final class PlayerViewModelEOFTests: XCTestCase {
                 XCTAssertEqual(model.controls.skipSegments.segments.first?.end, 250)
                 XCTAssertEqual(model.nextEpisode?.id, next.id)
                 model.controls.currentSeconds = 120
-                XCTAssertFalse(model.controls.upNextActive)
+                XCTAssertTrue(model.controls.upNextActive)
+                XCTAssertNil(model.pendingNextEpisode)
                 model.controls.currentSeconds = 275
-                XCTAssertFalse(model.controls.upNextActive)
+                XCTAssertTrue(model.controls.upNextActive)
+                XCTAssertNil(model.pendingNextEpisode)
                 XCTAssertNil(model.controls.activeSkipSegment)
+                model.selectUpNextCard()
+                XCTAssertEqual(model.pendingNextEpisode?.id, next.id)
+                XCTAssertTrue(model.restoreUpNextAfterCancelledChoice())
+                XCTAssertNil(model.pendingNextEpisode)
+                XCTAssertTrue(model.controls.upNextActive)
                 engine.currentTime = 300
                 engine.onEnded?()
                 XCTAssertEqual(model.pendingNextEpisode?.id, autoplay ? next.id : nil)
@@ -1056,7 +1063,7 @@ final class PlayerViewModelEOFTests: XCTestCase {
         }
     }
 
-    func testAutomaticSkipAndCreditsCountdownUseTheirOwnConfiguredDurations() {
+    func testAutomaticSkipUsesTheActiveMarkerDuration() {
         let controls = PlayerControlsModel()
         controls.skipModes = SkipMarkerModes(
             base: .autoDelay, automaticDelay: 13, automaticDelayOverrides: [.credits: 27]
@@ -1067,7 +1074,6 @@ final class PlayerViewModelEOFTests: XCTestCase {
         ]
         controls.currentSeconds = 20
         XCTAssertEqual(controls.automaticSkipDelay, 13)
-        XCTAssertEqual(controls.automaticUpNextDelay, 27)
         controls.currentSeconds = 110
         XCTAssertEqual(controls.automaticSkipDelay, 27)
     }
@@ -1392,6 +1398,52 @@ final class PlayerViewModelEOFTests: XCTestCase {
         await viewModel.stop()
     }
 
+    func testPlaylistCardOffersTheNextSlotAtCreditsWithoutAutoplayOrStreamPrefetch() async throws {
+        let movie = MediaItem(id: "repeat", title: "Movie", kind: .movie, parentTitle: "Library", runtime: 300)
+        let provider = RecordingPlaybackProvider(
+            request: .init(item: movie, streamURL: URL(string: "https://fixture.invalid/movie.mp4")!),
+            playlistMembers: [movie, movie], segments: [.init(kind: .credits, start: 200, end: 260)]
+        )
+        let context = VideoPlaylistPlaybackContext(
+            origin: .init(playlistID: "playlist", accountID: "account", index: 0, totalCount: 2,
+                          item: movie.taggingSource("account")), provider: provider
+        )
+        let engine = SpyVideoEngine()
+        let model = PlayerViewModel(
+            provider: provider, itemID: movie.id,
+            playbackSettings: .init(skipIntros: .off, autoPlayNextPlaylistItem: false),
+            engineFactory: .init(makeNative: { _ in engine }), playlistContext: context
+        )
+        await model.load()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while (model.controls.upNextCard.info == nil || model.controls.skipSegments.segments.isEmpty),
+              ContinuousClock.now < deadline { await Task.yield() }
+        let info = try XCTUnwrap(model.controls.upNextCard.info)
+        XCTAssertEqual(info.playlistIndex, 1)
+        XCTAssertEqual(info.item.sourceAccountID, "account")
+        model.controls.duration = 300
+        model.controls.currentSeconds = 199
+        XCTAssertFalse(model.controls.upNextActive)
+        model.controls.currentSeconds = 200
+        XCTAssertTrue(model.controls.upNextActive)
+        XCTAssertFalse(model.controls.skipButtonVisible)
+        XCTAssertNil(model.pendingPlaylistSelection)
+        let streamRequests = await provider.playbackInfoCallCount
+        XCTAssertEqual(streamRequests, 1)
+
+        model.selectUpNextCard()
+        XCTAssertEqual(model.pendingPlaylistSelection?.index, 1)
+        XCTAssertEqual(context.currentIndex, 0)
+        XCTAssertTrue(model.restoreUpNextAfterCancelledChoice())
+        XCTAssertNil(model.pendingPlaylistSelection)
+        model.selectUpNextCard()
+        engine.onEnded?()
+        XCTAssertFalse(model.shouldDismiss)
+        XCTAssertFalse(model.restoreUpNextAfterCancelledChoice())
+        XCTAssertEqual(model.pendingPlaylistSelection?.index, 1)
+        await model.stop()
+    }
+
     func testPlaylistOrderOverridesEpisodeAutoplayAtNaturalEnd() async {
         let first = MediaItem(id: "first", title: "First", kind: .episode, seriesID: "series", seasonID: "season")
         let second = MediaItem(id: "second", title: "Second", kind: .movie)
@@ -1409,10 +1461,13 @@ final class PlayerViewModelEOFTests: XCTestCase {
             provider: provider, itemID: first.id, episodeItem: first,
             playbackSettings: .init(autoPlayNextEpisode: false, autoPlayNextPlaylistItem: true),
             engineFactory: EngineFactory(makeNative: { _ in engine }),
-            neighborResolver: { (nil, second) },
+            neighborResolver: { (nil, MediaItem(id: "other", title: "Series successor", kind: .episode)) },
             playlistContext: context
         )
         await viewModel.load()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while viewModel.controls.upNextCard.info == nil, ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertEqual(viewModel.controls.upNextCard.info?.item.id, second.id)
         engine.onEnded?()
         for _ in 0..<100 where viewModel.pendingPlaylistSelection == nil {
             await Task.yield()
@@ -2237,6 +2292,44 @@ final class PlayerViewModelEOFTests: XCTestCase {
     }
     #endif
 
+    func testCommittedNextEpisodeHandoffCompletesLongFinalCreditsButAnOrdinaryExitDoesNot() async throws {
+        let first = MediaItem(id: "first", title: "First", kind: .episode, runtime: 900.75)
+        let next = MediaItem(id: "next", title: "Next", kind: .episode)
+        for advancing in [false, true] {
+            let provider = RecordingPlaybackProvider(request: .init(
+                item: first, streamURL: URL(string: "https://fixture.invalid/video.mp4")!
+            ))
+            let engine = SpyVideoEngine()
+            let stopped = PlaybackStoppedRecorder()
+            let model = PlayerViewModel(
+                provider: provider, itemID: first.id, episodeItem: first,
+                playbackSettings: .init(useCommunityMarkers: false),
+                engineFactory: .init(makeNative: { _ in engine }),
+                neighborResolver: { (nil, next) },
+                onPlaybackStopped: { stopped.record(position: $0, percent: $1) }
+            )
+            await model.load()
+            await waitForNextEpisode(model)
+            engine.currentTime = 750
+            engine.duration = 900.75
+            model.controls.duration = engine.duration
+            model.controls.currentSeconds = engine.currentTime
+            model.controls.skipSegments.segments = [.init(kind: .credits, start: 745, end: 900)]
+            XCTAssertTrue(model.controls.isInTerminalCredits)
+            model.dismissActiveSkipSegment()
+            XCTAssertNil(model.controls.activeSkipSegment)
+            XCTAssertTrue(model.controls.upNextActive)
+            if advancing {
+                model.selectUpNextCard()
+                XCTAssertEqual(model.pendingNextEpisode, next)
+            }
+            await model.stop(advancingTo: model.pendingNextEpisode)
+            XCTAssertEqual(stopped.onlyCall?.percent ?? 0, advancing ? 100 : 750 / 900.75 * 100, accuracy: 0.001)
+            let reports = await provider.reports
+            XCTAssertEqual(reports.last?.progress.positionSeconds, 750)
+        }
+    }
+
     func testStopAfterNaturalEndStillWritesFinalFurthestPosition() async {
         let item = MediaItem(id: "movie", title: "Movie", kind: .movie, runtime: 120)
         let request = PlaybackRequest(
@@ -2500,6 +2593,29 @@ final class PlayerViewModelEOFTests: XCTestCase {
         XCTAssertEqual(completedReports.map(\.event.rawValue), ["start", "stop"])
     }
 
+    func testFirstFrameSelectsLocalSubtitleWhenDemuxFinishedBeforeReadiness() async throws {
+        let file = URL.temporaryDirectory.appending(path: "\(UUID()).srt")
+        try Data("1\n00:00:01,000 --> 00:00:03,000\nHello\n".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var request = try makeNetworkFileRequest()
+        request.subtitleTracks = [.init(id: 1_000_000, kind: .subtitle, displayTitle: "OpenSubtitles", language: "nl", codec: "srt",
+                                        deliverySource: .localFile(file), isExternal: true)]
+        let engine = SpyVideoEngine()
+        engine.statusAfterLoad = .loading
+        let model = PlayerViewModel(
+            provider: RecordingPlaybackProvider(request: request), itemID: request.item.id,
+            behavior: .init(subtitleMode: .all, preferredSubtitleLanguage: "nl"),
+            engineFactory: .init(makeNative: { _ in SpyVideoEngine() }, makePlozzigen: { engine })
+        )
+        await model.load()
+        XCTAssertFalse(model.controls.subtitleOptions.contains { $0.isSelected && $0.isExternal })
+        engine.status = .ready
+        engine.hasPresentedVideoFrame = true
+        model.upNextDidPresentFirstFrame()
+        XCTAssertTrue(model.controls.subtitleOptions.contains { $0.isSelected && $0.isExternal })
+        await model.stop()
+    }
+
     func testNetworkFileFailureReplacesPlozzigenOnceAndIgnoresOldCallback() async throws {
         let item = MediaItem(id: "movie", title: "Movie", kind: .movie, runtime: 120)
         let identity = try RemoteFileIdentity(
@@ -2550,6 +2666,7 @@ final class PlayerViewModelEOFTests: XCTestCase {
         staleFacts(EngineProbedSourceFacts(range: .dolbyVision))
         let firstTransitionToken = viewModel.dynamicRangeTransitionToken
 
+        plozzigenEngines[0].networkFilePlaybackEvidence = .init(stage: .resolve)
         staleFailure(.invalidResponse)
         for _ in 0..<50
         where plozzigenEngines.count < 2 || plozzigenEngines[1].loadCount < 1 {
@@ -2579,9 +2696,15 @@ final class PlayerViewModelEOFTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(plozzigenEngines.count, 2)
 
+        var readFailure = NetworkFilePlaybackEvidence(stage: .read)
+        readFailure.offset = 4096
+        plozzigenEngines[1].networkFilePlaybackEvidence = readFailure
         plozzigenEngines[1].onFailure?(.invalidResponse)
         for _ in 0..<10 { await Task.yield() }
         XCTAssertEqual(plozzigenEngines.count, 2)
+        let report = try XCTUnwrap(viewModel.playbackFailureReport).supportText
+        XCTAssertTrue(report.contains("file_read_offset=4096"))
+        XCTAssertFalse(report.contains("file_stage=resolve"))
 
         await viewModel.stop()
     }
@@ -2687,7 +2810,7 @@ final class PlayerViewModelEOFTests: XCTestCase {
     }
 
     func testExitVeilKindFollowsTheProfilesFadeToggles() async throws {
-        // Both fades off: leaving any title dismisses immediately, no black.
+        // Both off: the player uses the fast fade without a handshake hold.
         let request = try makeNetworkFileRequest(
             metadata: MediaSourceMetadata(video: .init(videoRangeType: "HDR10"))
         )
@@ -2722,6 +2845,61 @@ final class PlayerViewModelEOFTests: XCTestCase {
         XCTAssertFalse(frameRateOnly.fadesOnDynamicRangeChange)
         await frameRateOnly.stop()
     }
+
+    #if os(tvOS)
+    func testEngineLoadWaitsForOnDemandFadeWithAndWithoutMatching() async throws {
+        let request = try makeNetworkFileRequest(metadata: .init(video: .init(videoRangeType: "HDR10")))
+        for match in [false, true] {
+            let engine = SpyVideoEngine()
+            let gate = PreCommitYieldGate()
+            let model = PlayerViewModel(
+                provider: RecordingPlaybackProvider(request: request), itemID: request.item.id,
+                engineFactory: EngineFactory(makeNative: { _ in SpyVideoEngine() }, makePlozzigen: { engine })
+            )
+            let config = HDRTransitionModel.Configuration()
+            let fade = match ? config.veilFade : config.fastFade
+            let veil = HDRTransitionModel(configuration: config, sleep: { duration in
+                if duration == fade { await gate.suspend() } else { try await Task.sleep(for: .seconds(duration)) }
+            })
+            veil.isDynamicRangeFadeEnabled = match
+            model.onDemandVeil = veil
+            let load = Task { await model.load() }
+            await waitForGate(gate, entries: 1)
+            XCTAssertTrue(veil.isVeiled)
+            XCTAssertEqual(engine.loadCount, 0)
+            gate.releaseNext()
+            await load.value
+            XCTAssertEqual(engine.loadCount, 1)
+            XCTAssertEqual(veil.isVeiled, match, "Only a matching switch needs the separate black hold")
+            veil.cancelTransition()
+            await model.stop()
+        }
+    }
+
+    func testDisplayWithoutContentMatchingRequestsNoHandshakeHold() async throws {
+        let request = try makeNetworkFileRequest(
+            metadata: MediaSourceMetadata(video: .init(videoRangeType: "HDR10"))
+        )
+        let model = PlayerViewModel(
+            provider: RecordingPlaybackProvider(request: request),
+            itemID: request.item.id,
+            playbackSettings: PlaybackSettings(fadeOnDynamicRangeChange: true, fadeOnFrameRateChange: true),
+            engineFactory: EngineFactory(
+                makeNative: { _ in SpyVideoEngine() },
+                makePlozzigen: { SpyVideoEngine() }
+            )
+        )
+        await model.load()
+        XCTAssertEqual(model.exitVeilKind, .dynamicRange)
+
+        model.displayMatchesContent = false
+
+        XCTAssertNil(model.exitVeilKind)
+        XCTAssertFalse(model.fadesOnDynamicRangeChange)
+        XCTAssertFalse(model.fadesOnFrameRateChange)
+        await model.stop()
+    }
+    #endif
 
     func testUnavailablePlozzigenFallsBackToNativeRangeTruth() async throws {
         let request = try makeNetworkFileRequest()
@@ -3702,10 +3880,11 @@ private struct LocalPlaybackFixture: OfflinePlaybackResolving {
 
 @MainActor
 private final class SpyVideoEngine: VideoEngine {
+    var networkFilePlaybackEvidence: NetworkFilePlaybackEvidence?
     var isSessionReloading = false
     var capabilities: PlayerEngineCapabilities = []
     var canChangeVideoUpscaling = false
-    var upscalingChanges: [VideoUpscaling] = []
+    var upscalingChanges: [PlaybackVideoUpscaling] = []
     var upscalingError: AppError?
     var upscalingGate: PreCommitYieldGate?
     var upscalingStarted: (() -> Void)?
@@ -3721,7 +3900,7 @@ private final class SpyVideoEngine: VideoEngine {
         audioDelaySeconds = seconds
         return true
     }
-    func setVideoUpscaling(_ selection: VideoUpscaling) async throws {
+    func setVideoUpscaling(_ selection: PlaybackVideoUpscaling) async throws {
         upscalingStarted?()
         await upscalingGate?.suspend()
         try Task.checkCancellation()
@@ -3754,6 +3933,7 @@ private final class SpyVideoEngine: VideoEngine {
     func setBackgroundAudioEnabled(_ enabled: Bool) { backgroundAudioEnabled = enabled }
     let displayName = "spy"
     var status: VideoEngineStatus = .idle
+    var statusAfterLoad: VideoEngineStatus = .ready
     var isPaused = false
     var preventsDisplaySleep = false
     var hasPresentedVideoFrame = false
@@ -3784,7 +3964,7 @@ private final class SpyVideoEngine: VideoEngine {
         loadCount += 1
         lastLoadedRequest = request
         if let failureDuringLoad { status = .failed(failureDuringLoad) }
-        else { status = .ready }
+        else { status = statusAfterLoad }
         currentTime = startPosition
         furthestObservedPosition = max(furthestObservedPosition, startPosition)
         if cancelDuringLoad { withUnsafeCurrentTask { $0?.cancel() } }

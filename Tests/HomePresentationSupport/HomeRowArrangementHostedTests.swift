@@ -80,6 +80,9 @@ extension HomeRowArrangementHostedTests {
     func testContinueWatchingStatusDoesNotMoveTheHeadingOrCards() async throws {
         var headingY: CGFloat?
         var cardY: CGFloat?
+        #if os(iOS)
+        var titleEnd: CGFloat?
+        #endif
         let cases: [(String, Bool, AppError?)] = [
             ("Ready", false, nil),
             ("Refreshing", true, nil),
@@ -113,12 +116,26 @@ extension HomeRowArrangementHostedTests {
                 let labels = text.map(\.0).joined(separator: " | ")
                 var headingBox = try XCTUnwrap(text.first { $0.0.localizedCaseInsensitiveContains("Continue") }?.1, labels)
                 let cardBox = try XCTUnwrap(text.first { $0.0.localizedCaseInsensitiveContains("Playable") }?.1, labels)
+                #if os(iOS)
+                if !refreshing && failure == nil { titleEnd = headingBox.maxX }
+                #endif
                 // Vision can group the status glyph with the heading; compare title ink only.
                 headingBox.size.width *= 0.4
                 let bitmap = try XCTUnwrap(image.cgImage)
                 let pixels = try rgba(bitmap)
                 let heading = try textInkBounds(headingBox, bitmap: bitmap, pixels: pixels)
                 let card = try textInkBounds(cardBox, bitmap: bitmap, pixels: pixels)
+                #if os(iOS)
+                if failure != nil {
+                    let start = try XCTUnwrap(titleEnd) + 2 / CGFloat(bitmap.width)
+                    let slot = CGRect(x: start, y: headingBox.minY, width: 1 - start, height: headingBox.height)
+                    let icon = try textInkBounds(slot, bitmap: bitmap, pixels: pixels, horizontalPadding: 0)
+                    XCTAssertGreaterThan(icon.width, 0)
+                    XCTAssertLessThanOrEqual(icon.height, heading.height + image.scale,
+                                             "The error action should look like a heading glyph, not a page button.")
+                    XCTAssertLessThan(icon.maxY, card.minY)
+                }
+                #endif
                 if let headingY, let cardY {
                     XCTAssertEqual(heading.minY, headingY, accuracy: 1)
                     XCTAssertEqual(card.minY, cardY, accuracy: 1)
@@ -344,56 +361,53 @@ extension HomeRowArrangementHostedTests {
             for: MediaItem(id: "localized-film", title: "Fixture Film", kind: .movie),
             interests: [.watchlist], regionCode: "US"
         ).first)
-        for (identifier, expectedSubtitle, visibleSeason) in [
-            ("en_US", "Season 2 · 5 episodes", "Season 2"),
-            ("de_DE", "Staffel 2 · 5 Folgen", "Staffel 2"),
-        ] {
+        for identifier in ["en_US", "de_DE"] {
             let locale = Locale(identifier: identifier)
-            var subtitle = try XCTUnwrap(episodeRelease.subtitle)
-            subtitle.locale = locale
-            XCTAssertEqual(String(localized: subtitle), expectedSubtitle)
-            let expectedDate = movieDate.formatted(.dateTime.month(.abbreviated).day().locale(locale))
+            var batchLine = SeriesUpcoming.releaseLine(for: episodeRelease)
+            batchLine.locale = locale
+            let expectedBatch = String(localized: batchLine)
+            if identifier == "en_US" {
+                XCTAssertTrue(expectedBatch.hasPrefix("First 5 episodes"), expectedBatch)
+            }
+            let day = Date.FormatStyle.dateTime.month(.abbreviated).day().locale(locale)
+            let format = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year) ? day : day.year()
             try await withWindow(size: CGSize(width: 1024, height: 768)) {
-                UpcomingHomeRow(releases: [episodeRelease, movieRelease], onSeeAll: {})
+                UpcomingHomeRow(releases: [episodeRelease, movieRelease], layout: .poster, onSeeAll: {})
                     .environment(\.locale, locale)
                     .environment(\.plozzMetrics, .touch(density: .standard))
                     .environment(\.plozzCardStyle, .borderless)
             } inspect: { window in
                 let lines = try await self.capture(window, name: "Upcoming localized cues \(identifier)", scale: 2)
                 let rendered = lines.map(\.0).joined(separator: " | ")
-                XCTAssertTrue(rendered.contains(visibleSeason), rendered)
-                XCTAssertTrue(rendered.contains(expectedDate), rendered)
-                XCTAssertFalse(rendered.contains("upcoming.release.status"), rendered)
+                XCTAssertTrue(rendered.contains(date.formatted(format)), rendered)
+                XCTAssertTrue(rendered.contains(movieDate.formatted(format)), rendered)
                 if identifier == "de_DE" {
-                    XCTAssertFalse(rendered.contains("Season 2"), rendered)
+                    XCTAssertFalse(expectedBatch.contains("First"), expectedBatch)
                 }
             }
         }
     }
 
-    func testUpcomingHomeRowUsesStandardRailGeometry() async throws {
+    func testUpcomingHomeRowReservesItsActualHeightBetweenOrdinaryRails() async throws {
         let release = try XCTUnwrap(UpcomingReleaseBuilder.movies(
             [.init(kind: .digital, date: Date(), regionCode: "US")],
             for: MediaItem(id: "saved-movie", title: "Saved movie", kind: .movie),
             interests: [.watchlist], regionCode: "US"
         ).first)
-        let choice = HomeRowChoice(id: .global(.comingSoon), title: "Coming Soon", isProviderDefault: false)
-        let row = HomeLibrarySectionGroup.Row(
-            section: LibrarySection(id: "coming-soon", title: "Coming Soon", style: .landscape, items: [release.item]),
-            isLoading: false, failure: nil
-        )
+        let choice = HomeRowChoice(id: .global(.upcoming), title: "Upcoming", isProviderDefault: true)
         var upcomingHeight: CGFloat = 0
-        var standardHeight: CGFloat = 0
+        var renderedHeight: CGFloat = 0
         try await withWindow(size: CGSize(width: 390, height: 844)) {
             ScrollView {
                 VStack(spacing: PlozziOSMediaRailLayout.sectionSpacing) {
                     PlozziOSMediaSection(title: Text("Before")) { Color.clear.frame(height: 50) }
                     PlozziOSHomeRowSlot(
-                        presentation: HomePresentationRow(choice: choice, source: .library(row)),
+                        presentation: HomePresentationRow(choice: choice, source: .releases([release])),
                         captions: .default, continueWatchingLayout: .landscape,
                         continueWatchingUsesSeriesArtwork: true
                     ) {
                         UpcomingHomeRow(releases: [release], onSeeAll: {})
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { renderedHeight = $0 }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { upcomingHeight = $0 }
                     PlozziOSHomeRowSlot(
@@ -403,7 +417,7 @@ extension HomeRowArrangementHostedTests {
                             ),
                             source: .library(.init(
                                 section: LibrarySection(
-                                    id: "after", title: "After", style: .landscape, items: [release.item]
+                                    id: "after", title: "After", style: .poster, items: [release.item]
                                 ),
                                 isLoading: false, failure: nil
                             ))
@@ -411,22 +425,50 @@ extension HomeRowArrangementHostedTests {
                         captions: .default, continueWatchingLayout: .landscape,
                         continueWatchingUsesSeriesArtwork: true
                     ) {
-                        HomeRowPreviewView(title: Text("After"), items: [release.item], style: .landscape)
+                        HomeRowPreviewView(title: Text("After"), items: [release.item], style: .poster)
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { standardHeight = $0 }
                 }
             }
             .environment(\.horizontalSizeClass, .compact)
             .environment(\.plozzMetrics, .touch(density: .standard))
         } inspect: { window in
-            let text = try await self.capture(window, name: "Coming Soon between ordinary Home rows")
+            let text = try await self.capture(window, name: "Upcoming between ordinary Home rows")
             let before = try XCTUnwrap(text.first { $0.0 == "Before" }).1
-            let upcoming = try XCTUnwrap(text.first { $0.0.hasPrefix("Coming Soon") }).1
+            let upcoming = try XCTUnwrap(text.first { $0.0.hasPrefix("Upcoming") }).1
             let after = try XCTUnwrap(text.first { $0.0 == "After" }).1
             XCTAssertEqual(upcoming.minX, before.minX, accuracy: 0.01)
             XCTAssertEqual(upcoming.minX, after.minX, accuracy: 0.01)
-            XCTAssertGreaterThan(standardHeight, 0)
-            XCTAssertEqual(upcomingHeight, standardHeight, accuracy: 1)
+            XCTAssertGreaterThan(renderedHeight, 0)
+            XCTAssertEqual(upcomingHeight, renderedHeight, accuracy: 1)
+        }
+    }
+
+    func testUpcomingHomeHiddenLabelsLeaveArtworkClean() async throws {
+        let url = try XCTUnwrap(URL(string: "https://home-preview.invalid/\(UUID()).png"))
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let size = CGSize(width: 120, height: 180)
+        let artwork = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.systemIndigo.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        try seedArtwork(artwork, at: url, in: cache)
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        let decoded = await ArtworkImageCache.shared.image(for: .remote(url), variant: .posterCard)
+        XCTAssertNotNil(decoded)
+        let release = try XCTUnwrap(UpcomingReleaseBuilder.movies(
+            [.init(kind: .digital, date: Date(), regionCode: "US")],
+            for: MediaItem(id: "film", title: "Hidden caption", kind: .movie, posterURL: url),
+            interests: [.watchlist], regionCode: "US"
+        ).first)
+        try await withWindow(size: CGSize(width: 390, height: 844)) {
+            UpcomingHomeRow(releases: [release], layout: .poster, onSeeAll: {})
+                .environment(\.plozzCardCaptionSettings, .init(showsLabels: false))
+                .environment(\.plozzMetrics, .touch(density: .standard))
+        } inspect: { window in
+            let text = try await self.capture(window, name: "Upcoming with labels off").map(\.0).joined(separator: " ")
+            XCTAssertTrue(text.contains("Upcoming"), text)
+            XCTAssertFalse(text.contains("Hidden caption"), text)
+            XCTAssertFalse(text.contains("Digital release"), text)
         }
     }
 
@@ -647,14 +689,7 @@ extension HomeRowArrangementHostedTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
         let item = MediaItem(id: "featured-member", title: "Featured member", kind: .movie)
-        let collection = MediaItem(id: "collection", title: "Collection", kind: .collection)
-        var row = HomeLibrarySectionGroup.Row(
-            section: LibrarySection(id: "collection-row", title: "Collection row", items: [item]),
-            isLoading: false, failure: nil, browseItem: collection, collectionCardStyle: .featured
-        )
-        let choice = HomeRowChoice(
-            id: .global(.recentlyAdded), title: "Collection row", isProviderDefault: false
-        )
+        var definition = CollectionSection(name: "Collection row", sources: [.init(home: .watchlist)])
         var selected: MediaItem?
         var focused: MediaItem?
         var entered = 0
@@ -664,7 +699,7 @@ extension HomeRowArrangementHostedTests {
             heroBackground: HeroBackgroundSettingsModel(store: InMemoryHeroBackgroundSettingsStore()),
             heroTrailerController: HeroTrailerController(), heroIsFrontmost: false,
             heroRuntime: HomeHeroRuntimeState(),
-            onSelectItem: { selected = $0 }, onPlayItem: { _ in XCTFail("Collection cards open details.") },
+            onSelectItem: { selected = $0.item }, onPlayItem: { _ in XCTFail("Collection cards open details.") },
             onSelectLibrary: { _ in }, onBrowse: { _ in }
         )
         let reporter = FocusHeroRowReporter(
@@ -673,9 +708,10 @@ extension HomeRowArrangementHostedTests {
         )
         var standardSize = CGSize.zero
         for style: CollectionSection.CardStyle in [.poster, .featured] {
-            row.collectionCardStyle = style
+            definition.cardStyle = style
+            let row = HomeCollectionRow(definition: definition, items: [item]).row
             var frame = CGRect.zero
-            let presentation = HomePresentationRow(choice: choice, source: .library(row))
+            let presentation = HomePresentationRow(choice: HomeRowChoice(collectionSection: definition), source: .library(row))
             try await withWindow {
                 ScrollView {
                     home.focusHomeRowView(
@@ -704,6 +740,7 @@ extension HomeRowArrangementHostedTests {
                 entered = 0
             }
         }
+        let row = HomeCollectionRow(definition: definition, items: [item]).row
         var classicSize = CGSize.zero
         try await withWindow {
             ScrollView {
@@ -716,7 +753,9 @@ extension HomeRowArrangementHostedTests {
         }
         XCTAssertEqual(row.collectionCardStyle, .featured)
         XCTAssertEqual(row.section.items, [item])
-        XCTAssertEqual(row.browseItem, collection)
+        XCTAssertNil(row.browseItem)
+        definition.cardStyle = .landscape
+        XCTAssertEqual(HomeCollectionRow(definition: definition, items: [item]).row.showcaseCardStyle, .landscape)
     }
 
     func testHomeBrowseActionMatchesMediaCardAndOwnsNativeFocus() async throws {
@@ -1182,13 +1221,6 @@ private final class SettingsInputFixtureState {
     var key = ""
 }
 
-#if os(tvOS)
-@MainActor
-@Observable
-private final class HomeBrowseNavigationProbe {
-    var path = NavigationPath()
-}
-
 @MainActor
 private final class HomeBrowsePageGate {
     private var continuation: CheckedContinuation<HomeRowPage, Error>?
@@ -1201,6 +1233,13 @@ private final class HomeBrowsePageGate {
         continuation?.resume(with: result)
         continuation = nil
     }
+}
+
+#if os(tvOS)
+@MainActor
+@Observable
+private final class HomeBrowseNavigationProbe {
+    var path = NavigationPath()
 }
 
 private struct HomeBrowseNavigationFixture: View {
@@ -1252,6 +1291,147 @@ final class HomeRowsFocusHost: UIHostingController<AnyView> {
 }
 @MainActor
 final class HomeRowArrangementHostedTests: XCTestCase {
+    #if os(tvOS)
+    func testHomeFiltersWeeklyEpisodesAndPremieresInClassicAndShowcase() async throws {
+        let fixture = UpcomingCaptureState()
+        await fixture.load()
+        for (style, categories, expected, excluded, badge) in [
+            (HeroStyle.carousel, Set([UpcomingHomeCategory.seasonPremieres, .seriesPremieres]), "Severance", "The Simpsons", "First 3 episodes"),
+            (.followsFocus, [.otherEpisodes], "The Simpsons", "Severance", "New episode today")
+        ] {
+            fixture.hero.settings.style = style
+            fixture.visibility.applyRows(
+                .init(enabled: [.global(.upcoming)], disabled: HomeRowChoice.shared.map(\.id).filter { $0 != .global(.upcoming) }),
+                choices: HomeRowChoice.shared
+            )
+            fixture.visibility.setUpcomingCategories(categories, for: .global(.upcoming))
+            try await withWindow {
+                HomeView(
+                    viewModel: fixture.home, visibility: fixture.visibility, heroSettings: fixture.hero,
+                    heroBackground: fixture.background, heroTrailerController: fixture.trailer,
+                    heroIsFrontmost: true, heroRuntime: fixture.heroRuntime, onSelectItem: { _ in },
+                    onPlayItem: { _ in }, onSelectLibrary: { _ in }, onBrowse: { _ in }
+                )
+            } inspect: { window in
+                let text = try await self.capture(window, name: "Home releases \(style)").map(\.0).joined(separator: " | ")
+                XCTAssertTrue(text.localizedCaseInsensitiveContains(expected), text)
+                XCTAssertFalse(text.localizedCaseInsensitiveContains(excluded), text)
+                XCTAssertTrue(text.localizedCaseInsensitiveContains(badge), text)
+            }
+        }
+    }
+
+    func testShowcaseBadgeFollowsTheReleaseRowWhenTheSeriesDoesNotChange() async throws {
+        let now = Date()
+        let item = MediaItem(id: "both", title: "Same series", kind: .series, allowsTitleBasedMetadataMatching: false)
+        let rows = [1, 2].map { number in
+            let releases = UpcomingReleaseBuilder.episodes(
+                [.init(seriesIdentity: .external(source: "fixture", value: "both"),
+                       seasonNumber: 2, episodeNumber: number, airDate: now, datePrecision: .dateOnly,
+                       source: .tvmaze, refreshedAt: now)], for: item
+            )
+            return FocusHeroRow(id: number == 1 ? "premieres" : "weekly", itemIDs: [item.stablePresentationID],
+                                leadItem: item, items: [item], releases: releases)
+        }
+        let model = FocusHeroModel()
+        model.seed(from: rows)
+        try await withWindow {
+            FocusHeroColumn(model: model, metadata: FocusHeroMetadata(), enrich: nil, settings: .default,
+                            spoilerSettings: .default, navigationStyle: .tabBar, rows: rows, minimumDetailsTop: nil)
+        } inspect: { window in
+            for (row, expected, excluded) in [(rows[0], "New season today", "New episode today"),
+                                               (rows[1], "New episode today", "New season today")] {
+                model.activate(row, in: rows)
+                let text = try await self.capture(window, name: "Showcase row badge \(row.id)").map(\.0).joined(separator: " ")
+                XCTAssertTrue(text.contains(expected), text)
+                XCTAssertFalse(text.contains(excluded), text)
+            }
+        }
+    }
+    #endif
+
+    func testColdFeaturedHeroPaintsBeforeProviderRefresh() async throws {
+        let suite = "ColdFeaturedHero.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let provider = ContinueWatchingChannelsProvider()
+        #if os(tvOS)
+        let hero = HeroSettingsModel(store: InMemoryHeroSettingsStore())
+        let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
+        let language = Self.windowLocale.identifier
+        #else
+        let app = PlozziOSAppModel(
+            appAdmissionStore: AppAdmissionStore(defaults: defaults),
+            accountStore: AccountStore(secureStore: InMemorySecureStore()),
+            profileStore: ProfileStore(defaults: defaults)
+        )
+        app.accountsProviders.registry.register(.jellyfin) { _ in provider }
+        try app.accountStore.add(provider.account, token: "fixture")
+        app.accountsProviders.reloadAccounts()
+        let profile = app.profiles.add(name: "Fixture", activeAccountIDs: [provider.account.id], isAwaitingSetup: false)
+        app.profiles.markFirstRunProfileSetupComplete()
+        app.selectProfile(profile.id)
+        defer { app.profiles.remove(profile.id) }
+        app.offlineMode.isEnabled = true
+        XCTAssertTrue(app.allowsHomeContentLoading)
+        let hero = app.settings.hero
+        let visibility = app.settings.homeVisibility
+        let language = "en"
+        #endif
+        hero.settings = HeroSettings(
+            isEnabled: true, sources: [.featured], maxItems: 1, trailersEnabled: false,
+            hideWatched: false, randomLibraryKeys: [], autoAdvance: false, autoAdvanceSeconds: 10
+        )
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let saved = directory.appendingPathComponent("saved")
+        let cold = directory.appendingPathComponent("cold")
+        let writer = HomeContentStore(directory: saved)
+        writer.save(.init(latest: [.init(id: "row", title: "Row item", kind: .movie)]))
+        writer.saveHero(
+            [.init(id: "featured", title: "Moon Harbor", kind: .movie, allowsTitleBasedMetadataMatching: false)],
+            for: HeroConfigurationKey(settings: hero.effectiveSettings, language: language)
+        )
+        try FileManager.default.copyItem(at: saved, to: cold)
+        let refresh = AsyncStream<Void>.makeStream()
+        let coldStore = HomeContentStore(directory: cold)
+        let model = HomeViewModel(
+            accounts: [.init(account: provider.account, provider: provider)],
+            profileNamespace: suite, layoutStore: InMemoryHomeLayoutStore(),
+            contentStore: coldStore, currentVisibility: { visibility.visibility },
+            prepareVisibility: { for await _ in refresh.stream {} }
+        )
+        defer { model.invalidate(); refresh.continuation.finish() }
+        XCTAssertNil(model.cachedHeroItems(for: hero.effectiveSettings, language: language))
+        try await withWindow {
+            #if os(tvOS)
+            HomeView(
+                viewModel: model, visibility: visibility, metadataLanguage: language, heroSettings: hero,
+                heroBackground: HeroBackgroundSettingsModel(store: InMemoryHeroBackgroundSettingsStore()),
+                heroTrailerController: HeroTrailerController(), heroIsFrontmost: true,
+                heroRuntime: HomeHeroRuntimeState(), seerConnected: true,
+                onSelectItem: { _ in }, onPlayItem: { _ in }, onSelectLibrary: { _ in }, onBrowse: { _ in }
+            )
+            #else
+            NavigationStack {
+                PlozziOSHomeView(appModel: app, viewModel: model, onAddServer: {}, onShowSettings: {})
+            }
+            .environment(app)
+            .environment(HeroTrailerController())
+            .environment(PlozziOSSidebarGeometryModel())
+            #endif
+        } inspect: { window in
+            let deadline = ContinuousClock.now + .seconds(8)
+            var text = ""
+            repeat {
+                text = try await self.capture(window, name: "Cold Featured hero").map(\.0).joined(separator: " ")
+            } while !text.localizedCaseInsensitiveContains("Moon Harbor") && .now < deadline
+            XCTAssertTrue(text.localizedCaseInsensitiveContains("Moon Harbor"), text)
+            XCTAssertEqual(model.state.value?.latest.map(\.id), ["row"])
+            XCTAssertFalse(model.hasCompletedLiveLoad)
+        }
+    }
+
     func testHomeContinueWatchingDoesNotRenderRecentLiveChannels() async throws {
         let suite = "HomeContinueWatchingChannels.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1367,6 +1547,112 @@ final class HomeRowArrangementHostedTests: XCTestCase {
     }
 
     #if os(iOS)
+    func testHomeRowPaintsItsWarmPosterBeforeTheFirstPageReturns() async throws {
+        let url = try XCTUnwrap(URL(string: "https://home-preview.invalid/\(UUID()).png"))
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let size = CGSize(width: 120, height: 180)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        try seedArtwork(image, at: url, in: cache)
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        let decoded = await ArtworkImageCache.shared.image(for: .remote(url), variant: .posterCard)
+        XCTAssertNotNil(decoded)
+
+        let item = MediaItem(id: "home", title: "Home preview", kind: .movie, posterURL: url, allowsTitleBasedMetadataMatching: false)
+        let gate = HomeBrowsePageGate()
+        defer { gate.finish(.failure(CancellationError())) }
+        let model = HomeRowBrowseModel(title: "Shelf", snapshot: [item], loaders: [{ _, _ in try await gate.page() }])
+        var frame = CGRect.zero
+        try await withWindow(size: CGSize(width: 390, height: 844)) {
+            HomeRowBrowseView(model: model, columns: [GridItem(.fixed(150))]) { item in
+                PosterCardView(item: item, enablesAsyncArtworkFallback: false) {}
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            }
+        } inspect: { window in
+            let pending = try await self.snapshot(window, name: "Home preview while page one is pending")
+            XCTAssertTrue(model.isLoading)
+            let bitmap = try XCTUnwrap(pending.cgImage)
+            let pixels = try self.rgba(bitmap)
+            let center = 4 * (Int(frame.midY) * bitmap.width + Int(frame.midX))
+            XCTAssertFalse(frame.isEmpty)
+            XCTAssertEqual(Array(pixels[center..<(center + 3)]), [255, 0, 0])
+            gate.finish(.success(.init(items: [item], nextOffset: nil)))
+        }
+    }
+
+    func testHomeRowContinuesPastAnEmptyFirstPage() async throws {
+        let next = MediaItem(id: "visible", title: "Visible movie", kind: .movie)
+        let model = HomeRowBrowseModel(title: "Filtered shelf", loaders: [{ start, _ in
+            start == 0 ? .init(items: [], nextOffset: 20) : .init(items: [next], nextOffset: nil)
+        }])
+        try await withWindow(size: CGSize(width: 390, height: 844)) {
+            HomeRowBrowseView(model: model, columns: [GridItem(.flexible())]) { Text($0.title) }
+        } inspect: { _ in
+            let continued = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in model.items == [next] }, object: nil)
+            await fulfillment(of: [continued], timeout: 5)
+        }
+    }
+
+    func testOpeningHomeRowPaintsMatchingGridSlotsAndHomeBackground() async throws {
+        let home = HomeAmbientPalette()
+        home.tint = [.red]
+        for (style, cardStyle, gradient): (LibrarySection.Style, CardStyle, Bool) in [
+            (.poster, .borderless, true), (.landscape, .framed, false)
+        ] {
+            let gate = HomeBrowsePageGate()
+            defer { gate.finish(.failure(CancellationError())) }
+            let model = HomeRowBrowseModel(title: "Delayed shelf", style: style, loaders: [{ _, _ in try await gate.page() }])
+            var frames = [String: CGRect]()
+            try await withWindow(size: CGSize(width: 390, height: 844)) {
+                NavigationStack {
+                    HomeRowBrowseView(model: model, columns: [GridItem(.adaptive(minimum: 150), spacing: 16)]) { item in
+                        PosterCardView(item: item, style: style == .poster ? .poster : .landscape, enablesAsyncArtworkFallback: false) {}
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[item.id] = $0 }
+                    }
+                }
+                .environment(\.homeAmbientBackdrop, home)
+                .environment(\.gradientBackgroundsEnabled, gradient)
+                .environment(\.plozzMetrics, .touch(density: .standard))
+                .environment(\.plozzCardStyle, cardStyle)
+                .environment(\.plozzCardCaptionsHidden, true)
+                .environment(\.shimmerAnimationsEnabled, false)
+            } inspect: { window in
+                let pending = try await self.snapshot(window, name: "Home row pending \(style)")
+                XCTAssertTrue(model.isLoading)
+                let items = (0..<4).map { MediaItem(id: "\($0)", title: "Movie \($0)", kind: .movie, allowsTitleBasedMetadataMatching: false) }
+                gate.finish(.success(.init(items: items, nextOffset: nil)))
+                let ready = try await self.snapshot(window, name: "Home row ready \(style)")
+                XCTAssertEqual(model.items, items)
+                let bitmap = try XCTUnwrap(pending.cgImage)
+                let pixels = try self.rgba(bitmap)
+                let readyPixels = try self.rgba(XCTUnwrap(ready.cgImage))
+                func rgb(_ pixels: [UInt8], _ x: CGFloat, _ y: CGFloat) -> [Int] {
+                    let offset = 4 * (Int(y) * bitmap.width + Int(x))
+                    return pixels[offset..<(offset + 3)].map(Int.init)
+                }
+                for item in items {
+                    let frame = try XCTUnwrap(frames[item.id])
+                    XCTAssertTrue(window.bounds.contains(frame))
+                    guard window.bounds.contains(frame) else { continue }
+                    let gutter = rgb(pixels, 6, frame.midY)
+                    XCTAssertEqual(gutter, rgb(readyPixels, 6, frame.midY), "Loading must not switch backdrops.")
+                    if gradient {
+                        XCTAssertGreaterThan(gutter[0], gutter[1] + 8, "The pushed page should retain Home's red tint.")
+                    } else {
+                        XCTAssertGreaterThan(gutter[1], 15, "Use the dark theme surface, not system black.")
+                        XCTAssertEqual(gutter[0], gutter[1], accuracy: 3)
+                    }
+                    for y in [frame.minY + 12, frame.maxY - 12] {
+                        XCTAssertGreaterThan(rgb(pixels, frame.midX, y)[1], gutter[1] + 6,
+                                             "A skeleton must occupy the loaded card's slot before any titles arrive.")
+                    }
+                }
+            }
+        }
+    }
+
     func testHomeBrowseControlsUseTrailingToolbar() async throws {
         let model = HomeRowBrowseModel(
             title: "Recently Added in Movie Collections", snapshot: (0..<40).map {
@@ -1505,6 +1791,9 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         XCTAssertEqual(PlozziOSHomeRowSettingsDestination.choice(
             for: .global(.watchlist), content: content, visibility: visibility
         )?.id, .global(.watchlist))
+        let copy = HomeRowID.upcomingCopy(UUID())
+        visibility.setUpcomingCategories([.movies], for: copy)
+        XCTAssertEqual(PlozziOSHomeRowSettingsDestination.choice(for: copy, content: content, visibility: visibility)?.id, copy)
         let collection = CollectionSection(
             source: .init(accountID: "one", collectionID: "weekend", title: "Weekend")
         )
@@ -2283,6 +2572,8 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
         let inventory = HomeSectionCatalogModel()
         let snapshot = EditorHomeSnapshot()
+        let hero = HeroSettingsModel(store: InMemoryHeroSettingsStore())
+        hero.settings.style = .carousel
         let section = CollectionSection(
             name: "Mixed preview",
             sources: [recommendation, .init(home: .continueWatching), .init(home: .watchlist)]
@@ -2299,6 +2590,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 libraries: libraries, accounts: [account]
             )
             .environment(\.homeContentSnapshot, snapshot)
+            .environment(hero)
             #if os(tvOS)
             .frame(width: SettingsFormMetrics.pageWidth)
             #elseif os(iOS)
@@ -2334,6 +2626,11 @@ final class HomeRowArrangementHostedTests: XCTestCase {
     @MainActor
     private final class EditorHomeSnapshot: HomeContentSnapshotProviding {
         var requests: [HomeGlobalRow] = []
+        var releases: [UpcomingRelease] = []
+
+        func layoutSample(for id: HomeRowID, visibility: HomeLibraryVisibility) -> HomeRowLayoutSample? {
+            id.isUpcoming ? .init(upcoming: .init(releases), including: visibility.upcomingCategories(for: id)) : nil
+        }
 
         func contentSnapshot(for kind: HomeGlobalRow, visibility: HomeLibraryVisibility) throws -> [MediaItem] {
             requests.append(kind)
@@ -2344,7 +2641,47 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         }
     }
 
+    func testDateSortedRecentlyAddedPreviewShowsTitlesOrRetryAfterCancellation() async throws {
+        let section = CollectionSection(
+            sources: [.init(home: .recentlyAdded)], cardStyle: .featured,
+            query: .init(sort: .init(field: .dateAdded, direction: .descending))
+        )
+        let suite = "RecentlyAddedPreview.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
+        let hero = HeroSettingsModel(store: InMemoryHeroSettingsStore())
+        hero.settings.style = .carousel
+        let movie = MediaItem(id: "orbit", title: "Orbit", kind: .movie, libraryID: "movies")
+        for cancelled in [true, false] {
+            let provider = HomeSettingsLibraryProvider(name: "Preview", latest: cancelled ? .failure(.cancelled) : .success([movie]))
+            let account = ResolvedAccount(account: .init(from: provider.session), provider: provider)
+            try await withWindow {
+                CollectionSectionSettingsView(
+                    section: section, isNew: true, inventory: HomeSectionCatalogModel(),
+                    visibility: visibility, libraries: [], accounts: [account]
+                )
+                .environment(hero)
+                #if os(tvOS)
+                .frame(width: SettingsFormMetrics.pageWidth)
+                #endif
+            } inspect: { window in
+                let lines = try await self.capture(window, name: "Recently Added preview, cancelled: \(cancelled)", beforeCapture: {
+                    try self.scrollToBottom(window)
+                })
+                let text = lines.map(\.0).joined(separator: " ")
+                XCTAssertEqual(text.contains("Retry"), cancelled, text)
+                XCTAssertEqual(text.contains("Orbit"), !cancelled, text)
+                XCTAssertFalse(text.contains("Loading"), text)
+            }
+        }
+    }
+
     func testCollectionEditorPreviewsActualTitlesBelowSettingsMenus() async throws {
+        #if os(tvOS)
+        let hero = HeroSettingsModel(store: InMemoryHeroSettingsStore())
+        hero.settings.style = .carousel
+        #endif
         for style in CollectionSection.CardStyle.allCases {
             let requested = expectation(description: "Collection preview requested")
             let provider = HomeSettingsLibraryProvider(
@@ -2376,6 +2713,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 SettingsPageStack(
                     navigation: navigation, pageWidth: SettingsFormMetrics.pageWidth, onRootBack: {}
                 ) { editor } destination: { _ in EmptyView() }
+                .environment(hero)
                 #elseif os(iOS)
                 editor.environment(\.plozzMetrics, .touch(density: .standard))
                 #endif
@@ -2729,6 +3067,8 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             cardStyle: .landscape, query: .init(sort: .default, media: .shows)
         )
         let suite = "QueryPreview.\(UUID())"
+        let hero = HeroSettingsModel(store: InMemoryHeroSettingsStore())
+        hero.settings.style = .carousel
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
@@ -2737,6 +3077,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 section: section, isNew: true, inventory: HomeSectionCatalogModel(),
                 visibility: visibility, libraries: [], accounts: [account]
             )
+            .environment(hero)
             #if os(tvOS)
             .frame(width: SettingsFormMetrics.pageWidth)
             #elseif os(iOS)
@@ -2846,7 +3187,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         }
     }
 
-    func testAddRowShowsAnEmptyStateWithoutAnEmptyHeading() async throws {
+    func testAddRowOnlyOffersCustomCreationWhenAllBuiltInRowsAreEnabled() async throws {
         let suite = "HomeAddEmpty.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -2863,7 +3204,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             let lines = try await self.capture(window, name: "Home Add row empty state")
             let text = lines.map(\.0).joined(separator: " ")
             XCTAssertTrue(text.contains("Custom row"), text)
-            XCTAssertTrue(text.contains("No additional rows available."), text)
+            XCTAssertFalse(text.contains("Upcoming row"), text)
             XCTAssertFalse(text.contains("Available rows"), text)
             XCTAssertTrue(text.contains("Next Up is included in Continue Watching."), text)
         }
@@ -3117,12 +3458,12 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 predicate: NSPredicate { _, _ in
                     !inventory.isLoading && inventory.serverFailures.isEmpty
                         && inventory.catalog.sections(in: visibility.visibility).enabled
-                            == [native, .global(.comingSoon)]
+                            == [native, .global(.upcoming)]
                 }, object: nil
             )
             await self.fulfillment(of: [recovered], timeout: 5)
             try visibility.setHomeSectionVisible(true, id: .libraries, catalog: inventory.catalog)
-            XCTAssertEqual(inventory.catalog.sections(in: visibility.visibility).enabled, [native, .global(.comingSoon), .libraries])
+            XCTAssertEqual(inventory.catalog.sections(in: visibility.visibility).enabled, [native, .global(.upcoming), .libraries])
             _ = try await self.capture(window, name: "Preset after server recovery")
         }
     }
@@ -3517,6 +3858,527 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         }
     }
 
+    func testUpcomingOffersCategoryFiltersAlongsideTheSharedLayoutPicker() async throws {
+        let suite = "UpcomingRowEditor.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
+        let choice = try XCTUnwrap(HomeRowChoice.shared.first { $0.id == .global(.upcoming) })
+        for style: CollectionSection.CardStyle? in [nil, .landscape] {
+            visibility.setHomeRowAppearance(.init(style: style), for: choice.id)
+            try await withWindow {
+                HomeRowSettingsView(choice: choice, libraries: [], accounts: [], visibility: visibility)
+            } inspect: { window in
+                let lines = try await self.capture(window, name: style == nil ? "Upcoming default layout" : "Upcoming landscape override").map(\.0)
+                XCTAssertTrue(lines.contains { $0.contains("Layout") }, lines.joined(separator: " | "))
+                XCTAssertTrue(lines.contains { $0.contains(style == nil ? "Default" : "Landscape") }, lines.joined(separator: " | "))
+                XCTAssertEqual(lines.contains { $0.contains("Logo") }, style == .landscape)
+                XCTAssertFalse(lines.contains { $0 == "Sort" || $0 == "Filter" })
+                XCTAssertTrue(lines.contains { $0.contains("Series premieres") }, lines.joined(separator: " | "))
+                XCTAssertFalse(lines.contains { $0.contains("Personal releases") })
+            }
+        }
+    }
+
+    #if os(iOS)
+    func testUpcomingEditorMatchesHomeHeadingAndVisibleCardWidths() async throws {
+        let suite = "UpcomingPreview.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
+        let choice = try XCTUnwrap(HomeRowChoice.shared.first { $0.id == .global(.upcoming) })
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let url = try XCTUnwrap(URL(string: "https://release-preview.invalid/\(UUID()).png"))
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        try seedArtwork(UIGraphicsImageRenderer(size: CGSize(width: 240, height: 180)).image { ctx in
+            UIColor.blue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 180))
+        }, at: url, in: cache)
+        let decoded = await ArtworkImageCache.shared.image(for: .remote(url), variant: .posterCard)
+        XCTAssertNotNil(decoded)
+        let snapshot = EditorHomeSnapshot()
+        snapshot.releases = ["Orbit", "Comet", "Eclipse"].map { title in
+            .init(id: title, titleKey: title, item: .init(id: title, title: title, kind: .movie,
+                  backdropURL: url, allowsTitleBasedMetadataMatching: false),
+                  date: Date().addingTimeInterval(86400), datePrecision: .dateOnly, kind: .digital, interests: [.watchlist])
+        }
+        var headingX: [CGFloat] = []
+        var visibleArtwork: [[Range<Int>]] = []
+        for preview in [false, true] {
+            try await withWindow(size: CGSize(width: 390, height: 1000)) {
+                Group {
+                    if preview {
+                        HomeRowSettingsView(choice: choice, libraries: [], accounts: [], visibility: visibility)
+                            .homeEditorSnapshot(snapshot)
+                    } else {
+                        ScrollView { UpcomingHomeRow(releases: snapshot.releases, onSeeAll: {}) }
+                    }
+                }
+                .environment(\.plozzMetrics, .touch(density: .standard))
+            } inspect: { window in
+                let image = try await self.snapshot(window, name: preview ? "Upcoming in Settings" : "Upcoming on Home")
+                let words = try self.recognizedText(in: image)
+                let heading = try XCTUnwrap(words.last { $0.0.hasPrefix("Upcoming") }, "\(words)")
+                headingX.append(heading.1.minX * window.bounds.width)
+                let bitmap = try XCTUnwrap(image.cgImage)
+                let pixels = try self.rgba(bitmap)
+                var columns = IndexSet()
+                for y in stride(from: 0, to: bitmap.height, by: 4) {
+                    for x in 0..<bitmap.width {
+                        let i = (y * bitmap.width + x) * 4
+                        if Int(pixels[i + 2]) > max(Int(pixels[i]), Int(pixels[i + 1])) + 100 { columns.insert(x) }
+                    }
+                }
+                let ranges = columns.rangeView.filter { $0.count > 10 }
+                XCTAssertGreaterThanOrEqual(ranges.count, 2, "Expected a whole card and the start of the next.")
+                visibleArtwork.append(Array(ranges.prefix(2)))
+            }
+        }
+        XCTAssertEqual(headingX[0], headingX[1], accuracy: 2)
+        XCTAssertEqual(visibleArtwork[0], visibleArtwork[1])
+    }
+    #endif
+
+    func testReleaseDateStampAlignsTheVisibleEdgesOfMonthOrWeekdayAndDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        for (month, day, weekday, rtl) in [(3, 1, false, false), (3, 11, false, false), (2, 19, false, false),
+                                           (3, 21, true, false), (3, 28, false, false), (3, 31, false, false),
+                                           (3, 1, false, true)] {
+            let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12)))
+            let renderer = ImageRenderer(content: ReleaseDateStamp(date: date)
+                .environment(\.calendar, calendar)
+                .environment(\.timeZone, calendar.timeZone)
+                .environment(\.locale, Self.windowLocale)
+                .environment(\.releaseCardReferenceDate, weekday ? date : .distantPast)
+                .padding(8).background(.black)
+                .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight))
+            renderer.scale = 3
+            let bitmap = try XCTUnwrap(renderer.cgImage)
+            let pixels = try rgba(bitmap)
+            var edges: [Int] = []
+            var previousRow = -2
+            for y in 0..<bitmap.height {
+                let columns = 0..<bitmap.width
+                let isInk = { (x: Int) in pixels[(y * bitmap.width + x) * 4] > 128 }
+                if let edge = rtl ? columns.first(where: isInk) : columns.last(where: isInk) {
+                    if previousRow + 1 == y {
+                        let previous = edges[edges.count - 1]
+                        edges[edges.count - 1] = rtl ? min(previous, edge) : max(previous, edge)
+                    } else {
+                        edges.append(edge)
+                    }
+                    previousRow = y
+                }
+            }
+            XCTAssertEqual(edges.count, 2, "Expected two separate lines for \(month)/\(day)")
+            if edges.count == 2 {
+                XCTAssertEqual(CGFloat(edges[0] - edges[1]) / renderer.scale, 0, accuracy: 1,
+                               "Painted date edges for \(month)/\(day) (weekday: \(weekday))")
+            }
+        }
+    }
+
+    func testDefaultReleaseRailShowsWordmarkAndCalendarDayOnTheArtwork() async throws {
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        var urls: [URL] = []
+        defer { for url in urls { cache.removeCachedResponse(for: URLRequest(url: url)) } }
+        let settings = ArtworkSettings(preference: .library)
+        let policy = ArtworkPresentationPolicy(settings: settings, logoLanguage: Self.windowLocale.identifier)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Self.windowLocale
+        calendar.timeZone = .gmt
+        calendar.firstWeekday = 1
+        let sunday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 12)))
+        var releases: [UpcomingRelease] = []
+        for (index, name) in ["Orbit", "Ridgeline", "Coast", "Dusk", "Ember", "Echo"].enumerated() {
+            let date = try XCTUnwrap(calendar.date(byAdding: .day, value: 6 + index, to: sunday))
+            let base = try XCTUnwrap(URL(string: "https://release-preview.invalid/\(UUID())/"))
+            let art = base.appendingPathComponent("scene.png")
+            let logo = base.appendingPathComponent("wordmark.png")
+            urls += [art, logo]
+            let landscape = UIGraphicsImageRenderer(size: CGSize(width: 480, height: 360)).image { ctx in
+                let colors = [
+                    UIColor(hue: 0.57 + CGFloat(index % 2) * 0.42, saturation: 0.65, brightness: 0.4, alpha: 1).cgColor,
+                    UIColor(hue: 0.49 - CGFloat(index % 2) * 0.42, saturation: 0.5, brightness: 0.93, alpha: 1).cgColor
+                ]
+                let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil)!
+                let context = ctx.cgContext
+                context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 300, y: 330), options: [.drawsAfterEndLocation])
+                context.setFillColor(UIColor(white: 1, alpha: 0.55).cgColor)
+                context.fillEllipse(in: CGRect(x: 330 - index * 20, y: 55, width: 52, height: 52))
+                context.move(to: CGPoint(x: 0, y: 260))
+                for (x, y) in [(120, 164), (195, 218), (265, 144), (480, 262), (480, 360), (0, 360)] {
+                    context.addLine(to: CGPoint(x: x, y: y))
+                }
+                context.setFillColor(UIColor(white: 0.05, alpha: 0.42).cgColor)
+                context.fillPath()
+            }
+            try seedArtwork(landscape, at: art, in: cache)
+            let decoded = await ArtworkImageCache.shared.image(for: .remote(art), variant: .posterCard)
+            XCTAssertNotNil(decoded)
+            let wordmark = UIGraphicsImageRenderer(size: CGSize(width: 216, height: 64)).image { _ in
+                ("ORBIT" as NSString).draw(at: .zero, withAttributes: [
+                    .font: UIFont(name: "Georgia-Bold", size: 50)!, .kern: 3, .foregroundColor: UIColor.white
+                ])
+            }
+            if index == 0 { try seedArtwork(wordmark, at: logo, in: cache) }
+            let item = MediaItem(id: name, title: index == 0 ? "Unprinted title" : name, kind: .movie,
+                                 backdropURL: art, logoURL: index == 0 ? logo : nil, allowsTitleBasedMetadataMatching: false)
+            await HeroLogoPreloader.prepare(references: item.artworkReferences(for: .logo),
+                                            fallback: HeroLogoFallback(for: item) { nil }, policy: policy)
+            releases.append(.init(id: name, titleKey: name, item: item, date: date, datePrecision: .dateOnly,
+                                  kind: .digital, interests: [.watchlist]))
+        }
+        #if os(iOS)
+        // Keep phone-sized cards but expose both complete dates for the rollover comparison.
+        let size: CGSize? = CGSize(width: 550, height: 600)
+        #else
+        let size: CGSize? = nil
+        #endif
+        try await withWindow(size: size) {
+            ScrollView {
+                UpcomingHomeRow(releases: releases, onSeeAll: {})
+                    .environment(\.releaseCardReferenceDate, sunday)
+                    .environment(\.calendar, calendar)
+                    .environment(\.timeZone, calendar.timeZone)
+                    .environment(\.plozzArtworkSettings, settings)
+                    .environment(\.plozzCardCaptionSettings, .init(showsLabels: false))
+                    #if os(iOS)
+                    .environment(\.plozziOSHomeViewportWidth, 390)
+                    .environment(\.plozzMetrics, .touch(density: .standard))
+                    #elseif os(tvOS)
+                    .disabled(true) // Compare resting cards, without native focus magnification.
+                    #endif
+            }
+        } inspect: { window in
+            let shot = try await self.snapshot(window, name: "Release cards", scale: size == nil ? 1 : 2)
+            let words = try self.recognizedText(in: shot, includesInverted: true)
+            let labels = words.map(\.0).joined(separator: " | ")
+            let day = try XCTUnwrap(words.first { $0.0 == "12" }?.1, labels)
+            let weekday = try XCTUnwrap(words.first { $0.0 == "SAT" }?.1, labels)
+            // Vision can group the wordmark and weekday into one observation on TV.
+            // Read only the pixels strictly before the date column to verify separation.
+            let bitmap = try XCTUnwrap(shot.cgImage)
+            let beforeDate = CGRect(x: 0, y: 0, width: min(weekday.minX, day.minX) * CGFloat(bitmap.width) - 4,
+                                    height: CGFloat(bitmap.height))
+            let logoCrop = try XCTUnwrap(bitmap.cropping(to: beforeDate))
+            let logo = try XCTUnwrap(try self.recognizedText(in: UIImage(cgImage: logoCrop)).first { $0.0 == "ORBIT" }?.1, labels)
+            XCTAssertGreaterThan(weekday.midY, day.midY)
+            XCTAssertTrue(labels.contains("Ridgeline"), labels)
+            XCTAssertFalse(labels.contains("Unprinted title"), labels)
+            let pixels = try self.rgba(bitmap)
+            #if os(iOS)
+            let logoInk = try self.textInkBounds(logo, bitmap: logoCrop, pixels: self.rgba(logoCrop),
+                                                 minimumBrightness: 185, isolatesLine: true)
+            let fallback = try XCTUnwrap(words.first { $0.0 == "Ridgeline" }?.1, labels)
+            let fallbackInk = try self.textInkBounds(fallback, bitmap: bitmap, pixels: pixels,
+                                                     minimumBrightness: 185, isolatesLine: true)
+            #endif
+            let nextDay = try XCTUnwrap(words.first { $0.0 == "13" }?.1, labels)
+            let monthBox = try XCTUnwrap(words.filter { $0.0 == "DEC" }.map(\.1).min { $0.midX < $1.midX }, labels)
+            XCTAssertGreaterThan(monthBox.midY, nextDay.midY)
+            XCTAssertFalse(words.contains { $0.0 == "SUN" }, labels)
+            var footerInk = [(cue: CGRect, date: CGRect, baseline: CGFloat)]()
+            for (bottomLabel, topLabel) in [(day, weekday), (nextDay, monthBox)] {
+                let cue = try XCTUnwrap(words.filter { $0.0 == "Digital" && $0.1.midX < bottomLabel.minX }
+                    .max { $0.1.midX < $1.1.midX }?.1, labels)
+                // The upright D sits on the baseline; the g legitimately descends below it.
+                let firstLetter = CGRect(x: cue.minX, y: cue.minY, width: cue.width * 0.15, height: cue.height)
+                let cueInk = try self.textInkBounds(firstLetter, bitmap: bitmap, pixels: pixels,
+                                                    minimumBrightness: 185, isolatesLine: true, horizontalPadding: 0)
+                #if os(iOS)
+                let titleInk = footerInk.isEmpty ? logoInk : fallbackInk
+                XCTAssertGreaterThanOrEqual((cueInk.minY - titleInk.maxY) / shot.scale, 12,
+                                            "Both the wordmark and the fallback title need room above the cue.")
+                let playbackFont = UIFont.systemFont(ofSize: PlozzMetrics.touch(density: .standard).resumeChipFontSize,
+                                                     weight: .semibold)
+                XCTAssertEqual(cueInk.height / shot.scale, playbackFont.capHeight, accuracy: 1,
+                               "The Upcoming cue should read at the same size as the Continue Watching label.")
+                #endif
+                let dateInk = try self.textInkBounds(bottomLabel, bitmap: bitmap, pixels: pixels,
+                                                     minimumBrightness: 185, isolatesLine: true)
+                XCTAssertEqual(cueInk.maxY, dateInk.maxY, accuracy: 2 * shot.scale, "Both columns must share a text baseline.")
+                let topInk = try self.textInkBounds(topLabel, bitmap: bitmap, pixels: pixels,
+                                                    minimumBrightness: 185, isolatesLine: true)
+                footerInk.append((cueInk, topInk.union(dateInk), dateInk.maxY))
+            }
+            XCTAssertEqual(footerInk[0].baseline, footerInk[1].baseline, accuracy: shot.scale, "The day must not shift between cards.")
+            #if os(iOS)
+            // Measure the painted artwork, not the ink widths of the numerals.
+            var columns = IndexSet()
+            for y in stride(from: 0, to: bitmap.height, by: 4) {
+                for x in 0..<bitmap.width where !columns.contains(x) {
+                    let i = (y * bitmap.width + x) * 4
+                    let r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
+                    if max(r, g, b) - min(r, g, b) > 40 { columns.insert(x) }
+                }
+            }
+            let painted = Array(columns.rangeView).filter { $0.count > 5 }
+            XCTAssertGreaterThanOrEqual(painted.count, 2)
+            for (card, ink) in zip(painted, footerInk) {
+                let center = (card.lowerBound + card.upperBound) / 2
+                let bottom = try XCTUnwrap((0..<bitmap.height).last { y in
+                    let i = (y * bitmap.width + center) * 4
+                    let r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
+                    return max(r, g, b) - min(r, g, b) > 8
+                }) + 1
+                let left = ink.cue.minX - CGFloat(card.lowerBound)
+                let right = CGFloat(card.upperBound) - ink.date.maxX
+                let below = CGFloat(bottom) - ink.baseline
+                XCTAssertEqual(left, below, accuracy: 2 * shot.scale, "Leading and bottom ink margins")
+                XCTAssertEqual(right, below, accuracy: 2 * shot.scale, "Trailing and bottom ink margins")
+            }
+            #endif
+        }
+    }
+
+    func testReleaseFooterMatchesContinueWatchingMirrorLineWithOrWithoutReducedTransparency() async throws {
+        let cardSize = CGSize(width: 240, height: 180)
+        let url = try XCTUnwrap(URL(string: "https://release-preview.invalid/\(UUID()).png"))
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let art = UIGraphicsImageRenderer(size: CGSize(width: 480, height: 360)).image { ctx in
+            UIColor.blue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 480, height: 360))
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 300, width: 480, height: 16))
+        }
+        try seedArtwork(art, at: url, in: cache)
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        let item = MediaItem(id: "reflection", title: "A", kind: .movie,
+                             backdropURL: url, allowsTitleBasedMetadataMatching: false)
+        let release = UpcomingRelease(id: "reflection", titleKey: "A", item: item, date: .now,
+                                      datePrecision: .dateOnly, kind: .digital, interests: [.watchlist])
+        for reduced in [false, true] {
+            try await withWindow(size: cardSize) {
+                FeaturedCardArtwork(item: item, size: cardSize, release: release) { EmptyView() }
+                    .environment(\.plozzReduceTransparency, reduced)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+            } inspect: { window in
+                let deadline = ContinuousClock.now + .seconds(5)
+                var redPeaks: [Int] = []
+                repeat {
+                    let image = try await self.snapshot(window, name: "Release reflection - reduced \(reduced)")
+                    let bitmap = try XCTUnwrap(image.cgImage)
+                    let pixels = try self.rgba(bitmap)
+                    let x = bitmap.width / 2
+                    var peak = 0
+                    var stripeRows = IndexSet()
+                    redPeaks = []
+                    for y in 0..<bitmap.height {
+                        let offset = (y * bitmap.width + x) * 4
+                        let red = Int(pixels[offset]), blue = Int(pixels[offset + 2])
+                        if red > 20, red * 4 > blue {
+                            stripeRows.insert(y)
+                            peak = max(peak, red)
+                        } else if peak > 0 {
+                            redPeaks.append(peak)
+                            peak = 0
+                        }
+                    }
+                    if redPeaks.count == 2, let first = stripeRows.first, let last = stripeRows.last {
+                        let mirrorY = CGFloat(first + last) / (2 * image.scale)
+                        XCTAssertEqual(mirrorY, cardSize.height * ContinueWatchingCardShape.mirrorLine, accuracy: 2,
+                                       "The midpoint between stripes must match the Continue Watching mirror line.")
+                    }
+                } while redPeaks.isEmpty && ContinuousClock.now < deadline
+                XCTAssertEqual(redPeaks.count, 2, "The source stripe and its reflection must both be visible.")
+            }
+        }
+    }
+
+    #if os(iOS)
+    func testUpcomingKeepsScrolledReleaseThroughInsertionsAndRowRecreation() async throws {
+        struct LiveRail: View {
+            let feed: UpcomingFeedModel
+            let report: (String?) -> Void
+            @State private var positions: [HomeRowID: UpcomingRelease.ID] = [:]
+            var body: some View {
+                let releases = feed.homeReleases().upcoming
+                if !releases.isEmpty {
+                    let choice = HomeRowChoice(id: .global(.upcoming), title: "Upcoming", isProviderDefault: true)
+                    PlozziOSHomeRowSlot(presentation: .init(choice: choice, source: .releases(releases)),
+                                        captions: .default, continueWatchingLayout: .landscape, continueWatchingUsesSeriesArtwork: true) {
+                        UpcomingHomeRow(releases: releases, onSeeAll: {})
+                            .modifier(PlozziOSHomeReleasePosition(releases: releases, leadingID: $positions[choice.id]))
+                    }
+                    .onChange(of: positions, initial: true) { _, value in report(value[choice.id]) }
+                }
+            }
+        }
+        let feed = UpcomingFeedModel()
+        let start = Date().addingTimeInterval(86_400)
+        func releases(_ indices: Range<Int>) -> [UpcomingRelease] {
+            indices.map { index in
+                let id = "release-\(index)"
+                let item = MediaItem(id: id, title: id, kind: .movie, allowsTitleBasedMetadataMatching: false)
+                return .init(id: id, titleKey: id, item: item, date: start.addingTimeInterval(Double(index) * 86_400),
+                             datePrecision: .dateOnly, kind: .digital, interests: [.watchlist])
+            }
+        }
+        let initial = releases(3..<18), complete = releases(0..<18)
+        var leadingID: String?
+        await feed.refresh(scope: "viewer", namespace: nil, isCurrent: { true }) { .init(releases: initial) }
+        try await withWindow(size: CGSize(width: 390, height: 600)) {
+            ScrollView { LiveRail(feed: feed) { leadingID = $0 } }
+                .environment(\.horizontalSizeClass, .compact)
+                .environment(\.plozziOSHomeViewportWidth, 390)
+                .environment(\.plozzMetrics, .touch(density: .standard))
+                .environment(\.plozzCardStyle, .borderless)
+        } inspect: { window in
+            func horizontal(_ view: UIView) -> UIScrollView? {
+                if let scroll = view as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 500 { return scroll }
+                return view.subviews.lazy.compactMap(horizontal).first
+            }
+            _ = try await self.snapshot(window, name: "Upcoming before swipe")
+            let rail = try XCTUnwrap(horizontal(window))
+            let geometry = FeaturedCardLayout.releaseRail(
+                viewportWidth: 390, leadingInset: PlozziOSMediaRailLayout.pageInset(for: .compact),
+                metrics: .touch(density: .standard), cardStyle: .borderless, isPhone: true
+            )
+            let pitch = geometry.size.width + geometry.spacing
+            let before = 5 * pitch - rail.adjustedContentInset.left
+            let width = rail.contentSize.width
+            rail.setContentOffset(.init(x: before, y: rail.contentOffset.y), animated: true)
+            _ = try await self.snapshot(window, name: "Upcoming scrolled")
+            XCTAssertEqual(rail.contentOffset.x, before, accuracy: 1)
+            XCTAssertEqual(leadingID, "release-8")
+            await feed.refresh(scope: "viewer", namespace: nil, force: true, isCurrent: { true }) { .init(releases: complete) }
+            _ = try await self.snapshot(window, name: "Upcoming after earlier releases arrive")
+            let updated = try XCTUnwrap(horizontal(window))
+            XCTAssertIdentical(rail, updated)
+            XCTAssertEqual(leadingID, "release-8")
+            XCTAssertEqual(updated.contentSize.width - width, 3 * pitch, accuracy: pitch / 4)
+            XCTAssertEqual(updated.contentOffset.x, before + 3 * pitch, accuracy: pitch / 4,
+                           "Inserting three earlier cards should keep the same leading title.")
+
+            let (resume, gate) = AsyncStream<Void>.makeStream()
+            let entered = self.expectation(description: "Same viewer reconnecting")
+            let reconnect = Task {
+                await feed.refresh(scope: "viewer-reconnected", namespace: nil, isCurrent: { true }) {
+                    entered.fulfill()
+                    for await _ in resume { }
+                    return .init(releases: complete)
+                }
+            }
+            defer { gate.finish(); reconnect.cancel() }
+            await self.fulfillment(of: [entered], timeout: 5)
+            _ = try await self.snapshot(window, name: "Upcoming awaiting reconnect")
+            XCTAssertNil(horizontal(window))
+            gate.finish()
+            await reconnect.value
+            _ = try await self.snapshot(window, name: "Upcoming restored")
+            let restored = try XCTUnwrap(horizontal(window))
+            XCTAssertNotIdentical(updated, restored)
+            XCTAssertEqual(restored.contentOffset.x, before + 3 * pitch, accuracy: pitch / 4,
+                           "Recreating the row for this viewer should restore the leading release.")
+
+            await feed.refresh(scope: "viewer-reconnected", namespace: nil, force: true, isCurrent: { true }) { .init() }
+            _ = try await self.snapshot(window, name: "Upcoming removed")
+            XCTAssertNil(horizontal(window))
+            let remaining = Array(complete.dropFirst(9))
+            await feed.refresh(scope: "viewer-reconnected", namespace: nil, force: true, isCurrent: { true }) {
+                .init(releases: remaining)
+            }
+            _ = try await self.snapshot(window, name: "Upcoming without the saved release")
+            let replacement = try XCTUnwrap(horizontal(window))
+            XCTAssertEqual(replacement.contentOffset.x, -replacement.adjustedContentInset.left, accuracy: 1)
+            XCTAssertEqual(leadingID, remaining.first?.id)
+        }
+    }
+
+    func testUpcomingSofteningIsConcentratedAtTheFootOfTheReflection() async throws {
+        let url = try XCTUnwrap(URL(string: "https://release-preview.invalid/\(UUID()).png"))
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let size = CGSize(width: 240, height: 180)
+        let art = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.black.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setFill()
+            for x in stride(from: 0, to: 240, by: 4) {
+                context.fill(CGRect(x: x, y: 0, width: 2, height: 180))
+            }
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 70, y: 155, width: 18, height: 3))
+        }
+        try seedArtwork(art, at: url, in: cache)
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        let item = MediaItem(id: "bars", title: "I", kind: .movie, backdropURL: url, allowsTitleBasedMetadataMatching: false)
+        let release = UpcomingRelease(id: "bars", titleKey: "I", item: item, date: .now,
+                                      datePrecision: .dateOnly, kind: .digital, interests: [.watchlist])
+        let decoded = await ArtworkImageCache.shared.image(for: .remote(url), variant: .posterCard)
+        XCTAssertNotNil(decoded)
+        let seam = 159
+        var sharp = [Int]()
+        for reduced in [true, false] {
+            try await withWindow(size: size) {
+                FeaturedCardArtwork(item: item, size: size, release: release) { EmptyView() }
+                    .environment(\.plozzReduceTransparency, reduced)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+            } inspect: { window in
+                let image = try await self.snapshot(window, name: "Upcoming reflection, reduced \(reduced)", scale: 2)
+                let bitmap = try XCTUnwrap(image.cgImage)
+                let pixels = try self.rgba(bitmap)
+                let contrast = (0..<180).map { row in
+                    let samples = (210..<275).map { Int(pixels[(row * 2 * bitmap.width + $0) * 4]) }
+                    return (samples.max() ?? 0) - (samples.min() ?? 0)
+                }
+                if reduced {
+                    sharp = contrast
+                    XCTAssertGreaterThan(sharp[4], 250, "The original scrim leaves the top of the artwork undimmed.")
+                    let marker = (100..<180).filter { row in
+                        let index = (row * 2 * bitmap.width + 156) * 4
+                        return Int(pixels[index]) - Int(pixels[index + 1]) > 25
+                    }
+                    let first = try XCTUnwrap(marker.first), last = try XCTUnwrap(marker.last)
+                    XCTAssertGreaterThan(last - first, 6)
+                    XCTAssertEqual(Double(first + last) / 2, Double(seam), accuracy: 2)
+                } else {
+                    for y in [seam - 4, seam + 1, (seam + 180) / 2] {
+                        XCTAssertEqual(contrast[y], sharp[y], accuracy: 3)
+                    }
+                    let foot = 178
+                    XCTAssertGreaterThan(sharp[foot], 30, "The reference artwork must be visible.")
+                    XCTAssertLessThan(contrast[foot], sharp[foot] * 3 / 4)
+                    XCTAssertGreaterThan(contrast[foot], 0, "Some detail should survive at the foot.")
+                }
+            }
+        }
+    }
+    #endif
+
+    func testUpcomingLayoutChangesRenderedRailWithoutLosingReleaseContent() async throws {
+        let movie = MediaItem(id: "release", title: "Orbit", kind: .movie,
+                              allowsTitleBasedMetadataMatching: false)
+        let release = try XCTUnwrap(UpcomingReleaseBuilder.movies(
+            [.init(kind: .digital, date: Date(), regionCode: "US")], for: movie,
+            interests: [.watchlist], regionCode: "US"
+        ).first)
+        var heights: [CollectionSection.CardStyle: CGFloat] = [:]
+        for style in CollectionSection.CardStyle.allCases {
+            try await withWindow {
+                ScrollView(.vertical) {
+                    UpcomingHomeRow(releases: [release], layout: style, onSeeAll: {})
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[style] = $0 }
+                }
+                #if os(iOS)
+                .environment(\.plozzMetrics, .touch(density: .standard))
+                #endif
+            } inspect: { window in
+                let lines = try await self.capture(window, name: "Upcoming \(style.rawValue) cards").map(\.0)
+                XCTAssertTrue(lines.contains { $0.contains("Orbit") }, lines.joined(separator: " | "))
+                let month = release.date.formatted(.dateTime.locale(Self.windowLocale).month(.abbreviated))
+                XCTAssertTrue(lines.contains { $0.contains(month) }, lines.joined(separator: " | "))
+            }
+        }
+        let landscape = try XCTUnwrap(heights[.landscape])
+        XCTAssertGreaterThan(landscape, 0)
+        XCTAssertNotEqual(try XCTUnwrap(heights[.poster]), landscape, accuracy: 1)
+        XCTAssertNotEqual(try XCTUnwrap(heights[.featured]), landscape, accuracy: 1)
+    }
+
     func testRowNameEditorShowsSavedNameAndProfileScopedHeading() async throws {
         let suite = "HomeRowNameEditor.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -3537,6 +4399,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             func fields(_ view: UIView) -> [UITextField] {
                 (view as? UITextField).map { [$0] } ?? view.subviews.flatMap(fields)
             }
+
             let lines = try await self.capture(window, name: "Home row name editor")
             XCTAssertTrue(lines.contains { $0.0.contains("Movie night") }, lines.map(\.0).joined(separator: " | "))
             #if os(iOS)
@@ -3664,10 +4527,12 @@ final class HomeRowArrangementHostedTests: XCTestCase {
         let inventory = HomeSectionCatalogModel()
         let provider = HomeSettingsLibraryProvider(name: "Collection server")
         let account = ResolvedAccount(account: Account(from: provider.session), provider: provider)
+        let hero = HeroSettingsModel(store: InMemoryHeroSettingsStore())
+        hero.settings.style = .followsFocus
         let section = CollectionSection(source: .init(
             accountID: account.account.id, collectionID: "weekend",
             title: "Weekend picks", serverUserID: account.provider.session.userID
-        ))
+        ), cardStyle: .featured)
         for isNew in [true, false] {
             if !isNew { try visibility.saveCollectionSection(section, catalog: HomeSectionCatalog(libraries: [])) }
             try await withWindow {
@@ -3675,8 +4540,11 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                     section: section, isNew: isNew, inventory: inventory, visibility: visibility,
                     libraries: [], accounts: [account]
                 )
+                .environment(hero)
             } inspect: { window in
-                _ = try await self.snapshot(window, name: "TV collection editor")
+                let text = try await self.capture(window, name: "Showcase collection editor").map(\.0)
+                XCTAssertTrue(text.contains { $0.contains("Posters") }, text.joined(separator: " "))
+                XCTAssertFalse(text.contains { $0.contains("Featured") })
                 func fields(_ view: UIView) -> [UITextField] {
                     (view as? UITextField).map { [$0] } ?? view.subviews.flatMap(fields)
                 }
@@ -3693,6 +4561,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                     XCTAssertEqual(visibility.visibility.collectionSections.first?.name, "Movie night")
                     let reloaded = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(defaults: defaults))
                     XCTAssertEqual(reloaded.visibility.collectionSections.first?.name, "Movie night")
+                    XCTAssertEqual(reloaded.visibility.collectionSections.first?.cardStyle, .featured)
                 }
                 let lines = try await self.capture(window, name: "TV collection \(isNew ? "draft" : "autosaved")")
                 XCTAssertEqual(lines.contains { $0.0.contains("Add to Home") }, isNew)
@@ -4613,7 +5482,7 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                                                 provider: sources[index].0, size: 20, showsBackground: false,
                                                 mediaShareTransport: sources[index].1
                                             )
-                                            choices[index].homeEditorSource.font(.footnote).settingsRowSecondary()
+                                            choices[index].homeEditorSource?.font(.footnote).settingsRowSecondary()
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -4772,13 +5641,13 @@ final class HomeRowArrangementHostedTests: XCTestCase {
 
     private func textInkBounds(
         _ box: CGRect, bitmap: CGImage, pixels: [UInt8], minimumBrightness: UInt8 = 80,
-        isolatesLine: Bool = false
+        isolatesLine: Bool = false, horizontalPadding: CGFloat = 12
     ) throws -> CGRect {
         // Vision locates words; its approximate boxes are not glyph geometry.
         let search = CGRect(
             x: box.minX * CGFloat(bitmap.width), y: (1 - box.maxY) * CGFloat(bitmap.height),
             width: box.width * CGFloat(bitmap.width), height: box.height * CGFloat(bitmap.height)
-        ).insetBy(dx: -12, dy: -12).intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+        ).insetBy(dx: -horizontalPadding, dy: -12).intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
         var ink = CGRect.null
         var lines: [CGRect] = []
         for y in Int(search.minY)..<Int(search.maxY) {
@@ -4997,6 +5866,7 @@ private actor HomeSettingsLibraryProvider: MediaProvider, CapabilityReporting {
     private var requestedHome = false
     private(set) var homeRequests = 0
     private let collectionItems: [MediaItem]
+    private let latestResult: Result<[MediaItem], AppError>
     private let onCollectionRequest: (@Sendable () -> Void)?
 
     init(
@@ -5005,7 +5875,7 @@ private actor HomeSettingsLibraryProvider: MediaProvider, CapabilityReporting {
         holdsLibraries: Bool = false, homeLayout: ServerHomeLayout? = nil,
         holdsHome: Bool = false, onFirstHomeRequest: (@Sendable () -> Void)? = nil,
         collectionItems: [MediaItem] = [], onCollectionRequest: (@Sendable () -> Void)? = nil,
-        capabilities: ProviderCapability = .videoOnly
+        capabilities: ProviderCapability = .videoOnly, latest: Result<[MediaItem], AppError> = .success([])
     ) {
         self.isOffline = isOffline
         self.capabilities = capabilities
@@ -5017,6 +5887,7 @@ private actor HomeSettingsLibraryProvider: MediaProvider, CapabilityReporting {
         self.holdsHome = holdsHome
         self.onFirstHomeRequest = onFirstHomeRequest
         self.collectionItems = collectionItems
+        self.latestResult = latest
         self.onCollectionRequest = onCollectionRequest
         session = UserSession(
             server: MediaServer(
@@ -5058,7 +5929,9 @@ private actor HomeSettingsLibraryProvider: MediaProvider, CapabilityReporting {
         return [MediaLibrary(id: "movies", title: libraryTitle, kind: .movie)]
     }
     func continueWatching(limit: Int) async throws -> [MediaItem] { [] }
-    func latest(limit: Int) async throws -> [MediaItem] { [] }
+    func latest(limit: Int) async throws -> [MediaItem] {
+        Array(try latestResult.get().prefix(limit))
+    }
     func collections(in libraryID: String, page: PageRequest) async throws -> MediaPage {
         .init(items: [], startIndex: 0, totalCount: 0)
     }

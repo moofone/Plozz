@@ -701,10 +701,10 @@ struct LiveChannelOverlay: View {
             )
         }
         actions.setSubtitleStyle = { tracks.setSubtitleStyle($0) }
-        actions.setVolumeBoost = { boost in
+        actions.setVolumeBoost = { boost, replacingSpatialAudio in
             guard tracks.matchesSource(channelID: channelID, input: input),
                   tracks.engine.capabilities.contains(.volumeBoost) else { return }
-            tracks.setVolumeBoost(boost)
+            tracks.setVolumeBoost(boost, replacingSpatialAudio: replacingSpatialAudio)
             trackOptions.volumeBoost = tracks.volumeBoost
         }
         actions.setAudioDelay = { value in
