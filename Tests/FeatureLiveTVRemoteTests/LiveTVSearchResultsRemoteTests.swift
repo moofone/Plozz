@@ -1,67 +1,128 @@
 import XCTest
 
-/// The All search results on the real Live TV screen: Down from the keyboard enters the results and each further Down
-/// moves to the next result, in order, without jumping back or leaving them.
+/// Search results on the real Live TV screen, opened as a Siri request or `plozz://livetv/search` link opens them: Down
+/// from the keyboard enters the results and each further Down moves to the next result, in order, without jumping back or
+/// leaving them, on every tab, including while the catalogue changes underneath (`-PlozzLiveTVCatalogChurn`: the channel
+/// scan, guide refreshes and programme boundaries do this on a real lineup).
 final class LiveTVSearchResultsRemoteTests: XCTestCase {
+    private static let churn = "-PlozzLiveTVCatalogChurn"
+
     @MainActor
     func testDownWalksTheAllResultsInOrder() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--live-root-fixture", "--live-root-heading-nav", "--live-root-search=Row 2"]
-        app.launch()
-        defer { app.terminate() }
-
-        let firstChannel = app.buttons["live-tv-search-channel-row-2"]
-        XCTAssertTrue(firstChannel.waitForExistence(timeout: 20), app.debugDescription)
-        let firstOnNow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'live-tv-search-on-now-'")).firstMatch
-        XCTAssertTrue(firstOnNow.waitForExistence(timeout: 20), app.debugDescription)
-
-        // Down from the keyboard passes the All / Channels / Programs picker, then enters the first result.
-        for _ in 0..<3 where !firstChannel.hasFocus {
-            XCUIRemote.shared.press(.down)
-            Thread.sleep(forTimeInterval: 0.6)
-        }
-        XCTAssertTrue(firstChannel.hasFocus, "Down never reached the first result. \(app.debugDescription)")
-
-        var visited = ["live-tv-search-channel-row-2"]
-        // Channels (6), then On now (6), then later programmes.
-        for press in 0..<17 {
-            XCUIRemote.shared.press(.down)
-            let focused = waitForFocusedResult(in: app, after: visited.last)
-            XCTAssertNotNil(focused, "Press \(press + 1): focus left the results. Path: \(visited). \(app.debugDescription)")
-            guard let focused else { return }
-            XCTAssertFalse(visited.contains(focused), "Press \(press + 1): focus jumped back to \(focused). Path: \(visited)")
-            if let last = visited.last {
-                XCTAssertGreaterThanOrEqual(Self.section(of: focused), Self.section(of: last),
-                                            "Press \(press + 1): focus jumped up a section. Path: \(visited + [focused])")
-            }
-            visited.append(focused)
-        }
-        XCTAssertEqual(visited.prefix(6).map { Self.section(of: $0) }, Array(repeating: 0, count: 6), "\(visited)")
-        XCTAssertEqual(Array(visited.dropFirst(6).prefix(6)).map { Self.section(of: $0) },
-                       Array(repeating: 1, count: 6), "\(visited)")
-        XCTAssertTrue(visited.dropFirst(12).allSatisfy { Self.section(of: $0) == 2 }, "\(visited)")
+        let path = walk(tab: "All", arguments: [], presses: 17, resultPrefix: "live-tv-search-").map(\.identifier)
+        assertAllSections(path)
     }
 
-    private static func section(of identifier: String) -> Int {
+    @MainActor
+    func testDownWalksTheAllResultsInOrderWhileTheCatalogueChanges() {
+        let path = walk(tab: "All", arguments: [Self.churn], presses: 17, resultPrefix: "live-tv-search-").map(\.identifier)
+        assertAllSections(path)
+    }
+
+    @MainActor
+    func testDownWalksTheProgramResultsWhileTheCatalogueChanges() {
+        let path = walk(tab: "Programs", arguments: [Self.churn], presses: 12, resultPrefix: "live-tv-search-").map(\.identifier)
+        XCTAssertTrue(path.prefix(6).allSatisfy { $0.hasPrefix("live-tv-search-on-now-") }, "\(path)")
+        XCTAssertTrue(path.dropFirst(6).allSatisfy { $0.hasPrefix("live-tv-search-program-") }, "\(path)")
+    }
+
+    /// Channels is the guide of matching channels; focus moves to the next row's programme (or channel) each time.
+    @MainActor
+    func testDownWalksTheChannelGuideWhileTheCatalogueChanges() {
+        let path = walk(tab: "Channels", arguments: [Self.churn], presses: 5, resultPrefix: "live-tv-")
+        XCTAssertEqual(path.map(\.row), ["Row 2", "Row 20", "Row 21", "Row 22", "Row 23", "Row 24"], "\(path)")
+    }
+
+    // MARK: -
+
+    private func assertAllSections(_ path: [String]) {
+        // Channels (6), then On now (6), then later programmes.
+        XCTAssertEqual(path.prefix(6).map(Self.section), Array(repeating: 0, count: 6), "\(path)")
+        XCTAssertEqual(path.dropFirst(6).prefix(6).map(Self.section), Array(repeating: 1, count: 6), "\(path)")
+        XCTAssertTrue(path.dropFirst(12).allSatisfy { Self.section($0) == 2 }, "\(path)")
+    }
+
+    private static func section(_ identifier: String) -> Int {
         if identifier.hasPrefix("live-tv-search-channel-") { return 0 }
         if identifier.hasPrefix("live-tv-search-on-now-") { return 1 }
         return 2
     }
 
+    /// Opens a search for "Row 2" on `tab`, enters the results with Down and presses Down `presses` more times. Returns the
+    /// focused result after each step; fails if focus leaves the results, returns to one it visited or moves up a section.
+    struct Focus: Equatable, CustomStringConvertible {
+        let identifier: String
+        let label: String
+        /// "Row 20" from "Row 20" or "Row 20 row-20@1796952600".
+        var row: String { label.split(separator: " ").prefix(2).joined(separator: " ") }
+        var description: String { "\(identifier) (\(label))" }
+    }
+
+    @MainActor
+    private func walk(tab: String, arguments: [String], presses: Int, resultPrefix: String) -> [Focus] {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--live-root-fixture", "--live-root-heading-nav", "--live-root-search=Row 2"] + arguments
+        app.launch()
+        addTeardownBlock { app.terminate() }
+
+        let scope = app.segmentedControls["live-tv-search-scope"]
+        XCTAssertTrue(scope.waitForExistence(timeout: 20), app.debugDescription)
+        let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'live-tv-search-channel-'")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 20), app.debugDescription)
+
+        // Down from the keyboard reaches the tab picker ("All"); Right moves along it, choosing as it goes.
+        XCUIRemote.shared.press(.down)
+        XCTAssertTrue(waitFor(scope.buttons["All"], focused: true), app.debugDescription)
+        for _ in 0..<(["All", "Channels", "Programs"].firstIndex(of: tab) ?? 0) {
+            XCUIRemote.shared.press(.right)
+        }
+        XCTAssertTrue(waitFor(scope.buttons[tab], focused: true), app.debugDescription)
+        // Let the tab's results draw, then let the catalogue change under them before entering.
+        Thread.sleep(forTimeInterval: 2.5)
+
+        var path: [Focus] = []
+        for press in 0...presses {
+            XCUIRemote.shared.press(.down)
+            let focused = settledFocus(in: app, prefix: resultPrefix, after: path.last)
+            XCTAssertNotNil(focused, "Down \(press + 1): focus left the results. Path: \(path). \(app.debugDescription)")
+            guard let focused else { return path }
+            XCTAssertFalse(path.contains(focused), "Down \(press + 1): focus jumped back to \(focused). Path: \(path)")
+            if let last = path.last, resultPrefix == "live-tv-search-" {
+                XCTAssertGreaterThanOrEqual(Self.section(focused.identifier), Self.section(last.identifier),
+                                            "Down \(press + 1): focus jumped up a section. Path: \(path + [focused])")
+            }
+            path.append(focused)
+        }
+        // Each focused result stays focused while the catalogue keeps changing.
+        if let last = path.last {
+            Thread.sleep(forTimeInterval: 2.5)
+            XCTAssertEqual(currentFocus(in: app), last, "Focus moved by itself. Path: \(path)")
+        }
+        return path
+    }
+
+    @MainActor
+    private func waitFor(_ element: XCUIElement, focused: Bool) -> Bool {
+        let predicate = NSPredicate(format: "hasFocus == %@", NSNumber(value: focused))
+        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: 5) == .completed
+    }
+
+    @MainActor
+    private func currentFocus(in app: XCUIApplication) -> Focus? {
+        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        return focused.exists ? Focus(identifier: focused.identifier, label: focused.label) : nil
+    }
+
     /// The identifier of the focused result once focus has settled on one other than `previous`; nil if it never does.
     @MainActor
-    private func waitForFocusedResult(in app: XCUIApplication, after previous: String?) -> String? {
+    private func settledFocus(in app: XCUIApplication, prefix: String, after previous: Focus?) -> Focus? {
         let deadline = Date().addingTimeInterval(4)
         repeat {
-            let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
-            if focused.exists, focused.identifier.hasPrefix("live-tv-search-"),
-               focused.identifier != "live-tv-search-scope", focused.identifier != previous {
-                // Settled: still the same a moment later.
-                let identifier = focused.identifier
+            if let focus = currentFocus(in: app), focus.identifier.hasPrefix(prefix),
+               !["live-tv-search-scope", "live-tv-search-field"].contains(focus.identifier), focus != previous {
                 Thread.sleep(forTimeInterval: 0.4)
-                let again = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
-                if again.exists, again.identifier == identifier { return identifier }
+                if currentFocus(in: app) == focus { return focus }
             }
             Thread.sleep(forTimeInterval: 0.1)
         } while Date() < deadline
