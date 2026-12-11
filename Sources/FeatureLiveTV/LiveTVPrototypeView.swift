@@ -118,7 +118,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var searchRetainsToolbar = false
     #endif
     #if os(tvOS)
-    @State private var searchScope: PrototypeSearchScope = .channels
+    @State private var searchScope: PrototypeSearchScope = .all
     @State private var searchOpenedFromQuickMenu = false
     #endif
     @State private var searchFocusRequest = 0
@@ -1689,7 +1689,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                                 selection: multiviewSelection, cancel: finishMultiviewSelection)
                         }
                         searchScopePicker
-                        if searchScope == .channels {
+                        if searchScope == .channels || model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             PrototypeSearchSummary(channelCount: model.visibleChannels.count, category: model.category)
                         }
                         searchResults(closeSearch: dismissSearch)
@@ -2368,11 +2368,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #if os(tvOS)
     private var searchScopePicker: some View {
         Picker("Search in", selection: $searchScope) {
+            Text("All").tag(PrototypeSearchScope.all)
             Text("Channels").tag(PrototypeSearchScope.channels)
             Text("Programs").tag(PrototypeSearchScope.programs)
         }
         .pickerStyle(.segmented)
-        .frame(maxWidth: 640, alignment: .leading)
+        .frame(maxWidth: 840, alignment: .leading)
         .accessibilityIdentifier("live-tv-search-scope")
         .onChange(of: searchScope) { _, _ in
             focusedProgram = nil
@@ -2402,7 +2403,31 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             )
         }
         #else
-        if searchScope == .channels {
+        if searchScope == .all, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
+                    if !model.matchingCategories.isEmpty {
+                        PrototypeCategorySearchResults(categories: model.matchingCategoryResults) { category in
+                            guard model.matchingCategories.contains(category) else { return }
+                            pendingSearchCategory = category
+                            closeSearch()
+                        }
+                    }
+                    PrototypeChannelSearchResults(
+                        channels: model.visibleChannels, model: model,
+                        watch: { tune($0.id) },
+                        showAll: { searchScope = .channels }
+                    )
+                    LiveTVProgramSearchView(
+                        imports: imports, model: model, query: model.query,
+                        watch: { tune($0.id) },
+                        showDetails: { sheet = .program($0) }
+                    )
+                }
+                .padding(PrototypeLayout.sectionGap)
+            }
+            .accessibilityIdentifier("live-tv-search-all-results")
+        } else if searchScope != .programs {
             VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
                 if !model.matchingCategories.isEmpty {
                     PrototypeCategorySearchResults(categories: model.matchingCategoryResults) { category in
@@ -3593,6 +3618,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             return
         }
         #if os(tvOS)
+        searchScope = .all
         searchOpenedFromQuickMenu = fromQuickMenu
         // Exclude both native and custom shell navigation before UIKit presents
         // its keyboard and claims focus.
@@ -3865,7 +3891,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             cancelChannelSequenceTask()
             let revision = channelSequenceRevision
             #if os(tvOS)
-            let isProgramSearch = isSearching && searchScope == .programs
+            let isProgramSearch = isSearching && searchScope != .channels
             let programSearchAllowed = isProgramSearch ? model.programmeSearchChannelIDs : []
             let unhiddenCatalog = isProgramSearch ? model.unhiddenCatalogChannels : []
             let guideSnapshot = isProgramSearch ? [] : model.guideChannels

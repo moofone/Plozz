@@ -35,22 +35,29 @@ public struct LiveTVProgramSearchView: View {
         let request = searchRequest
         let displayedPrograms = visiblePrograms(for: request)
         // Programmes named by the search first; those that only mention it in their details below every name match.
-        let matchers = LiveTVSearchPhrase(request.query).readings.map(LiveTVProgramSearchMatcher.init)
-        let named = displayedPrograms.filter { program in matchers.contains { $0.matchesName(program) } }
-        let mentioned = displayedPrograms.filter { program in !matchers.contains { $0.matchesName(program) } }
+        // Channels airing a programme the search names come first (one per channel: selecting it tunes there), then
+        // later airings, then programmes that only mention the search in their details.
+        let sections = LiveTVProgramSearchSections(programs: displayedPrograms, query: request.query, now: model.now)
         VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
+            if !sections.onNow.isEmpty {
+                SettingsSectionGroup("On now") {
+                    ForEach(sections.onNow) { program in onNowButton(program) }
+                }
+            }
             SettingsSectionGroup("Programs") {
                 if loading { ProgressView("Searching programs") }
-                ForEach(named) { program in programButton(program) }
+                ForEach(sections.named) { program in programButton(program) }
                 if failed, completedRequest == request {
                     Text("Program search couldn't load. Your channel results are still available.")
                 } else if !loading, completedRequest == request, displayedPrograms.isEmpty, !request.query.isEmpty {
                     Text("No matching programs in the retained guide.")
+                } else if !loading, completedRequest == request, sections.named.isEmpty, !sections.onNow.isEmpty {
+                    Text("No later airings in the retained guide.")
                 }
             }
-            if !mentioned.isEmpty {
+            if !sections.mentioned.isEmpty {
                 SettingsSectionGroup("Mentioned in details") {
-                    ForEach(mentioned) { program in programButton(program) }
+                    ForEach(sections.mentioned) { program in programButton(program) }
                 }
             }
         }
@@ -129,6 +136,34 @@ public struct LiveTVProgramSearchView: View {
                     #endif
             }
             .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+        }
+    }
+
+    /// A channel airing what was searched for: selecting it tunes there, as a channel result does.
+    @ViewBuilder
+    private func onNowButton(_ program: LiveTVPrototypeProgram) -> some View {
+        if let channel = model.channel(id: program.channelID) {
+            Button {
+                guard completedRequest == searchRequest,
+                      searchRequest.channelIDs.contains(program.channelID),
+                      imports.isProgramSearchResultAvailable(program, catalog: model) else { return }
+                watch(channel)
+            } label: {
+                HStack(spacing: PrototypeLayout.gap) {
+                    PrototypeStationMark(channel: channel, size: 44)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(channel.name).font(.headline)
+                        Text(program.title)
+                        Text("Until \(program.end, format: .dateTime.hour().minute())")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+            .accessibilityIdentifier("live-tv-search-on-now-\(channel.id)")
         }
     }
 

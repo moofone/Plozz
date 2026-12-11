@@ -148,3 +148,41 @@ struct LiveTVProgramSearchGroups: Sendable {
         return leading + details.sorted.filter { !named.contains($0.id) }.prefix(limit - leading.count)
     }
 }
+
+/// Programme search results grouped the way the search page shows them.
+///
+/// "find channels with hockey" asks which channels are showing hockey: programmes named by the search that are airing
+/// now come first, one per channel, so selecting one tunes to it. Later airings follow, then programmes that only
+/// mention the search in their details.
+public struct LiveTVProgramSearchSections: Equatable, Sendable {
+    /// Named by the search and airing at `now`, at most one per channel, in result order.
+    public let onNow: [LiveTVPrototypeProgram]
+    /// Named by the search and not in `onNow`: later airings, and further programmes on a channel already listed.
+    public let named: [LiveTVPrototypeProgram]
+    /// Matching only in their details (description, episode, categories).
+    public let mentioned: [LiveTVPrototypeProgram]
+
+    public init(programs: [LiveTVPrototypeProgram], query: String, now: Date) {
+        let matchers = LiveTVSearchPhrase(query).readings.map(LiveTVProgramSearchMatcher.init)
+        var onNow: [LiveTVPrototypeProgram] = []
+        var named: [LiveTVPrototypeProgram] = []
+        var mentioned: [LiveTVPrototypeProgram] = []
+        var airingChannels = Set<String>()
+        for program in programs {
+            guard matchers.contains(where: { $0.matchesName(program) }) else {
+                mentioned.append(program)
+                continue
+            }
+            if program.start <= now, now < program.end, airingChannels.insert(program.channelID).inserted {
+                onNow.append(program)
+            } else {
+                named.append(program)
+            }
+        }
+        self.onNow = onNow
+        self.named = named
+        self.mentioned = mentioned
+    }
+
+    public var isEmpty: Bool { onNow.isEmpty && named.isEmpty && mentioned.isEmpty }
+}
