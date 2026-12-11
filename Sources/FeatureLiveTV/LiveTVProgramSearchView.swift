@@ -148,6 +148,7 @@ public struct LiveTVProgramSearchView: View {
                     #endif
             }
             .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+            .accessibilityIdentifier("live-tv-search-program-\(program.id)")
         }
     }
 
