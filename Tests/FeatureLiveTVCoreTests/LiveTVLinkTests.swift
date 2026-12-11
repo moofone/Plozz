@@ -88,6 +88,8 @@ final class LiveTVSiriSnapshotTests: XCTestCase {
         XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("Plozz"), "")
         XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("Plause for TSN"), "TSN")
         XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("plohz smurfs now"), "smurfs now")
+        XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("plozz beta for tsn"), "tsn", "a side-by-side build's two-word name")
+        XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("Plozz Beta"), "")
         XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("TSN"), "TSN")
         XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("the rookie for plozz fans"), "the rookie for plozz fans",
                        "a name inside the search is kept")
