@@ -17,7 +17,7 @@ public struct SonosClient: SonosDiscovering, SonosControlling {
         self.init(
             transport: URLSessionSonosTransport(session: session),
             ssdp: { timeout in
-                await Task.detached(priority: .userInitiated) { SonosSSDP.search(timeout: timeout) }.value
+                await Task.detached(priority: .utility) { SonosSSDP.search(timeout: timeout) }.value
             },
             subnetHosts: { LocalSubnetScanner.allHostAddresses().map { "\($0):1400" } }
         )
