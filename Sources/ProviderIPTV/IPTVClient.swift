@@ -542,6 +542,7 @@ actor IPTVClient: ApplicationStorageParticipant {
                 IPTVHTTP.performanceMetrics?.record(items: count)
             }
             var attemptedImport = false
+            var copies = IPTVCopySupersession()
             try await withPortalFailover { portal in
                 if attemptedImport {
                     try self.catalog.execute("DELETE FROM incoming")
@@ -551,6 +552,7 @@ actor IPTVClient: ApplicationStorageParticipant {
                 count = 0
                 unnamedCount = 0
                 fingerprint = IPTVListingFingerprint()
+                copies = IPTVCopySupersession()
                 var parser = IPTVJSONArrayStream()
                 try await self.read(url: try self.endpoint(action: action, portal: portal)) { data in
                     try self.catalog.checkImport(importID)
@@ -561,15 +563,18 @@ actor IPTVClient: ApplicationStorageParticipant {
                         fingerprint.add(entry)
                         // Final details are fetched once: an entry whose listing did not change keeps
                         // its stored details (and episodes) through the refresh.
-                        if library != "live", try self.catalog.detailsStamp(entry.item.id) == (entry.listingStamp ?? "") {
+                        if library != "live",
+                           try self.catalog.detailsStamp(entry.item.id) == Self.detailsStamp(entry.listingStamp) {
                             try self.catalog.keepForImport(entry.item.id)
                         }
+                        if library != "live" { copies.add(entry, isLowGrade: IPTVMapping.isLowGradeCopy(value)) }
                         if value.text("name") == nil { unnamedCount += 1 }
                         count += 1
                         if count.isMultiple(of: 1_000) { self.progress(IPTVImportProgress(stage: stage, entries: count)) }
                     }
                 }
                 try parser.finish()
+                for id in copies.superseded() { try self.catalog.dropFromImport(id) }
             }
             if unnamedCount > 0 {
                 PlozzLog.networking.info("IPTV catalogue contains \(unnamedCount) unnamed entries; using source IDs for display")
@@ -785,7 +790,7 @@ actor IPTVClient: ApplicationStorageParticipant {
             record = try catalog.record(id)
         }
         if details, credential.mode == .xtream, let nativeID = record.streamID,
-           try !catalog.detailsFetched(id) {
+           try !detailsAreCurrent(id) {
             if record.item.kind == .movie {
                 let data = try await withPortalFailover { portal in
                     try await self.object(url: try self.endpoint(action: "get_vod_info", extra: [
@@ -793,11 +798,14 @@ actor IPTVClient: ApplicationStorageParticipant {
                     ], portal: portal))
                 }
                 record = IPTVMapping.enrich(record, with: data.object("info"))
-                if let container = data.object("movie_data").text("container_extension") { record.container = container }
+                if let container = data.object("movie_data").text("container_extension") {
+                    record.container = container
+                    record.item.mediaInfo?.container = container.lowercased()
+                }
                 if let refresh { try await refresh.value }
                 record = sanitizedArtwork(record)
                 try store(record)
-                try catalog.markDetailsFetched(id, library: "movies", stamp: record.listingStamp ?? "")
+                try catalog.markDetailsFetched(id, library: "movies", stamp: Self.detailsStamp(record.listingStamp))
             } else if record.item.kind == .series {
                 try await loadSeries(record)
                 record = try catalog.record(id)
@@ -824,7 +832,8 @@ actor IPTVClient: ApplicationStorageParticipant {
         do {
             let enriched = IPTVMapping.enrich(series, with: data.object("info"))
             try store(enriched)
-            try catalog.markDetailsFetched(enriched.item.id, library: "series", stamp: enriched.listingStamp ?? "")
+            try catalog.markDetailsFetched(enriched.item.id, library: "series",
+                                           stamp: Self.detailsStamp(enriched.listingStamp))
             for (seasonKey, values) in episodes {
                 guard let seasonNumber = Int(seasonKey), seasonNumber >= 0,
                       seasonNumber <= 10_000, case .array(let entries) = values else { throw IPTVError.malformed }
@@ -841,6 +850,18 @@ actor IPTVClient: ApplicationStorageParticipant {
             catch { PlozzLog.networking.error("IPTV series rollback failed") }
             throw error
         }
+    }
+
+    /// Leads every stored details marker. Details saved in an older format are fetched once more on their next
+    /// read, so fields added later (the episodes' stream facts) reach catalogues that were already filled.
+    static let detailsFormat = "details-2\u{1F}"
+
+    static func detailsStamp(_ listingStamp: String?) -> String { detailsFormat + (listingStamp ?? "") }
+
+    /// Whether the stored details were saved in the current format. Identity completeness only needs
+    /// `detailsFetched`: an older answer still settled the item's identity.
+    private func detailsAreCurrent(_ id: String) throws -> Bool {
+        try catalog.detailsStamp(id)?.hasPrefix(Self.detailsFormat) == true
     }
 
     private static func hasStrongListingID(_ item: MediaItem) -> Bool {
@@ -861,6 +882,33 @@ actor IPTVClient: ApplicationStorageParticipant {
         return parts.joined(separator: ";")
     }
 
+    /// Keeps what playback learned about a movie or episode. A listing refresh keeps it; a file the panel adds again
+    /// under the same id is learned afresh.
+    func recordPlayedFacts(_ facts: PlayedStreamFacts, itemID: String) async throws {
+        let item = try await record(itemID).item
+        guard item.kind == .movie || item.kind == .episode else { return }
+        let payload = String(decoding: try JSONEncoder().encode(facts), as: UTF8.self)
+        try catalog.storePlayedFacts(payload, id: itemID, revision: Self.playedRevision(item))
+    }
+
+    func playedFacts(for items: [MediaItem]) throws -> [String: PlayedStreamFacts] {
+        let files = items.filter { $0.kind == .movie || $0.kind == .episode }
+        guard !files.isEmpty else { return [:] }
+        let stored = try catalog.playedFacts(ids: files.map(\.id))
+        var result: [String: PlayedStreamFacts] = [:]
+        for item in files {
+            guard let entry = stored[item.id], entry.revision == Self.playedRevision(item),
+                  let facts = try? JSONDecoder().decode(PlayedStreamFacts.self, from: Data(entry.payload.utf8))
+            else { continue }
+            result[item.id] = facts
+        }
+        return result
+    }
+
+    private static func playedRevision(_ item: MediaItem) -> String {
+        item.librarySortValues?.dateAdded.map { String(Int64($0.timeIntervalSince1970)) } ?? ""
+    }
+
     /// User-initiated rebuild: details are fetched again the next time they are needed.
     func forgetFetchedDetails() throws { try catalog.clearDetailsState() }
 
@@ -868,7 +916,7 @@ actor IPTVClient: ApplicationStorageParticipant {
         var parent = try await record(id)
         if credential.mode == .xtream {
             if parent.item.kind == .season, let seriesID = parent.item.seriesID { parent = try await record(seriesID) }
-            if parent.item.kind == .series, try !catalog.detailsFetched(parent.item.id) {
+            if parent.item.kind == .series, try !detailsAreCurrent(parent.item.id) {
                 try await loadSeries(parent)
             }
         }

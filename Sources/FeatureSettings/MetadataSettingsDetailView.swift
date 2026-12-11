@@ -184,6 +184,7 @@ public struct MetadataSettingsDetailView: View {
             VStack(alignment: .leading, spacing: 28) {
                 SettingsPageHeader("Metadata Providers")
                 providersSection
+                ArtworkSourcesSettingsView(isReordering: $isReordering)
                 artworkLink
                     .disabled(isReordering)
                 tmdbKeySection

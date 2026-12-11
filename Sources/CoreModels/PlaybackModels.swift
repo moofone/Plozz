@@ -265,31 +265,41 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
     /// Provider source revision used to retain asynchronously-probed facts only
     /// while the underlying file is unchanged.
     public var sourceRevision: String?
+    /// The whole file's bitrate in bits per second, when the provider reports only that and not the streams'.
+    /// Optional so older cached metadata remains readable.
+    public var bitrate: Int?
     public var video: VideoStream?
     public var audio: AudioStream?
     public var subtitle: SubtitleStream?
     /// All provider-reported audio languages for this file, not subtitle languages.
     /// Optional so older cached metadata remains readable.
     public var audioLanguages: [String]?
+    /// A resolution tier the provider states without describing the streams, e.g. `4K` for an IPTV title the panel
+    /// files under a 4K code. Shown only while ``video`` gives no dimensions: real stream facts always win.
+    public var declaredResolution: String?
 
     public init(
         container: String? = nil,
         fileSizeBytes: Int64? = nil,
         fileName: String? = nil,
         sourceRevision: String? = nil,
+        bitrate: Int? = nil,
         video: VideoStream? = nil,
         audio: AudioStream? = nil,
         subtitle: SubtitleStream? = nil,
-        audioLanguages: [String]? = nil
+        audioLanguages: [String]? = nil,
+        declaredResolution: String? = nil
     ) {
         self.container = container
         self.fileSizeBytes = fileSizeBytes
         self.fileName = fileName
         self.sourceRevision = sourceRevision
+        self.bitrate = bitrate
         self.video = video
         self.audio = audio
         self.subtitle = subtitle
         self.audioLanguages = audioLanguages?.isEmpty == false ? audioLanguages : nil
+        self.declaredResolution = declaredResolution
     }
 
     /// True when no useful field was populated (lets callers skip wiring it up).
@@ -298,10 +308,12 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
             && fileSizeBytes == nil
             && fileName == nil
             && sourceRevision == nil
+            && bitrate == nil
             && video == nil
             && audio == nil
             && subtitle == nil
             && audioLanguages?.isEmpty != false
+            && declaredResolution == nil
     }
 }
 
