@@ -82,4 +82,14 @@ final class LiveTVSiriSnapshotTests: XCTestCase {
         XCTAssertFalse(try LiveTVSiriSnapshotStore.save(snapshot, to: url), "An unchanged snapshot is not rewritten.")
         XCTAssertEqual(LiveTVSiriSnapshotStore.load(from: url), snapshot)
     }
+
+    func testASiriSearchDropsTheAppsOwnName() {
+        XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("plause"), "", "the Apple TV can hand over just the app's name")
+        XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("Plozz"), "")
+        XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("Plause for TSN"), "TSN")
+        XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("plohz smurfs now"), "smurfs now")
+        XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("TSN"), "TSN")
+        XCTAssertEqual(LiveTVSiriSnapshot.searchTerm("the rookie for plozz fans"), "the rookie for plozz fans",
+                       "a name inside the search is kept")
+    }
 }

@@ -152,6 +152,23 @@ public struct LiveTVSiriSnapshot: Codable, Equatable, Sendable {
         return []
     }
 
+    /// The names Siri may hear for the app (the display name, `CFBundleSpokenName` and `INAlternativeAppNames`).
+    public static let appNames: Set<String> = ["plozz", "plause", "plohz", "plahz"]
+
+    /// What a Siri search asked for, without the app's own name. On the Apple TV, "Search Plause for TSN" reaches the
+    /// app as the system search's query, which can be just "plause": searching for the app's name would find nothing,
+    /// so that, and a leading app name or "for" ("plozz for tsn"), is dropped. An empty result opens an empty search.
+    public static func searchTerm(_ said: String) -> String {
+        var words = said.split(whereSeparator: \.isWhitespace).map(String.init)
+        func folded(_ word: String) -> String { Self.words(word).joined() }
+        if let first = words.first, appNames.contains(folded(first)) {
+            words.removeFirst()
+            if let next = words.first, folded(next) == "for" { words.removeFirst() }
+        }
+        if words.count == 1, appNames.contains(folded(words[0])) { words.removeAll() }
+        return words.joined(separator: " ")
+    }
+
     private static func words(_ text: String) -> [String] {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .replacingOccurrences(of: "'", with: "")
