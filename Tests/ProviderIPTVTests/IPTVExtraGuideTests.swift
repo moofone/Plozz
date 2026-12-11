@@ -99,6 +99,47 @@ final class IPTVExtraGuideTests: XCTestCase {
         XCTAssertFalse(IPTVFixture.state.requests.contains { $0.url == primary })
     }
 
+    /// iptv-org often lists a station only from hours after now: the provider fills the hours before, and the extra guide keeps the rest.
+    func testProviderFillsTheHoursAnExtraGuideLeavesEmptyOnARowItLists() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let calls = Calls()
+        let later = Date(timeIntervalSince1970: 300)
+        let provider = try await makeProvider(extras: [extra]) { _, url, channels, from, to in
+            calls.record(url: url, channels: channels.map(\.id))
+            if url == self.extra {
+                return channels.map { .init(id: "x\($0.id)", channelID: $0.id, title: "Extra", startDate: later, endDate: to) }
+            }
+            return channels.flatMap { channel -> [ServerLiveTVProgramme] in [
+                .init(id: "p1\(channel.id)", channelID: channel.id, title: "Provider now", startDate: from, endDate: later),
+                .init(id: "p2\(channel.id)", channelID: channel.id, title: "Provider later", startDate: later, endDate: to),
+            ] }
+        }
+        let rows = try await provider.liveTVGuide(channelIDs: ["live:10"], from: window.from, to: window.to)
+        XCTAssertEqual(calls.channels(for: primary), [["live:10"]], "The empty hours before the extra listings are asked of the provider")
+        XCTAssertEqual(rows.sorted { $0.startDate < $1.startDate }.map(\.title), ["Provider now", "Extra"],
+                       "The provider fills the gap; where both list, the extra guide wins")
+    }
+
+    func testRowsWithGapsAreTheOnesTheExtraGuideLeavesPartlyEmpty() {
+        func listing(_ channel: String, _ start: TimeInterval, _ end: TimeInterval) -> ServerLiveTVProgramme {
+            .init(id: "\(channel)\(start)", channelID: channel, title: channel,
+                  startDate: Date(timeIntervalSince1970: start), endDate: Date(timeIntervalSince1970: end))
+        }
+        let listings = [
+            listing("whole", 0, 250), listing("whole", 250, 600),
+            listing("nearlyWhole", 130, 520),
+            listing("late", 300, 500),
+            listing("holed", 100, 200), listing("holed", 400, 500),
+            listing("early", 100, 300),
+        ]
+        XCTAssertEqual(
+            IPTVProvider.channelsWithGaps(
+                ["whole", "nearlyWhole", "late", "holed", "early", "none"], in: listings, from: window.from, to: window.to
+            ),
+            ["late", "holed", "early", "none"]
+        )
+    }
+
     func testSecondExtraGuideOnlyFillsWhatTheFirstExtraLeftEmpty() async throws {
         let second = URL(string: "https://cdn.test/second.xml")!
         IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8), also: [second: Data("<tv/>".utf8)])

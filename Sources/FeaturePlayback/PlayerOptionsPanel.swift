@@ -889,6 +889,7 @@ struct PlayerOptionsPanel: View {
                 isSelected: option.isSelected,
                 isToggle: false,
                 marqueeTitle: true,
+                badges: option.badges,
                 action: { actions.selectAudio(option.id) }
             ))
             index += 1

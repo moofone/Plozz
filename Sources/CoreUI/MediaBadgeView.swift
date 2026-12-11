@@ -91,6 +91,36 @@ public struct MediaBadgeRow: View {
     }
 }
 
+/// One line of compact pills after a menu row's title, e.g. an audio track's "DTS-HD 7.1".
+/// On a focused (light-filled) row the pills switch to the light palette so they stay legible,
+/// as the version picker's do.
+public struct MediaBadgeStrip: View {
+    @Environment(\.themePalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+    private let badges: [MediaBadge]
+    private let onLightFill: Bool
+
+    public init(badges: [MediaBadge], onLightFill: Bool = false) {
+        self.badges = badges
+        self.onLightFill = onLightFill
+    }
+
+    public var body: some View {
+        HStack(spacing: MetadataBadgeSpacing.betweenBadges * 0.75) {
+            ForEach(badges) { MediaBadgeChip(badge: $0) }
+        }
+        .fixedSize()
+        // Sized to sit beside body text, as the player's info panel pills do.
+        #if os(tvOS)
+        .environment(\.mediaBadgeScale, 1.1)
+        #else
+        .environment(\.mediaBadgeScale, 0.8)
+        #endif
+        .environment(\.themePalette, onLightFill ? .light : palette)
+        .environment(\.colorScheme, onLightFill ? .light : colorScheme)
+    }
+}
+
 /// Compact capability marks that grow with the subheadline metadata beside them.
 public struct MetadataMediaBadgeChip: View {
     private let badge: MediaBadge

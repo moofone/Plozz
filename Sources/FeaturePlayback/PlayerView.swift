@@ -68,6 +68,8 @@ public struct PlayerView: View {
     /// Smooths the HDR/Dolby-Vision HDMI display-mode switch by fading to black
     /// around it (with a timeout so it can never strand on black).
     @State private var hdrTransition = HDRTransitionModel()
+    /// The Sonos speaker session for this player; the transport reads it from here.
+    @State private var sonos = SonosPlaybackHolder()
     @Environment(\.locale) private var locale
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.dismiss) private var dismiss
@@ -100,8 +102,14 @@ public struct PlayerView: View {
     }
 
 
+    /// Which sound profile fits the title, once it is known.
+    private var sonosKind: SonosProfileKind? {
+        viewModel.currentItemKind.map(SonosPlaybackStart.profileKind(for:))
+    }
+
     public var body: some View {
         configuredPlayerStack
+        .sonosPlayback(sonos, kind: sonosKind, transportVisible: false, hostsToast: false)
         #if canImport(UIKit)
         .transientStatusOverlay(presenter: discStatus, palette: themePalette)
         .onChange(of: discNotice, initial: true) { _, notice in
@@ -444,7 +452,8 @@ public struct PlayerView: View {
                         player: viewModel,
                         palette: themePalette,
                         actions: actions,
-                        onExitToSurface: onExitToSurface
+                        onExitToSurface: onExitToSurface,
+                        sonos: sonos
                     ))
                 },
                 makeSkipButton: { model, onSkip, onDismiss, onPlayPause in

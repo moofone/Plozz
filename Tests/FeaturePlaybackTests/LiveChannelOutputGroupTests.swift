@@ -129,6 +129,21 @@ final class LiveChannelOutputGroupTests: XCTestCase {
         XCTAssertFalse(second.outputPolicy.suppressesDisplayMatching)
     }
 
+    /// tvOS Live TV never matches the display: leaving it must not switch the TV to the channel's format just before the stop
+    /// switches it back to the menu format (a black screen on the way into Discover).
+    func testLastDepartingEngineThatNeverMatchedTheDisplayStaysSuppressed() {
+        let group = LiveChannelOutputGroup()
+        let engine = LiveEngineSpy()
+        let id = UUID()
+        group.register(engine, id: id, audible: true, allowsDisplayMatching: false)
+        var policies: [LiveChannelOutputPolicy] = []
+        engine.onOutputPolicy = { policies.append($0) }
+        group.unregister(id)
+        engine.onOutputPolicy = nil
+        XCTAssertFalse(engine.outputPolicy.sharesAudioSession, "The last stop still resets the shared audio session")
+        XCTAssertTrue(policies.allSatisfy(\.suppressesDisplayMatching), "Display matching is never switched on while leaving")
+    }
+
     func testLateDepartingRendererCannotMuteOrUnregisterItsReplacement() {
         let group = LiveChannelOutputGroup()
         let old = LiveEngineSpy()

@@ -56,9 +56,15 @@ public struct PlayerTrackOption: Identifiable, Hashable, Sendable {
     /// `true` for an external (downloaded / sidecar) subtitle, so the menu can mark
     /// it apart from the media's embedded tracks.
     public var isExternal: Bool
+    /// Audio format marks drawn after the title, the same pills the info panel shows ("DTS-HD 7.1").
+    public var badges: [MediaBadge]
 
-    public init(id: Int, title: Text, isSelected: Bool, isExternal: Bool = false, nativeTitle: String? = nil) {
+    public init(
+        id: Int, title: Text, isSelected: Bool, isExternal: Bool = false, nativeTitle: String? = nil,
+        badges: [MediaBadge] = []
+    ) {
         self.id = id
+        self.badges = badges
         self.title = title
         self.nativeTitle = nativeTitle ?? String(localized: "Track \(id)") // l10n:content - legacy UIKit fallback; track builders supply locale-refreshed titles.
         self.isSelected = isSelected
@@ -71,6 +77,7 @@ public struct PlayerTrackOption: Identifiable, Hashable, Sendable {
             && lhs.nativeTitle == rhs.nativeTitle
             && lhs.isSelected == rhs.isSelected
             && lhs.isExternal == rhs.isExternal
+            && lhs.badges == rhs.badges
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -78,6 +85,7 @@ public struct PlayerTrackOption: Identifiable, Hashable, Sendable {
         hasher.combine(nativeTitle)
         hasher.combine(isSelected)
         hasher.combine(isExternal)
+        hasher.combine(badges)
     }
 }
 

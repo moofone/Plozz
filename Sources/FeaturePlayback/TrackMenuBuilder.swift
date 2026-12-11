@@ -52,15 +52,20 @@ enum TrackMenuBuilder {
         locale: Locale = .current
     ) -> [PlayerTrackOption] {
         let options = tracks.sortedByPreferredLanguage(preferred).map { track in
-            let label = presentation(for: TrackLabeling.audioLabel(
+            let label = withoutFormatTitles(TrackLabeling.audioLabel(
                 displayTitle: track.displayTitle, sourceTitle: track.sourceTitle, language: track.language,
                 codec: track.codec, profile: track.profile, channels: track.channels,
                 isAtmos: track.isAtmos, isDTSX: track.isDTSX, isCommentary: track.isCommentary,
                 isVisualImpaired: track.isVisualImpaired, trackID: track.id, locale: locale
-            ), locale: locale)
+            ))
+            let badges = audioBadges(for: track)
+            // The pills carry the format, so the title keeps only what they can't say (language,
+            // Commentary...). UIKit menus can't draw pills, so their title keeps the format in words.
+            let shown = presentation(for: badges.isEmpty ? label : withoutFormat(label, trackID: track.id), locale: locale)
+            let native = presentation(for: label, locale: locale)
             return PlayerTrackOption(
-                id: track.id, title: label.text,
-                isSelected: track.id == selectedID, nativeTitle: label.nativeTitle
+                id: track.id, title: shown.text,
+                isSelected: track.id == selectedID, nativeTitle: native.nativeTitle, badges: badges
             )
         }
         return disambiguatedOptions(options, locale: locale)
@@ -167,6 +172,51 @@ enum TrackMenuBuilder {
     }
 
     // MARK: - Private
+
+    /// The info panel's audio pills for one track: codec with its layout, then Atmos or DTS:X.
+    static func audioBadges(for track: MediaTrack) -> [MediaBadge] {
+        var profile = MediaSourceMetadata.audioProfile(
+            track.profile, displayTitles: [track.displayTitle, track.sourceTitle]
+        ) ?? ""
+        if track.isAtmos, !profile.localizedCaseInsensitiveContains("atmos") { profile += " Atmos" } // l10n:content - format token
+        if track.isDTSX, !profile.localizedCaseInsensitiveContains("dts:x") { profile += " DTS:X" } // l10n:content - format token
+        return MediaSourceMetadata.audioBadges(codec: track.codec, profile: profile, channels: track.channels)
+    }
+
+    private static func withoutFormat(_ label: TrackLabel, trackID: Int) -> TrackLabel {
+        var base = label.base
+        // An untagged track is named after its format; with the pill beside it, that name would say it twice.
+        if case .content(let name) = base, words(name).allSatisfy({ formatWords.contains($0) || $0.allSatisfy(\.isNumber) }) {
+            base = .trackNumber(trackID)
+        }
+        return TrackLabel(base: base, qualifiers: label.qualifiers.filter {
+            switch $0 {
+            case .format, .channelCount: false
+            default: true
+            }
+        })
+    }
+
+    /// Drops a container title that only restates the format ("Surround 7.1", "English DTS-HD MA 5.1").
+    private static func withoutFormatTitles(_ label: TrackLabel) -> TrackLabel {
+        var known = formatWords
+        if case .content(let base) = label.base { known.formUnion(words(base)) }
+        return TrackLabel(base: label.base, qualifiers: label.qualifiers.filter {
+            guard case .title(let title) = $0 else { return true }
+            return !words(title).allSatisfy { known.contains($0) || $0.allSatisfy(\.isNumber) }
+        })
+    }
+
+    private static func words(_ text: String) -> Set<String> { // l10n:content - provider track title
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+    }
+
+    private static let formatWords: Set<String> = [ // l10n:content - codec and layout tokens in provider titles
+        "surround", "stereo", "mono", "channel", "channels", "ch", "audio", "sound", "lossless",
+        "dolby", "digital", "plus", "truehd", "atmos", "dd", "ddp", "eac3", "ac3", "joc",
+        "dts", "hd", "ma", "hra", "master", "high", "resolution", "x", "imax", "es",
+        "aac", "flac", "alac", "pcm", "lpcm", "opus", "vorbis", "mp3", "mp2", "wma"
+    ]
 
     private static func disambiguatedOptions(_ options: [PlayerTrackOption], locale: Locale) -> [PlayerTrackOption] {
         let counts = Dictionary(grouping: options, by: \.nativeTitle).mapValues(\.count)

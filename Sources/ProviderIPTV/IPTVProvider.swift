@@ -540,7 +540,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         }
     }
 
-    /// User-added extra guides take priority (in configured order); the provider's own guide fills any remaining rows they have no listings for.
+    /// User-added extra guides take priority (in configured order); the provider's own guide fills any remaining rows they have no listings for,
+    /// and the hours an extra guide leaves empty on a row it does list (an extra guide often starts hours after now).
     private func retrieveGuide(
         channelIDs: [String], from: Date, to: Date, diagnostics: IPTVGuideDiagnostics
     ) async throws -> [ServerLiveTVProgramme] {
@@ -553,14 +554,14 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         var programmes = try await extraGuideProgrammes(
             channelIDs: requestedIDs, credential: credential, from: from, to: to, diagnostics: diagnostics
         )
-        let covered = Set(programmes.map(\.channelID))
-        let gapIDs = requestedIDs.filter { !covered.contains($0) }
+        let gapIDs = Self.channelsWithGaps(requestedIDs, in: programmes, from: from, to: to)
         guard !gapIDs.isEmpty else { return programmes }
         var providerFailure: (any Error)?
         do {
-            programmes += try await retrieveProviderGuide(channelIDs: gapIDs, from: from, to: to, diagnostics: diagnostics)
+            let provider = try await retrieveProviderGuide(channelIDs: gapIDs, from: from, to: to, diagnostics: diagnostics)
+            programmes = Self.filling(programmes, with: provider)
         } catch let partial as ServerLiveTVPartialGuideError {
-            programmes += partial.programmes
+            programmes = Self.filling(programmes, with: partial.programmes)
             providerFailure = partial.failure
         } catch {
             try Task.checkCancellation()
@@ -572,6 +573,38 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             throw ServerLiveTVPartialGuideError(programmes: programmes, failure: providerFailure)
         }
         return programmes
+    }
+
+    /// The rows whose listings leave part of `from..<to` empty (a row with none at all among them). Listings within a minute of each
+    /// other count as continuous.
+    static func channelsWithGaps(
+        _ channelIDs: [String], in programmes: [ServerLiveTVProgramme], from: Date, to: Date
+    ) -> [String] {
+        let slack: TimeInterval = 60
+        let byChannel = Dictionary(grouping: programmes, by: \.channelID)
+        return channelIDs.filter { id in
+            guard let listed = byChannel[id] else { return true }
+            var reached = from
+            for programme in listed.sorted(by: { $0.startDate < $1.startDate }) {
+                if programme.startDate > reached.addingTimeInterval(slack) { return true }
+                reached = max(reached, programme.endDate)
+                if reached >= to { return false }
+            }
+            return reached.addingTimeInterval(slack) < to
+        }
+    }
+
+    /// `preferred` plus every `fill` listing that overlaps none of `preferred`'s on its row: the extra guide's listings stay and the
+    /// provider's fill the hours around them.
+    static func filling(
+        _ preferred: [ServerLiveTVProgramme], with fill: [ServerLiveTVProgramme]
+    ) -> [ServerLiveTVProgramme] {
+        let byChannel = Dictionary(grouping: preferred, by: \.channelID)
+        let added = fill.filter { candidate in
+            guard let listed = byChannel[candidate.channelID] else { return true }
+            return !listed.contains { $0.startDate < candidate.endDate && candidate.startDate < $0.endDate }
+        }
+        return preferred + added
     }
 
     /// Listings from the extra guides for rows without any, matched by the same name-and-country rules as the provider's own guide

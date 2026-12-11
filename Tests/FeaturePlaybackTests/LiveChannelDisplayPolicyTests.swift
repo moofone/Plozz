@@ -2,8 +2,8 @@
 import XCTest
 
 final class LiveChannelDisplayPolicyTests: XCTestCase {
-    /// Back from a full-screen channel to the guide must not blank the TV: live TV never changes the display mode.
-    func testLiveTVNeverMatchesTheDisplayOnTV() {
+    /// Live TV engines never match the display on TV; `LiveTVDisplayModeController` holds the one request instead.
+    func testLiveTVEnginesNeverMatchTheDisplayOnTV() {
         #if os(tvOS)
         for expanded in [false, true] {
             for multiview in [false, true] {
@@ -13,6 +13,5 @@ final class LiveChannelDisplayPolicyTests: XCTestCase {
             }
         }
         #endif
-        XCTAssertFalse(LiveChannelDisplayPolicy.fadesDisplayChanges, "no mode change, so no black fade")
     }
 }

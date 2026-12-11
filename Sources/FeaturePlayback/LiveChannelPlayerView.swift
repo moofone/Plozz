@@ -148,6 +148,7 @@ public struct LiveChannelPlayerView: View {
     @Environment(\.videoCardFocus) private var videoCardFocus
     @State private var engineInitializationFailed = false
     @State private var controlsVisible = true
+    @State private var sonos = SonosPlaybackHolder()
     @State private var touchGestures = PlayerTouchGestureState()
     @State private var touchScrubbing = false
     @State private var touchBackgroundTapRevision = 0
@@ -511,6 +512,7 @@ public struct LiveChannelPlayerView: View {
                     if controlsVisible || touchGestures.skip != nil,
                        hasInlineControls || !sourceMatches || model.interruption == nil {
                         LiveChannelOverlay(
+                            sonos: sonos.session,
                             title: title,
                             logoURL: logoURL,
                             plozzChannelID: plozzChannelID,
@@ -668,6 +670,11 @@ public struct LiveChannelPlayerView: View {
                     value: displayTransition.veil.veilOpacity
                 )
         }
+        .overlay {
+            if isExpanded, let session = sonos.session {
+                SonosToastHost(session: session, transportVisible: controlsVisible)
+            }
+        }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsVisible)
         .animation(isMultiview && !reduceMotion ? MultiviewMotion.animation : nil, value: model == nil)
         #if os(iOS)
@@ -727,8 +734,14 @@ public struct LiveChannelPlayerView: View {
         }
     }
 
+    /// Sonos only runs for the one expanded player, never a guide preview or a multiview tile.
+    private var sonosKind: SonosProfileKind? {
+        isActive && isAuthorized && isExpanded && !isMultiview ? .tvShows : nil
+    }
+
     public var body: some View {
         presentationObservedRoot
+            .sonosPlayback(sonos, kind: sonosKind, transportVisible: controlsVisible, hostsToast: false)
             #if os(iOS)
             .preference(key: LiveChannelRotationTargetKey.self, value: rotationTarget)
             .playerTouchLevelSession(
@@ -738,7 +751,9 @@ public struct LiveChannelPlayerView: View {
             #endif
             .onChange(of: isExpanded) { _, expanded in
                 expansionChanged(expanded)
+                updateLiveDisplayMode()
             }
+            .onChange(of: model?.sourceFrameRate) { _, _ in updateLiveDisplayMode() }
             .onChange(of: playPauseRequest) { _, _ in
                 guard !isExpanded else { return }
                 model?.togglePlayPause()
@@ -805,6 +820,7 @@ public struct LiveChannelPlayerView: View {
             updateDisplayTransition()
         }
         .onChange(of: model?.sourceDynamicRange) { _, _ in
+            updateLiveDisplayMode()
             updateDisplayTransition()
         }
         .onChange(of: model?.hasPresentedFrame) { _, _ in
@@ -1151,6 +1167,17 @@ public struct LiveChannelPlayerView: View {
         reportingID.map {
             LiveChannelSessionReporting(id: $0, update: onPlaybackUpdate, failed: onPlaybackFailed)
         }
+    }
+
+    /// tvOS: a full-screen channel asks Live TV's one display request for the mode it needs (50 Hz or HDR). Previews and
+    /// Multiview never do, and Back keeps whatever full screen chose, so moving between the guide and the picture does not
+    /// blank the TV.
+    private func updateLiveDisplayMode() {
+        #if os(tvOS)
+        guard isExpanded, !isMultiview, isActive, isAuthorized, sourceMatchesCurrentModel,
+              let model, let outputGroup else { return }
+        outputGroup.displayMode.fullScreenChannel(range: model.sourceDynamicRange, frameRate: model.sourceFrameRate)
+        #endif
     }
 
     private var sourceMatchesCurrentModel: Bool {
@@ -1592,6 +1619,8 @@ enum LiveChannelControl: Hashable {
     case timeline
     case playback
     case audio
+    /// Sonos Night: the moon beside Audio, only while a speaker session exists.
+    case sonosNight
     case subtitles
     case cardTab(LiveChannelCardTab)
     /// Invisible strip above the open card's tab row. Focusing it IS the
@@ -1639,7 +1668,7 @@ enum LiveChannelPlaybackFocusPolicy {
         func contains(_ control: LiveChannelControl?) -> Bool {
             guard isPresented, let control else { return false }
             switch control {
-            case .previous, .next, .timeline, .playback, .audio, .subtitles, .cardTab, .cardExit,
+            case .previous, .next, .timeline, .playback, .audio, .sonosNight, .subtitles, .cardTab, .cardExit,
                  .onNowItem, .trackRow, .playbackInfo:
                 return true
             case .playPause:
@@ -1923,7 +1952,10 @@ enum LiveChannelSeekRequest: Equatable {
 @Observable
 final class LiveChannelPlayerModel {
     let engine: any LiveChannelEngine
-    private(set) var sourceDynamicRange: SourceDynamicRange?
+    /// The playing source's probed range and frame rate; together they decide Live TV's display mode.
+    private(set) var sourceVideo: (range: SourceDynamicRange, frameRate: Double?)?
+    var sourceDynamicRange: SourceDynamicRange? { sourceVideo?.range }
+    var sourceFrameRate: Double? { sourceVideo?.frameRate }
     private(set) var failureReport: LiveChannelFailureReport?
     let videoZoom = PlayerVideoZoomModel()
     private let outputGroup: LiveChannelOutputGroup?
@@ -2476,7 +2508,7 @@ final class LiveChannelPlayerModel {
                                          supportsActivePicture: engine.supportsActivePictureAnalysis)
         }
         source = nextSource
-        sourceDynamicRange = nil
+        sourceVideo = nil
         resetProgrammeTracks()
         isRecoveringProgramme = false
         attemptGeneration += 1
@@ -2805,7 +2837,11 @@ final class LiveChannelPlayerModel {
     }
 
     func refreshFromEngine() {
-        if let range = engine.probedSourceFacts?.range { sourceDynamicRange = range }
+        if let facts = engine.probedSourceFacts, let range = facts.range {
+            if sourceVideo?.range != range || sourceVideo?.frameRate != facts.videoFrameRate {
+                sourceVideo = (range, facts.videoFrameRate)
+            }
+        }
         var healthyPosition: TimeInterval?
         defer {
             if let healthyPosition {

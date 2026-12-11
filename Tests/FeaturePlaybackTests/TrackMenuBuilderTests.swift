@@ -405,10 +405,12 @@ final class TrackMenuBuilderTests: XCTestCase {
         )
         XCTAssertEqual(audio[0].nativeTitle, "English (Director Commentary, AAC Stereo)")
         XCTAssertTrue(audio[0].isSelected)
+        // Stereo AAC has no pill (as in the info panel), so the format stays in words.
         XCTAssertEqual(audio[0].title,
                        Text(verbatim: "English") + Text(verbatim: " (")
                            + (Text(verbatim: "Director Commentary") + Text(verbatim: ", ") + Text(verbatim: "AAC Stereo"))
                            + Text(verbatim: ")"))
+        XCTAssertEqual(audio[0].badges, [])
     }
 
     func testSubtitleVersionsReachBothMenusWithNativeAndTVParity() {
@@ -470,10 +472,9 @@ final class TrackMenuBuilderTests: XCTestCase {
             for (option, version) in zip(options, versions) {
                 XCTAssertEqual(
                     option.title,
-                    Text(verbatim: language) + Text(verbatim: " (")
-                        + (Text(verbatim: version) + Text(verbatim: ", ") + Text(verbatim: "DTS 5.1"))
-                        + Text(verbatim: ")")
+                    Text(verbatim: language) + Text(verbatim: " (") + Text(verbatim: version) + Text(verbatim: ")")
                 )
+                XCTAssertEqual(option.badges, [MediaBadge("DTS", style: .dts, detail: "5.1")])
             }
         }
     }
@@ -496,10 +497,12 @@ final class TrackMenuBuilderTests: XCTestCase {
             )
             XCTAssertEqual(options.map(\.nativeTitle), formats.map { "English (\($0))" })
             XCTAssertEqual(options.filter(\.isSelected).map(\.id), [selectedID])
-            for (option, format) in zip(options, formats) {
-                XCTAssertEqual(option.title,
-                               Text(verbatim: "English") + Text(verbatim: " (") + Text(verbatim: format) + Text(verbatim: ")"))
+            for option in options {
+                XCTAssertEqual(option.title, Text(verbatim: "English"), "The format is shown as pills")
             }
+            XCTAssertEqual(options.map { $0.badges.map(\.label) }, [
+                ["Dolby TrueHD", "Dolby Atmos"], ["DTS-HD", "DTS:X"], ["Dolby Digital+", "Dolby Atmos"], ["DTS-HD", "DTS:X"]
+            ])
         }
     }
 
@@ -520,10 +523,27 @@ final class TrackMenuBuilderTests: XCTestCase {
             MediaTrack(id: 2, kind: .audio, displayTitle: "AAC 2.0", codec: "aac", channels: 2)
         ], selectedID: 2, preferred: [], locale: .init(identifier: "en_US"))
         XCTAssertEqual(options[0].nativeTitle, "Dolby Digital 5.1")
-        XCTAssertEqual(options[0].title, Text(verbatim: "Dolby Digital 5.1"))
+        // The pill names the format, so the untagged track isn't named after it a second time.
+        XCTAssertEqual(options[0].title, Text(LocalizedStringResource("Track \(1)", locale: .init(identifier: "en_US"))))
+        XCTAssertEqual(options[0].badges.map(\.label), ["Dolby Digital"])
         XCTAssertFalse(options[0].isSelected, "Container default is not current selection")
         XCTAssertEqual(options[1].nativeTitle, "AAC Stereo")
         XCTAssertTrue(options[1].isSelected)
+    }
+
+    func testAudioRowsShowTheLanguageWithFormatPillsNotTheContainerTitle() {
+        // The Jellyfin titles from Paperman: "Surround 7.1" only restates the format.
+        let tracks = [
+            MediaTrack(id: 1, kind: .audio, displayTitle: "English", sourceTitle: "Surround 7.1", language: "en",
+                       codec: "dts", profile: "DTS-HD MA", channels: 8),
+            MediaTrack(id: 2, kind: .audio, displayTitle: "English", sourceTitle: "Surround 5.1", language: "en",
+                       codec: "dts", channels: 6)
+        ]
+        let options = TrackMenuBuilder.audioOptions(tracks: tracks, selectedID: 1, preferred: [], locale: .init(identifier: "en"))
+        XCTAssertEqual(options.map(\.title), [Text(verbatim: "English"), Text(verbatim: "English")])
+        XCTAssertEqual(options.map { $0.badges.map(\.label) }, [["DTS-HD"], ["DTS"]])
+        XCTAssertEqual(options.map { $0.badges.map(\.detail) }, [["7.1"], ["5.1"]])
+        XCTAssertEqual(options.map(\.nativeTitle), ["English (DTS-HD MA 7.1)", "English (DTS 5.1)"])
     }
 
     func testNativeAudioTitlesKeepLanguageFormatAndCommentary() {
@@ -542,8 +562,8 @@ final class TrackMenuBuilderTests: XCTestCase {
             selectedID: 4, preferred: [], locale: .init(identifier: "en")
         )
         XCTAssertEqual(options.first?.nativeTitle, "English (Opus 5.1)")
-        XCTAssertEqual(options.first?.title,
-                       Text(verbatim: "English") + Text(verbatim: " (") + Text(verbatim: "Opus 5.1") + Text(verbatim: ")"))
+        XCTAssertEqual(options.first?.title, Text(verbatim: "English"))
+        XCTAssertEqual(options.first?.badges.map(\.label), ["5.1"], "The same pill as the info panel")
         XCTAssertEqual(options.first?.id, 4)
         XCTAssertEqual(options.first?.isSelected, true)
     }

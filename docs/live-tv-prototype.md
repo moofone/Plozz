@@ -1668,14 +1668,26 @@ or invisible focusable target is used.
 
 ### Preview display mode and original titles
 
-On tvOS, Live TV never changes the display mode. Previews, full-screen channels,
-Multiview and Plozz channels all leave dynamic-range and refresh-rate matching
-off and keep the Apple TV's configured menu format (SDR when that is the menu
-default), without changing system settings. Matching only full screen blanked the
-TV for an HDMI mode change on every move between the guide and the picture, so
-Back would show black before the guide. With no mode change there is no black
-fade on entering or leaving full screen. Movies and episodes still match through
-the regular player. `LiveChannelDisplayPolicy` holds this rule.
+On tvOS, Live TV plays in the Apple TV's menu format (60 Hz SDR is the expected
+setting) and changes the display mode only when a channel needs it. Live TV engines
+never match the display themselves (`LiveChannelDisplayPolicy`); one host-owned
+request, `LiveTVDisplayModeController` on the shared `LiveChannelOutputGroup`, does:
+
+- A full-screen 25 or 50 fps channel switches the TV to 50 Hz, and a full-screen HDR
+  channel to HDR at its frame-rate family. 59.94/60, 29.97/30 and film rates play at
+  the menu's 60 Hz without a switch.
+- Previews and Multiview never ask for a mode. Back to the guide and browsing keep
+  the mode full screen chose, so moving between the guide and the picture never
+  blanks the TV.
+- A later full-screen channel that needs a different mode switches once.
+- When the last Live TV player stops (Live TV is left), the request is cleared and
+  the TV returns to the menu format once. A player replaced within 300 ms (a channel
+  change) does not count as leaving.
+
+Matching full screen on every channel blanked the TV for an HDMI mode change on each
+move between the guide and the picture. Movies and episodes still match through the
+regular player. Match Content (Match Frame Rate, Match Dynamic Range) must be on in
+the Apple TV's settings for any of these requests to switch the TV.
 
 Plozzigen applies this policy before source loading with explicit host-owned
 display criteria, not AVKit-owned matching. Ready SDR players change
