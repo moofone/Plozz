@@ -524,7 +524,8 @@ let package = Package(
         ),
         .target(
             name: "FeatureLiveTVCore",
-            dependencies: ["CoreModels", "CoreNetworking", "MetadataKit"]
+            dependencies: ["CoreModels", "CoreNetworking", "MetadataKit"],
+            resources: [.process("Resources")]
         ),
         .target(
             name: "FeatureLiveTV",

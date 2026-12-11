@@ -159,6 +159,12 @@ struct LiveTVChannelSettingsPage: View {
                         .autocorrectionDisabled()
                         .onSubmit { rename(to: name) }
                         .accessibilityIdentifier("live-tv-channel-name")
+                    Button { rename(to: name) } label: {
+                        SettingsRowLabel(icon: "checkmark", title: "Save Name")
+                    }
+                    .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                    .disabled(name == (model.channelOverrides[channelID]?.name ?? ""))
+                    .accessibilityIdentifier("live-tv-channel-name-save")
                     if isRenamed {
                         Button { rename(to: nil) } label: {
                             SettingsRowLabel(icon: "arrow.counterclockwise", title: "Use the provider's name")

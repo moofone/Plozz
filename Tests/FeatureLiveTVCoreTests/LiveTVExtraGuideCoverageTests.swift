@@ -28,14 +28,14 @@ final class LiveTVExtraGuideCoverageTests: XCTestCase {
         XCTAssertEqual(coverage.matched, 3)
         XCTAssertEqual(coverage.extraGuideRows, 2, "Extra guide takes priority for AMC and supplies ESPN")
         XCTAssertEqual(coverage.sources["name"], 1, "Provider guide fills CNN that the extra guide lacked")
-        XCTAssertTrue(coverage.logLine.contains("name:1,name-foreign-feed:0,extra:2 channels="), coverage.logLine)
+        XCTAssertTrue(coverage.logLine.contains("name:1,name-foreign-feed:0,iptv-org:0,extra:2 channels="), coverage.logLine)
     }
 
     func testCoverageLineIsUnchangedWithoutAnExtraGuide() {
         let rows = [channel("amc", "US: AMC HD", group: "US| ENTERTAINMENT")]
         let coverage = LiveTVGuideCoverage.measure(channels: rows, stations: ["AMC.us": ["AMC"]])
         XCTAssertNil(coverage.extraGuideRows)
-        XCTAssertTrue(coverage.logLine.contains("name-foreign-feed:0 channels="), coverage.logLine)
+        XCTAssertTrue(coverage.logLine.contains("name-foreign-feed:0,iptv-org:0 channels="), coverage.logLine)
         XCTAssertFalse(coverage.logLine.contains("extra"))
     }
 

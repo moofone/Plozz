@@ -32,7 +32,7 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
     var replay = 0
     /// Rows whose own name prefix names another country than their group (`UA:` in a UK group): not that country's channels.
     var foreign = 0
-    /// Matched rows by how they were matched (`LiveTVGuideMatchMethod.sourceLabel`: id, id-case, name, name-foreign-feed).
+    /// Matched rows by method, including `iptv-org` station identity.
     var sources: [String: Int] = [:]
     /// Rows only an extra guide (a user-added XMLTV address) has listings for; nil when no extra guide is configured.
     var extraGuideRows: Int?
@@ -65,7 +65,8 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
     /// name-and-country resolver, and those rows count under `extra`. The provider's guide fills any remaining rows.
     static func measure(
         channels: [LiveTVPrototypeChannel], stations: [String: [String]], stationsWithListings: Set<String>? = nil,
-        extraStations: [String: [String]]? = nil, extraStationsWithListings: Set<String>? = nil
+        extraStations: [String: [String]]? = nil, extraStationsWithListings: Set<String>? = nil,
+        stationDirectory: IPTVOrgStationDirectory = .shared
     ) -> LiveTVGuideCoverage {
         var result = LiveTVGuideCoverage()
         var linear: [LiveTVPrototypeChannel] = []
@@ -108,13 +109,15 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
         if let extraStations {
             let extraReadable = extraStationsWithListings.map { listed in extraStations.filter { listed.contains($0.key) } }
                 ?? extraStations
-            let extraAssignments = LiveTVGuideMatcher()
+            let extraAssignments = LiveTVGuideMatcher(stationDirectory: IPTVOrgStationDirectory(stations: []))
                 .matching(channels: linear, guideChannels: extraReadable, trustsGuideIDs: true).assignments
             fromExtra = Set(linear.map(\.id).filter { extraAssignments[$0] != nil })
             result.extraGuideRows = fromExtra.count
         }
         let providerCandidates = fromExtra.isEmpty ? linear : linear.filter { !fromExtra.contains($0.id) }
-        let assignments = LiveTVGuideMatcher().matching(channels: providerCandidates, guideChannels: readable, trustsGuideIDs: true).assignments
+        let assignments = LiveTVGuideMatcher(stationDirectory: stationDirectory).matching(
+            channels: providerCandidates, guideChannels: readable, trustsGuideIDs: true
+        ).assignments
         var classifier = LiveTVLineupClassifier()
         var channelCovered: [String: Bool] = [:]
         var channelCountry: [String: String?] = [:]
@@ -150,7 +153,7 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
         return result
     }
 
-    /// `LIVE_TV event=guideCoverage kept=N linear=N matched=N byCountry=CA:x/y,US:x/y,GB:x/y loops=N placeholders=N radio=N replay=N foreign=N sources=id:N,id-case:N,name:N,name-foreign-feed:N channels=N/N channelsByCountry=CA:x/y,US:x/y,GB:x/y`
+    /// `LIVE_TV event=guideCoverage kept=N linear=N matched=N byCountry=CA:x/y,US:x/y,GB:x/y loops=N placeholders=N radio=N replay=N foreign=N sources=id:N,id-case:N,name:N,name-foreign-feed:N,iptv-org:N channels=N/N channelsByCountry=CA:x/y,US:x/y,GB:x/y`
     var logLine: String {
         let countries = Self.reported.map { entry in
             let share = byCountry[entry.code] ?? Share()
@@ -166,7 +169,7 @@ struct LiveTVGuideCoverage: Equatable, Sendable {
     }
 
     private var sourcesText: String {
-        let names = ["id", "id-case", "name", "name-foreign-feed"].map { "\($0):\(sources[$0] ?? 0)" }
+        let names = ["id", "id-case", "name", "name-foreign-feed", "iptv-org"].map { "\($0):\(sources[$0] ?? 0)" }
         return (names + (extraGuideRows.map { ["extra:\($0)"] } ?? [])).joined(separator: ",")
     }
 

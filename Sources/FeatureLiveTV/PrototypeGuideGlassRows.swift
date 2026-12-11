@@ -134,6 +134,7 @@ struct PrototypeGuideGlassRowActions {
     var toggleFavorite: () -> Void = {}
     var hide: (() -> Void)?
     /// "Change Logo…", when the host offers it for this channel.
+    var renameChannel: (() -> Void)?
     var changeLogo: (() -> Void)?
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
     var selectForPreview: (() -> Void)?
@@ -510,6 +511,7 @@ final class PrototypeGuideGlassRow {
                 action.accessibilityIdentifier = "library-channel-open-title"
                 items.append(action)
             }
+            if !isSelection, let rename = actions.renameChannel { items.append(item("Rename Channel…", "pencil", rename)) }
             if !isSelection, let changeLogo = actions.changeLogo { items.append(item("Change Logo…", "photo", changeLogo)) }
             if let hide = actions.hide { items.append(item("Hide channel", "eye.slash", hide)) }
             return items

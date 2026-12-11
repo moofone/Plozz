@@ -79,6 +79,20 @@ final class LiveTVChannelNameTests: XCTestCase {
         XCTAssertEqual(Set(model.visibleChannels.map(\.id)), ["a", "other-a"])
     }
 
+    func testManualCorrectionIsParsedAndResetRestoresProvider() throws {
+        let original = channel("iptv")
+        let model = LiveTVPrototypeModel(channels: [original])
+        XCTAssertTrue(model.renameChannel(original.id, to: "UK: BBC Two UHD"))
+        let updated = try XCTUnwrap(model.channel(id: original.id))
+        XCTAssertEqual(updated.name, "BBC Two")
+        XCTAssertTrue(updated.tags.contains(.uhd))
+        XCTAssertEqual(updated.guideName, "UK: BBC Two UHD")
+        XCTAssertEqual(updated.streamURL, original.streamURL)
+        XCTAssertTrue(model.renameChannel(original.id, to: nil))
+        XCTAssertEqual(model.channel(id: original.id)?.name, "BBC One")
+        XCTAssertEqual(model.channel(id: original.id)?.guideName, original.guideName)
+    }
+
     private func channel(
         _ id: String, name: String = "## UK|BBC One H D ##",
         sourceID: String = "source", source: LiveTVPrototypeSource = .iptv

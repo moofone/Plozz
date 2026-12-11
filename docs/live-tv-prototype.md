@@ -149,6 +149,10 @@ gaps, see [Live TV reliability](live-tv-reliability.md). It records finite
 provider cooldowns, safe connection-limit errors, controlled rolling-playback
 results, and remaining real-provider/long-session coverage gaps.
 
+## Guide station identity
+
+Guide matching first consults the bundled, deterministic iptv-org station snapshot for US, Canada and Great Britain. A valid iptv-org guide ID is preferred; otherwise a cleaned station name or alternate name must be unique in the row's country. Known feed qualifiers remain part of station identity. When a recognized Pluto, Samsung TV Plus or Plex guide mapping exists, the station can resolve to that guide's station ID; ordinary exact-ID and conservative name/call-sign rules remain the fallback. iptv-org provides station identity, not schedules: an identified station absent from every loaded guide still has no listings. The snapshot generator is `tools/iptv-org-snapshot.py --from <iptv-org API snapshot>`.
+
 ## Channel logo sources
 
 A channel can have two logo sources. The provider playlist logo (`tvg-logo`, or the
