@@ -52,7 +52,7 @@ enum SonosVolumeMonitor {
         roomID: String, discovery: any SonosDiscovering, controller: any SonosControlling
     ) async -> SonosPlaybackSession? {
         guard let players = try? await discovery.discover(timeout: .seconds(4)),
-              let player = players.first(where: { $0.id == roomID }) else {
+              let player = SonosKnownPlayers.remember(players).first(where: { $0.id == roomID }) else {
             PlozzLog.playback.debug("Sonos room not found for the volume toast; trying again later.")
             return nil
         }
