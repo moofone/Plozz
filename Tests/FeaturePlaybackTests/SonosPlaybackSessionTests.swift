@@ -246,3 +246,55 @@ final class SonosVolumeMonitorTests: XCTestCase {
         XCTAssertNil(shown)
     }
 }
+
+private final class CountingDiscovery: SonosDiscovering, @unchecked Sendable {
+    let players: [SonosPlayer]
+    private(set) var searches = 0
+    init(_ players: [SonosPlayer]) { self.players = players }
+    func discover(timeout: Duration) async throws -> [SonosPlayer] {
+        searches += 1
+        return players
+    }
+}
+
+@MainActor
+final class SonosPlaybackLaunchTests: XCTestCase {
+    override func setUp() { SonosKnownPlayers.forget() }
+    override func tearDown() { SonosKnownPlayers.forget() }
+
+    private func store(_ changes: [SonosProfileKind: [SonosProfileChange]]) -> FixedProfiles {
+        FixedProfiles(profiles: SonosSoundProfiles(selectedPlayerID: "RINCON_1", changes: changes))
+    }
+
+    func testStartingAMovieWritesTheMoviesPreset() async throws {
+        let fake = FakeSpeaker(speaker(volume: 30, sub: 0))
+        let session = await SonosPlaybackStart.launch(
+            kind: .movies,
+            store: store([.movies: [SonosProfileChange(setting: .subLevel, value: -3)],
+                          .tvShows: [SonosProfileChange(setting: .volumeLimit, value: 10)]]),
+            discovery: CountingDiscovery([livingRoom]), controller: fake)
+        XCTAssertNotNil(session)
+        let writes = await fake.writes
+        XCTAssertEqual(writes, [SonosPlaybackChange(setting: .subLevel, value: -3)], "only the movies preset, not TV shows'")
+    }
+
+    func testStartingAnEpisodeWritesTheTVShowsPreset() async throws {
+        let fake = FakeSpeaker(speaker(volume: 30))
+        _ = await SonosPlaybackStart.launch(
+            kind: .tvShows,
+            store: store([.movies: [SonosProfileChange(setting: .subLevel, value: -3)],
+                          .tvShows: [SonosProfileChange(setting: .volumeLimit, value: 10)]]),
+            discovery: CountingDiscovery([livingRoom]), controller: fake)
+        let writes = await fake.writes
+        XCTAssertEqual(writes, [SonosPlaybackChange(setting: .volume, value: 10)])
+    }
+
+    func testAKnownSpeakerIsNotSearchedForAgain() async throws {
+        let discovery = CountingDiscovery([livingRoom])
+        let fake = FakeSpeaker(speaker())
+        let presets = store([.movies: [SonosProfileChange(setting: .subLevel, value: -3)]])
+        _ = await SonosPlaybackStart.launch(kind: .movies, store: presets, discovery: discovery, controller: fake)
+        _ = await SonosPlaybackStart.launch(kind: .movies, store: presets, discovery: discovery, controller: fake)
+        XCTAssertEqual(discovery.searches, 1, "the second title reuses the speaker found for the first")
+    }
+}

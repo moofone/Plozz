@@ -100,17 +100,29 @@ public enum SonosPlaybackStart {
             PlozzLog.playback.debug("Sonos not set up; playback continues without it.")
             return nil
         }
-        let players: [SonosPlayer]
-        do {
-            players = try await discovery.discover(timeout: discoveryTimeout)
-        } catch {
-            PlozzLog.playback.debug("Sonos discovery failed; playback continues without it.")
-            return nil
+        let player: SonosPlayer
+        if let known = SonosKnownPlayers.player(id: plan.roomID),
+           (try? await controller.volume(of: known)) != nil {
+            // Found already (the app-wide volume monitor or an earlier title): one quick read checks it is still there,
+            // so the profile lands within a moment of Play instead of after a network search.
+            player = known
+        } else {
+            SonosEventTrace.note("searching the network for the room")
+            let players: [SonosPlayer]
+            do {
+                players = try await discovery.discover(timeout: discoveryTimeout)
+            } catch {
+                PlozzLog.playback.debug("Sonos discovery failed; playback continues without it.")
+                return nil
+            }
+            SonosKnownPlayers.remember(players)
+            guard let found = players.first(where: { $0.id == plan.roomID }) else {
+                PlozzLog.playback.debug("Saved Sonos room not found; playback continues without it.")
+                return nil
+            }
+            player = found
         }
-        guard let player = players.first(where: { $0.id == plan.roomID }) else {
-            PlozzLog.playback.debug("Saved Sonos room not found; playback continues without it.")
-            return nil
-        }
+        if Task.isCancelled { return nil }
         let session = SonosPlaybackSession(
             player: player, controller: controller,
             nightChanges: plan.nightChanges, nightEnds: plan.nightEnds,
@@ -124,6 +136,22 @@ public enum SonosPlaybackStart {
         }
         return session
     }
+}
+
+/// Speakers found this run, by id, so starting a title does not search the network again.
+@MainActor
+enum SonosKnownPlayers {
+    private static var players: [String: SonosPlayer] = [:]
+
+    static func player(id: String) -> SonosPlayer? { players[id] }
+
+    @discardableResult
+    static func remember(_ found: [SonosPlayer]) -> [SonosPlayer] {
+        for player in found { players[player.id] = player }
+        return found
+    }
+
+    static func forget() { players = [:] }
 }
 
 #if canImport(SwiftUI) && canImport(UIKit)
@@ -162,7 +190,10 @@ private struct SonosPlaybackModifier: ViewModifier {
         // A previous run for the same player (kind changed) restores the speaker first.
         await holder.pendingFinish?.value
         guard let kind else { return }
+        let started = ContinuousClock.now
+        SonosEventTrace.note("player start \(kind.rawValue)")
         let session = await SonosPlaybackStart.launch(kind: kind)
+        SonosEventTrace.note("player profile \(session == nil ? "skipped" : "applied") after \(started.duration(to: .now))")
         guard let session else { return }
         holder.session = session
         session.beginPolling()
