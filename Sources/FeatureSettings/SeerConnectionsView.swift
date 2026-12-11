@@ -194,7 +194,7 @@ struct SeerConnectionsContent: View {
                     }
                 }
             }
-            Text("Best Available uses the quality Seerr requests by default. A specific resolution downloads only that resolution.")
+            Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
                 .font(.footnote).plozzForeground(.secondary)
         }
     }
@@ -202,7 +202,7 @@ struct SeerConnectionsContent: View {
     /// Names Best Available's resolution when Seerr's default profile has one.
     private func videoTitle(_ video: MediaRequestVideo) -> Text {
         if video == .bestAvailable, let best = qualityCatalog?.bestAvailableVideo {
-            return Text("\(Text(video.title)) (\(Text(best.title)))")
+            return Text("\(Text(video.title)) (\(Text(best.shortTitle ?? best.title)))")
         }
         return Text(video.title)
     }

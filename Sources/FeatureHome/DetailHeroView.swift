@@ -1209,7 +1209,7 @@ struct DetailHeroView: View, Equatable {
             }
             Button("Cancel", role: .cancel) { isPresentingVideoChooser = false }
         } message: {
-            Text("Best Available uses the quality Seerr requests by default. A specific resolution downloads only that resolution.")
+            Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
         }
         .confirmationDialog("Request Seasons", isPresented: $isPresentingSeasonChooser, titleVisibility: .visible) {
             if let seasonRequestAvailability {
@@ -1589,7 +1589,7 @@ struct DetailHeroView: View, Equatable {
     /// A video choice's name; Best Available names its resolution when known.
     private func requestVideoTitle(_ video: MediaRequestVideo) -> Text {
         if video == .bestAvailable, let best = requestAudio?.bestAvailableVideo {
-            return Text("\(Text(video.title)) (\(Text(best.title)))")
+            return Text("\(Text(video.title)) (\(Text(best.shortTitle ?? best.title)))")
         }
         return Text(video.title)
     }

@@ -179,14 +179,18 @@ format but offers no switch.
 Movie and series requests can also ask for a resolution (`MediaRequestVideo`:
 4K, 1080p or 720p), which maps by name to a profile on the default Radarr or
 Sonarr server ("4K", "2160p", "UHD" and "Ultra-HD" count as 4K; a name
-with two resolutions counts as none). `MediaRequestQualityCatalog` resolves a
-resolution and audio pair to one profile named for both, preferring the default
-profile and then profiles named like it ("Plozz 4K" over "Ultra-HD" when the
-default is "Plozz 1080p"). Best Available sends no profile. Its resolution is
-the default profile's, so the menu leaves that resolution out and an audio format
-is looked up at it. A missing pair fails the request instead of downloading
-another quality. Defaults and one-title picks work like audio. 4K comes from a
-profile on the regular server; Seerr's separate 4K servers (`is4k`) stay unused.
+with two resolutions counts as none); the menu calls them "Up to 4K" and so on,
+since such a profile takes the best release up to that resolution.
+`MediaRequestQualityCatalog` resolves a resolution and audio pair to one profile
+named for both. When the default profile's first word is a family shared by
+other profiles ("Plozz Best", "Plozz 4K", "Plozz Best · Atmos"), only that
+family counts, so the admin's profiles win over built-ins such as "Ultra-HD";
+without a family every profile counts. Best Available sends no profile. Its
+resolution is the default profile's, so the menu leaves that resolution out, and
+an audio format is a profile at it or one naming no resolution. A missing pair
+fails the request instead of downloading another quality. Defaults and
+one-title picks work like audio. 4K comes from a profile on the regular server;
+Seerr's separate 4K servers (`is4k`) stay unused.
 
 Upcoming uses the selected connection's server-bound request identity for both
 loading and cache ownership, including after changing an API-key request user.

@@ -6,7 +6,8 @@ import Foundation
 /// is a Radarr/Sonarr quality profile whose name contains it (for example
 /// "4K", "2160p", "Ultra-HD" or "1080p"). ``bestAvailable`` sends no profile,
 /// so the request uses the Seerr default profile, which the admin makes the
-/// best quality they want; a specific resolution asks for that profile.
+/// best quality they want; a resolution asks for that profile, which takes the
+/// best release up to that resolution.
 public enum MediaRequestVideo: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
     case bestAvailable
     case uhd4K
@@ -15,19 +16,26 @@ public enum MediaRequestVideo: String, CaseIterable, Codable, Hashable, Sendable
 
     public var id: String { rawValue }
 
-    /// Menu and settings name.
+    /// Menu, pill and settings name. A resolution profile takes the best
+    /// release up to that resolution and upgrades until it gets there.
     public var title: LocalizedStringResource {
         switch self {
         case .bestAvailable: "Best Available"
+        case .uhd4K: "Up to 4K"
+        case .fullHD1080p: "Up to 1080p"
+        case .hd720p: "Up to 720p"
+        }
+    }
+
+    /// The bare resolution, after "Requested" or beside Best Available;
+    /// `nil` for ``bestAvailable``.
+    public var shortTitle: LocalizedStringResource? {
+        switch self {
+        case .bestAvailable: nil
         case .uhd4K: "4K"
         case .fullHD1080p: "1080p"
         case .hd720p: "720p"
         }
-    }
-
-    /// Short form after "Request" / "Requested"; `nil` for ``bestAvailable``.
-    public var shortTitle: LocalizedStringResource? {
-        self == .bestAvailable ? nil : title
     }
 
     /// The resolution a profile name stands for, or `nil` when it names none
@@ -55,10 +63,15 @@ public enum MediaRequestVideo: String, CaseIterable, Codable, Hashable, Sendable
 /// The quality profiles of one Radarr/Sonarr server, and which profile a
 /// video and audio choice asks for.
 ///
+/// When the Seerr default profile's name starts with a family word shared by
+/// other profiles ("Plozz Best", "Plozz 4K", "Plozz Best · Atmos"), choices
+/// resolve only within that family, so the admin's own profiles win over
+/// built-ins such as "Ultra-HD". Without a family, every profile counts.
+///
 /// A choice resolves only to a profile named for it, so a request never
 /// silently downloads another resolution or audio format. With Best Available
-/// video, audio formats are looked up at the resolution of the Seerr default
-/// profile, when that profile names one.
+/// video, an audio format is a profile at the default profile's resolution or
+/// one naming no resolution ("Plozz Best · Atmos").
 public struct MediaRequestQualityCatalog: Equatable, Sendable {
     public struct Profile: Equatable, Hashable, Sendable {
         public let id: Int
@@ -89,6 +102,14 @@ public struct MediaRequestQualityCatalog: Equatable, Sendable {
 
     private var defaultProfile: Profile? {
         defaultProfileID.flatMap { id in profiles.first { $0.id == id } }
+    }
+
+    /// The profiles choices resolve within: the default profile's family when
+    /// another profile shares it, else all of them.
+    var candidateProfiles: [Profile] {
+        guard let family = defaultProfile.flatMap({ Self.familyWord(of: $0.name) }) else { return profiles }
+        let members = profiles.filter { Self.words(of: $0.name).first == family }
+        return members.count > 1 ? members : profiles
     }
 
     /// The resolution Best Available stands for, when the default profile names one.
@@ -122,42 +143,48 @@ public struct MediaRequestQualityCatalog: Equatable, Sendable {
     public func resolve(video: MediaRequestVideo, audio: MediaRequestAudio) -> Resolution {
         let best = bestAvailableVideo
         if audio == .bestAvailable, video == .bestAvailable || video == best { return .serverDefault }
-        let resolution = video == .bestAvailable ? best : video
-        let candidates = profiles.filter { profile in
-            if let resolution, MediaRequestVideo.resolution(forProfileName: profile.name) != resolution {
+        let wanted = video == best ? MediaRequestVideo.bestAvailable : video
+        let matching = candidateProfiles.filter { profile in
+            let resolution = MediaRequestVideo.resolution(forProfileName: profile.name)
+            if wanted != .bestAvailable {
+                guard resolution == wanted else { return false }
+            } else if let best, let resolution, resolution != best {
                 return false
             }
             return audio == .bestAvailable
                 ? MediaRequestAudio.audio(forProfileName: profile.name) == .bestAvailable
                 : audio.matches(profileName: profile.name)
         }
-        guard !candidates.isEmpty else { return .missing }
-        // Prefer the default profile, then the admin's naming family (the
-        // default's name without resolution or audio words), then Radarr order.
-        let family = defaultProfile.map { Self.family(of: $0.name) }
-        let ranked = candidates.enumerated().max { lhs, rhs in
-            let left = rank(lhs.element, family: family), right = rank(rhs.element, family: family)
+        // Prefer the default profile, then one at the default's resolution
+        // (both naming none counts), then server order.
+        let ranked = matching.enumerated().max { lhs, rhs in
+            let left = rank(lhs.element, best: best), right = rank(rhs.element, best: best)
             return left != right ? left < right : lhs.offset > rhs.offset
         }
         return ranked.map { .profile($0.element) } ?? .missing
     }
 
-    private func rank(_ profile: Profile, family: [String]?) -> Int {
+    private func rank(_ profile: Profile, best: MediaRequestVideo?) -> Int {
         if profile.id == defaultProfileID { return 2 }
-        if let family, !family.isEmpty, Self.family(of: profile.name) == family { return 1 }
-        return 0
+        return MediaRequestVideo.resolution(forProfileName: profile.name) == best ? 1 : 0
     }
 
-    /// Lowercased words of a profile name that name neither a resolution nor
-    /// an audio format: "Plozz 1080p · Atmos" → ["plozz"].
-    static func family(of profileName: String) -> [String] {
-        profileName.lowercased()
-            .split { !$0.isLetter && !$0.isNumber }
-            .map(String.init)
-            .filter { word in
-                MediaRequestVideo.resolution(forProfileName: word) == nil
-                    && MediaRequestAudio.audio(forProfileName: word) == .bestAvailable
-                    && !["dts", "hd", "ma", "x"].contains(word)
-            }
+    private static func words(of profileName: String) -> [String] {
+        profileName.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
+
+    /// The first word of a profile name when it names the admin's family
+    /// rather than a quality: "Plozz Best" → "plozz"; "HD-1080p" → `nil`.
+    static func familyWord(of profileName: String) -> String? {
+        guard let first = words(of: profileName).first,
+              MediaRequestVideo.resolution(forProfileName: first) == nil,
+              MediaRequestAudio.audio(forProfileName: first) == .bestAvailable,
+              !qualityWords.contains(first)
+        else { return nil }
+        return first
+    }
+
+    private static let qualityWords: Set<String> = [
+        "any", "sd", "hd", "uhd", "ultra", "hdtv", "web", "webdl", "webrip", "bluray", "remux", "dvd", "dts",
+    ]
 }
