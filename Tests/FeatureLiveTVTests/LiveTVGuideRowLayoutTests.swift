@@ -37,56 +37,9 @@ final class LiveTVGuideRowLayoutTests: XCTestCase {
         XCTAssertEqual(PrototypeGuidePlateContent.breakableName("FOX/NBC"), "FOX/\u{200B}NBC")
     }
 
-    func testChannelNumbersOfEveryWidthFitTheNumberColumnAtBothSizes() {
-        // The number draws at 25 pt (reference) medium with tabular digits and may shrink to PrototypeGuidePlateContent.numberMinimumScale.
-        for layout in [LiveTVGlassLayout.hd1080, .uhd4K] {
-            LiveTVGlassLayout.override = layout
-            let scale = layout.rowHeight / 82
-            let font = UIFont.monospacedDigitSystemFont(ofSize: 25 * scale, weight: .medium)
-            for digits in 1...6 {
-                let widest = String(repeating: "8", count: digits)
-                let width = (widest as NSString).size(withAttributes: [.font: font]).width
-                let column = PrototypeGuidePlateContent.numberColumnWidth(
-                    digits: digits, scale: scale, layoutWidth: PrototypeLayout.plateNumberWidth * scale)
-                XCTAssertLessThanOrEqual(
-                    width * PrototypeGuidePlateContent.numberMinimumScale, column, "\(digits) digits at \(layout.rowHeight) pt rows")
-                XCTAssertGreaterThanOrEqual(column, PrototypeLayout.plateNumberWidth * scale)
-            }
-        }
-    }
-
-    func testAFiveDigitNumberWidensTheColumnOnlyWhereTheLayoutIsTooNarrow() {
-        let narrow = PrototypeGuidePlateContent.numberColumnWidth(digits: 5, scale: 0.677, layoutWidth: 36.75)
-        XCTAssertGreaterThan(narrow, 36.75)
-        XCTAssertEqual(PrototypeGuidePlateContent.numberColumnWidth(digits: 2, scale: 0.677, layoutWidth: 36.75), 36.75)
-        XCTAssertEqual(PrototypeGuidePlateContent.numberColumnWidth(digits: 5, scale: 1, layoutWidth: 64), 64)
-    }
-
-    func testHiddenChannelNumbersRemoveTheGuideRowsNumberColumnAndShownOnesKeepIt() {
-        let scale: CGFloat = 1
-        let layoutWidth = PrototypeLayout.plateNumberWidth * scale
-        XCTAssertEqual(
-            PrototypeGuidePlateContent.numberColumn(showsNumber: false, digits: 5, scale: scale, layoutWidth: layoutWidth), 0)
-        XCTAssertEqual(
-            PrototypeGuidePlateContent.numberColumn(showsNumber: true, digits: 2, scale: scale, layoutWidth: layoutWidth),
-            layoutWidth)
-        XCTAssertFalse(LiveTVPrototypeModel(channels: []).showsChannelNumbers, "Numbers are hidden by default")
-    }
-
-    func testTheChannelPanelAlwaysShowsTheNumberWhateverTheSetting() {
-        let model = LiveTVPrototypeModel(channels: [])
-        model.showsChannelNumbers = false
-        XCTAssertEqual(LiveTVGlassChannelPanelContent.numberText(forChannelNumber: 42, isEvent: false), "42")
-        model.showsChannelNumbers = true
+    func testTheChannelPanelShowsTheNumberExceptForEvents() {
         XCTAssertEqual(LiveTVGlassChannelPanelContent.numberText(forChannelNumber: 42, isEvent: false), "42")
         XCTAssertEqual(LiveTVGlassChannelPanelContent.numberText(forChannelNumber: 42, isEvent: true), "")
-    }
-
-    func testTheModelReportsTheWidestChannelNumberOfTheLineup() {
-        let lineup = [7, 16_939, 120].map {
-            LiveTVPrototypeChannel(id: "c\($0)", number: $0, name: "Channel \($0)", category: "x", symbol: "tv", accent: 0, source: .iptv, tagline: "")
-        }
-        XCTAssertEqual(LiveTVPrototypeModel(channels: lineup).widestChannelNumberDigits, 5)
     }
 
     func testTheFourKWordHangsOutsideTheNamesTopTrailingCorner() throws {

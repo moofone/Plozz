@@ -231,7 +231,9 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
     /// towards, so going on to that side's next edge keeps the row whole while no row rests cut under the ruler. nil
     /// when there are no rows.
     func verticalStop(for y: CGFloat, height: CGFloat, movingDown: Bool) -> CGFloat? {
-        let lead = PrototypeLayout.smallGap
+        // The layout's own lead-in (never more than the row gap): resting `smallGap` above a row showed the row above's bottom
+        // pixel under the ruler where the gap is smaller (7.5 at 4K).
+        let lead = self.lead
         let maxY = max(0, collectionViewContentSize.height - height)
         guard rowCount > 0, height > 0, y.isFinite else { return nil }
         let clamped = min(max(0, y), maxY)
@@ -242,11 +244,12 @@ final class PrototypeGuideCollectionLayout: UICollectionViewLayout {
         return movingDown ? upper : lower
     }
 
-    /// A list height that holds whole rows: the lead-in, then as many rows (and the gaps between them) as fit.
-    static func wholeRowsHeight(available: CGFloat, pitch: CGFloat, gap: CGFloat) -> CGFloat {
+    /// A list height that holds whole rows: the lead-in, then as many rows (and the gaps between them) as fit, at most `maxRows`.
+    static func wholeRowsHeight(available: CGFloat, pitch: CGFloat, gap: CGFloat, maxRows: Int? = nil) -> CGFloat {
         let lead = min(PrototypeLayout.smallGap, gap)
         guard pitch > 0, available.isFinite, available >= lead + pitch - gap else { return available }
-        let rows = ((available - lead + gap) / pitch).rounded(.down)
+        var rows = ((available - lead + gap) / pitch).rounded(.down)
+        if let maxRows, maxRows > 0 { rows = min(rows, CGFloat(maxRows)) }
         return lead + rows * pitch - gap
     }
 
@@ -348,6 +351,12 @@ struct PrototypeGuideTimelineJump: Equatable {
 
 /// Spare programme cells every built glass row should hold: its busiest neighbour's count and a margin, so a row reused for a
 /// busier channel mid-glide takes cells from its pool. Topped up only while the guide is still, `slice` per run-loop turn.
+/// How long a requested focus waits for its control: about a second of layout passes, then it is dropped.
+enum PrototypeGuideFocusRetry {
+    static let limit = 60
+    static func allows(attempt: Int) -> Bool { attempt <= limit }
+}
+
 enum PrototypeGuideCellWarmup {
     static let slice: CFTimeInterval = 0.003
     static func cellCount(busiestRow: Int) -> Int { min(32, max(16, busiestRow + 4)) }
@@ -1445,6 +1454,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         /// A requested focus (restoration, Now, a row move) waiting for its control to be drawn.
         private var pendingFocus: LiveTVGuideFocusTarget?
         private var pendingRetryScheduled = false
+        /// Retries of the same pending request. A request that can never land (its control is never drawn, or focus is already
+        /// there unreported) is dropped after `PrototypeGuideFocusRetry.limit`, so it cannot pull focus back every frame.
+        private var pendingRetries = 0
         /// Where a programmatic focus update should land. An update only takes effect when requested from an environment
         /// that holds focus, so it goes through this controller, which then prefers the target. From elsewhere on the page,
         /// SwiftUI brings focus into the list first and the list steers it to the target.
@@ -1586,6 +1598,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         }
 
         func requestFocus(_ target: LiveTVGuideFocusTarget) {
+            pendingRetries = 0
             requestFocus(target, scrolls: true)
         }
 
@@ -1604,6 +1617,10 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                   let view = cell.glass?.focusView(for: target) else { return }
             view.superview?.layoutIfNeeded()
             moveFocus(to: view, target: target)
+            // UIKit's own answer wins: the control may hold focus without having reported it as this target.
+            if glassFocused != target, UIFocusSystem.focusSystem(for: collectionView)?.focusedItem === view {
+                glassFocused = target
+            }
             if glassFocused == target {
                 // Already there, so no focus change reports it: confirm it now.
                 pendingFocus = nil
@@ -1618,7 +1635,14 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 pendingRetryScheduled = false
-                if let pendingFocus { requestFocus(pendingFocus, scrolls: false) }
+                guard let pendingFocus else { return }
+                pendingRetries += 1
+                guard PrototypeGuideFocusRetry.allows(attempt: pendingRetries) else {
+                    self.pendingFocus = nil
+                    pendingRetries = 0
+                    return
+                }
+                requestFocus(pendingFocus, scrolls: false)
             }
         }
 
@@ -1860,9 +1884,18 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
         /// the press to tvOS: at either end, while the timeline is browsed, or with the row not built.
         func moveVertically(down: Bool) -> Bool {
             guard takesVerticalPresses, let item = focusedItem, let index = rowIndex(of: item) else { return false }
+            // A released hold's landing is pending, and `prepareVerticalHold` moved it on: the press is taken.
+            if pendingHeldRow != nil { return true }
             let next = index + (down ? 1 : -1)
-            guard rowIDs.indices.contains(next),
-                  let cell = collectionView.cellForItem(at: IndexPath(item: next, section: 0)) as? Cell,
+            guard rowIDs.indices.contains(next) else { return false }
+            // Focus waits on a row scrolled out of the built rows (the focus search answers only the viewport, so Up
+            // found nothing above it): glide the list to the adjacent row and land there once it stops.
+            if collectionView.cellForItem(at: IndexPath(item: next, section: 0)) == nil, cardRect != nil {
+                pendingHeldRow = next
+                glideToReveal(row: next)
+                return true
+            }
+            guard let cell = collectionView.cellForItem(at: IndexPath(item: next, section: 0)) as? Cell,
                   cell.glassRowID == rowIDs[next], let glass = cell.glass,
                   let target = isInLeadingColumn(item) ? glass.plateTarget : glass.entryTarget,
                   let view = glass.focusView(for: target), view.canBecomeFocused else { return false }
@@ -1872,6 +1905,22 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
 
         private func prepareVerticalHold(movingDown: Bool) -> Bool {
             guard !rowIDs.isEmpty, let item = focusedItem, let index = rowIndex(of: item) else { return false }
+            if let pending = pendingHeldRow,
+               let next = PrototypeGuideVerticalScrollAccelerator.pendingLanding(
+                   pending, rowCount: rowIDs.count, movingDown: movingDown
+               ) {
+                // A released hold still lands once the list stops. This press goes on from that row, not from the row
+                // focus waits on: the glide may have scrolled it out of the built rows, and the press then found nothing
+                // above it and left focus stranded off screen.
+                pendingHeldRow = next
+                guideLayout.pinnedPressIndex = index
+                acceleratedHoldMovingDown = movingDown
+                acceleratedHoldInLeadingColumn = isLeadingColumnFocused
+                tapsAreQuick = true
+                lastVerticalPress = CACurrentMediaTime()
+                glideToReveal(row: next)
+                return true
+            }
             // Up at row 0 belongs to `topExit` (focus heading); Down at the last row has nowhere to go.
             if !movingDown, index == 0 { return false }
             if movingDown, index >= rowIDs.count - 1 { return false }
@@ -1890,7 +1939,9 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
 
         private func activateVerticalHold(movingDown: Bool) {
             guard !rowIDs.isEmpty else { cancelVerticalHold(); return }
-            let current = rowIndex(of: focusedItem) ?? guideLayout.pinnedPressIndex ?? 0
+            // A hold that starts while a landing is pending goes on from that row.
+            let current = pendingHeldRow ?? rowIndex(of: focusedItem) ?? guideLayout.pinnedPressIndex ?? 0
+            pendingHeldRow = nil
             if !movingDown, current == 0 { cancelVerticalHold(); return }
             if movingDown, current >= rowIDs.count - 1 { cancelVerticalHold(); return }
             acceleratedHoldMovingDown = movingDown
@@ -2389,6 +2440,13 @@ struct PrototypeGuideVerticalScrollAccelerator {
             ? min(rowCount - 1, clampedCurrent + step)
             : max(0, clampedCurrent - step)
         return target == clampedCurrent ? nil : target
+    }
+
+    /// Where a press taken while a released hold's landing is pending sends that landing: one row on, held at either end
+    /// (the press is still taken, so it never moves focus from the row focus waits on). Nil without a valid landing.
+    static func pendingLanding(_ pending: Int, rowCount: Int, movingDown: Bool) -> Int? {
+        guard (0..<rowCount).contains(pending) else { return nil }
+        return min(rowCount - 1, max(0, pending + (movingDown ? 1 : -1)))
     }
 }
 

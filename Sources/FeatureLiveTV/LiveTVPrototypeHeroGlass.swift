@@ -87,6 +87,7 @@ struct PrototypeGlassHero: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Placed the same whether or not a picture plays (`glassBacking` only changes the look), so playback doesn't move it.
                 .padding(.leading, Self.headingLeadingInset(layout, glass: glass, onSheet: false))
+                // The name and its count sit in the buttons' row.
                 .offset(y: Self.headingDropPoints(glass, onSheet: false))
             column
                 .frame(width: glass.ui(Self.columnWidth), alignment: .leading)
@@ -341,17 +342,24 @@ private struct PrototypeGlassIconButton: View {
     }
 }
 
-/// The guide's heading: the name in bold, the channel count and a grey chevron.
-/// Text only at rest; focus turns it into a white capsule whose padding reaches
-/// left so the name lines up with the channel numbers below. `items` are the stops of the menu row it belongs to
-/// (just the heading when it stands alone).
+/// The guide's heading: the filter's name in bold with a grey chevron, and under it the channel count in small grey type, both
+/// inside the buttons' row (Watch's height, on its line). Text only at rest; focus lifts the block onto glass whose padding
+/// reaches left so the name lines up with the channel numbers below. `items` are the stops of the menu row it belongs to (just
+/// the heading when it stands alone).
 struct PrototypeGlassHeading: View {
-    static let chevronGap: CGFloat = 6
-    static let chevronSize: CGFloat = 22
-    /// The count is smaller than the name (mock: 28 px beside a 33 px name), medium weight, baseline-aligned with it.
-    static let countScale: CGFloat = 0.86
-    /// The capsule's padding either side of its text.
+    /// The name (1080p `ui` sizes): a little larger than Watch's type, bold.
+    static let fontSize: CGFloat = 30
+    /// The count beside the name, smaller, baseline-aligned with it, in the hero's secondary ink.
+    static let countFontSize: CGFloat = 24
+    static let countGap: CGFloat = 10
+    /// The focusable block: Watch's height, so it sits in the buttons' row.
+    static let height = PrototypeGlassHero.buttonHeight
+    static let chevronGap: CGFloat = 8
+    static let chevronSize: CGFloat = 20
+    /// The block's padding either side of its text, so the name stays on the plate numbers' line.
     static let horizontalPadding: CGFloat = 22
+    /// The block's centre above the buttons' bottom line (the open filter list is placed by it).
+    static var centerAboveButtonsBottom: CGFloat { height / 2 }
     let inputs: PrototypeGlassHeroInputs
     var items: [LiveTVMenuRowItem] = [.heading]
     @Environment(\.liveTVGlassLayout) private var glass
@@ -370,16 +378,15 @@ private struct PrototypeGlassHeadingButton: View {
 
     var body: some View {
         Button(action: inputs.openHeading) {
-            // Watch's type: the name, then the smaller count (baseline-aligned with it) and the chevron, in the ink of Watch's
-            // time left.
+            // The name in bold, the smaller count beside it (baseline-aligned), then the chevron, in the ink of Watch's time left.
             HStack(spacing: glass.ui(PrototypeGlassHeading.chevronGap)) {
-                HStack(alignment: .firstTextBaseline, spacing: glass.ui(10)) {
+                HStack(alignment: .firstTextBaseline, spacing: glass.ui(PrototypeGlassHeading.countGap)) {
                     Text(verbatim: inputs.headingTitle)
                         .lineLimit(1)
                     Text(verbatim: inputs.headingCount)
-                        .font(.system(
-                            size: glass.ui(PrototypeGlassHero.buttonFontSize * PrototypeGlassHeading.countScale), weight: .medium))
+                        .font(.system(size: glass.ui(PrototypeGlassHeading.countFontSize), weight: .medium))
                         .monospacedDigit()
+                        .lineLimit(1)
                         .opacity(PrototypeGlassHero.buttonSecondaryOpacity)
                 }
                 Image(systemName: "chevron.down")
@@ -387,12 +394,13 @@ private struct PrototypeGlassHeadingButton: View {
                     .rotationEffect(.degrees(inputs.isHeadingOpen ? 180 : 0))
                     .opacity(PrototypeGlassHero.buttonSecondaryOpacity)
             }
-            .font(.system(size: glass.ui(PrototypeGlassHero.buttonFontSize), weight: .semibold))
+            .font(.system(size: glass.ui(PrototypeGlassHeading.fontSize), weight: .bold))
             .padding(.horizontal, glass.ui(PrototypeGlassHeading.horizontalPadding))
-            .frame(height: glass.ui(PrototypeGlassHero.buttonHeight))
+            .frame(height: glass.ui(PrototypeGlassHeading.height))
         }
-        .buttonStyle(PrototypeGlassHeadingStyle(glassBacking: inputs.glassBacking))
-        .accessibilityLabel(Text(verbatim: "\(inputs.headingTitle), \(inputs.headingCount)"))
+        .buttonStyle(PrototypeGlassHeadingStyle())
+        .accessibilityLabel(Text(verbatim: inputs.headingTitle))
+        .accessibilityValue(Text("\(inputs.headingCount) channels"))
         .accessibilityIdentifier(LiveTVMenuRowItem.heading.accessibilityIdentifier)
     }
 }
@@ -416,7 +424,7 @@ extension View {
 }
 
 /// Hosts a part of the menu row in the focus host that routes its presses (see `LiveTVMenuRowNavigation`), and makes Back
-/// there leave for the guide (R6). Without navigation the content is drawn as it is.
+/// there open the rail (R6), or return to the guide where there is none. Without navigation the content is drawn as it is.
 struct PrototypeGuideMenuRowFocus<Content: View>: View {
     let content: Content
     let navigation: PrototypeGuideMenuRowNavigation?
@@ -427,7 +435,9 @@ struct PrototypeGuideMenuRowFocus<Content: View>: View {
             PrototypeGuideMenuRowFocusHost(
                 content: content.onExitCommand {
                     // The press is spent here; the shell's own Back (the sidebar) ignores it.
-                    TVBackConsumption.closePanel("menuRow") { navigation.requestPlate(.lastFocusedItem) }
+                    TVBackConsumption.closePanel("menuRow") {
+                        if let openSidebar = navigation.openSidebar { openSidebar() } else { navigation.requestPlate(.lastFocusedItem) }
+                    }
                 },
                 navigation: navigation,
                 route: LiveTVMenuRowNavigation(items: items, canOpenSidebar: navigation.openSidebar != nil))
@@ -552,18 +562,28 @@ private struct PrototypeGlassHeadingFocusPreference: ViewModifier {
 }
 
 private struct PrototypeGlassHeadingStyle: ButtonStyle {
-    /// A picture plays under the guide: at rest the pill is a capsule of system glass (mockup `.abtn.ahead.glass`).
-    var glassBacking = false
     @Environment(\.isFocused) private var isFocused
+    @Environment(\.plozzReduceTransparency) private var reduceTransparency
+
+    /// At rest the heading is text and its chevron only; focus lifts it onto a capsule of system glass. Reduce Transparency and
+    /// systems without Liquid Glass keep the solid white capsule with black ink.
+    private var focusUsesGlass: Bool {
+        guard !reduceTransparency else { return false }
+        if #available(tvOS 26.0, *) { return true }
+        return false
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(isFocused ? Color.black : Color.white)
+            .foregroundStyle(isFocused && !focusUsesGlass ? Color.black : Color.white)
             .background {
                 if isFocused {
-                    Capsule().fill(Color.white)
-                } else if glassBacking, #available(tvOS 26.0, *) {
-                    Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
+                    // The buttons' shape: a capsule of their height.
+                    if focusUsesGlass, #available(tvOS 26.0, *) {
+                        Capsule().fill(.clear).glassEffect(.regular.tint(.white.opacity(0.12)), in: Capsule())
+                    } else {
+                        Capsule().fill(Color.white)
+                    }
                 }
             }
             .shadow(color: .black.opacity(isFocused ? 0 : 0.45), radius: 10, y: 1)

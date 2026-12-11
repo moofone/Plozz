@@ -556,7 +556,7 @@ final class LiveTVChannelScanCoordinatorTests: XCTestCase {
         XCTAssertEqual(builtIn.first?.channelIDs, ["ca-1"])
         XCTAssertEqual(LiveTVScanFilterOption.defaultSelectionID(in: builtIn), builtIn.first?.id)
 
-        // With saved Favourite Filters including one named "Canada", that saved filter is defaulted.
+        // With saved Smart Guides including one named "Canada", that saved filter is defaulted.
         let usFilter = model.createFavoriteFilter(tagIDs: [LiveTVFilterTagCatalog.tagID("United States")], name: "USA")
         let caFilter = model.createFavoriteFilter(tagIDs: [LiveTVFilterTagCatalog.tagID("Canada")], name: "Canada")
         XCTAssertNotNil(usFilter)

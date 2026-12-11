@@ -17,11 +17,10 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         let table: [(String, CGFloat, CGFloat)] = [
             ("rowH", l.rowHeight, 82), ("rowGap", l.rowGap, 10), ("cg", l.cellGap, 10), ("cellR", l.cellRadius, 24),
             ("rulerH", l.rulerHeight, 50), ("ruler to first row", l.rulerRowGap, 14), ("plateW (+8, as appleScreen)", l.plateWidth, 202 + 8),
-            ("fsCell", l.cellFontSize, 27), ("fsRuler", l.rulerFontSize, 24)]
+            ("fsCell", l.cellFontSize, 28), ("fsRuler", l.rulerFontSize, 24)]
         for (name, value, mockup) in table { XCTAssertEqual(value, mockup * u, accuracy: 0.001, name) }
-        // The plate scales its parts by rowHeight / 82, so the reference values give numW 49, pPad 8 and logoPad 22 once scaled.
+        // The plate scales its parts by rowHeight / 82, so the reference values give pPad 8 and logoPad 22 once scaled.
         let scale = l.rowHeight / 82
-        XCTAssertEqual(l.plateNumberWidth * scale, 49 * u, accuracy: 0.001)
         XCTAssertEqual(l.plateLeadingInset * scale, 8 * u, accuracy: 0.001)
         XCTAssertEqual(l.plateLogoTrailingInset * scale, 22 * u, accuracy: 0.001)
         XCTAssertEqual(l.windowMinutes, 180)
@@ -32,8 +31,8 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         let l = LiveTVGlassLayout.uhd4K
         XCTAssertEqual(l.leadingInset, (96 + 10) * u, accuracy: 0.001, "LX: PX + cg, both sides alike")
         XCTAssertEqual(l.trailingInset, 96 * u, accuracy: 0.001, "PX")
-        XCTAssertEqual(l.heroBlockBottom, z(330) * u, accuracy: 0.001, "hb")
-        XCTAssertEqual(l.guideTop, (z(330) + z(28)) * u, accuracy: 0.001, "gy")
+        XCTAssertEqual(l.heroBlockBottom, z(330) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "hb, lowered by the block drop")
+        XCTAssertEqual(l.guideTop, (z(330) + z(28)) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "gy")
         XCTAssertEqual(l.headingLeadingX, (96 + 10 + 8 - z(22)) * u, accuracy: 0.001, "heading")
         XCTAssertEqual(l.panelWidth, 760 * u, accuracy: 0.001)
         XCTAssertEqual(l.panelMargin, 40 * u, accuracy: 0.001)
@@ -61,7 +60,8 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         let available = canvas.height - 20 - listTop
         let pitch = layout.rowHeight + layout.rowGap
         let browsingRows = Int(((available - lead + layout.rowGap) / pitch).rounded(.down))
-        XCTAssertEqual(browsingRows, 10)
+        // The block drop leaves room for exactly the guide's nine rows (it was ten, capped to nine, with empty screen under them).
+        XCTAssertEqual(browsingRows, PrototypeLayout.guideVisibleRows)
         let sheetPlan = PrototypeGuideSheetPlan(glass: layout, canvas: canvas, rowCount: 50, displayScale: 2)
         XCTAssertEqual(sheetPlan.fitRows, 9)
         XCTAssertEqual(layout.windowSeconds, 3 * 3_600)

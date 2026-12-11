@@ -3,7 +3,7 @@ import XCTest
 
 /// The guide's own pages over a playing picture, on the production-wired screen (`LiveTVPrototypeView` in the pinned rail shell).
 ///
-/// The owner's rule: while the Favourite Filters page, the filter editor (new or edit) or Set Up My Channels is open, the screen is
+/// The owner's rule: while the Smart Guides page, the filter editor (new or edit) or Set Up My Channels is open, the screen is
 /// that page and the picture behind it, nothing else: no guide, rows, plates, hero, heading or app menu. Closing it brings the guide
 /// back as it was left: the same list (not rebuilt), the same offset and the same focus, with the picture still playing.
 @MainActor
@@ -21,15 +21,15 @@ final class LiveTVGlassPagesRemoteTests: XCTestCase {
         openTray(in: app)
         openFavouriteFiltersPage(in: app)
         try assertOnlyPageAndPicture("favourite-filters-page", reference: reference, region: .filtersPage, in: app)
-        choose("New Favourite Filter", in: app)
+        choose("New Smart Guide", in: app)
         XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 10),
                       "The editor did not open. \(app.debugDescription)")
         try assertOnlyPageAndPicture("new-favourite-filter", reference: reference, region: .wholeScreenSheet, in: app)
 
-        XCUIRemote.shared.press(.menu)   // editor → Favourite Filters page
-        XCTAssertTrue(app.buttons["New Favourite Filter"].waitForExistence(timeout: 10), app.debugDescription)
+        XCUIRemote.shared.press(.menu)   // editor → Smart Guides page
+        XCTAssertTrue(app.buttons["New Smart Guide"].waitForExistence(timeout: 10), app.debugDescription)
         try assertOnlyPageAndPicture("favourite-filters-page-after-editor", reference: reference, region: .filtersPage, in: app)
-        pressMenu(closing: "New Favourite Filter", in: app)   // page → tray
+        pressMenu(closing: "New Smart Guide", in: app)   // page → tray
         XCUIRemote.shared.press(.menu)   // tray → guide
         assertGuideRestored(to: before, in: app)
         capture("guide-after-new-favourite-filter", in: app)
@@ -49,8 +49,8 @@ final class LiveTVGlassPagesRemoteTests: XCTestCase {
         try assertOnlyPageAndPicture("edit-favourite-filter", reference: reference, region: .wholeScreenSheet, in: app)
 
         XCUIRemote.shared.press(.menu)   // editor → page
-        XCTAssertTrue(app.buttons["New Favourite Filter"].waitForExistence(timeout: 10), app.debugDescription)
-        pressMenu(closing: "New Favourite Filter", in: app)   // page → tray
+        XCTAssertTrue(app.buttons["New Smart Guide"].waitForExistence(timeout: 10), app.debugDescription)
+        pressMenu(closing: "New Smart Guide", in: app)   // page → tray
         XCUIRemote.shared.press(.menu)   // tray → guide
         assertGuideRestored(to: before, in: app)
         capture("guide-after-edit-favourite-filter", in: app)
@@ -73,8 +73,8 @@ final class LiveTVGlassPagesRemoteTests: XCTestCase {
         capture("guide-after-set-up-my-channels", in: app)
     }
 
-    /// Opt-in timing (`TEST_RUNNER_PLOZZ_GLASS_TIMING_CYCLES=<n>`): each cycle opens the tray, the Favourite Filters page and New
-    /// Favourite Filter, then Backs out to the guide. The app-side probe times every Select/Menu press to the first display frame
+    /// Opt-in timing (`TEST_RUNNER_PLOZZ_GLASS_TIMING_CYCLES=<n>`): each cycle opens the tray, the Smart Guides page and New
+    /// Smart Guide, then Backs out to the guide. The app-side probe times every Select/Menu press to the first display frame
     /// with focus moved, and the tray's Back to the first frame with the guide drawn again. Lines start `GLASS_TIMING`.
     func testGlassPagesOpenAndCloseTiming() throws {
         guard let cycles = ProcessInfo.processInfo.environment["PLOZZ_GLASS_TIMING_CYCLES"].flatMap(Int.init), cycles > 0 else {
@@ -90,10 +90,10 @@ final class LiveTVGlassPagesRemoteTests: XCTestCase {
             let start = timingEntries(timing).count
             openTray(in: app)
             openFavouriteFiltersPage(in: app)
-            choose("New Favourite Filter", in: app)
+            choose("New Smart Guide", in: app)
             XCTAssertTrue(editorNote.waitForExistence(timeout: 10))
             XCUIRemote.shared.press(.menu)
-            XCTAssertTrue(app.buttons["New Favourite Filter"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["New Smart Guide"].waitForExistence(timeout: 10))
             XCUIRemote.shared.press(.menu)
             XCTAssertTrue(app.buttons["Set Up My Channels"].waitForExistence(timeout: 10))
             XCUIRemote.shared.press(.menu)
@@ -166,8 +166,8 @@ final class LiveTVGlassPagesRemoteTests: XCTestCase {
     }
 
     private func openFavouriteFiltersPage(in app: XCUIApplication) {
-        choose("Edit Favourite Filters", in: app)
-        XCTAssertTrue(app.buttons["New Favourite Filter"].waitForExistence(timeout: 10), app.debugDescription)
+        choose("Edit Smart Guides", in: app)
+        XCTAssertTrue(app.buttons["New Smart Guide"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(savedFilterRow(in: app).exists, app.debugDescription)
     }
 
@@ -180,7 +180,7 @@ final class LiveTVGlassPagesRemoteTests: XCTestCase {
                        "\(control) did not close", file: file, line: line)
     }
 
-    /// The saved filter's row on the Favourite Filters page ("Canada News, <count>"; the tray lists it by name alone).
+    /// The saved filter's row on the Smart Guides page ("Canada News, <count>"; the tray lists it by name alone).
     private func savedFilterRow(in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Canada News,'")).firstMatch
     }
@@ -202,7 +202,7 @@ final class LiveTVGlassPagesRemoteTests: XCTestCase {
         case wholeScreenSheet
         /// Set Up My Channels: from the heading's leading edge (less 12) to 40 pt from the right, 40 pt from top and bottom.
         case lineupSheet
-        /// The Favourite Filters page at the heading's place: everything right of the tray's width is outside it.
+        /// The Smart Guides page at the heading's place: everything right of the tray's width is outside it.
         case filtersPage
 
         /// Bands outside the panel, as fractions of the screen; each avoids the fixture's own diagnostics (metrics at the top

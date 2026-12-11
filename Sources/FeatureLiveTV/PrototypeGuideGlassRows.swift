@@ -14,8 +14,6 @@ import UIKit
 
 /// What a row's plate shows, decided before the row is drawn (the station mark is one lookup in memory).
 struct PrototypeGuideGlassPlateModel: Equatable {
-    var showsNumber: Bool
-    var numberDigits: Int
     var mark: LiveTVGuideStationMarkRead
     var qualityBadge: String?
     var isLightTheme: Bool
@@ -55,6 +53,8 @@ struct PrototypeGuideGlassRowModel: Equatable {
     let locale: Locale
     let timeZone: TimeZone
     let calendar: Calendar
+    /// 2 with Guide density Dense: a title that does not fit takes a second line before it is cut.
+    var titleLines = 1
 
     var section: LiveTVGuideSection { row.section }
     var stationWidth: CGFloat { PrototypeLayout.stationWidth(for: width) }
@@ -110,7 +110,7 @@ struct PrototypeGuideGlassRowModel: Equatable {
             && selectionMarked == other.selectionMarked && offersReminders == other.offersReminders
             && reminders == other.reminders && plate == other.plate && animatesBars == other.animatesBars
             && isRightToLeft == other.isRightToLeft && locale == other.locale && timeZone == other.timeZone
-            && calendar == other.calendar
+            && calendar == other.calendar && titleLines == other.titleLines
     }
 }
 
@@ -643,6 +643,7 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         clipsToBounds = true
         layer.cornerCurve = .continuous
         layer.cornerRadius = PrototypeLayout.programRadius
+        layer.borderColor = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
         track.isUserInteractionEnabled = false
         track.backgroundColor = UIColor.black.withAlphaComponent(PrototypePlayingGlass.focusedTrackOpacity)
         addSubview(track)
@@ -682,7 +683,13 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         let redraws = content != self.content || !model.drawsSame(as: self.model)
         self.content = content
         self.model = model
+        let old = self.target
         self.target = target
+        // Focus stays on this cell when it is given another programme: report the move (see the plate's `retarget`).
+        if hasFocus, let old, old != target, let row {
+            row.focusChanged(old, isFocused: false)
+            row.focusChanged(target, isFocused: true)
+        }
         hold.action = row?.actions.onProgramHold.map { hold in
             if case .program(let program, _, _, _) = content { return { frame in hold(program, frame) } }
             return { frame in hold(nil, frame) }
@@ -699,6 +706,10 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             }
         }
         guard redraws else { return }
+        if title.numberOfLines != model.titleLines {
+            title.numberOfLines = model.titleLines
+            inkTitle.numberOfLines = model.titleLines
+        }
         // Every cell is rounded on all sides, a programme that began before the window too: the focus card that
         // glides between rows is rounded, so a flat leading side would change shape as the cell takes the look over.
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner]
@@ -795,6 +806,9 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         backgroundColor = lit ? .white : UIColor.white.withAlphaComponent(tone.fillOpacity)
+        // A resting cell's glass edge; the white card has none.
+        let rimWidth: CGFloat = lit ? 0 : 1
+        if layer.borderWidth != rimWidth { layer.borderWidth = rimWidth }
         track.isHidden = !(lit && tone == .onNow)
         let weight: UIFont.Weight = lit && isProgram ? .semibold : .medium
         Self.setFont(Self.font(model.fontSize, weight), on: title)
@@ -941,9 +955,9 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
                                     width: size.width, height: size.height)
             available -= size.width + gap
         }
-        let titleWidth = min(max(0, available), ceil(title.intrinsicContentSize.width))
-        let lineHeight = ceil(title.font.lineHeight)
-        title.frame = CGRect(x: place(x, titleWidth), y: (height - lineHeight) / 2, width: titleWidth, height: lineHeight)
+        let titleSize = Self.titleSize(title, available: available)
+        let titleWidth = titleSize.width
+        title.frame = CGRect(x: place(x, titleWidth), y: (height - titleSize.height) / 2, width: titleWidth, height: titleSize.height)
         if let loopTag, tagWidth > 0 {
             let tagHeight = ceil(loopTag.font.lineHeight)
             loopTag.frame = CGRect(x: place(x + titleWidth + spacing, tagWidth), y: (height - tagHeight) / 2,
@@ -955,16 +969,29 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         if let inkRect, !inkClip.isHidden { placeInk(in: inkRect) }
     }
 
+    /// A title's size in `available` width: its one line, or, when it may take more (Guide density Dense) and one line
+    /// would be cut, the full width and as many lines as it needs up to its limit.
+    static func titleSize(_ label: UILabel, available: CGFloat) -> CGSize {
+        let available = max(0, available)
+        let single = ceil(label.intrinsicContentSize.width)
+        let lineHeight = ceil(label.font.lineHeight)
+        guard label.numberOfLines > 1, single > available, available > 0 else {
+            return CGSize(width: min(available, single), height: lineHeight)
+        }
+        let fit = label.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
+        return CGSize(width: available, height: min(ceil(fit.height), lineHeight * CGFloat(label.numberOfLines)))
+    }
+
     /// The focused look's layout: the same steps as `layoutSubviews` with the semibold title.
     private func layOutInk() {
         guard inkFramesStale, let layout = inkLayout else { return }
         inkFramesStale = false
         let width = bounds.width, height = bounds.height
         func place(_ x: CGFloat, _ w: CGFloat) -> CGFloat { layout.rtl ? width - x - w : x }
-        let inkTitleWidth = min(max(0, layout.available), ceil(inkTitle.intrinsicContentSize.width))
-        let inkLineHeight = ceil(inkTitle.font.lineHeight)
-        inkTitleFrame = CGRect(x: place(layout.x, inkTitleWidth), y: (height - inkLineHeight) / 2,
-                               width: inkTitleWidth, height: inkLineHeight)
+        let inkSize = Self.titleSize(inkTitle, available: layout.available)
+        let inkTitleWidth = inkSize.width
+        inkTitleFrame = CGRect(x: place(layout.x, inkTitleWidth), y: (height - inkSize.height) / 2,
+                               width: inkTitleWidth, height: inkSize.height)
         if let loopTag, layout.tagWidth > 0 {
             let tagHeight = ceil(loopTag.font.lineHeight)
             inkTagFrame = CGRect(x: place(layout.x + inkTitleWidth + layout.spacing, layout.tagWidth),
@@ -1254,14 +1281,13 @@ final class PrototypeGuideGlassReminder: UIView {
 // MARK: - Plate
 
 /// The channel plate (mockup `.plate.lg`): transparent at rest, a white 20% fill when focused; it never scales. It draws the
-/// number when numbers are shown, then the synced logo (or the name, or a sport glyph) from memory only.
+/// synced logo (or the name, or a sport glyph) from memory only.
 @MainActor
 final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
     weak var row: PrototypeGuideGlassRow?
     private(set) var target: LiveTVGuideFocusTarget?
     private var model: PrototypeGuideGlassRowModel?
     private var hasFocusLook = false
-    private let number = UILabel()
     private let logo = GuideChannelLogoView()
     private let name = UILabel()
     private let nameBadge = UILabel()
@@ -1277,14 +1303,11 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         clipsToBounds = false
         layer.cornerCurve = .continuous
         layer.cornerRadius = PrototypeLayout.rowRadius
-        for view in [number, name, nameBadge] as [UIView] {
+        for view in [name, nameBadge] as [UIView] {
             view.isUserInteractionEnabled = false
             addSubview(view)
         }
         addSubview(logo)
-        number.numberOfLines = 1
-        number.adjustsFontSizeToFitWidth = true
-        number.minimumScaleFactor = PrototypeGuidePlateContent.numberMinimumScale
         name.numberOfLines = 2
         name.textAlignment = .center
         name.adjustsFontSizeToFitWidth = true
@@ -1303,7 +1326,8 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
     func apply(_ model: PrototypeGuideGlassRowModel, actions: PrototypeGuideGlassRowActions, redraws: Bool) {
         let previous = self.model
         self.model = model
-        target = .channel(model.channel.id, section: model.section)
+        let target = LiveTVGuideFocusTarget.channel(model.channel.id, section: model.section)
+        retarget(to: target, keepingFocus: hasFocusLook)
         hold.action = actions.onProgramHold.map { hold in { frame in hold(nil, frame) } }
         let mode: Mode = model.selectionAction != nil ? .selection
             : actions.onChannelSelect != nil ? .select : actions.selectForPreview != nil ? .preview : .menu
@@ -1362,11 +1386,6 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         name.isHidden = true
         nameBadge.isHidden = true
         glyph?.isHidden = true
-        number.isHidden = !plate.showsNumber
-        if plate.showsNumber {
-            number.text = String(model.channel.number)
-            number.font = .monospacedDigitSystemFont(ofSize: 25 * scale, weight: .medium)
-        }
         switch plate.mark {
         case .unsynced:
             // Not a synced channel: the SwiftUI plate draws it (loader, placeholder screening). Rare in a synced lineup.
@@ -1385,7 +1404,6 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
                 addSubview(host.view)
                 fallback = host
             }
-            number.isHidden = true
             return
         case .logo(let identity, let regionLabel):
             fallback?.view.isHidden = true
@@ -1431,21 +1449,14 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         }
     }
 
-    private var numberWidth: CGFloat {
-        guard let model else { return 0 }
-        return PrototypeGuidePlateContent.numberColumn(
-            showsNumber: model.plate.showsNumber, digits: max(String(model.channel.number).count, model.plate.numberDigits),
-            scale: scale, layoutWidth: PrototypeLayout.plateNumberWidth * scale)
-    }
-
     private var zoneWidth: CGFloat {
         guard let model else { return 1 }
-        return max(1, model.stationWidth - (PrototypeLayout.plateLeadingInset + PrototypeLayout.plateLogoTrailingInset) * scale
-                    - numberWidth)
+        return max(1, model.stationWidth - (PrototypeLayout.plateLeadingInset + PrototypeLayout.plateLogoTrailingInset) * scale)
     }
 
     private func logoCellSize(_ model: PrototypeGuideGlassRowModel) -> CGSize {
-        CGSize(width: PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: zoneWidth, scale: scale), height: model.rowHeight)
+        CGSize(width: PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: zoneWidth, scale: scale),
+               height: PrototypeGuidePlateContent.logoCellHeight(rowHeight: model.rowHeight))
     }
 
     override func layoutSubviews() {
@@ -1460,20 +1471,15 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         fallback?.view.frame = bounds
         let scale = self.scale
         let leading = PrototypeLayout.plateLeadingInset * scale
-        let numberWidth = self.numberWidth
-        if !number.isHidden {
-            let lineHeight = ceil(number.font.lineHeight)
-            number.frame = CGRect(x: place(leading, numberWidth), y: (height - lineHeight) / 2 - 0.7 * scale,
-                                  width: numberWidth, height: lineHeight)
-            number.textAlignment = rtl ? .right : .left
-        }
-        let zoneX = leading + numberWidth
+        let zoneX = leading
         let zone = zoneWidth
         let cell = logoCellSize(model)
-        logo.frame = CGRect(x: place(zoneX + (zone - cell.width) / 2, cell.width), y: 0, width: cell.width, height: cell.height)
+        // The logo's cell is taller than the row (see `logoScale`), centred on it.
+        let cellY = (height - cell.height) / 2
+        logo.frame = CGRect(x: place(zoneX + (zone - cell.width) / 2, cell.width), y: cellY, width: cell.width, height: cell.height)
         if let glyph, !glyph.isHidden {
             let inset = min(cell.width, cell.height) * 0.18
-            glyph.frame = CGRect(x: place(zoneX + (zone - cell.width) / 2, cell.width), y: 0,
+            glyph.frame = CGRect(x: place(zoneX + (zone - cell.width) / 2, cell.width), y: cellY,
                                  width: cell.width, height: cell.height).insetBy(dx: inset, dy: inset)
         }
         if !name.isHidden {
@@ -1504,6 +1510,16 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         return row.canFocus(target)
     }
 
+    /// Focus stays on this view when it is given another channel (the list's rows were replaced, a filter applied): report the
+    /// move, or the list goes on believing the old channel is focused and keeps asking for the new one.
+    private func retarget(to new: LiveTVGuideFocusTarget, keepingFocus: Bool) {
+        let old = target
+        target = new
+        guard keepingFocus, let old, old != new, let row else { return }
+        row.focusChanged(old, isFocused: false)
+        row.focusChanged(new, isFocused: true)
+    }
+
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         let focused = context.nextFocusedItem === self
@@ -1519,7 +1535,6 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         backgroundColor = lit ? UIColor.white.withAlphaComponent(PrototypePlayingGlass.focusedPlateFillOpacity) : .clear
-        number.textColor = UIColor.white.withAlphaComponent(lit ? 0.62 : 0.40)
         CATransaction.commit()
     }
 

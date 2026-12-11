@@ -177,15 +177,20 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
     }
 
     #if os(tvOS)
-    func testTheHeadingWidthMeasuresTheSmallerCount() {
-        // A smaller count makes the pill (and the tray sized from it) narrower than one set in the name's size.
-        let width = LiveTVGlassQuickMenuLayout.headingWidth(title: "My Channels", count: "9.6k")
-        let atNameSize = (2 * PrototypeGlassHeading.horizontalPadding
-            + LiveTVGlassTextMeasure.width("My Channels", size: PrototypeGlassHero.buttonFontSize, weight: .semibold) + 10
-            + LiveTVGlassTextMeasure.width("9.6k", size: PrototypeGlassHero.buttonFontSize, weight: .semibold)
-            + PrototypeGlassHeading.chevronGap + PrototypeGlassHeading.chevronSize).rounded(.up)
-        XCTAssertLessThan(width, atNameSize)
-        XCTAssertEqual(PrototypeGlassHeading.countScale, 0.86, accuracy: 0.001)
+    func testTheHeadingIsOneLineOfNameCountAndChevron() {
+        let name = LiveTVGlassTextMeasure.width("My Channels", size: PrototypeGlassHeading.fontSize, weight: .bold)
+        let count = LiveTVGlassTextMeasure.width("9.6k", size: PrototypeGlassHeading.countFontSize, weight: .medium)
+        XCTAssertEqual(LiveTVGlassQuickMenuLayout.headingWidth(title: "My Channels", count: "9.6k"),
+                       (2 * PrototypeGlassHeading.horizontalPadding + name + PrototypeGlassHeading.countGap + count
+                        + PrototypeGlassHeading.chevronGap + PrototypeGlassHeading.chevronSize).rounded(.up))
+        // A longer count widens it.
+        XCTAssertGreaterThan(LiveTVGlassQuickMenuLayout.headingWidth(title: "TV", count: "120k"),
+                             LiveTVGlassQuickMenuLayout.headingWidth(title: "TV", count: "9"))
+        // It sits in the buttons' row: the name a little larger than Watch's type, the count smaller than the name.
+        XCTAssertEqual(PrototypeGlassHeading.height, PrototypeGlassHero.buttonHeight)
+        XCTAssertGreaterThan(PrototypeGlassHeading.fontSize, PrototypeGlassHero.buttonFontSize)
+        XCTAssertLessThan(PrototypeGlassHeading.countFontSize, PrototypeGlassHeading.fontSize)
+        XCTAssertLessThanOrEqual(PrototypeGlassHeading.fontSize * 1.2, PrototypeGlassHeading.height)
     }
     #endif
 

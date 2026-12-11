@@ -102,10 +102,6 @@ final class LiveTVStableChannelNumberModelTests: XCTestCase {
         XCTAssertEqual(try store.load().stableChannelNumbers.number(for: "peer"), 9)
     }
 
-    func testChannelNumbersAreHiddenUntilTheSettingTurnsThemOn() {
-        XCTAssertFalse(LiveTVPrototypeModel().showsChannelNumbers)
-    }
-
     func testAModelWithoutAPreferencesStoreShowsTheNumbersItWasGiven() {
         let model = LiveTVPrototypeModel(channels: [channel("a", providerNumber: 101)])
         XCTAssertEqual(numbers(model), ["a": 101])

@@ -3,10 +3,10 @@ import CoreModels
 import FeatureLiveTVCore
 import Foundation
 
-// Pure entry, geometry and draft logic for the Favourite Filters page, its hold menu and the tag picker. No SwiftUI, so it compiles
+// Pure entry, geometry and draft logic for the Smart Guides page, its hold menu and the tag picker. No SwiftUI, so it compiles
 // and is tested on every platform; the views that use it are tvOS-only. Sizes are the mockup's 1080p values (`listPanel`, `tagLayout`).
 
-// MARK: - Favourite Filters page
+// MARK: - Smart Guides page
 
 /// One saved filter as the page lists it.
 struct LiveTVGlassFilterRow: Identifiable, Equatable {
@@ -30,12 +30,12 @@ enum LiveTVGlassFavouriteFiltersPlan {
     /// The gap between the page and its hold menu.
     static let holdMenuGap: CGFloat = 16
 
-    /// "‹ Favourite Filters", New Favourite Filter, a divider, the filters (count and ›), then the hold hint. The hint is left out
+    /// "‹ Smart Guides", New Smart Guide, a divider, the filters (count and ›), then the hold hint. The hint is left out
     /// when there is nothing to hold. Kids' Channels has no page in the app, so its label and row are not offered.
     static func items(rows: [LiveTVGlassFilterRow]) -> [LiveTVGlassListItem] {
         var items: [LiveTVGlassListItem] = [
-            .title(id: backRowID, text: String(localized: "Favourite Filters")),
-            .row(.init(id: newRowID, title: String(localized: "New Favourite Filter"), icon: "plus")),
+            .title(id: backRowID, text: String(localized: "Smart Guides")),
+            .row(.init(id: newRowID, title: String(localized: "New Smart Guide"), icon: "plus")),
             .divider(id: "filters")
         ]
         items += rows.map {
@@ -129,8 +129,8 @@ enum LiveTVGlassTagPickerNote: Equatable {
     var text: String {
         switch self {
         case .pickTags: String(localized: "Pick tags — channels must have them all")
-        case .duplicate: String(localized: "Already a favourite filter")
-        case .saveFailed: String(localized: "Couldn’t save the filter")
+        case .duplicate: String(localized: "Already a Smart Guide")
+        case .saveFailed: String(localized: "Couldn’t save the Smart Guide")
         case let .channels(count):
             count == 1 ? String(localized: "1 channel") : String(localized: "\(count.formatted()) channels")
         }
@@ -163,7 +163,7 @@ struct LiveTVGlassTagPickerDraft: Equatable {
 
     /// The title says what you are doing; the name is in the box below it.
     var title: String {
-        editingID == nil ? String(localized: "New Favourite Filter") : String(localized: "Edit Favourite Filter")
+        editingID == nil ? String(localized: "New Smart Guide") : String(localized: "Edit Smart Guide")
     }
 
     /// What the name box shows: the typed name, else the tags' own name (drawn grey), else nothing.
@@ -294,7 +294,7 @@ enum LiveTVGlassTagMoreMenu {
         return [
             Row(
                 kind: .saveDefault, title: String(localized: "Save as Default"),
-                subtitle: String(localized: "New filters start with \(name(draftTagIDs))"), isEnabled: canSave),
+                subtitle: String(localized: "New Smart Guides start with \(name(draftTagIDs))"), isEnabled: canSave),
             Row(
                 kind: .restoreDefault, title: String(localized: "Restore Default"),
                 subtitle: defaultTagIDs.isEmpty ? String(localized: "No default saved") : name(defaultTagIDs), isEnabled: canRestore)

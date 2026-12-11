@@ -183,11 +183,7 @@ public struct LiveChannelPlayerView: View {
     }
 
     private var allowsDisplayMatching: Bool {
-        #if os(tvOS)
-        isExpanded || isMultiview
-        #else
-        true
-        #endif
+        LiveChannelDisplayPolicy.matchesDisplay(isExpanded: isExpanded, isMultiview: isMultiview)
     }
 
     private var hasInlineControls: Bool {
@@ -1137,13 +1133,7 @@ public struct LiveChannelPlayerView: View {
         .init(source: source, reportingID: reportingID, allowsDisplayMatching: allowsDisplayMatching)
     }
 
-    private var liveDisplayFadesEnabled: Bool {
-        #if os(tvOS)
-        true
-        #else
-        false
-        #endif
-    }
+    private var liveDisplayFadesEnabled: Bool { LiveChannelDisplayPolicy.fadesDisplayChanges }
 
     private func updateDisplayTransition() {
         guard let model, sourceMatchesCurrentModel else { return }
@@ -3342,3 +3332,19 @@ private struct LiveChannelInterruption {
     }
 }
 #endif
+
+/// Live TV never asks the Apple TV to change its display mode. Matching a channel's frame rate or dynamic range blanked the
+/// screen on every move between the guide and full screen, so live channels keep the TV's menu format and need no fade.
+/// Movies and episodes still match through `PlayerView`.
+enum LiveChannelDisplayPolicy {
+    static func matchesDisplay(isExpanded: Bool, isMultiview: Bool) -> Bool {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
+    }
+
+    /// No mode change, so nothing to hide behind a black fade.
+    static var fadesDisplayChanges: Bool { false }
+}

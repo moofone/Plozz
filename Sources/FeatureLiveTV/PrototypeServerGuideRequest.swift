@@ -34,6 +34,29 @@ struct PrototypeServerGuideRequest: Equatable {
         self.to = to
     }
 
+    /// Channels fetched together once the screen's rows are in: small, so each request lands quickly and a move that
+    /// restarts the load loses little.
+    static let prefetchBatchSize = 40
+
+    /// Every other server channel in the guide, nearest the rows already requested first, so the whole guide is filled
+    /// before it is scrolled to.
+    static func remainingChannelIDs(
+        rows: [LiveTVGuideRowID], requested: [String],
+        references: [String: LiveTVServerChannelReference], enabledSourceIDs: Set<String>
+    ) -> [String] {
+        let done = Set(requested)
+        let center = requested.first.flatMap { first in rows.firstIndex { $0.channelID == first } } ?? 0
+        var seen = done
+        return rows.indices
+            .sorted { abs($0 - center) == abs($1 - center) ? $0 < $1 : abs($0 - center) < abs($1 - center) }
+            .compactMap { index -> String? in
+                let id = rows[index].channelID
+                guard let reference = references[id], enabledSourceIDs.contains(reference.sourceID),
+                      seen.insert(id).inserted else { return nil }
+                return id
+            }
+    }
+
     static func nearbyChannelIDs(
         rows: [LiveTVGuideRowID], anchorIndex: Int?, limit: Int
     ) -> [String] {

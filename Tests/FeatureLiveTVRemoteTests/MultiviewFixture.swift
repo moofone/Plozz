@@ -351,7 +351,7 @@ private enum LiveTVRootFixtureStorage {
     /// long-titled cell: the bell alone fits there) and "Overnight Replay". The channels share start times, so one-reminder-per-start
     /// can be seen across rows. The toast and the transient status are hosted too (`reminder-toast-probe`).
     static let upcoming = ProcessInfo.processInfo.arguments.contains("--live-root-upcoming")
-    /// `--live-root-filters`: a profile namespace made for this launch, with four favourite filters already in it (the three below and the
+    /// `--live-root-filters`: a profile namespace made for this launch, with four Smart Guides already in it (the three below and the
     /// Debug seed "Canada News"), so the filter list's order, options and move mode start from the same list every time.
     static let filterNamespace: String? = {
         guard ProcessInfo.processInfo.arguments.contains("--live-root-filters") else { return nil }
@@ -792,8 +792,7 @@ private struct MultiviewFocusDiagnostics: UIViewRepresentable {
 
 private struct LiveTVRootFixtureSettings: LiveTVViewSettingsStoring {
     func load() -> LiveTVViewSettings {
-        .init(autoPreview: false, previewAfterWatching: !LiveTVRootFixtureStorage.testsInstantGuideEscape,
-              hasChosenAutoPreview: true)
+        .init(autoPreview: false, hasChosenAutoPreview: true)
     }
     func save(_ settings: LiveTVViewSettings) {}
 }

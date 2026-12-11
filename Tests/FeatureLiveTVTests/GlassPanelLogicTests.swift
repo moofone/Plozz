@@ -124,7 +124,7 @@ final class GlassPanelLogicTests: XCTestCase {
         XCTAssertGreaterThan(long.width, 520)
     }
 
-    /// New Favourite Filter and Search are large rows after the filters, under one hairline; they are there with or without filters.
+    /// New Smart Guide and Search are large rows after the filters, under one hairline; they are there with or without filters.
     func testNewFilterAndSearchAreLargeRowsAfterTheFilters() {
         let without = LiveTVGlassQuickMenuLayout(
             entries: [entry("all", .myChannels), entry("new", .newFilter), entry("search", .search)], headingWidth: 0)

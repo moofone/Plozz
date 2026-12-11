@@ -6,20 +6,38 @@ import XCTest
 
 /// The glass behind the guide over a playing picture is placed from the plain layout, so playback starting moves nothing.
 final class PrototypeGuideBackingTests: XCTestCase {
-    func testTheBackingHoldsTheRulerAndRowsFromThePlainLayoutAndRunsOffTheBottom() {
+    func testTheBackingHoldsTheRulerAndRowsFromThePlainLayoutAndEndsUnderTheLastRow() {
         let glass = LiveTVGlassLayout.hd1080
         let canvas = CGSize(width: 1920, height: 1080)
-        let (frame, radius) = PrototypeGuideBacking.placement(glass: glass, canvas: canvas)
+        let rowsBottom: CGFloat = 1_000
+        let (frame, radius) = PrototypeGuideBacking.placement(glass: glass, canvas: canvas, rowsBottom: rowsBottom)
         let padding = PrototypePlayingGlass.sheetPadding * glass.pixelScale
         // Just above the ruler, which stays where the plain layout puts it.
         XCTAssertEqual(frame.minY, glass.guideTop - glass.ui(PrototypePlayingGlass.rulerInset))
         XCTAssertEqual(glass.guideSheetDrop, 0)
         XCTAssertLessThan(frame.minY, glass.guideTop)
-        // Round the plates and programmes, its bottom corners off screen.
+        // Round the plates and programmes, ending the gap under the last row.
         XCTAssertEqual(frame.minX, glass.leadingInset - padding)
         XCTAssertEqual(frame.maxX, canvas.width - glass.trailingInset - glass.cellGap + padding)
-        XCTAssertEqual(frame.maxY, canvas.height + radius)
+        XCTAssertEqual(frame.maxY, rowsBottom + padding)
         XCTAssertEqual(radius, glass.cellRadius + padding)
+        // Never past the screen's bottom edge; without the list's bounds, its bottom corners go off screen.
+        XCTAssertEqual(PrototypeGuideBacking.placement(glass: glass, canvas: canvas, rowsBottom: 1_075).frame.maxY, canvas.height)
+        XCTAssertEqual(PrototypeGuideBacking.placement(glass: glass, canvas: canvas, rowsBottom: nil).frame.maxY,
+                       canvas.height + radius)
+    }
+
+    @MainActor
+    func testTheListShowsAtMostNineWholeRows() {
+        XCTAssertEqual(PrototypeLayout.guideVisibleRows, 9)
+        // Room for eleven rows of pitch 92 (gap 10): nine are kept.
+        let lead = min(PrototypeLayout.smallGap, 10)
+        let height = PrototypeGuideCollectionLayout.wholeRowsHeight(
+            available: lead + 11 * 92 - 10, pitch: 92, gap: 10, maxRows: PrototypeLayout.guideVisibleRows)
+        XCTAssertEqual(height, lead + 9 * 92 - 10)
+        // Fewer fit: fewer kept.
+        XCTAssertEqual(PrototypeGuideCollectionLayout.wholeRowsHeight(available: lead + 5 * 92 - 10, pitch: 92, gap: 10, maxRows: 9),
+                       lead + 5 * 92 - 10)
     }
 }
 #endif

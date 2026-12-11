@@ -5,16 +5,8 @@ import XCTest
 
 @MainActor
 final class LiveTVChannelTagTests: XCTestCase {
-    func testTagsAreComputedWithCleaningOffAndTheNameIsUnchanged() {
-        let model = LiveTVPrototypeModel(channels: [channel("a", "CA EN: CBC CALGARY HD")])
-        model.cleanChannelNames = false
-        XCTAssertEqual(model.channel(id: "a")?.name, "CA EN: CBC CALGARY HD")
-        XCTAssertEqual(model.channel(id: "a")?.tags, [.country("CA"), .language("EN"), .hd])
-    }
-
     func testCleaningRemovesWhatBecameATag() {
         let model = LiveTVPrototypeModel(channels: [channel("a", "CA EN: CBC CALGARY HD")])
-        model.cleanChannelNames = true
         XCTAssertEqual(model.channel(id: "a")?.name, "CBC CALGARY")
         XCTAssertEqual(model.channel(id: "a")?.tags, [.country("CA"), .language("EN"), .hd])
     }
@@ -32,7 +24,6 @@ final class LiveTVChannelTagTests: XCTestCase {
 
     func testNonIPTVChannelsAreNeverParsed() {
         let model = LiveTVPrototypeModel(channels: [channel("p", "CA EN: Movie HD", source: .plex)])
-        model.cleanChannelNames = true
         XCTAssertEqual(model.channel(id: "p")?.name, "CA EN: Movie HD")
         XCTAssertEqual(model.channel(id: "p")?.tags, [])
     }

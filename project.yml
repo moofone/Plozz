@@ -34,6 +34,9 @@ settings:
     # when set (mirrors the CURRENT_PROJECT_VERSION bake). Kept OUT of git — the
     # DSN is supplied via the untracked .env.fastlane / environment, never here.
     PLOZZ_SENTRY_DSN: ""
+    # CloudKit container for local builds signed with another team (e.g. iCloud.com.moofone.Plozz with
+    # App/Resources/Plozz.personal.entitlements). Empty: the shipping iCloud.com.thatcube.Plozz.
+    PLOZZ_CLOUD_CONTAINER: ""
     # Release channel this binary was built for ("testflight" / "production").
     # Empty for local/device builds, which fall back to runtime detection.
     # tools/generate-project.sh bakes the PLOZZ_RELEASE_CHANNEL env var here; the
@@ -133,6 +136,7 @@ targets:
         # from the PLOZZ_SENTRY_DSN build setting (empty unless baked in), so
         # builds without a DSN never send anything.
         PlozzSentryDSN: "$(PLOZZ_SENTRY_DSN)"
+        PlozzCloudContainer: "$(PLOZZ_CLOUD_CONTAINER)"
         # Build-time release channel, authoritative over receipt sniffing. Empty
         # for local builds, which fall back to runtime detection.
         PlozzReleaseChannel: "$(PLOZZ_RELEASE_CHANNEL)"
@@ -382,6 +386,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
         PlozzSentryDSN: "$(PLOZZ_SENTRY_DSN)"
+        PlozzCloudContainer: "$(PLOZZ_CLOUD_CONTAINER)"
         PlozzReleaseChannel: "$(PLOZZ_RELEASE_CHANNEL)"
         PlozzReleaseID: "$(PLOZZ_RELEASE_ID)"
         PlozzReleaseVersion: "$(PLOZZ_RELEASE_VERSION)"

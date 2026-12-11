@@ -2,7 +2,6 @@
 import SwiftUI
 
 public extension EnvironmentValues {
-    @Entry var liveTVChannelNamePreviewSamples: [String] = []
     @Entry var liveTVShowsActivityInHeader = false
 }
 

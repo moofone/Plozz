@@ -109,12 +109,11 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
         tapVisible(app.buttons["live-tv-guide-preferences"], in: app)
         XCTAssertTrue(app.navigationBars["Guide preferences"].waitForExistence(timeout: 5))
         app.switches["Recently watched"].tap()
-        waitForSavedPreferences("Recent false favorites false", in: app)
+        waitForSavedPreferences("Recent false", in: app)
         app.navigationBars.buttons.firstMatch.tap()
         tapVisible(app.buttons["live-tv-channel-visibility"], in: app)
         XCTAssertTrue(app.navigationBars["Channel visibility"].waitForExistence(timeout: 5))
-        app.switches["Favorites only"].tap()
-        waitForSavedPreferences("Recent false favorites true", in: app)
+        XCTAssertTrue(app.buttons["live-tv-hidden-channels"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["fixture-source-metrics"].label, "Sources 1 writes 0 requests 0")
     }
 

@@ -18,17 +18,35 @@ final class LiveTVFilterListLogicTests: XCTestCase {
             filters: filters, selectedFilterID: selected, categoryIsSelected: category)
     }
 
-    func testTheListIsMyChannelsTheFiltersNewFavouriteFilterThenSearch() {
+    func testTheListIsMyChannelsTheFiltersNewFavouriteFilterSetUpMyChannelsThenSearch() {
         let list = entries(filters: filters(3))
-        XCTAssertEqual(list.map(\.id), ["all", "filter:f0", "filter:f1", "filter:f2", "newFilter", "search"])
-        XCTAssertEqual(list.map(\.kind), [.myChannels, .favoriteFilter, .favoriteFilter, .favoriteFilter, .newFilter, .search])
+        XCTAssertEqual(list.map(\.id), ["all", "filter:f0", "filter:f1", "filter:f2", "newFilter", "setUpMyChannels", "search"])
+        XCTAssertEqual(list.map(\.kind), [
+            .myChannels, .favoriteFilter, .favoriteFilter, .favoriteFilter, .newFilter, .setUpMyChannels, .search])
+        XCTAssertEqual(list.first { $0.kind == .setUpMyChannels }?.glyph, .sliders, "the country lineup is a visible row (owner)")
         XCTAssertEqual(list.last?.glyph, .search, "Search is the last row, with the magnifier")
         XCTAssertEqual(list.first { $0.kind == .newFilter }?.glyph, .plus)
-        XCTAssertFalse(list.contains { $0.kind == .tool || $0.kind == .facet }, "no tools row, no Edit Favourite Filters row")
+        XCTAssertFalse(list.contains { $0.kind == .tool || $0.kind == .facet }, "no tools row, no Edit Smart Guides row")
+    }
+
+    /// Settings → Live TV → Filter channels by → Provider Groups: the provider's groups replace the Smart Guides and New
+    /// Smart Guide; Set Up My Channels and Search stay. Picking a group applies it as the category, which ticks it.
+    func testProviderGroupsReplaceTheFavouriteFilters() {
+        let groups = [LiveTVFilterListGroup(name: "CA| NEWS", channelCount: 42), .init(name: "US| SPORTS", channelCount: 9_612)]
+        let list = LiveTVFilterList.entries(
+            allowsManaging: true, myChannelsCount: 9_612, mergedTotal: 12_480, showsTotal: true,
+            filters: filters(2), selectedFilterID: nil, categoryIsSelected: true,
+            providerGroups: groups, selectedCategory: "US| SPORTS")
+        XCTAssertEqual(list.map(\.id), ["all", "group:CA| NEWS", "group:US| SPORTS", "setUpMyChannels", "search"])
+        XCTAssertEqual(list.map(\.count), ["9.6k", "42", "9.6k", nil, nil])
+        XCTAssertEqual(list.filter(\.isSelected).map(\.id), ["group:US| SPORTS"])
+        XCTAssertEqual(LiveTVFilterListRow(entryID: "group:US| SPORTS"), .providerGroup("US| SPORTS"))
+        XCTAssertEqual(LiveTVFilterOptions.options(for: .providerGroup("US| SPORTS"), allowsManaging: true), [], "nothing to hold")
+        XCTAssertEqual(LiveTVFilterList.returnFocusID(afterOpening: .providerGroup("CA| NEWS")), "group:CA| NEWS")
     }
 
     func testWithoutFiltersTheListIsMyChannelsNewFavouriteFilterAndSearch() {
-        XCTAssertEqual(entries(filters: []).map(\.id), ["all", "newFilter", "search"])
+        XCTAssertEqual(entries(filters: []).map(\.id), ["all", "newFilter", "setUpMyChannels", "search"])
     }
 
     func testAKidsProfileHasOneListAndSearchButCannotMakeFilters() {
@@ -39,7 +57,7 @@ final class LiveTVFilterListLogicTests: XCTestCase {
 
     func testOneToFiftyFiltersAreAllRows() {
         for count in [1, 12, 50] {
-            XCTAssertEqual(entries(filters: filters(count)).count, count + 3, "\(count) filters")
+            XCTAssertEqual(entries(filters: filters(count)).count, count + 4, "\(count) filters")
         }
     }
 
@@ -48,7 +66,7 @@ final class LiveTVFilterListLogicTests: XCTestCase {
         let list = entries(filters: [
             .init(id: "a", name: "A", channelCount: 9_612), .init(id: "b", name: "B", channelCount: 12_480),
             .init(id: "c", name: "C", channelCount: 950), .init(id: "d", name: "D", channelCount: 120_000)])
-        XCTAssertEqual(list.map(\.count), ["9.6k", "9.6k", "12.4k", "950", "120k", nil, nil])
+        XCTAssertEqual(list.map(\.count), ["9.6k", "9.6k", "12.4k", "950", "120k", nil, nil, nil])
         XCTAssertEqual(list[0].focusedTotal, "12.4k", "My Channels names the merged total only while it is focused")
         XCTAssertFalse(list.contains { $0.count?.contains("9612") == true || $0.count?.contains("12480") == true })
     }
@@ -66,7 +84,7 @@ final class LiveTVFilterListLogicTests: XCTestCase {
     }
 
     func testEntryIdentifiersRoundTripToRows() {
-        for row in [LiveTVFilterListRow.myChannels, .filter("abc"), .newFilter, .search] {
+        for row in [LiveTVFilterListRow.myChannels, .filter("abc"), .newFilter, .setUpMyChannels, .search] {
             XCTAssertEqual(LiveTVFilterListRow(entryID: row.entryID), row)
         }
         XCTAssertNil(LiveTVFilterListRow(entryID: "filter:"))

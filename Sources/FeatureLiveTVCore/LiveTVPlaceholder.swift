@@ -1,6 +1,6 @@
 import Foundation
 
-/// A row with no stream content of its own, which is never shown anywhere (My Channels, collections, favourite filters, counts,
+/// A row with no stream content of its own, which is never shown anywhere (My Channels, collections, Smart Guides, counts,
 /// search, the guide, Events): a section header (`## DISNEY+ ORIGINAL ##`, `#### CANADA ####`), an idle event slot
 /// (`NO EVENT STREAMING`, a slot that names no event) and an event whose time has passed. The one rule is the existing
 /// section-marker and event-slot logic (`LiveTVChannelKind.isSectionMarker`, `LiveTVEventSlotClassifier`); the lineup cut applies

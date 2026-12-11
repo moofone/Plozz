@@ -29,9 +29,8 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
     /// visible aspect of about 2.6:1 and draw near 97 × 37 pt, so the mockup's width left about 60 pt empty either side;
     /// the logo zone still fits the 164 pt logo box.
     public var plateWidth: CGFloat
-    /// The plate's own parts are drawn in a 82 pt reference cell and scaled by `rowHeight / 82`, so these three are in reference units:
-    /// scaled by the row they give the mockup's `numW`, `pPad` and `logoPad`.
-    public var plateNumberWidth: CGFloat
+    /// The plate's own parts are drawn in a 82 pt reference cell and scaled by `rowHeight / 82`, so these two are in reference units:
+    /// scaled by the row they give the mockup's `pPad` and `logoPad`.
     public var plateLeadingInset: CGFloat
     public var plateLogoTrailingInset: CGFloat
     public var cellFontSize: CGFloat
@@ -86,10 +85,14 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
     /// The app's 1080p guide (the mockup's 1080 column as tuned in POLISH-1).
     public static let hd1080 = LiveTVGlassLayout(
         rowHeight: 82, rowGap: 10, cellGap: 12, cellRadius: 24, rulerHeight: 52, rulerRowGap: 14, rulerFontSize: 22, plateWidth: 204,
-        plateNumberWidth: 64, plateLeadingInset: 8, plateLogoTrailingInset: 30, cellFontSize: 27, windowMinutes: 120,
+        plateLeadingInset: 8, plateLogoTrailingInset: 30, cellFontSize: 28, windowMinutes: 120,
         leadingInset: sideMargin(trailingInset: 80, cellGap: 12), trailingInset: 80, heroBlockBottom: 330, heroBottomGap: 28,
         headingLeadingX: sideMargin(trailingInset: 80, cellGap: 12) - 14,
         uiScale: 1, panelWidth: 600, panelMargin: 40, pixelScale: 1)
+
+    /// How far the 4K hero, heading and guide sit below the mockup's `hb` (owner: the nine rows left too much empty screen under them).
+    /// The whole block moves, so the hero-to-guide spacing is unchanged.
+    public static let uhdBlockDrop: CGFloat = 32
 
     /// The 4K guide layout in 1920×1080 pt (every 2560-space value × 0.75, and `z(n)` = round(n × 1.2) × 0.75):
     /// rowH 82 (tuned up from the mockup's 74 for one fewer visible row: 10 browsing / 9 on the playing sheet), rowGap 10, cg 10,
@@ -105,9 +108,9 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
         return LiveTVGlassLayout(
             rowHeight: row, rowGap: 10 * u, cellGap: 10 * u, cellRadius: 24 * u,
             rulerHeight: 50 * u, rulerRowGap: 14 * u, rulerFontSize: 24 * u, plateWidth: (202 + 8) * u,
-            plateNumberWidth: 49 * u / referenceScale, plateLeadingInset: 8 * u / referenceScale,
-            plateLogoTrailingInset: 22 * u / referenceScale, cellFontSize: 27 * u, windowMinutes: 180,
-            leadingInset: leading, trailingInset: 96 * u, heroBlockBottom: z(330) * u, heroBottomGap: z(28) * u,
+            plateLeadingInset: 8 * u / referenceScale,
+            plateLogoTrailingInset: 22 * u / referenceScale, cellFontSize: 28 * u, windowMinutes: 180,
+            leadingInset: leading, trailingInset: 96 * u, heroBlockBottom: z(330) * u + uhdBlockDrop, heroBottomGap: z(28) * u,
             headingLeadingX: leading + (8 - z(22)) * u,
             uiScale: uhdUIFactor * u, panelWidth: 760 * u, panelMargin: 40 * u, pixelScale: u)
     }()

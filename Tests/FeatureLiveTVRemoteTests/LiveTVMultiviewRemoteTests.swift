@@ -60,7 +60,8 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         XCTAssertTrue(app.buttons["live-tv-search"].waitForExistence(timeout: 5))
         capture("instant-guide-after-exit", in: app)
         assertNativeFocus(programme, in: app)
-        assertMetrics("Engines 1 loads 1 stops 1 audible 0", in: app)
+        // Back never stops the video: the channel keeps playing behind the guide.
+        assertMetrics("Engines 1 loads 1 stops 0 audible 1", in: app)
     }
 
     @MainActor

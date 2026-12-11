@@ -75,7 +75,7 @@ public struct LiveTVServerChannelScanTarget: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A named channel-subset choice (such as a Favourite Filter) for scoping a scan run.
+/// A named channel-subset choice (such as a Smart Guide) for scoping a scan run.
 public struct LiveTVScanFilterOption: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String

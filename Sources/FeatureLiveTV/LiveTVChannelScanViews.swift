@@ -132,7 +132,7 @@ public struct LiveTVScanSourcesView: View {
                         } label: {
                             SettingsRowLabel(
                                 icon: "line.3.horizontal.decrease",
-                                title: "Favourite filter",
+                                title: "Smart Guide",
                                 trailing: {
                                     if let selectedFilter {
                                         Text(selectedFilter.name).settingsRowSecondary()
@@ -321,7 +321,7 @@ private struct LiveTVScanSourceActions: View {
                     selectedFilter: selectedFilter
                 )
             } label: {
-                SettingsRowLabel(icon: "eye.slash", title: "Show hidden")
+                SettingsRowLabel(icon: "eye.slash", title: "Show Hidden Channels")
             }
             .buttonStyle(SettingsFocusButtonStyle(size: .contained))
         }
@@ -463,7 +463,7 @@ public struct LiveTVScanResultsView: View {
                     Button {
                         coordinator.restoreAll(sourceID: sourceID)
                     } label: {
-                        SettingsRowLabel(icon: "eye", title: "Restore hidden channels")
+                        SettingsRowLabel(icon: "eye", title: "Restore Hidden Channels")
                     }
                     .buttonStyle(SettingsFocusButtonStyle(size: .contained))
                     .accessibilityIdentifier("live-tv-scan-restore-all")

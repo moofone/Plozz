@@ -2,27 +2,6 @@ import Foundation
 
 /// Display cleanup only. Never use the result as a channel identity or guide-matching key.
 public enum IPTVChannelName {
-    /// Prefer affected names, retaining at most three distinct preview rows.
-    public static func previewSamples(from names: some Sequence<String>) -> [String] {
-        let limit = 3
-        var changed: [(name: String, cleaned: String)] = []
-        var unchanged: [String] = []
-        for name in names {
-            let value = split(name).name
-            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            if value != name {
-                guard !changed.contains(where: { $0.cleaned == value }) else { continue }
-                changed.append((name, value))
-                if changed.count == limit { return changed.map(\.name) }
-            } else if unchanged.count < limit, !unchanged.contains(name) {
-                unchanged.append(name)
-            }
-        }
-        return Array((changed.map(\.name) + unchanged.filter { name in
-            !changed.contains(where: { $0.cleaned == name })
-        }).prefix(limit))
-    }
-
     /// A provider's section header rather than a channel, such as `#### CANADA NEWS ####`.
     /// The shape is the one `cleaned` strips: runs of `#` or `*` at both ends around letters or digits.
     /// Three or more on each side is a marker. Exactly two is a marker only when the inside text,

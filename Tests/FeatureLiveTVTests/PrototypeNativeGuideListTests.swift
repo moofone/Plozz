@@ -301,9 +301,10 @@ final class PrototypeNativeGuideListTests: XCTestCase {
     func testRowEdgeStopKeepsTheFocusedRowWholeAndTheListHoldsWholeRows() {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
-        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [])
+        // The gap is given, not the screen's (7.5 at 4K), so the arithmetic below holds on any test device.
+        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [], trailingGap: 10)
         XCTAssertEqual(layout.collectionViewContentSize.width, collection.bounds.width)
-        let lead = PrototypeLayout.guideLead
+        let lead = layout.lead
         let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 100, gap: 10)
         XCTAssertEqual(height, lead + 7 * 100 - 10)
         XCTAssertEqual(PrototypeGuideCollectionLayout.wholeRowsHeight(available: 50, pitch: 100, gap: 10), 50)
@@ -326,7 +327,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
     func testFocusScrollTargetGoesOnToTheNextRowEdgeInItsDirection() {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
-        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [])
+        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [], trailingGap: 10)
         XCTAssertIdentical(collection.collectionViewLayout, layout)
         let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 100, gap: 10)
         // Down reveals the next row at the bottom: go on to the following edge, never back to a cut row.
@@ -341,6 +342,27 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         let maxY = layout.collectionViewContentSize.height - height
         XCTAssertEqual(layout.verticalStop(for: maxY - 5, height: height, movingDown: true), maxY)
         XCTAssertEqual(layout.verticalStop(for: 1_000_000, height: height, movingDown: true), maxY)
+    }
+
+    /// Up/Down rest with the top row exactly a lead-in below the list's top, so no pixel of the row above shows under the
+    /// ruler, also where the row gap (7.5 at 4K) is smaller than the usual lead-in.
+    func testUpDownStopsShowNoSliverOfTheRowAboveWhereTheGapIsSmall() {
+        let layout = PrototypeGuideCollectionLayout()
+        let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
+        layout.update(rowCount: 200, rowHeight: 69, sectionHeight: 0, sectionStarts: [], trailingGap: 7.5)
+        XCTAssertIdentical(collection.collectionViewLayout, layout)
+        XCTAssertEqual(layout.lead, 7.5)
+        let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 69, gap: 7.5)
+        for movingDown in [true, false] {
+            guard let stop = layout.verticalStop(for: 69 * 12 + 30, height: height, movingDown: movingDown) else {
+                return XCTFail("no stop")
+            }
+            // A cell's frame is its row plus the gap under it; the drawn row ends a gap short of the frame.
+            let cut = layout.layoutAttributesForElements(in: CGRect(x: 0, y: stop - 69, width: 1_400, height: 69))?
+                .filter { $0.frame.minY < stop && $0.frame.maxY - 7.5 > stop } ?? []
+            XCTAssertEqual(cut, [], "a row is cut at the list's top (moving \(movingDown ? "down" : "up"))")
+            XCTAssertEqual((stop + layout.lead).truncatingRemainder(dividingBy: 69), 7.5)
+        }
     }
 
     /// A ruler time the timeline scrolled past slides to the visible edge, and is hidden rather than drawn cut.

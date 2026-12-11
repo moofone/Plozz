@@ -1,6 +1,6 @@
 import Foundation
 
-/// A saved Live TV favourite filter: an ordered list of tag identifiers that a channel must all carry.
+/// A saved Live TV Smart Guide: an ordered list of tag identifiers that a channel must all carry.
 /// Its name is derived from the tags unless the person typed one, which is stored in `name`. Filters saved before names existed
 /// decode with no `name`.
 public struct LiveTVFavoriteFilter: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -26,15 +26,20 @@ public protocol LiveTVFavoriteFilterStoring: Sendable {
     func save(_ filters: [LiveTVFavoriteFilter]) throws
     /// The filters, with `seed` added once if it has never been offered to this profile (see the file store).
     func load(seeding seed: LiveTVFavoriteFilter) throws -> [LiveTVFavoriteFilter]
-    /// The tags every new favourite filter starts with ("Save as Default"); none until the person saves some.
+    /// The tags every new Smart Guide starts with ("Save as Default"); none until the person saves some.
     func loadDefaultTagIDs() throws -> [String]
     func saveDefaultTagIDs(_ tagIDs: [String]) throws
+    /// The Smart Guide last chosen in the guide (nil: My Channels), so Live TV opens on it again.
+    func loadSelectedFilterID() -> String?
+    func saveSelectedFilterID(_ id: String?)
 }
 
 extension LiveTVFavoriteFilterStoring {
     public func load(seeding seed: LiveTVFavoriteFilter) throws -> [LiveTVFavoriteFilter] { try load() }
     public func loadDefaultTagIDs() throws -> [String] { [] }
     public func saveDefaultTagIDs(_ tagIDs: [String]) throws {}
+    public func loadSelectedFilterID() -> String? { nil }
+    public func saveSelectedFilterID(_ id: String?) {}
 }
 
 public enum LiveTVFavoriteFilterStoreError: Error, Equatable, Sendable {
@@ -43,7 +48,7 @@ public enum LiveTVFavoriteFilterStoreError: Error, Equatable, Sendable {
     case encodingFailed
 }
 
-/// Persists one profile's favourite filters in `UserDefaults`, under the profile's namespace like the other Live TV
+/// Persists one profile's Smart Guides in `UserDefaults`, under the profile's namespace like the other Live TV
 /// preferences. It is device-local: it does not travel with the portable Live TV sync records.
 ///
 /// As `LiveTVPreferencesStore` does, it reports an unreadable stored value instead of treating it as empty, and
@@ -51,16 +56,31 @@ public enum LiveTVFavoriteFilterStoreError: Error, Equatable, Sendable {
 public final class LiveTVFavoriteFilterStore: LiveTVFavoriteFilterStoring, @unchecked Sendable {
     static let baseKey = "com.plozz.liveTV.favoriteFilters"
     static let defaultTagsBaseKey = "com.plozz.liveTV.favoriteFilterDefaultTags"
+    static let selectedBaseKey = "com.plozz.liveTV.favoriteFilterSelected"
 
     private let defaults: UserDefaults
     private let key: String
     private let defaultTagsKey: String
+    private let selectedKey: String
     private let lock = NSLock()
 
     public init(defaults: UserDefaults = .standard, namespace: String? = nil) {
         self.defaults = defaults
         key = SettingsKey.scoped(Self.baseKey, namespace: namespace)
         defaultTagsKey = SettingsKey.scoped(Self.defaultTagsBaseKey, namespace: namespace)
+        selectedKey = SettingsKey.scoped(Self.selectedBaseKey, namespace: namespace)
+    }
+
+    public func loadSelectedFilterID() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults.string(forKey: selectedKey)
+    }
+
+    public func saveSelectedFilterID(_ id: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let id { defaults.set(id, forKey: selectedKey) } else { defaults.removeObject(forKey: selectedKey) }
     }
 
     public func loadDefaultTagIDs() throws -> [String] {

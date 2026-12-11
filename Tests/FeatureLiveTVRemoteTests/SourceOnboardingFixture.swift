@@ -107,7 +107,7 @@ struct SourceOnboardingFixture: View {
                         .accessibilityIdentifier("fixture-source-metrics")
                     if usesSettings {
                         let saved = viewSettings.load()
-                        Text(verbatim: "Recent \(saved.showsRecentChannels) favorites \(saved.favoritesOnly)")
+                        Text(verbatim: "Recent \(saved.showsRecentChannels)")
                             .accessibilityIdentifier("fixture-view-settings-metrics")
                         Text(verbatim: saved.sortByName ? "Order by name" : "Order by number")
                             .accessibilityIdentifier("fixture-sort-metrics")

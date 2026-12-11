@@ -95,5 +95,14 @@ final class GuideMotionWarmupTests: XCTestCase {
         XCTAssertEqual(PrototypeGuideCellWarmup.cellCount(busiestRow: 20), 24)
         XCTAssertEqual(PrototypeGuideCellWarmup.cellCount(busiestRow: 60), 32)
     }
+
+    /// A focus request whose control never takes it is dropped after about a second, so it cannot pull focus back on every
+    /// layout pass (the guide stopped answering the remote when it retried forever).
+    func testAFocusRequestThatNeverLandsIsDroppedAfterASecondOfRetries() {
+        XCTAssertTrue(PrototypeGuideFocusRetry.allows(attempt: 1))
+        XCTAssertTrue(PrototypeGuideFocusRetry.allows(attempt: PrototypeGuideFocusRetry.limit))
+        XCTAssertFalse(PrototypeGuideFocusRetry.allows(attempt: PrototypeGuideFocusRetry.limit + 1))
+        XCTAssertLessThanOrEqual(PrototypeGuideFocusRetry.limit, 60)
+    }
 }
 #endif

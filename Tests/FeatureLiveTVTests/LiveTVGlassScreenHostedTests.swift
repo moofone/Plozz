@@ -36,7 +36,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         watchX: 1160, watchY: 270, watchHeight: 60, panelX: 1280, panelWidth: 600)
     private static let mockup4K = Mockup(
         headingLeft: 66 + 19.5, titleLeft: 1236, titleCenterY: 93.61 + 51.14 / 2,
-        watchX: 1236, watchY: 243, watchHeight: 54, panelX: 1320, panelWidth: 570)
+        watchX: 1236, watchY: 243 + LiveTVGlassLayout.uhdBlockDrop, watchHeight: 54, panelX: 1320, panelWidth: 570)
 
     // MARK: Fixtures
 
@@ -216,7 +216,8 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         // [ruler top, row 0 top, pitch, plate x, plate width, row height, first cell x] from the mockup DOM.
         let expected: [(LiveTVGlassLayout, String, [CGFloat])] = [
             (.hd1080, "1080", [358, 424, 92, 92, 204, 82, 308]),
-            (.uhd4K, "4K", [322.5, 370.5, 69, 79.5, 157.5, 61.5, 244.5])]
+            // 4K: the mockup's ruler and first row, lowered with the whole hero-and-guide block (`uhdBlockDrop`).
+            (.uhd4K, "4K", [322.5 + LiveTVGlassLayout.uhdBlockDrop, 370.5 + LiveTVGlassLayout.uhdBlockDrop, 69, 79.5, 157.5, 61.5, 244.5])]
         for (glass, name, mockup) in expected {
             LiveTVGlassLayout.override = glass
             let layout = PrototypePreviewLayout(size: canvas, navigationInset: 64, hidesSidebar: true, glass: glass)

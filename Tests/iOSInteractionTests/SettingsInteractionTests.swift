@@ -2855,7 +2855,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(sort.waitForExistence(timeout: 3))
         sort.buttons["Name"].tap()
         XCTAssertTrue(sort.buttons["Name"].isSelected)
-        let preview = app.switches["Preview after watching"]
+        let preview = app.switches["Stop without Wi-Fi or Ethernet"]
         let recent = app.switches["Recently watched"]
         let recentBefore = recent.value as? String
         let previewBefore = preview.value as? String

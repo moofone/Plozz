@@ -43,7 +43,7 @@ final class LiveTVHideYoopaTests: XCTestCase {
         XCTAssertEqual(model.programmeSearchChannelIDs, ["keep"], "programme search")
         XCTAssertEqual(model.categoryChannelCount(nil), 1, "category counts")
         let canada = model.filterTagSections().flatMap(\.tags).first { $0.tag.title == "Canada" }
-        XCTAssertEqual(canada?.count, 1, "favourite-filter tag counts leave the hidden rows out")
+        XCTAssertEqual(canada?.count, 1, "Smart Guide tag counts leave the hidden rows out")
         XCTAssertEqual(model.browsingCategories.map(\.channelCount).reduce(0, +), 1)
         model.favoritesOnly = true
         XCTAssertEqual(model.visibleChannels.map(\.id), ["keep"], "favourites results")

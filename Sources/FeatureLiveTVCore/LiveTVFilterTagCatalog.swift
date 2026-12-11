@@ -1,6 +1,6 @@
 import Foundation
 
-/// A tag a favourite filter can require: the mockup's curated vocabulary, never free text.
+/// A tag a Smart Guide can require: the mockup's curated vocabulary, never free text.
 /// `Arabic` is both a region and a language and is one tag (the mockup keys tags by identifier), listed in both sections.
 public struct LiveTVFilterTag: Hashable, Sendable {
     public enum Section: String, CaseIterable, Sendable {

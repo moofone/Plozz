@@ -64,7 +64,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         }
     }
 
-    // MARK: - Favourite filter pages
+    // MARK: - Smart Guide pages
 
     private let filtersPage = Presentation.favouriteFilters
     private let pickerFromTray = Presentation.tagPicker(editing: nil, origin: .tray)
@@ -104,7 +104,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
             XCTAssertEqual(state.applying(.railOpened, canPresent: true), Presentation.rail)
             XCTAssertNil(state.applying(.openRightPanel(channelID: "a"), canPresent: true))
             XCTAssertNil(state.applying(.openContext(channelID: "a", programID: nil), canPresent: true))
-            XCTAssertEqual(BackAction.resolve(presentation: state, isPlaying: true, isFullScreen: false), .closePresentation)
+            XCTAssertEqual(BackAction.resolve(presentation: state, isFullScreen: false), .closePresentation)
         }
     }
 
@@ -123,7 +123,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertEqual(run([.toggleQuickMenu, .openFavouriteFilters, .openTagPicker(editing: "f1"), .back]), filtersPage)
         XCTAssertEqual(run([.toggleQuickMenu, .openFavouriteFilters, .openTagPicker(editing: "f1"), .back, .back]), .quickMenu)
         XCTAssertEqual(run([.toggleQuickMenu, .openFavouriteFilters, .back, .back]), Presentation.none)
-        // The tray's New Favourite Filter (no filters yet) → picker → Save returns to the tray.
+        // The tray's New Smart Guide (no filters yet) → picker → Save returns to the tray.
         XCTAssertEqual(run([.toggleQuickMenu, .openTagPicker(editing: nil), .back]), .quickMenu)
         // New from the page, Delete from the picker (dispatched as back), then the page again.
         XCTAssertEqual(run([.toggleQuickMenu, .openFavouriteFilters, .openTagPicker(editing: nil), .back]), filtersPage)
@@ -199,7 +199,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         }
     }
 
-    // MARK: - Back on the guide page (mockup: "playing, Back first shows the picture full-screen")
+    // MARK: - Back on the guide page (owner, R6: guide -> Smart Guide heading -> rail; a playing picture keeps playing)
 
     private typealias BackAction = LiveTVPrototypeBackAction
 
@@ -226,13 +226,21 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertEqual(browseBack(multiview: true), .finishMultiviewSelection)
     }
 
-    func testBackWhilePlayingWithTheGuideOverTheVideoShowsTheVideoFullScreen() {
-        XCTAssertEqual(BackAction.resolve(presentation: .none, isPlaying: true, isFullScreen: false), .showVideoFullScreen)
+    /// Guards the owner's report: Back in the guide over a playing picture took the picture full-screen. It now steps to
+    /// the heading, and from the heading to the rail, without touching playback.
+    func testBackInTheGuideStepsToTheHeadingAndFromTheHeadingToTheRail() {
+        XCTAssertEqual(BackAction.resolve(presentation: .none, isFullScreen: false, headingAvailable: true), .focusHeading)
+        XCTAssertEqual(
+            BackAction.resolve(presentation: .none, isFullScreen: false, headingAvailable: true, isOnHeading: true), .shell)
+        XCTAssertEqual(BackAction.resolve(presentation: .none, isFullScreen: false), .shell)
+        XCTAssertEqual(BackAction.resolve(presentation: .rail, isFullScreen: false, headingAvailable: true), .shell)
     }
 
-    func testBackWithNothingPlayingIsTheShells() {
-        XCTAssertEqual(BackAction.resolve(presentation: .none, isPlaying: false, isFullScreen: false), .shell)
-        XCTAssertEqual(BackAction.resolve(presentation: .rail, isPlaying: false, isFullScreen: false), .shell)
+    func testBackCancelsOnlyAWatchStillWaitingForItsFirstFrame() {
+        XCTAssertEqual(
+            BackAction.resolve(presentation: .none, isStartingWatch: true, isFullScreen: false, headingAvailable: true),
+            .cancelStartingWatch)
+        XCTAssertEqual(BackAction.resolve(presentation: .quickMenu, isStartingWatch: true, isFullScreen: false), .closePresentation)
     }
 
     /// One Back closes the top panel only: it steps to what opened it (or to nothing), never past it, and the quick menu returns
@@ -257,31 +265,35 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
 
     func testBackClosesAnOpenPresentationBeforeAnythingElseWhetherOrNotPlaying() {
         for state in allStates where state.handlesBack {
-            for isPlaying in [true, false] {
-                XCTAssertEqual(BackAction.resolve(presentation: state, isPlaying: isPlaying, isFullScreen: false),
-                               .closePresentation, "\(state) playing=\(isPlaying)")
+            for isStartingWatch in [true, false] {
+                XCTAssertEqual(
+                    BackAction.resolve(presentation: state, isStartingWatch: isStartingWatch, isFullScreen: false,
+                                       headingAvailable: true),
+                    .closePresentation, "\(state) starting=\(isStartingWatch)")
             }
         }
     }
 
-    func testBackFromTheRailWhilePlayingGoesToTheShellNotTheFullScreenVideo() {
-        XCTAssertEqual(BackAction.resolve(presentation: .rail, isPlaying: true, isFullScreen: false), .shell)
+    func testBackFromTheRailWhileAWatchStartsGoesToTheShell() {
+        XCTAssertEqual(BackAction.resolve(presentation: .rail, isStartingWatch: true, isFullScreen: false), .shell)
     }
 
     func testBackInFullScreenVideoBelongsToThePlayer() {
         for state in allStates {
-            XCTAssertEqual(BackAction.resolve(presentation: state, isPlaying: true, isFullScreen: true), .player)
+            XCTAssertEqual(BackAction.resolve(presentation: state, isStartingWatch: true, isFullScreen: true), .player)
         }
     }
 
     func testEveryStateHasExactlyOneBackAction() {
         for state in allStates {
-            for isPlaying in [true, false] {
+            for isStartingWatch in [true, false] {
                 for isFullScreen in [true, false] {
-                    let action = BackAction.resolve(presentation: state, isPlaying: isPlaying, isFullScreen: isFullScreen)
+                    let action = BackAction.resolve(
+                        presentation: state, isStartingWatch: isStartingWatch, isFullScreen: isFullScreen, headingAvailable: true)
                     XCTAssertEqual(action == .closePresentation, state.handlesBack && !isFullScreen,
-                                   "\(state) \(isPlaying) \(isFullScreen)")
-                    XCTAssertEqual(action.handledByGuide, action == .closeSearch || action == .closePresentation || action == .showVideoFullScreen)
+                                   "\(state) \(isStartingWatch) \(isFullScreen)")
+                    XCTAssertEqual(action.handledByGuide, action == .closeSearch || action == .closePresentation
+                                   || action == .cancelStartingWatch || action == .focusHeading)
                 }
             }
         }
@@ -390,22 +402,22 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
     /// Regression: pressing Back/Escape while Search is open must close Search, never expand a background channel to fullscreen.
     func testBackWhileSearchingClosesSearchInsteadOfShowingFullScreenVideo() {
         for state in allStates {
-            for isPlaying in [true, false] {
+            for isStartingWatch in [true, false] {
                 let action = BackAction.resolve(
-                    presentation: state, isPlaying: isPlaying, isFullScreen: false, isSearching: true
+                    presentation: state, isStartingWatch: isStartingWatch, isFullScreen: false, isSearching: true
                 )
-                XCTAssertEqual(action, .closeSearch, "\(state) playing=\(isPlaying)")
+                XCTAssertEqual(action, .closeSearch, "\(state) starting=\(isStartingWatch)")
                 XCTAssertTrue(action.handledByGuide)
             }
             XCTAssertEqual(
-                BackAction.resolve(presentation: state, isPlaying: true, isFullScreen: true, isSearching: true),
+                BackAction.resolve(presentation: state, isFullScreen: true, isSearching: true),
                 .player
             )
         }
     }
 
-    /// Regression: Favourite Filter (.quickMenu) -> Search -> Escape returns to Favourite Filter focused on Search,
-    /// and a second Escape closes Favourite Filter to the guide (never expanding background playback on the first press).
+    /// Regression: Smart Guide (.quickMenu) -> Search -> Escape returns to Smart Guide focused on Search,
+    /// and a second Escape closes Smart Guide to the guide (never expanding background playback on the first press).
     func testSearchOpenedFromFavouriteFilterReturnsToQuickMenuFocusedOnSearch() {
         XCTAssertEqual(
             LiveTVSearchCloseDestination.resolve(openedFromQuickMenu: true, canPresentQuickMenu: true),
@@ -421,7 +433,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         )
 
         var state = Presentation.none
-        // Open Favourite Filter list
+        // Open Smart Guide list
         state = state.applying(.toggleQuickMenu, canPresent: true) ?? state
         XCTAssertEqual(state, .quickMenu)
         // Choose Search: list closes for inline Search
@@ -429,21 +441,21 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertEqual(state, .none)
         // Press Back/Escape while Search is active over background playback: closes Search, not fullscreen video
         XCTAssertEqual(
-            BackAction.resolve(presentation: state, isPlaying: true, isFullScreen: false, isSearching: true),
+            BackAction.resolve(presentation: state, isFullScreen: false, isSearching: true),
             .closeSearch
         )
-        // Closing Search reopens Favourite Filter focused on Search
+        // Closing Search reopens Smart Guide focused on Search
         guard case let .quickMenu(focusID) = LiveTVSearchCloseDestination.resolve(
             openedFromQuickMenu: true, canPresentQuickMenu: true
         ) else {
-            return XCTFail("Expected Search opened from Favourite Filter to return to quickMenu")
+            return XCTFail("Expected Search opened from Smart Guide to return to quickMenu")
         }
         XCTAssertEqual(focusID, "search")
         state = state.applying(.toggleQuickMenu, canPresent: true) ?? state
         XCTAssertEqual(state, .quickMenu)
-        // A second Back/Escape closes Favourite Filter cleanly
+        // A second Back/Escape closes Smart Guide cleanly
         XCTAssertEqual(
-            BackAction.resolve(presentation: state, isPlaying: true, isFullScreen: false, isSearching: false),
+            BackAction.resolve(presentation: state, isFullScreen: false, isSearching: false),
             .closePresentation
         )
         state = state.applying(.back, canPresent: true) ?? state
@@ -562,7 +574,7 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertFalse(holds(multiview: true))
     }
 
-    /// The owner's rule for the guide's own pages: the Favourite Filters page, the filter editor (new and edit, from the tray or the
+    /// The owner's rule for the guide's own pages: the Smart Guides page, the filter editor (new and edit, from the tray or the
     /// page) and Set Up My Channels leave only themselves and the playing picture, or the plain background when nothing plays. No
     /// guide, hero, heading or app menu, whether or not something is playing.
     func testFilterPagesEditorAndLineupShowOnlyThemselves() {

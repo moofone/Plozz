@@ -981,6 +981,12 @@ struct LiveChannelOverlay: View {
             .background(timelineScrubPan)
             // VOD's left/right skip, through the stream's own rewind window.
             .onMoveCommand { direction in
+                // tvOS's own search finds no tab below the lifted cluster, so Down would do nothing:
+                // land on the tab the card would open, VOD's `entryFocusTarget`.
+                if direction == .down {
+                    if openMenu == nil, isFocusable(.cardTab(cardTab)) { focus = .cardTab(cardTab) }
+                    return
+                }
                 guard let window = seekWindowSeconds, !scrubPanActive,
                       scrubEndedAt.map({ Date().timeIntervalSince($0) > 0.5 }) ?? true else { return }
                 // A click while a scrub waits moves the pending position, as VOD's skip does mid-scrub.

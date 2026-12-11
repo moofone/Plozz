@@ -39,7 +39,7 @@ struct PrototypeMountedRows: Equatable {
 struct PrototypeBrowser: View {
     let model: LiveTVPrototypeModel
     let imports: LiveTVPrototypeImportModel
-    /// Says a selected favourite filter's country is not in My Channels (shown when the filter matches nothing).
+    /// Says a selected Smart Guide's country is not in My Channels (shown when the filter matches nothing).
     var lineupNotice: String?
     /// The focused channel, row and programme. Not a binding: a binding is a dynamic property, so every Up/Down that set it
     /// re-ran this body (and again at the next press, which then dropped a frame) though nothing it draws had changed.
@@ -117,7 +117,9 @@ struct PrototypeBrowser: View {
     @Environment(\.displayScale) private var displayScale
     /// The glass rows are UIKit (`PrototypeGuideGlassRow`): focus moves into them through the list, not `@FocusState`.
     @FocusState private var nativeListFocused: Bool
-    @ScaledMetric(relativeTo: .subheadline) private var glassFontSize = PrototypeLayout.guideFontSize
+    @ScaledMetric(relativeTo: .subheadline) private var scaledGlassFontSize = PrototypeLayout.guideFontSize
+    @Environment(\.liveTVGuideDensity) private var guideDensity
+    private var glassFontSize: CGFloat { guideDensity.cellFontSize(scaledGlassFontSize) }
     @Environment(\.themePalette) private var palette
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.locale) private var locale
@@ -215,6 +217,7 @@ struct PrototypeBrowser: View {
                 }
                 if isLoading {
                     PrototypeGuideSkeletonRows(width: geometry.size.width)
+                        .overlay { PrototypeGuideLoadingStatus(preparation: guidePreparation?.notificationStatus) }
                 } else if model.channels.isEmpty && loadFailed {
                     ContentUnavailableView {
                         Label("Channels unavailable", systemImage: "wifi.exclamationmark")
@@ -241,10 +244,10 @@ struct PrototypeBrowser: View {
                     ContentUnavailableView {
                         Label("All channels are hidden", systemImage: "eye.slash")
                     } description: {
-                        Text("Your channels are still saved. Review Hidden channels to show them again.")
+                        Text("Your channels are still saved. Show Hidden Channels to bring them back.")
                     } actions: {
                         if let openChannelManagement {
-                            Button("Manage channels", action: openChannelManagement)
+                            Button("Show Hidden Channels", action: openChannelManagement)
                                 .buttonStyle(PrototypeButtonStyle())
                                 .focused($recoveryFocused)
                         }
@@ -361,7 +364,8 @@ struct PrototypeBrowser: View {
                     .modifier(PrototypeWholeGuideRows(
                         isActive: sheetPlan == nil,
                         pitch: rowPitch(width: geometry.size.width),
-                        gap: PrototypeLayout.rowGap))
+                        gap: PrototypeLayout.rowGap,
+                        maxRows: PrototypeLayout.guideVisibleRows))
                     .onChange(of: topRequest) { _, _ in
                         goToTop(scrollTo: nativeScroll.scrollTo, movesFocus: !railActive && topRequestMovesFocus)
                     }
@@ -600,7 +604,24 @@ struct PrototypeBrowser: View {
             )
             blockStart = blockEnd
         }
-        if !Task.isCancelled { appliedPreparationRevision = preparationRevision }
+        guard !Task.isCancelled else { return }
+        appliedPreparationRevision = preparationRevision
+        // Then the rest of the guide, nearest rows first, so rows are filled before they are scrolled to rather than as
+        // they arrive. Loaded listings are skipped, so a move that restarts this picks up where it stopped.
+        let rest = PrototypeServerGuideRequest.remainingChannelIDs(
+            rows: model.guideRowIDs, requested: channelIDs,
+            references: imports.serverChannelReferences, enabledSourceIDs: serverGuideSourceIDs)
+        for offset in stride(from: 0, to: rest.count, by: PrototypeServerGuideRequest.prefetchBatchSize) {
+            let batch = Array(rest[offset..<min(rest.count, offset + PrototypeServerGuideRequest.prefetchBatchSize)])
+            var start = guideRequest.from
+            while start < guideRequest.to {
+                await imports.guideMotion.waitUntilStill()
+                guard !Task.isCancelled else { return }
+                let end = min(guideRequest.to, start.addingTimeInterval(Self.guideStepSeconds))
+                await imports.reloadServerGuides(channelIDs: batch, from: start, to: end, into: model)
+                start = end
+            }
+        }
     }
 
     private func loadCachedWindow(_ cachedWindowRequest: PrototypeGuideWindowRequest?) async {
@@ -828,12 +849,17 @@ struct PrototypeBrowser: View {
         )
     }
 
-    private func serverGuideRequest(top: LiveTVGuideRowID?, active: Bool) -> PrototypeServerGuideRequest? {
-        guard active else { return nil }
-        let guideSources = Set(imports.serverSourceSummaries.filter {
+    /// Enabled server sources whose guide can be read.
+    private var serverGuideSourceIDs: Set<String> {
+        Set(imports.serverSourceSummaries.filter {
             $0.value.isEnabled && $0.value.availability?.supportsGuide == true
                 && $0.value.guideFailure != .permissionDenied
         }.map(\.key))
+    }
+
+    private func serverGuideRequest(top: LiveTVGuideRowID?, active: Bool) -> PrototypeServerGuideRequest? {
+        guard active else { return nil }
+        let guideSources = serverGuideSourceIDs
         guard !guideSources.isEmpty else { return nil }
         return PrototypeServerGuideRequest(
             rows: model.guideRowIDs,
@@ -975,6 +1001,7 @@ struct PrototypeBrowser: View {
         let width: CGFloat
         let rowHeight: CGFloat
         let fontSize: CGFloat
+        let titleLines: Int
         let dataRange: DateInterval
         let gatesFocus: Bool
         let returnTarget: PrototypeBrowseFocus?
@@ -995,7 +1022,7 @@ struct PrototypeBrowser: View {
     private func glassInputs(width: CGFloat, gatesFocus: Bool, returnTarget: PrototypeBrowseFocus?) -> AnyHashable {
         AnyHashable(GlassInputs(
             start: guideStart, hours: guideHours, width: width, rowHeight: nativeRowHeight, fontSize: glassFontSize,
-            dataRange: dataRange, gatesFocus: gatesFocus, returnTarget: gatesFocus ? returnTarget : nil,
+            titleLines: guideDensity.titleLines, dataRange: dataRange, gatesFocus: gatesFocus, returnTarget: gatesFocus ? returnTarget : nil,
             selectionAction: selectionAction.map { String(localized: $0) }, selected: selectedChannelIDs,
             offersReminders: onProgramRemind != nil, isLight: palette.isLight,
             isRightToLeft: layoutDirection == .rightToLeft, locale: locale, timeZone: timeZone, calendar: calendar,
@@ -1029,12 +1056,12 @@ struct PrototypeBrowser: View {
             gatesFocus: gatesFocus,
             returnTarget: gatesFocus && returnTarget?.rowID == row ? returnTarget : nil,
             plate: PrototypeGuideGlassPlateModel(
-                showsNumber: model.showsChannelNumbers, numberDigits: model.widestChannelNumberDigits,
                 mark: stationMarks.read(channel), qualityBadge: channel.guideQualityBadgeText(),
                 isLightTheme: palette.isLight),
             animatesBars: !reduceMotion && !animationsPaused,
             isRightToLeft: layoutDirection == .rightToLeft,
-            isEnabled: isEnabled, locale: locale, timeZone: timeZone, calendar: calendar)
+            isEnabled: isEnabled, locale: locale, timeZone: timeZone, calendar: calendar,
+            titleLines: guideDensity.titleLines)
         var actions = PrototypeGuideGlassRowActions()
         actions.tune = { tune(row) }
         actions.details = details
@@ -2342,14 +2369,17 @@ struct PrototypeWholeGuideRows: ViewModifier {
     let isActive: Bool
     let pitch: CGFloat
     let gap: CGFloat
+    var maxRows: Int?
 
     func body(content: Content) -> some View {
         GeometryReader { geometry in
             content
                 .frame(height: isActive
                     ? PrototypeGuideCollectionLayout.wholeRowsHeight(
-                        available: geometry.size.height, pitch: pitch, gap: gap)
+                        available: geometry.size.height, pitch: pitch, gap: gap, maxRows: maxRows)
                     : nil)
+                // Where the rows end, for the glass behind them (`PrototypeGuideBacking`).
+                .anchorPreference(key: PrototypeGuideListBoundsKey.self, value: .bounds) { $0 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }

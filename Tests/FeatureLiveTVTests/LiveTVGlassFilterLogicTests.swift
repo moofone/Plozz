@@ -8,7 +8,7 @@ final class LiveTVGlassFilterLogicTests: XCTestCase {
         names.enumerated().map { LiveTVGlassFilterRow(id: "f\($0.offset)", name: $0.element, count: 7 - $0.offset) }
     }
 
-    // MARK: Favourite Filters page
+    // MARK: Smart Guides page
 
     func testPageListsNewRowDividerFiltersAndTheHoldHintInTheMockupsOrder() {
         let items = LiveTVGlassFavouriteFiltersPlan.items(rows: rows(["Canada", "Sports · 4K"]))
@@ -87,7 +87,7 @@ final class LiveTVGlassFilterLogicTests: XCTestCase {
                        "the confirmation's title takes the room above the row")
     }
 
-    /// (Indices count the focusable rows: Favourite Filters, New, then the filters.)
+    /// (Indices count the focusable rows: Smart Guides, New, then the filters.)
     /// Deleting a filter leaves focus on its neighbour (the last when it was last), or on New when none is left; from the page's
     /// hold menu the list does the same.
     func testFocusAfterDeletingAFilterGoesToItsNeighbour() {
@@ -108,11 +108,11 @@ final class LiveTVGlassFilterLogicTests: XCTestCase {
 
     func testDraftKeepsPickOrderAndTogglesOff() {
         var draft = LiveTVGlassTagPickerDraft(editing: nil)
-        XCTAssertEqual(draft.title, "New Favourite Filter")
+        XCTAssertEqual(draft.title, "New Smart Guide")
         draft.toggle("sports")
         draft.toggle("4k")
         XCTAssertEqual(draft.tagIDs, ["sports", "4k"])
-        XCTAssertEqual(draft.title, "New Favourite Filter", "the title says what you are doing, not the name")
+        XCTAssertEqual(draft.title, "New Smart Guide", "the title says what you are doing, not the name")
         XCTAssertEqual(draft.displayName, "Sports · 4K", "the name box shows the tags' name until one is typed")
         draft.name = "Match day"
         XCTAssertEqual(draft.displayName, "Match day")
@@ -125,7 +125,7 @@ final class LiveTVGlassFilterLogicTests: XCTestCase {
         let draft = LiveTVGlassTagPickerDraft(editing: LiveTVFavoriteFilter(id: "x", tagIDs: ["canada", "news"]))
         XCTAssertEqual(draft.editingID, "x")
         XCTAssertEqual(draft.tagIDs, ["canada", "news"])
-        XCTAssertEqual(draft.title, "Edit Favourite Filter")
+        XCTAssertEqual(draft.title, "Edit Smart Guide")
         XCTAssertEqual(draft.displayName, "Canada · News")
         let named = LiveTVGlassTagPickerDraft(editing: LiveTVFavoriteFilter(id: "y", tagIDs: ["canada"], name: "Home"))
         XCTAssertEqual(named.name, "Home")
@@ -197,13 +197,13 @@ final class LiveTVGlassFilterLogicTests: XCTestCase {
             draftTagIDs: ["english", "canada", "united-states"], defaultTagIDs: [], canSave: true, canRestore: false)
         XCTAssertEqual(rows.map(\.kind), [.saveDefault, .restoreDefault])
         XCTAssertEqual(rows[0].title, "Save as Default")
-        XCTAssertEqual(rows[0].subtitle, "New filters start with English · Canada or US")
+        XCTAssertEqual(rows[0].subtitle, "New Smart Guides start with English · Canada or US")
         XCTAssertTrue(rows[0].isEnabled)
         XCTAssertEqual(rows[1].title, "Restore Default")
         XCTAssertEqual(rows[1].subtitle, "No default saved")
         XCTAssertFalse(rows[1].isEnabled)
         let empty = LiveTVGlassTagMoreMenu.rows(draftTagIDs: [], defaultTagIDs: ["sports"], canSave: false, canRestore: true)
-        XCTAssertEqual(empty[0].subtitle, "New filters start with No tags")
+        XCTAssertEqual(empty[0].subtitle, "New Smart Guides start with No tags")
         XCTAssertEqual(empty[1].subtitle, "Sports")
     }
 }

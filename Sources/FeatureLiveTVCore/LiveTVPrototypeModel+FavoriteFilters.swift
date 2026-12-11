@@ -27,7 +27,7 @@ extension LiveTVPrototypeModel {
         favoriteFilters.check(tagIDs, name: name, editing: editing)
     }
 
-    /// The tags a new favourite filter starts with (none until the person uses "Save as Default").
+    /// The tags a new Smart Guide starts with (none until the person uses "Save as Default").
     public var favoriteFilterDefaultTagIDs: [String] { favoriteFilters.defaultTagIDs }
     public func canSaveFavoriteFilterDefault(_ tagIDs: [String]) -> Bool { favoriteFilters.canSaveDefault(tagIDs) }
     public func canRestoreFavoriteFilterDefault(_ tagIDs: [String]) -> Bool { favoriteFilters.canRestoreDefault(tagIDs) }
@@ -134,7 +134,7 @@ extension LiveTVPrototypeModel {
         })
     }
 
-    /// Filter options for scoping a channel scan: every saved Favourite Filter, plus a built-in "Canada" option
+    /// Filter options for scoping a channel scan: every saved Smart Guide, plus a built-in "Canada" option
     /// if no saved filter is named Canada and Canadian channels are present.
     public func scanFilterOptions() -> [LiveTVScanFilterOption] {
         var options: [LiveTVScanFilterOption] = favoriteFilterList.compactMap { filter in

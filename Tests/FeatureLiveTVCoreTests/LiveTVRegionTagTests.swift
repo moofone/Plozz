@@ -143,7 +143,7 @@ final class LiveTVRegionLabelModelTests: XCTestCase {
     }
 }
 
-/// Region tags for favourite filters: the canonical places of the region parser, offered only when the lineup carries them.
+/// Region tags for Smart Guides: the canonical places of the region parser, offered only when the lineup carries them.
 @MainActor
 final class LiveTVRegionFilterTagTests: XCTestCase {
     private func row(_ id: String, _ name: String, _ group: String) -> LiveTVPrototypeChannel {

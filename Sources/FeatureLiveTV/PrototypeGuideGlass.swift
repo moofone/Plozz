@@ -17,7 +17,7 @@ enum PrototypeGuideTone: Equatable {
         else { self = .upcoming }
     }
 
-    /// White opacity of the resting cell fill: `ThemePalette.dark`'s fill (11%) and fillSubtle (6%).
+    /// White opacity of the resting cell fill: a touch lighter than `ThemePalette.dark`'s fill (11%) and fillSubtle (6%).
     var fillOpacity: Double {
         switch self {
         case .upcoming, .onNow: PrototypePlayingGlass.cellFillOpacity
@@ -461,48 +461,8 @@ struct PrototypeGuidePlateContent: View {
 
     private var scale: CGFloat { size.height / 82 }
 
-    /// The most the number may shrink to fit its column.
-    static let numberMinimumScale: CGFloat = 0.8
-
-    /// The widest channel number's digit count in the lineup (at least this channel's own).
-    private var numberDigits: Int {
-        max(String(channel.number).count, logoModel?.widestChannelNumberDigits ?? 0)
-    }
-
-    /// Whether the row draws its channel number: the profile's "Show Channel Numbers" setting, off by default.
-    private var showsNumber: Bool { logoModel?.showsChannelNumbers ?? false }
-
-    /// The number column: the layout's width, widened when the lineup's widest number would not fit at the smallest scale,
-    /// and absent when numbers are hidden. Every row of a lineup gets the same width, so the logos stay aligned.
-    private var numberWidth: CGFloat {
-        Self.numberColumn(
-            showsNumber: showsNumber, digits: numberDigits, scale: scale,
-            layoutWidth: PrototypeLayout.plateNumberWidth * scale)
-    }
-
-    static func numberColumn(showsNumber: Bool, digits: Int, scale: CGFloat, layoutWidth: CGFloat) -> CGFloat {
-        showsNumber ? numberColumnWidth(digits: digits, scale: scale, layoutWidth: layoutWidth) : 0
-    }
-
-    static func numberColumnWidth(digits: Int, scale: CGFloat, layoutWidth: CGFloat) -> CGFloat {
-        let font = UIFont.monospacedDigitSystemFont(ofSize: 25 * scale, weight: .medium)
-        let digit = ("8" as NSString).size(withAttributes: [.font: font]).width
-        return max(layoutWidth, ceil(digit * CGFloat(max(digits, 1)) * numberMinimumScale) + 1)
-    }
-
     var body: some View {
-        HStack(spacing: 0) {
-            if showsNumber {
-                Text(channel.number, format: .number.grouping(.never))
-                    .font(.system(size: 25 * scale, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(focused ? 0.62 : 0.40))
-                    .lineLimit(1)
-                    .minimumScaleFactor(Self.numberMinimumScale)
-                    .offset(y: -0.7 * scale)
-                    .frame(width: numberWidth, alignment: .leading)
-            }
-            logoZone
-        }
+        logoZone
         .padding(.leading, PrototypeLayout.plateLeadingInset * scale)
         .frame(width: size.width, height: size.height, alignment: .leading)
         .contentShape(Rectangle())
@@ -549,19 +509,27 @@ struct PrototypeGuidePlateContent: View {
         name.replacingOccurrences(of: "/", with: "/\u{200B}")
     }
 
-    /// The width of the reference cell the logo draws in: the 252 pt cell, narrowed only when the zone is narrower than its
-    /// 164 pt logo box (channel numbers shown in the narrowed column), so a wide logo never runs into the number.
+    /// The guide draws logos this much larger than CoreUI's reference box (164 × 52 in a 252 × 82 cell): the logo's cell is
+    /// scaled by it, centred on the row. Most logos are narrower than the box's shape and fill its height, so they grow by all of
+    /// it; a very wide one stops at the zone's width.
+    static let logoScale: CGFloat = 1.12
+
+    /// The width of the reference cell the logo draws in: the 252 pt cell scaled by `logoScale`, narrowed only when the zone is
+    /// narrower than its logo box (channel numbers shown in the narrowed column), so a wide logo never runs into the number.
     static func logoReferenceWidth(zoneWidth: CGFloat, scale: CGFloat) -> CGFloat {
         // CoreUI's `ChannelLogoExtraction.GuideGeometry` reference cell (252 × 82) and logo box (164 × 52).
-        let reference = 252 * scale
-        let box = 164 * scale
+        let reference = 252 * logoScale * scale
+        let box = 164 * logoScale * scale
         return reference * min(1, zoneWidth / box)
     }
+
+    /// The height of the cell the logo draws in, for a row `rowHeight` tall: taller than the row, centred on it.
+    static func logoCellHeight(rowHeight: CGFloat) -> CGFloat { rowHeight * logoScale }
 
     /// The remaining width, less the trailing inset; the logo is centred in it.
     private var logoZone: some View {
         let zoneWidth = max(
-            1, size.width - (PrototypeLayout.plateLeadingInset + PrototypeLayout.plateLogoTrailingInset) * scale - numberWidth)
+            1, size.width - (PrototypeLayout.plateLeadingInset + PrototypeLayout.plateLogoTrailingInset) * scale)
         let synced = stationMarks.read(channel)
         return Group {
             if synced == .name
@@ -573,7 +541,9 @@ struct PrototypeGuidePlateContent: View {
                 // centred in the zone, which sits left of that cell's centre.
                 PrototypeStationMark(
                     channel: channel,
-                    plateSize: CGSize(width: Self.logoReferenceWidth(zoneWidth: zoneWidth, scale: scale), height: size.height),
+                    plateSize: CGSize(
+                        width: Self.logoReferenceWidth(zoneWidth: zoneWidth, scale: scale),
+                        height: Self.logoCellHeight(rowHeight: size.height)),
                     cornerRadius: PrototypeLayout.rowRadius, usesBareLogo: true,
                     qualityBadge: channel.guideQualityBadgeText(), usesSyncedMarks: true)
                     .fixedSize()
