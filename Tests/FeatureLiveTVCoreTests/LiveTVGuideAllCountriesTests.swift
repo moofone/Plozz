@@ -193,7 +193,7 @@ final class LiveTVGuideAllCountriesTests: XCTestCase {
         XCTAssertEqual(coverage.byCountry["CA"], .init(matched: 0, total: 1))
         XCTAssertEqual(
             coverage.logLine,
-            "LIVE_TV event=guideCoverage kept=5 linear=4 matched=2 byCountry=CA:0/1,US:1/2,GB:1/1 loops=1 placeholders=0 radio=0 replay=0 foreign=0 sources=id:0,id-case:0,name:2,name-foreign-feed:0 channels=2/4 channelsByCountry=CA:0/1,US:1/2,GB:1/1")
+            "LIVE_TV event=guideCoverage kept=5 linear=4 matched=2 byCountry=CA:0/1,US:1/2,GB:1/1 loops=1 placeholders=0 radio=0 replay=0 foreign=0 sources=id:0,id-case:0,name:2,name-foreign-feed:0,iptv-org:0 channels=2/4 channelsByCountry=CA:0/1,US:1/2,GB:1/1")
     }
 
     /// Skipped unless `PLOZZ_COVERAGE_CHANNELS` (the lineup snapshot's `channels.jsonl`) and `PLOZZ_COVERAGE_STATIONS` (one XMLTV

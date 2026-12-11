@@ -742,6 +742,17 @@ struct PrototypeControlSurface: View {
     }
 }
 
+private struct RenameChannelKey: EnvironmentKey {
+    static let defaultValue: ((LiveTVPrototypeChannel) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var renameGuideChannel: ((LiveTVPrototypeChannel) -> Void)? {
+        get { self[RenameChannelKey.self] }
+        set { self[RenameChannelKey.self] = newValue }
+    }
+}
+
 private struct ChangeChannelLogoKey: EnvironmentKey {
     static let defaultValue: ((LiveTVPrototypeChannel) -> Void)? = nil
 }
@@ -758,6 +769,7 @@ enum PrototypeSheet: Identifiable {
     case filters, sources, guideTime, addSource, addPlaylist, serverSetup, multiviewFavorites, organization
     case program(LiveTVPrototypeProgram)
     case diagnostics(PlaybackDiagnosticReport)
+    case renameChannel(String)
     case changeLogo(LiveTVPrototypeChannel)
 
     var id: String {
@@ -772,6 +784,7 @@ enum PrototypeSheet: Identifiable {
         case .multiviewFavorites: "multiview-favorites"
         case .program(let program): program.id
         case .diagnostics: "diagnostics"
+        case .renameChannel(let id): "rename-channel-\(id)"
         case .changeLogo(let channel): "change-logo-\(channel.id)"
         }
     }

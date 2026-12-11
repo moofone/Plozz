@@ -1032,6 +1032,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var sheetContent: some View {
         playerAndGuideSurface
         .environment(model)
+        .environment(\.renameGuideChannel, allowsManagingChannels ? { channel in sheet = .renameChannel(channel.id) } : nil)
         .environment(\.changeChannelLogo, { sheet = .changeLogo($0) })
         .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width } action: { isPortraitCanvas = $0 }
         .modifier(PrototypeSheetPresentation(selection: $sheet, onDismiss: {

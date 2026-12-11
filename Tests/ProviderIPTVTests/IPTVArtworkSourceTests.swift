@@ -10,33 +10,34 @@ final class IPTVArtworkSourceTests: XCTestCase {
     private static let branded = URL(string: "https://photo-tmdb.example/stalker_portal/misc/logos/320/26804.jpg")!
     private static let tmdb = URL(string: "https://image.tmdb.org/t/p/w600_and_h900_bestv2/5GZgJAmVh6AxPtVYo5hifO8QkZO.jpg")!
 
-    private func resolve(_ url: URL, identified: Bool, _ sources: [ArtworkSource]) -> URL? {
-        IPTVArtworkSources.resolve(url, identifiedOnTMDB: identified, sources: sources)
+    private typealias Treatment = IPTVArtworkSources.Treatment
+    private static let online: [ArtworkSource] = [.tmdb, .metadataProviders]
+
+    private func treatment(_ url: URL, identified: Bool = true, _ sources: [ArtworkSource]) -> Treatment {
+        IPTVArtworkSources.treatment(of: url, identified: identified, sources: sources)
     }
 
-    func testTMDBFirstDefersABrandedPosterToTheLookupByID() {
-        XCTAssertNil(resolve(Self.branded, identified: true, [.tmdb, .provider]))
-        XCTAssertEqual(resolve(Self.tmdb, identified: true, [.tmdb, .provider]), Self.tmdb, "Already TMDB's artwork.")
+    func testOnlineSourcesFirstHoldTheBrandedPosterBackInsteadOfDroppingIt() {
+        XCTAssertEqual(treatment(Self.branded, ArtworkSourceSettings.defaultOrder), .deferred)
+        XCTAssertEqual(treatment(Self.branded, [.metadataProviders, .provider]), .deferred)
+        XCTAssertEqual(treatment(Self.tmdb, ArtworkSourceSettings.defaultOrder), .shown, "Already TMDB's artwork.")
     }
 
-    func testTMDBFirstKeepsTheProvidersPosterForATitleTMDBCannotIdentify() {
-        XCTAssertEqual(resolve(Self.branded, identified: false, [.tmdb, .provider]), Self.branded)
+    func testATitleNoOnlineSourceCanIdentifyKeepsThePanelsPoster() {
+        XCTAssertEqual(treatment(Self.branded, identified: false, ArtworkSourceSettings.defaultOrder), .shown)
     }
 
-    func testProviderFirstKeepsWhatThePanelLists() {
-        XCTAssertEqual(resolve(Self.branded, identified: true, [.provider, .tmdb]), Self.branded)
-        XCTAssertEqual(resolve(Self.tmdb, identified: true, [.provider, .tmdb]), Self.tmdb)
+    func testProviderFirstShowsWhatThePanelLists() {
+        XCTAssertEqual(treatment(Self.branded, [.provider, .tmdb, .metadataProviders]), .shown)
+        XCTAssertEqual(treatment(Self.tmdb, [.provider, .tmdb]), .shown)
     }
 
     func testDisabledProviderNeverShowsItsOwnPictures() {
-        XCTAssertNil(resolve(Self.branded, identified: true, [.tmdb]))
-        XCTAssertNil(resolve(Self.branded, identified: false, [.tmdb]), "Left to the title lookup or the title card.")
-        XCTAssertEqual(resolve(Self.tmdb, identified: false, [.tmdb]), Self.tmdb)
-    }
-
-    func testDisabledTMDBKeepsTheProvidersPictures() {
-        XCTAssertEqual(resolve(Self.branded, identified: true, [.provider]), Self.branded)
-        XCTAssertNil(resolve(Self.branded, identified: true, []))
+        XCTAssertEqual(treatment(Self.branded, Self.online), .removed)
+        XCTAssertEqual(treatment(Self.branded, identified: false, Self.online), .removed)
+        XCTAssertEqual(treatment(Self.tmdb, identified: false, [.tmdb]), .shown)
+        XCTAssertEqual(treatment(Self.tmdb, [.metadataProviders]), .removed, "TMDB's own picture, but TMDB is off.")
+        XCTAssertEqual(treatment(Self.branded, []), .removed)
     }
 
     func testTMDBImageHosts() {
@@ -46,15 +47,33 @@ final class IPTVArtworkSourceTests: XCTestCase {
         XCTAssertFalse(IPTVArtworkSources.isTMDBImage(URL(string: "https://image.tmdb.org.example/a.jpg")!))
     }
 
-    func testEpisodeKeepsItsSeriesPosterUnlessTheProviderIsOff() {
+    /// The held-back picture stays on the item, tagged so first paint skips it and the artwork router can fall
+    /// back to it.
+    func testAHeldBackPosterIsTaggedForTheRouterNotRemoved() {
+        var movie = MediaItem(id: "movie:1", title: "Before", kind: .movie, posterURL: Self.branded)
+        movie.providerIDs["tmdb"] = "240920"
+        let applied = IPTVArtworkSources.applying(.default, to: movie)
+        XCTAssertEqual(applied.posterURL, Self.branded)
+        XCTAssertEqual(applied.metadataArtworkURLs(for: .poster), [SourcedValue(value: Self.branded, source: .providerListing)])
+        XCTAssertEqual(applied.artworkReferences(for: .poster), [], "First paint waits for the online sources.")
+    }
+
+    func testEpisodeKeepsItsOwnPicturesUnlessTheProviderIsOff() {
         var episode = MediaItem(id: "episode:26804:1", title: "The Imposter", kind: .episode)
+        episode.providerIDs["tmdb"] = "1"
         episode.seriesPosterURL = Self.branded
-        episode.backdropURL = Self.tmdb
+        episode.posterURL = Self.branded
         let kept = IPTVArtworkSources.applying(.default, to: episode)
         XCTAssertEqual(kept.seriesPosterURL, Self.branded)
-        let tmdbOnly = IPTVArtworkSources.applying(.init(enabled: [.tmdb], disabled: [.provider]), to: episode)
-        XCTAssertNil(tmdbOnly.seriesPosterURL)
-        XCTAssertEqual(tmdbOnly.backdropURL, Self.tmdb)
+        XCTAssertEqual(kept.artworkReferences(for: .seriesPoster).first, .remote(Self.branded))
+        let off = IPTVArtworkSources.applying(.init(enabled: Self.online, disabled: [.provider]), to: episode)
+        XCTAssertNil(off.seriesPosterURL)
+        XCTAssertEqual(off.posterURL, Self.branded, "An episode still is the episode's, not a poster to replace.")
+    }
+
+    func testLiveChannelsKeepTheirIcons() {
+        let channel = MediaItem(id: "live:1", title: "BBC One", kind: .video, posterURL: Self.branded)
+        XCTAssertEqual(IPTVArtworkSources.applying(.init(enabled: Self.online, disabled: [.provider]), to: channel), channel)
     }
 
     // MARK: - Through the provider
@@ -104,23 +123,30 @@ final class IPTVArtworkSourceTests: XCTestCase {
         )
         addTeardownBlock { await provider.teardown() }
 
-        func posters() async throws -> [String: URL?] {
+        func page() async throws -> [String: MediaItem] {
             let page = try await provider.items(in: "movies", kind: .movie, page: .init(limit: 50))
-            return Dictionary(uniqueKeysWithValues: page.items.map { ($0.id, $0.posterURL) })
+            return Dictionary(uniqueKeysWithValues: page.items.map { ($0.id, $0) })
         }
-        var current = try await posters()
-        XCTAssertEqual(current["movie:1"], .some(nil), "TMDB first: the branded poster gives way to TMDB's.")
-        XCTAssertEqual(current["movie:2"], Self.branded, "No TMDB id: the panel's poster is the fallback.")
-        XCTAssertEqual(current["movie:3"], Self.tmdb)
+        func posters() async throws -> [String: URL?] { try await page().mapValues(\.posterURL) }
+        var items = try await page()
+        XCTAssertEqual(items["movie:1"]?.posterURL, Self.branded, "Online sources first: the panel's poster is kept…")
+        XCTAssertEqual(
+            items["movie:1"]?.metadataArtworkURLs(for: .poster).map(\.source), [.providerListing],
+            "…but held back behind them."
+        )
+        XCTAssertEqual(items["movie:2"]?.artworkReferences(for: .poster), [.remote(Self.branded)], "No id: shown at once.")
+        XCTAssertEqual(items["movie:3"]?.artworkReferences(for: .poster), [.remote(Self.tmdb)])
 
-        sources.value.withLock { $0 = .init(enabled: [.tmdb], disabled: [.provider]) }
+        sources.value.withLock { $0 = .init(enabled: [.tmdb], disabled: [.metadataProviders, .provider]) }
+        var current = try await posters()
+        XCTAssertEqual(current["movie:1"], .some(nil), "With the provider off its pictures never show.")
         current = try await posters()
         XCTAssertEqual(current["movie:2"], .some(nil), "With the provider off its pictures never show.")
         XCTAssertEqual(current["movie:3"], Self.tmdb)
 
         sources.value.withLock { $0 = .init(enabled: [.provider, .tmdb]) }
-        current = try await posters()
-        XCTAssertEqual(current["movie:1"], Self.branded)
+        items = try await page()
+        XCTAssertEqual(items["movie:1"]?.artworkReferences(for: .poster), [.remote(Self.branded)])
         let stored = try await provider.item(id: "movie:1")
         XCTAssertEqual(stored.title, "Before")
         XCTAssertEqual(stored.posterURL, Self.branded, "The catalogue keeps the panel's URL; only presentation changes.")

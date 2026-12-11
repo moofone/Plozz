@@ -57,6 +57,11 @@ struct ArtworkSourcesSettingsView: View {
                 "artworkSources.tmdb", defaultValue: "TMDB",
                 comment: "Artwork source row: The Movie Database's posters and backgrounds. Brand name."
             )
+        case .metadataProviders:
+            LocalizedStringResource(
+                "artworkSources.metadataProviders", defaultValue: "Other Metadata Providers",
+                comment: "Artwork source row: every metadata provider except TMDB (TheTVDB, TVmaze, Wikidata, …)."
+            )
         case .provider:
             LocalizedStringResource(
                 "artworkSources.provider", defaultValue: "Provider",
@@ -72,9 +77,14 @@ struct ArtworkSourcesSettingsView: View {
                 "artworkSources.tmdb.detail", defaultValue: "Matched by the title's TMDB ID",
                 comment: "Secondary line of the TMDB artwork source row."
             )
+        case .metadataProviders:
+            LocalizedStringResource(
+                "artworkSources.metadataProviders.detail", defaultValue: "In the order listed above",
+                comment: "Secondary line of the other-metadata-providers artwork source row; refers to the Metadata Providers list on the same page."
+            )
         case .provider:
             LocalizedStringResource(
-                "artworkSources.provider.detail", defaultValue: "The provider's own posters",
+                "artworkSources.provider.detail", defaultValue: "The provider's own posters and channel icons",
                 comment: "Secondary line of the provider artwork source row."
             )
         }
@@ -82,7 +92,7 @@ struct ArtworkSourcesSettingsView: View {
 
     private static let explanation = LocalizedStringResource(
         "artworkSources.explanation",
-        defaultValue: "For IPTV movies and shows. Sources are used from the top; a disabled source is never shown.",
+        defaultValue: "For IPTV movies and shows. Each source is tried from the top until one has artwork; a disabled source is never used.",
         comment: "Explains the Artwork Sources list on the Metadata Providers settings page."
     )
 
@@ -105,7 +115,7 @@ struct ArtworkSourcesSettingsView: View {
 
     private static let resetTitle = LocalizedStringResource(
         "artworkSources.reset", defaultValue: "Reset to TMDB First",
-        comment: "Button that restores the default artwork-source order (TMDB, then the provider)."
+        comment: "Button that restores the default artwork-source order (TMDB, the other metadata providers, then the provider)."
     )
 }
 #endif

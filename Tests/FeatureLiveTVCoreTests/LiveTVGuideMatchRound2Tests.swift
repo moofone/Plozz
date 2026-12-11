@@ -144,7 +144,7 @@ final class LiveTVGuideMatchRound2Tests: XCTestCase {
         XCTAssertEqual(coverage.sources["name-foreign-feed"], 1)
         XCTAssertEqual(Set(coverage.unmatched.map(\.id)), ["gap", "miss"])
         XCTAssertEqual(coverage.providerGaps.map(\.id), ["gap"], "BET.us exists, a rule declined it")
-        XCTAssertTrue(coverage.logLine.contains("radio=0 replay=0 foreign=0 sources=id:0,id-case:0,name:0,name-foreign-feed:1 channels="))
+        XCTAssertTrue(coverage.logLine.contains("radio=0 replay=0 foreign=0 sources=id:0,id-case:0,name:0,name-foreign-feed:1,iptv-org:0 channels="))
         XCTAssertFalse(coverage.logLine.contains("UK:"), "countries are ISO codes")
     }
 
