@@ -69,6 +69,7 @@ struct PlozzApp: App {
             .tvBackButtonGuard()
             .plozzBrandScope()
             .diagnosticRecordingStatus()
+            .sonosVolumeOverlay()
         }
     }
 }

@@ -166,9 +166,11 @@ private struct SonosPlaybackModifier: ViewModifier {
         guard let session else { return }
         holder.session = session
         session.beginPolling()
+        SonosPlaybackActivity.runningSessions += 1
         // Sleeping throws on cancellation, which ends the loop when the player goes away.
         while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
         // Teardown. Unstructured so the writes are not cancelled with this task.
+        SonosPlaybackActivity.runningSessions -= 1
         holder.session = nil
         holder.pendingFinish = Task { @MainActor in await session.finish() }
     }

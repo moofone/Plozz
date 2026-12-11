@@ -153,3 +153,70 @@ final class SonosPlaybackSessionTests: XCTestCase {
         XCTAssertEqual(SonosVolumeToast.signed(0), "0")
     }
 }
+
+private struct FixedProfiles: SonosSoundProfilesStoring {
+    let profiles: SonosSoundProfiles
+    func load() -> SonosSoundProfiles { profiles }
+    func save(_ profiles: SonosSoundProfiles) {}
+}
+
+private struct FixedDiscovery: SonosDiscovering {
+    let players: [SonosPlayer]
+    func discover(timeout: Duration) async throws -> [SonosPlayer] { players }
+}
+
+@MainActor
+final class SonosVolumeMonitorTests: XCTestCase {
+    func testTheChosenRoomShowsItsVolumeAnywhereInTheApp() async throws {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        var shown: SonosPlaybackSession?
+        let monitor = Task { @MainActor in
+            await SonosVolumeMonitor.run(
+                store: FixedProfiles(profiles: SonosSoundProfiles(selectedPlayerID: "RINCON_1")),
+                discovery: FixedDiscovery(players: [livingRoom]), controller: fake,
+                interval: .milliseconds(20)
+            ) { shown = $0 }
+        }
+        defer { monitor.cancel() }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(shown?.player.id, "RINCON_1")
+        XCTAssertNil(shown?.toast, "no toast for the level the speaker already had")
+
+        await fake.setVolume(15)
+        try await Task.sleep(for: .milliseconds(150))
+        if case let .volume(_, level, _, _, _, _)? = shown?.toast { XCTAssertEqual(level, 15) } else { XCTFail("no toast") }
+    }
+
+    func testAPlayerWithItsOwnSessionKeepsTheAppToastQuiet() async throws {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        var shown: SonosPlaybackSession?
+        SonosPlaybackActivity.runningSessions += 1
+        defer { SonosPlaybackActivity.runningSessions -= 1 }
+        let monitor = Task { @MainActor in
+            await SonosVolumeMonitor.run(
+                store: FixedProfiles(profiles: SonosSoundProfiles(selectedPlayerID: "RINCON_1")),
+                discovery: FixedDiscovery(players: [livingRoom]), controller: fake,
+                interval: .milliseconds(20)
+            ) { shown = $0 }
+        }
+        defer { monitor.cancel() }
+        try await Task.sleep(for: .milliseconds(150))
+        await fake.setVolume(15)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNotNil(shown)
+        XCTAssertNil(shown?.toast)
+    }
+
+    func testNoRoomChosenShowsNothing() async throws {
+        var shown: SonosPlaybackSession?
+        let monitor = Task { @MainActor in
+            await SonosVolumeMonitor.run(
+                store: FixedProfiles(profiles: SonosSoundProfiles()),
+                discovery: FixedDiscovery(players: [livingRoom]), controller: FakeSpeaker(speaker())
+            ) { shown = $0 }
+        }
+        defer { monitor.cancel() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(shown)
+    }
+}
