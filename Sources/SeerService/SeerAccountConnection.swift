@@ -52,12 +52,20 @@ public struct SeerProfileConnections: Codable, Hashable, Sendable {
     /// ``MediaRequestAudio`` raw value Request asks for by default. Kept as a
     /// string so a format this build doesn't know never fails the whole load.
     public var requestAudio: String?
+    /// ``MediaRequestVideo`` raw value Request asks for by default, kept as a
+    /// string for the same reason.
+    public var requestVideo: String?
 
     public init() {}
 
     /// The default audio for movie requests; Best Available when unset.
     public var requestAudioDefault: MediaRequestAudio {
         requestAudio.flatMap(MediaRequestAudio.init(rawValue:)) ?? .bestAvailable
+    }
+
+    /// The default resolution for movie and series requests; Best Available when unset.
+    public var requestVideoDefault: MediaRequestVideo {
+        requestVideo.flatMap(MediaRequestVideo.init(rawValue:)) ?? .bestAvailable
     }
 
     public var selected: SeerAccountConnection? {

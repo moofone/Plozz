@@ -349,7 +349,7 @@ public struct ItemDetailView: View {
         }
         .task(id: requestAudioKey) {
             guard let requestAudioActions, seerConnected, isDiscoveryItem,
-                  let item = viewModel.state.value?.item, item.kind == .movie
+                  let item = viewModel.state.value?.item, item.kind == .movie || item.kind == .series
             else { requestAudio = nil; return }
             let state = await requestAudioActions.state(item)
             guard !Task.isCancelled else { return }
@@ -538,6 +538,17 @@ public struct ItemDetailView: View {
         requestAudio?.selected = audio
     }
 
+    /// Picks the resolution; an audio pick without a profile at it falls back
+    /// to Best Available so Request never asks for a missing profile.
+    private func selectRequestVideo(_ video: MediaRequestVideo, for item: MediaItem) {
+        guard let requestAudioActions, var state = requestAudio else { return }
+        requestAudioActions.selectVideo(video, item)
+        let previous = state.selected
+        let audio = state.selectVideo(video)
+        if audio != previous, item.kind == .movie { requestAudioActions.select(audio, item) }
+        requestAudio = state
+    }
+
     /// Moves the open request to Best Available, then reloads the choice.
     private func switchToBestAvailable(_ item: MediaItem) {
         guard let requestAudioActions else { return }
@@ -564,6 +575,8 @@ public struct ItemDetailView: View {
         Task {
             let result = await onRequestSeasons(item, selected)
             guard seasonRequestScope == scope else { return }
+            // A sent request clears the one-time resolution pick; show the default again.
+            requestAudioReload &+= 1
             if result.status != nil { seasonRequestState.accept(selected) }
             isSeasonRequestInFlight = false
             seasonRequestRetryToken += 1
@@ -841,8 +854,9 @@ public struct ItemDetailView: View {
                                 && onRequest != nil
                                 && requestCTA == .request
                         ) ? { requestTapped(detail.item) } : nil,
-                        requestAudio: usesExternalDetail && detail.item.kind == .movie ? requestAudio : nil,
+                        requestAudio: usesExternalDetail ? requestAudio : nil,
                         onSelectRequestAudio: { audio in selectRequestAudio(audio, for: detail.item) },
+                        onSelectRequestVideo: { video in selectRequestVideo(video, for: detail.item) },
                         onSwitchToBestAvailable: { switchToBestAvailable(detail.item) },
                         seasonRequestAvailability:
                             usesExternalDetail && detail.item.kind == .series

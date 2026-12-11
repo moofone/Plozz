@@ -84,7 +84,8 @@ public enum MediaRequestAudio: String, CaseIterable, Codable, Hashable, Sendable
     }
 }
 
-/// What a detail page needs to show the audio choice for one title.
+/// What a detail page needs to show the request quality choice (video and
+/// audio) for one title.
 public struct MediaRequestAudioState: Equatable, Sendable {
     /// ``MediaRequestAudio/bestAvailable`` first, then the formats the Radarr
     /// server has a profile for. Fewer than two choices hides the menu.
@@ -96,19 +97,59 @@ public struct MediaRequestAudioState: Equatable, Sendable {
     /// Whether that request still awaits approval. Seerr changes only pending
     /// requests; an approved one has already been sent to Radarr.
     public var requestIsPending: Bool
+    /// ``MediaRequestVideo/bestAvailable`` first, then the resolutions the
+    /// server has a profile for. Fewer than two choices hides the menu.
+    public var videoChoices: [MediaRequestVideo]
+    /// What Request will ask for: this title's pick, else the profile default.
+    public var selectedVideo: MediaRequestVideo
+    /// The resolution of the title's open request, when its profile names one.
+    public var requestedVideo: MediaRequestVideo?
+    /// The resolution Best Available stands for (the Seerr default profile's).
+    public var bestAvailableVideo: MediaRequestVideo?
+    /// The audio choices at each video choice; picking a video swaps them in.
+    public var audioChoicesByVideo: [MediaRequestVideo: [MediaRequestAudio]]
 
     public init(
         choices: [MediaRequestAudio], selected: MediaRequestAudio,
-        requested: MediaRequestAudio? = nil, requestIsPending: Bool = false
+        requested: MediaRequestAudio? = nil, requestIsPending: Bool = false,
+        videoChoices: [MediaRequestVideo] = [.bestAvailable],
+        selectedVideo: MediaRequestVideo = .bestAvailable,
+        requestedVideo: MediaRequestVideo? = nil,
+        bestAvailableVideo: MediaRequestVideo? = nil,
+        audioChoicesByVideo: [MediaRequestVideo: [MediaRequestAudio]] = [:]
     ) {
         self.choices = choices
         self.selected = selected
         self.requested = requested
         self.requestIsPending = requestIsPending
+        self.videoChoices = videoChoices
+        self.selectedVideo = selectedVideo
+        self.requestedVideo = requestedVideo
+        self.bestAvailableVideo = bestAvailableVideo
+        self.audioChoicesByVideo = audioChoicesByVideo
     }
 
-    /// Whether the menu is worth showing.
+    /// Whether the audio menu is worth showing.
     public var offersChoice: Bool { choices.count > 1 }
+
+    /// Whether the video menu is worth showing.
+    public var offersVideoChoice: Bool { videoChoices.count > 1 }
+
+    /// The resolution Request will ask for, naming Best Available's when known.
+    public var effectiveVideo: MediaRequestVideo {
+        selectedVideo == .bestAvailable ? bestAvailableVideo ?? .bestAvailable : selectedVideo
+    }
+
+    /// Picks `video` and swaps in its audio choices. Returns the audio that is
+    /// now selected, which falls back to Best Available when the previous pick
+    /// has no profile at `video`.
+    @discardableResult
+    public mutating func selectVideo(_ video: MediaRequestVideo) -> MediaRequestAudio {
+        selectedVideo = video
+        choices = audioChoicesByVideo[video] ?? [.bestAvailable]
+        if !choices.contains(selected) { selected = .bestAvailable }
+        return selected
+    }
 
     /// Whether the open request waits for a specific format and Seerr can
     /// still change it, which it allows only before approval.
