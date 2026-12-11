@@ -1460,6 +1460,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         #if DEBUG
         .modifier(LiveTVDebugRemoteReceiver(perform: performDebugRemote))
+        .task { await churnCatalogForTesting() }
         #endif
         #endif
         #if os(tvOS)
@@ -3482,6 +3483,28 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #endif
 
     #if DEBUG && os(tvOS)
+    /// DEBUG, launch argument `-PlozzLiveTVCatalogChurn`: while search is open, hides and shows again, once a second, a channel
+    /// the search doesn't name, and moves the clock on, as the channel scan, a guide refresh and programme boundaries do on a
+    /// real lineup. Remote tests use it to check results keep focus while the catalogue changes under them.
+    private func churnCatalogForTesting() async {
+        guard ProcessInfo.processInfo.arguments.contains("-PlozzLiveTVCatalogChurn") else { return }
+        var hidden = false
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            guard isSearching else { continue }
+            let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !query.isEmpty,
+                  let bystander = model.channels.last(where: { !$0.name.lowercased().contains(query) }) else { continue }
+            hidden.toggle()
+            model.setScanHiddenChannelIDs(hidden ? [bystander.id] : [])
+            // A new minute, but never past the half-hour, so the same programmes stay on now.
+            let later = model.now.addingTimeInterval(61)
+            if LiveTVGuideClock.windowStart(for: later) == LiveTVGuideClock.windowStart(for: model.now) {
+                model.synchronizeClock(to: later)
+            }
+        }
+    }
+
     /// The DEBUG URL channel (`plozz-debug://livetv/…`, see `LiveTVDebugRemote`). Each command goes through the same paths as the
     /// matching remote press; nothing here bypasses the activity, profile or playback authorization checks.
     private func performDebugRemote(_ command: LiveTVDebugRemoteCommand) -> LiveTVDebugRemoteOutcome {

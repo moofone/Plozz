@@ -41,17 +41,20 @@ public struct LiveTVProgramSearchView: View {
         VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
             if !sections.onNow.isEmpty {
                 SettingsSectionGroup("On now") {
-                    ForEach(sections.onNow) { program in onNowButton(program) }
+                    // One row per channel, kept by channel, so the focused row survives its programme changing.
+                    ForEach(sections.onNow, id: \.channelID) { program in onNowButton(program) }
                 }
             }
             SettingsSectionGroup("Programs") {
-                if loading { ProgressView("Searching programs") }
+                // Only the first search for these words shows progress; a refresh keeps the rows (and focus) in place.
+                let answered = completedRequest?.answers(request) == true
+                if loading, !answered { ProgressView("Searching programs") }
                 ForEach(sections.named) { program in programButton(program) }
-                if failed, completedRequest == request {
+                if failed, answered {
                     Text("Program search couldn't load. Your channel results are still available.")
-                } else if !loading, completedRequest == request, displayedPrograms.isEmpty, !request.query.isEmpty {
+                } else if answered, displayedPrograms.isEmpty, !request.query.isEmpty {
                     Text("No matching programs in the retained guide.")
-                } else if !loading, completedRequest == request, sections.named.isEmpty, !sections.onNow.isEmpty {
+                } else if answered, sections.named.isEmpty, !sections.onNow.isEmpty {
                     Text("No later airings in the retained guide.")
                 }
             }
@@ -62,18 +65,29 @@ public struct LiveTVProgramSearchView: View {
             }
         }
         .task(id: request) {
-            programs = []
-            completedRequest = nil
+            // The channel scan, guide refreshes and the clock change the request while the viewer is in the results. For the
+            // same words those refresh the shown rows in place (each is still checked against the live catalogue as it is
+            // drawn and selected); only new words, or another model or importer, start over. Clearing the rows here would
+            // take focus from the row the viewer is on and throw it elsewhere in the results.
+            let refreshing = completedRequest?.answers(request) == true
+            if !refreshing {
+                programs = []
+                completedRequest = nil
+                failed = false
+            }
             loading = false
-            failed = false
             guard !request.query.isEmpty, !request.channelIDs.isEmpty else {
+                programs = []
+                failed = false
                 completedRequest = request
                 return
             }
             loading = true
             defer { if !Task.isCancelled, request == searchRequest { loading = false } }
             do {
-                // No pause before searching: a newer request cancels this task, and matching runs off the main actor.
+                // New words search at once: a newer request cancels this task, and matching runs off the main actor. A
+                // refresh waits a moment, so a burst of catalogue changes searches once.
+                if refreshing { try await Task.sleep(for: .milliseconds(500)) }
                 guard model.now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
                 // Do not use the channel-name query to narrow schedule-title results.
                 let matches = try await imports.searchPrograms(
@@ -85,12 +99,10 @@ public struct LiveTVProgramSearchView: View {
                 programs = matches
                 completedRequest = request
                 failed = false
-            } catch is CancellationError {
-                guard !Task.isCancelled, request == searchRequest else { return }
-                completedRequest = request
-                failed = true
             } catch {
                 guard !Task.isCancelled, request == searchRequest else { return }
+                // A refresh that fails keeps the rows it had (still checked against the catalogue); the next change retries.
+                guard !refreshing else { return }
                 completedRequest = request
                 failed = true
             }
@@ -124,7 +136,7 @@ public struct LiveTVProgramSearchView: View {
     private func programButton(_ program: LiveTVPrototypeProgram) -> some View {
         if let channel = model.channel(id: program.channelID) {
             Button {
-                guard completedRequest == searchRequest,
+                guard completedRequest?.answers(searchRequest) == true,
                       searchRequest.channelIDs.contains(program.channelID),
                       imports.isProgramSearchResultAvailable(program, catalog: model) else { return }
                 if let showDetails { showDetails(program) }
@@ -144,7 +156,7 @@ public struct LiveTVProgramSearchView: View {
     private func onNowButton(_ program: LiveTVPrototypeProgram) -> some View {
         if let channel = model.channel(id: program.channelID) {
             Button {
-                guard completedRequest == searchRequest,
+                guard completedRequest?.answers(searchRequest) == true,
                       searchRequest.channelIDs.contains(program.channelID),
                       imports.isProgramSearchResultAvailable(program, catalog: model) else { return }
                 watch(channel)
@@ -196,14 +208,19 @@ struct LiveTVProgramSearchRequest: Hashable {
     let guideRefresh: Date?
     let clockMinute: TimeInterval
 
+    /// Whether results found for this request still answer `other`: the same words, against the same model and importer.
+    /// Catalogue, guide and clock changes only refresh them; every shown result is filtered against the live catalogue.
+    func answers(_ other: Self) -> Bool {
+        query == other.query && modelIdentity == other.modelIdentity && importerIdentity == other.importerIdentity
+    }
+
     @MainActor
     func filtering(
         _ programs: [LiveTVPrototypeProgram], completedRequest: Self?,
         model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel
     ) -> [LiveTVPrototypeProgram] {
-        guard completedRequest == self, modelIdentity == ObjectIdentifier(model),
-              importerIdentity == ObjectIdentifier(imports), catalogRevision == model.catalogRevision,
-              importRevision == imports.catalogRevision, enabledGuideIDs == imports.enabledSourceIDs else { return [] }
+        guard completedRequest?.answers(self) == true, modelIdentity == ObjectIdentifier(model),
+              importerIdentity == ObjectIdentifier(imports) else { return [] }
         let allowed = channelIDs.intersection(model.programmeSearchChannelIDs)
         return programs.filter {
             allowed.contains($0.channelID) && $0.end > model.now
