@@ -542,6 +542,7 @@ actor IPTVClient: ApplicationStorageParticipant {
                 IPTVHTTP.performanceMetrics?.record(items: count)
             }
             var attemptedImport = false
+            var copies = IPTVCopySupersession()
             try await withPortalFailover { portal in
                 if attemptedImport {
                     try self.catalog.execute("DELETE FROM incoming")
@@ -551,6 +552,7 @@ actor IPTVClient: ApplicationStorageParticipant {
                 count = 0
                 unnamedCount = 0
                 fingerprint = IPTVListingFingerprint()
+                copies = IPTVCopySupersession()
                 var parser = IPTVJSONArrayStream()
                 try await self.read(url: try self.endpoint(action: action, portal: portal)) { data in
                     try self.catalog.checkImport(importID)
@@ -565,12 +567,14 @@ actor IPTVClient: ApplicationStorageParticipant {
                            try self.catalog.detailsStamp(entry.item.id) == Self.detailsStamp(entry.listingStamp) {
                             try self.catalog.keepForImport(entry.item.id)
                         }
+                        if library != "live" { copies.add(entry, isLowGrade: IPTVMapping.isLowGradeCopy(value)) }
                         if value.text("name") == nil { unnamedCount += 1 }
                         count += 1
                         if count.isMultiple(of: 1_000) { self.progress(IPTVImportProgress(stage: stage, entries: count)) }
                     }
                 }
                 try parser.finish()
+                for id in copies.superseded() { try self.catalog.dropFromImport(id) }
             }
             if unnamedCount > 0 {
                 PlozzLog.networking.info("IPTV catalogue contains \(unnamedCount) unnamed entries; using source IDs for display")

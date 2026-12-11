@@ -142,4 +142,122 @@ final class IPTVStreamFactsTests: XCTestCase {
         ))
         XCTAssertNil(enriched.item.mediaInfo)
     }
+
+    // MARK: - The name's 4K claim
+
+    private static func listed(_ name: String, container: String = "mkv", library: String = "movies") throws -> IPTVRecord {
+        let value: IPTVObject = [
+            library == "series" ? "series_id" : "stream_id": .text("26804"),
+            "name": .text(name), "container_extension": .text(container),
+        ]
+        return try IPTVMapping.listEntry(value, library: library)
+    }
+
+    /// Panels give movies no stream facts. A 4K code in the name was right for every sampled title that carried one,
+    /// so it becomes the movie's resolution badge; every other name claims nothing (720p and 1080p look alike).
+    func testFourKInTheNameIsTheMoviesResolutionUntilRealFactsArrive() throws {
+        let claimed = try Self.listed("4K-A+ - Before (2024) (US)")
+        XCTAssertEqual(claimed.item.mediaInfo?.declaredResolution, "4K")
+        XCTAssertNil(claimed.item.mediaInfo?.video, "The claim is not a stream.")
+        XCTAssertEqual(claimed.item.technicalBadges.map(\.label), ["4K"])
+        XCTAssertEqual(try Self.listed("UHD-EN - Dune (2021)").item.mediaInfo?.declaredResolution, "4K")
+
+        for plain in ["A+ - Before (2024) (US)", "EN-HDR - Film (2020)", "Before (2024)"] {
+            let item = try Self.listed(plain).item
+            XCTAssertNil(item.mediaInfo, plain)
+            XCTAssertTrue(item.technicalBadges.isEmpty, "\(plain) claims neither 720p nor 1080p")
+        }
+
+        let detailed = IPTVMapping.enrich(claimed, with: try Self.object(#"{"bitrate":20344,"video":null}"#))
+        XCTAssertEqual(detailed.item.mediaInfo?.declaredResolution, "4K", "A bitrate-only answer keeps the claim.")
+        XCTAssertEqual(detailed.item.mediaInfo?.bitrate, 20_344_000)
+
+        let probed = IPTVMapping.enrich(claimed, with: try Self.object(
+            #"{"video":{"codec_name":"h264","width":1920,"height":1080}}"#
+        ))
+        XCTAssertNil(probed.item.mediaInfo?.declaredResolution, "Real dimensions replace the claim.")
+        XCTAssertEqual(probed.item.technicalBadges.first?.label, "1080p")
+    }
+
+    func testEpisodeTakesTheSeriesClaimOnlyWithoutItsOwnVideo() throws {
+        let series = try Self.listed("4K-NF - Before (2024)", container: "", library: "series")
+        XCTAssertEqual(series.item.mediaInfo?.declaredResolution, "4K")
+        XCTAssertTrue(series.item.technicalBadges.isEmpty, "A series has no single file to badge.")
+        let season = IPTVMapping.season(series, number: 1)
+        func episode(_ info: String) throws -> MediaItem {
+            let entry = try Self.object(
+                #"{"id":"1142436","episode_num":1,"title":"Pilot","container_extension":"mkv","info":"# + info + "}"
+            )
+            return try IPTVMapping.episode(entry, series: series, season: season).item
+        }
+        XCTAssertEqual(try episode(#"{"audio":{"codec_name":"aac","channels":2}}"#).technicalBadges.first?.label, "4K")
+        XCTAssertEqual(try episode("{}").technicalBadges.map(\.label), ["4K"])
+        let real = try episode(#"{"video":{"codec_name":"h264","width":1920,"height":1080}}"#)
+        XCTAssertEqual(real.technicalBadges.first?.label, "1080p", "The panel's own facts beat the name.")
+        XCTAssertNil(real.mediaInfo?.declaredResolution)
+    }
+
+    /// 21 of 1,754 sampled episodes reported the file's embedded cover picture as the video stream.
+    func testEmbeddedCoverPictureIsNotTheVideo() throws {
+        for picture in [
+            #"{"codec_name":"png","width":5759,"height":3239}"#,
+            #"{"codec_name":"mjpeg","width":3840,"height":2160}"#,
+            #"{"codec_name":"h264","width":3840,"height":2160,"disposition":{"attached_pic":1}}"#,
+        ] {
+            let item = try Self.episode(#"{"bitrate":4285,"video":"# + picture + #","audio":{"codec_name":"aac","channels":2}}"#)
+            XCTAssertNil(item.mediaInfo?.video, picture)
+            XCTAssertEqual(item.mediaInfo?.audio?.codec, "aac")
+            XCTAssertFalse(item.technicalBadges.contains { $0.label == "4K" }, picture)
+        }
+        XCTAssertNil(try Self.episode(#"{"video":{"codec_name":"png","width":1000,"height":1500}}"#).mediaInfo)
+    }
+
+    // MARK: - Low-grade copies
+
+    func testLowGradeCopiesAreSDAviFilesAndCamcorderRecordings() throws {
+        func value(_ name: String, _ container: String? = "mkv") -> IPTVObject {
+            var value: IPTVObject = ["stream_id": .text("1"), "name": .text(name)]
+            if let container { value["container_extension"] = .text(container) }
+            return value
+        }
+        XCTAssertTrue(IPTVMapping.isLowGradeCopy(value("FR - Le Film (1999)", "avi")))
+        XCTAssertTrue(IPTVMapping.isLowGradeCopy(value("FR - Le Film (1999)", "AVI")))
+        XCTAssertTrue(IPTVMapping.isLowGradeCopy(value("EN-CAM - Superman  (2025)")))
+        XCTAssertTrue(IPTVMapping.isLowGradeCopy(value("IN-CAM - Eetha (2026)", nil)), "A series has no container.")
+        XCTAssertFalse(IPTVMapping.isLowGradeCopy(value("EN - Superman  (2025)")))
+        XCTAssertFalse(IPTVMapping.isLowGradeCopy(value("EN - Camera Buff (1979)")), "CAM only as a code.")
+        XCTAssertFalse(IPTVMapping.isLowGradeCopy(value("4K-EN - Dune (2021)", "mp4")))
+    }
+
+    func testOnlyLowGradeCopiesWithAnotherCopyAreSuperseded() throws {
+        func record(_ id: String, tmdb: String?) -> IPTVRecord {
+            var item = MediaItem(id: id, title: id, kind: .movie, libraryID: "movies")
+            item.providerIDs["tmdb"] = tmdb
+            return IPTVRecord(item: item)
+        }
+        var copies = IPTVCopySupersession()
+        copies.add(record("movie:avi-dup", tmdb: "7"), isLowGrade: true)
+        copies.add(record("movie:cam-dup", tmdb: "7"), isLowGrade: true)
+        copies.add(record("movie:only-avi", tmdb: "8"), isLowGrade: true)
+        copies.add(record("movie:avi-no-id", tmdb: nil), isLowGrade: true)
+        copies.add(record("movie:mkv", tmdb: "7"), isLowGrade: false)
+        copies.add(record("movie:cam-late", tmdb: "9"), isLowGrade: true)
+        copies.add(record("movie:mkv-9", tmdb: "9"), isLowGrade: false)
+        XCTAssertEqual(Set(copies.superseded()), ["movie:avi-dup", "movie:cam-dup", "movie:cam-late"])
+        var none = IPTVCopySupersession()
+        none.add(record("movie:only-avi", tmdb: "8"), isLowGrade: true)
+        XCTAssertEqual(none.superseded(), [], "A title's only copy is kept, whatever its grade.")
+    }
+
+    /// 101 of 114 sampled episodes tag their audio's language, as `language` or `LANGUAGE`; `und` says nothing.
+    func testEpisodeAudioLanguageIsKept() throws {
+        let tagged = try Self.episode(#"{"audio":{"codec_name":"aac","channels":2,"tags":{"LANGUAGE":"TUR","title":"Türkçe"}}}"#)
+        XCTAssertEqual(tagged.mediaInfo?.audio?.language, "tur")
+        XCTAssertEqual(tagged.mediaInfo?.audioLanguages, ["tur"])
+        let lower = try Self.episode(#"{"audio":{"codec_name":"eac3","channels":6,"tags":{"language":"eng"}}}"#)
+        XCTAssertEqual(lower.mediaInfo?.audioLanguages, ["eng"])
+        let undetermined = try Self.episode(#"{"audio":{"codec_name":"aac","channels":2,"tags":{"language":"und"}}}"#)
+        XCTAssertNil(undetermined.mediaInfo?.audio?.language)
+        XCTAssertNil(undetermined.mediaInfo?.audioLanguages)
+    }
 }

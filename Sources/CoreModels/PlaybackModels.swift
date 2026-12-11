@@ -274,6 +274,9 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
     /// All provider-reported audio languages for this file, not subtitle languages.
     /// Optional so older cached metadata remains readable.
     public var audioLanguages: [String]?
+    /// A resolution tier the provider states without describing the streams, e.g. `4K` for an IPTV title the panel
+    /// files under a 4K code. Shown only while ``video`` gives no dimensions: real stream facts always win.
+    public var declaredResolution: String?
 
     public init(
         container: String? = nil,
@@ -284,7 +287,8 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
         video: VideoStream? = nil,
         audio: AudioStream? = nil,
         subtitle: SubtitleStream? = nil,
-        audioLanguages: [String]? = nil
+        audioLanguages: [String]? = nil,
+        declaredResolution: String? = nil
     ) {
         self.container = container
         self.fileSizeBytes = fileSizeBytes
@@ -295,6 +299,7 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
         self.audio = audio
         self.subtitle = subtitle
         self.audioLanguages = audioLanguages?.isEmpty == false ? audioLanguages : nil
+        self.declaredResolution = declaredResolution
     }
 
     /// True when no useful field was populated (lets callers skip wiring it up).
@@ -308,6 +313,7 @@ public struct MediaSourceMetadata: Hashable, Sendable, Codable {
             && audio == nil
             && subtitle == nil
             && audioLanguages?.isEmpty != false
+            && declaredResolution == nil
     }
 }
 

@@ -77,7 +77,7 @@ final class IPTVTitleParserTests: XCTestCase {
         XCTAssertEqual(record.item.productionYear, 2024)
         XCTAssertEqual(record.item.edition, "A+", "Copies of one title are told apart by their language/service code.")
         XCTAssertEqual(
-            record.listingStamp?.hasPrefix("4K-A+ - Before (2024) (US)|"), true,
+            record.listingStamp?.hasPrefix(IPTVMapping.listingFormat + "4K-A+ - Before (2024) (US)|"), true,
             "The listing stamp still tracks the panel's own name."
         )
         let series = try IPTVMapping.listEntry(

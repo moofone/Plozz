@@ -353,6 +353,17 @@ final class IPTVCatalog {
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
     }
 
+    /// Leaves an incoming listing entry out of the committed catalogue, together with its stored row and anything
+    /// stored beneath it.
+    func dropFromImport(_ id: String) throws {
+        for sql in ["DELETE FROM incoming WHERE id = ?", "DELETE FROM incoming_keep WHERE id = ?"] {
+            let statement = try writeStatement(sql)
+            defer { resetWriteStatement(statement) }
+            try bind([id], to: statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+        }
+    }
+
     func remove(library: String) throws {
         let statement = try prepare("DELETE FROM entries WHERE library = ?")
         defer { sqlite3_finalize(statement) }

@@ -38,11 +38,31 @@ enum IPTVMapping {
                 record.item.productionYear = parsed.year
                 record.item.edition = parsed.label
             }
+            // Panels list no stream facts for movies, and a series' episodes may lack them. A 4K code in the name
+            // proved right for every title that carried one (89 of 89 sampled episodes); a name without it says
+            // nothing about 720p versus 1080p, so nothing else is claimed.
+            if parsed.qualityClaims.contains(where: { $0 == "4K" || $0 == "UHD" }) {
+                record.item.mediaInfo = MediaSourceMetadata(
+                    container: record.container?.lowercased(), declaredResolution: "4K"
+                )
+            }
         }
         record = enrich(record, with: value)
-        record.listingStamp = ["name", "added", "last_modified", "tmdb", "tmdb_id", "container_extension"]
+        record.listingStamp = listingFormat + ["name", "added", "last_modified", "tmdb", "tmdb_id", "container_extension"]
             .map { value.text($0) ?? "" }.joined(separator: "|")
         return record
+    }
+
+    /// Part of every listing stamp: a new format re-derives every listing entry once (clean titles, the 4K claim)
+    /// instead of keeping rows stored under the old one.
+    static let listingFormat = "listing-2\u{1F}"
+
+    /// An SD `.avi` file or a camcorder recording, hidden when the listing has the same title in another copy.
+    /// Every sampled `.avi` episode was 720x404.
+    static func isLowGradeCopy(_ value: IPTVObject) -> Bool {
+        if value.text("container_extension")?.lowercased() == "avi" { return true }
+        guard let name = value.text("name"), name.range(of: "cam", options: .caseInsensitive) != nil else { return false }
+        return IPTVTitleParser.parse(name).qualityClaims.contains("CAM")
     }
 
     static func enrich(_ record: IPTVRecord, with value: IPTVObject) -> IPTVRecord {
@@ -74,7 +94,8 @@ enum IPTVMapping {
             }
         }
         if [.movie, .episode, .video].contains(record.item.kind),
-           let facts = streamFacts(value, container: record.container) {
+           var facts = streamFacts(value, container: record.container) {
+            if facts.video == nil { facts.declaredResolution = record.item.mediaInfo?.declaredResolution }
             result.item.mediaInfo = facts
         }
         return result
@@ -84,7 +105,9 @@ enum IPTVMapping {
     /// reports none of them. Xtream panels fill the streams for series episodes; for movies most send `null`
     /// streams and only the file's bitrate, which is kept on its own (it says nothing about resolution or range).
     static func streamFacts(_ value: IPTVObject, container: String?) -> MediaSourceMetadata? {
-        let video = value.object("video")
+        var video = value.object("video")
+        // Some panels report a file's embedded cover picture as its video stream (a 5759x3239 PNG read as "4K").
+        if isPicture(video) { video = [:] }
         let audio = value.object("audio")
         func positive(_ number: Int?) -> Int? { number.flatMap { $0 > 0 ? $0 : nil } }
         let fileBitrate = positive(value.integer("bitrate")).map { $0 * 1_000 }
@@ -130,10 +153,25 @@ enum IPTVMapping {
                 channelLayout: audio.text("channel_layout"),
                 sampleRate: positive(audio.integer("sample_rate")),
                 bitrate: positive(audio.integer("bit_rate")) ?? positive(audio.object("tags").integer("BPS")),
-                language: audio.object("tags").text("language")
+                language: language(audio.object("tags"))
             )
+            facts.audioLanguages = facts.audio?.language.map { [$0] }
         }
         return facts
+    }
+
+    /// The stream's language tag (`language`, or `LANGUAGE` as some muxers write it), without "undetermined".
+    private static func language(_ tags: IPTVObject) -> String? {
+        guard let code = (tags.text("language") ?? tags.text("LANGUAGE"))?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !code.isEmpty, code != "und" else { return nil }
+        return code
+    }
+
+    static func isPicture(_ stream: IPTVObject) -> Bool {
+        if stream.object("disposition").integer("attached_pic") == 1 { return true }
+        guard let codec = stream.text("codec_name")?.lowercased() else { return false }
+        return ["png", "mjpeg", "jpeg", "bmp", "gif", "webp", "tiff"].contains(codec)
     }
 
     /// ffprobe reports H.264/HEVC profiles as their numeric ids; the badges and diagnostics expect names.
@@ -199,7 +237,14 @@ enum IPTVMapping {
                 seriesPosterURL: series.item.posterURL, backdropURL: series.item.backdropURL, libraryID: "series"
             ), parentID: season.item.id, streamID: nativeID, container: value.text("container_extension")
         )
-        return enrich(result, with: value.object("info"))
+        var record = enrich(result, with: value.object("info"))
+        // An episode without its own video facts takes the series' 4K claim.
+        if record.item.mediaInfo?.video == nil, let claim = series.item.mediaInfo?.declaredResolution {
+            var info = record.item.mediaInfo ?? MediaSourceMetadata(container: record.container?.lowercased())
+            info.declaredResolution = claim
+            record.item.mediaInfo = info
+        }
+        return record
     }
 
     static func playlistEntry(_ entry: M3UPlaylistParser.CatalogEntry) -> [IPTVRecord] {
