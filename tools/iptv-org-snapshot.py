@@ -2,13 +2,10 @@
 """Generate deterministic bundled station identity and recognized guide mappings."""
 import argparse
 import json
-import re
 from pathlib import Path
 
 COUNTRIES = {'US', 'CA', 'GB', 'UK'}
 SITES = {'PlutoTV/us': 'pluto', 'SamsungTVPlus/us': 'samsung', 'Plex/us': 'plex'}
-CALLSIGN = re.compile(r'^[KW][A-Z]{3}(?:DT)?(?:[.-]|$)', re.I)
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -32,15 +29,13 @@ def main():
                 break
     stations = []
     for ident, row in sorted(by_id.items()):
-        hints = set()
-        match = CALLSIGN.match(ident)
-        if match:
-            sign = re.match(r'^[KW][A-Z]{3}', ident, re.I).group().upper()
-            hints.add(sign)
+        # The Swift directory derives hints with LiveTVGuideStationIndex.callSign(ofStem:),
+        # keeping this generator independent of a second call-sign parser.
+        hints = []
         country = 'GB' if row['country'] == 'UK' else row['country']
         stations.append({'id': ident, 'country': country, 'name': row['name'],
                          'altNames': sorted(set(row.get('alt_names') or []) - {row['name']}),
-                         'feeds': sorted(feeds.get(ident, set())), 'callSigns': sorted(hints),
+                         'feeds': sorted(feeds.get(ident, set())), 'callSigns': hints,
                          'guides': [{'feed': feed, 'provider': provider, 'id': guide_id}
                                     for feed, provider, guide_id in sorted(guides.get(ident, set()))]})
     payload = json.dumps({'version': 1, 'stations': stations}, ensure_ascii=False,

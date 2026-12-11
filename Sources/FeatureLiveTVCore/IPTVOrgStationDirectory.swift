@@ -40,7 +40,8 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
 
     public func stationID(for channel: LiveTVPrototypeChannel) -> IPTVOrgStationID? {
         let rows = records()
-        let country = rowCountry(channel)
+        var classifier = LiveTVLineupClassifier()
+        let country = LiveTVGuideStationIndex.country(of: channel, classifier: &classifier)
         if let explicit = IPTVOrgStationID(channel.guideID), let station = lookup(explicit.channelID, in: rows),
            Self.normalizedCountry(explicit.country) == station.country, country == nil || station.country == country {
             if let feed = explicit.feedID, !station.feeds.isEmpty,
@@ -56,13 +57,13 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
         }
         guard let country else { return nil }
         let name = channel.guideName ?? channel.name
-        let key = Self.key(Self.stationName(name))
+        let key = Self.stationKey(name)
         guard !key.isEmpty else { return nil }
         var candidates = nameIndex(in: rows)[country + "|" + key] ?? []
-        // Call signs are strong, explicit identifiers, but only when the bundled database
-        // has a unique station entry declaring that exact hint.
-        let sign = Self.callSign(name)
-        if let sign, key == Self.key(sign) {
+        // Use the guide matcher's call-sign parser, retaining its subchannel and country safeguards.
+        let facts = LiveTVGuideStationIndex.RowFacts(name: name, groups: channel.categories)
+        let sign = facts.callSign?.full.uppercased()
+        if let sign, key == sign {
             let signed = callSignIndex(in: rows)[sign] ?? []
             let inCountry = signed.filter { $0.country == country }
             if inCountry.count == 1 { candidates = [inCountry[0].id] }
@@ -94,7 +95,7 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
         var index: [String: Set<String>] = [:]
         for station in rows.values {
             for name in [station.name] + station.altNames {
-                let key = Self.key(Self.stationName(name))
+                let key = Self.stationKey(name)
                 if !key.isEmpty { index[station.country + "|" + key, default: []].insert(station.id) }
             }
         }
@@ -137,49 +138,46 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
                 guard let provider = LiveTVGuideProvider(rawValue: map.provider) else { continue }
                 guides[provider.rawValue, default: []].append(.init(feed: map.feed, provider: provider, guideID: map.id))
             }
+            let stem = String(row.id.split(separator: ".", maxSplits: 1).first ?? "")
+            let parsedCallSign = LiveTVGuideStationIndex.callSign(ofStem: stem.lowercased())?.full.uppercased()
+            let callSigns = Array(Set(row.callSigns + (parsedCallSign.map { [$0] } ?? []))).sorted()
             return (row.id, Station(id: row.id, country: row.country, name: row.name, altNames: row.altNames,
-                                    feeds: row.feeds, callSigns: row.callSigns, guides: guides))
+                                    feeds: row.feeds, callSigns: callSigns, guides: guides))
         })
         return loaded!
     }
 
-    private func rowCountry(_ channel: LiveTVPrototypeChannel) -> String? {
-        if let country = channel.country?.uppercased(), country.count == 2 { return country }
-        for group in channel.categories {
-            if let match = group.range(of: #"^([A-Z]{2})\|"#, options: .regularExpression) {
-                let value = String(group[match]).prefix(2)
-                if value.count == 2 { return String(value) }
-            }
-        }
-        return nil
-    }
     private static func normalizedCountry(_ value: String) -> String { value.uppercased() == "UK" ? "GB" : value.uppercased() }
 
-    private static func stationName(_ value: String) -> String {
-        let parsed = IPTVChannelName.split(value).name
-        return parsed.replacingOccurrences(
-            of: #"(?i)\s+(?:east|west|pacific|\+\s*1)$"#, with: "", options: .regularExpression
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func stationKey(_ name: String) -> String {
+        let facts = LiveTVGuideStationIndex.RowFacts(name: name)
+        var words = facts.words
+        removeFeedSuffix(from: &words, name: name)
+        return LiveTVGuideStationIndex.key(of: words.joined(separator: " ")) ?? ""
+    }
+
+    private static func removeFeedSuffix(from words: inout [String], name: String) {
+        if !words.isEmpty, ["east", "west", "pacific"].contains(words.last!) { words.removeLast() }
+        else if LiveTVGuideStationIndex.hasPlusShift(name), words.count >= 2, words.suffix(2).first == "plus" {
+            words.removeLast(2)
+        }
     }
 
     private func feedHint(_ name: String, known: [String]) -> String? {
-        let parsed = IPTVChannelName.split(name).name
-        let hints: [(String, Set<String>)] = [("east", ["east"]), ("west", ["west"]),
-                                             ("pacific", ["pacific"]), ("+1", ["plus1", "1"])]
-        guard let hint = hints.first(where: { parsed.range(of: #"(?i)(?:^|\s)" + NSRegularExpression.escapedPattern(for: $0.0) + #"$"#,
-                                                       options: .regularExpression) != nil }) else { return nil }
-        return known.first(where: { hint.1.contains($0.lowercased()) })
+        let facts = LiveTVGuideStationIndex.RowFacts(name: name)
+        let hint: String?
+        if facts.words.last == "east" { hint = "east" }
+        else if facts.words.last == "west" { hint = "west" }
+        else if facts.words.last == "pacific" { hint = "pacific" }
+        else if LiveTVGuideStationIndex.hasPlusShift(name) { hint = "plus" + (facts.words.last ?? "") }
+        else { hint = nil }
+        guard let hint else { return nil }
+        let aliases: Set<String> = hint == "plus1" ? ["plus1", "1"] : [hint]
+        return known.first(where: { aliases.contains($0.lowercased()) })
     }
 
     private func requiresOwnFeed(_ name: String) -> Bool {
-        let parsed = IPTVChannelName.split(name).name
-        return parsed.range(of: #"(?i)(?:^|\s)(?:west|pacific|\+\s*\d+)$"#, options: .regularExpression) != nil
-    }
-    private static func key(_ value: String) -> String {
-        value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
-    }
-    private static func callSign(_ value: String) -> String? {
-        guard let range = value.range(of: #"\b[KW][A-Z]{3}(?:-DT)?\b"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
-        return String(value[range]).uppercased().replacingOccurrences(of: "-DT", with: "")
+        let facts = LiveTVGuideStationIndex.RowFacts(name: name)
+        return ["west", "pacific"].contains(facts.words.last ?? "") || LiveTVGuideStationIndex.hasPlusShift(name)
     }
 }
