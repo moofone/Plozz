@@ -1002,25 +1002,45 @@ public struct JellyfinClient: Sendable {
         return query
     }
 
-    func libraryFacets(userID: String, parentID: String, includeItemTypes: [String]) async throws -> LibraryQueryFacets {
-        // Filters2 returns genre objects and omits years; Filters supplies both named facets.
+    func libraryFacets(
+        userID: String, parentID: String, includeItemTypes: [String], recursive: Bool
+    ) async throws -> LibraryQueryFacets {
+        var scope = [URLQueryItem(name: "UserId", value: userID), .init(name: "ParentId", value: parentID)]
+        if !includeItemTypes.isEmpty {
+            scope.append(.init(name: "IncludeItemTypes", value: includeItemTypes.joined(separator: ",")))
+        }
+        if providerKind == .emby {
+            let query = scope + [.init(name: "Recursive", value: recursive ? "true" : "false")]
+            async let genres = embyFacetNames(path: "/Genres", query: query)
+            async let years = embyFacetNames(path: "/Years", query: query)
+            return try await LibraryQueryFacets(genres: genres, years: years.map {
+                guard let year = Int($0) else { throw AppError.invalidResponse }
+                return year
+            })
+        }
+
+        // Jellyfin's Filters2 omits years; Filters supplies both facets.
         struct Response: Decodable {
             let Genres: [String]?
             let Years: [Int]?
         }
         let response = try await http.decode(
             Response.self,
-            from: Endpoint(
-                path: "/Items/Filters",
-                queryItems: [
-                    .init(name: "UserId", value: userID), .init(name: "ParentId", value: parentID),
-                    .init(name: "IncludeItemTypes", value: includeItemTypes.joined(separator: ","))
-                ],
-                headers: authHeaders
-            ),
+            from: Endpoint(path: "/Items/Filters", queryItems: scope, headers: authHeaders),
             baseURL: baseURL
         )
         return LibraryQueryFacets(genres: response.Genres ?? [], years: response.Years ?? [])
+    }
+
+    private func embyFacetNames(path: String, query: [URLQueryItem]) async throws -> [String] {
+        struct Response: Decodable {
+            struct Item: Decodable { let Name: String }
+            let Items: [Item]
+        }
+        let response = try await http.decode(
+            Response.self, from: Endpoint(path: path, queryItems: query, headers: authHeaders), baseURL: baseURL
+        )
+        return response.Items.map(\.Name)
     }
 
     /// Existence needs one identity, not sorted card metadata or artwork.
@@ -1240,24 +1260,26 @@ public struct JellyfinClient: Sendable {
 
     var canRequestHEVC: Bool { capabilityProfile.canRequestHEVC }
 
-    /// Explicit source discovery. GET can trigger server-side probing; it is not
-    /// a passive metadata read. Its PlaySessionId is not an encoding lease.
+    /// Explicit source discovery can trigger server-side probing. Its PlaySessionId is not an encoding lease.
     func playbackSourceInventory(userID: String, itemID: String) async throws -> PlaybackInfoResponse {
+        let endpoint = Endpoint(
+            method: providerKind == .emby ? .post : .get,
+            path: "/Items/\(itemID)/PlaybackInfo",
+            queryItems: [URLQueryItem(name: "UserId", value: userID)],
+            headers: authHeaders,
+            allowsAutomaticAddressRetry: false
+        )
+        // Emby 4.11 treats a bodyless request as playback negotiation, not inventory.
+        let request = providerKind == .emby
+            ? try endpoint.jsonBody(["IsPlayback": false, "AutoOpenLiveStream": false])
+            : endpoint
         let result = try await HTTPResponseDiagnostics.$route.withValue(.playbackInventory) {
             try await playbackRequests.inventory(
                 server: playbackServerKey,
-                key: .init(scope: inventoryScope, userID: userID, itemID: itemID)
+                key: .init(scope: inventoryScope, userID: userID, itemID: itemID),
+                retryRateLimit: request.method == .get
             ) {
-                try await interactiveHTTP.decode(
-                    PlaybackInfoResponse.self,
-                    from: Endpoint(
-                        path: "/Items/\(itemID)/PlaybackInfo",
-                        queryItems: [URLQueryItem(name: "UserId", value: userID)],
-                        headers: authHeaders,
-                        allowsAutomaticAddressRetry: false
-                    ),
-                    baseURL: baseURL
-                )
+                try await interactiveHTTP.decode(PlaybackInfoResponse.self, from: request, baseURL: baseURL)
             }
         }
         try Task.checkCancellation()

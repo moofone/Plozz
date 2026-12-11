@@ -84,6 +84,10 @@ long titles truncate to fit alongside Back and the menus. Watchlist
 and library grids use that same mobile toolbar placement, keeping supported
 query actions available while the content scrolls without adding a pinned
 content header.
+On iPhone and iPad, the expanded row keeps Home's ambient background (or the
+theme's solid color when gradients are off). A pending first page or replacement
+query shows placeholders in the same grid as the results. Cached shelves appear
+immediately; fetching another page leaves the visible cards in place.
 Library Browse places Filter before Sort on both platforms, keeping Sort at the
 trailing end of the query controls.
 
@@ -326,8 +330,9 @@ library names or identifiers.
   partly visible posters must keep rendering until they leave the screen.
   Offscreen rows still recycle normally.
   Sort/filter choices are remembered per library, account, mode, and profile.
-  Genre/year options use each server's scoped facet endpoint; Jellyfin/Emby use
-  `/Items/Filters`, whose response contains genre names and years. Empty successful
+  Genre/year options use the selected user's library and media type. Jellyfin
+  returns both lists from `/Items/Filters`; Emby returns named items from
+  `/Genres` and `/Years` separately. Empty successful
   responses are cached, cancellation is not a load error, and actual failures
   retain a retry action separate from the selected quick filter.
   Facet requests belong to the library model and are shared across menu mounts,
