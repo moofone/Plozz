@@ -90,6 +90,8 @@ public final class SeerService {
     @ObservationIgnored private var cachedSonarr: ServerCache?
     /// Per-title audio picks for the next request, keyed by Plozz profile and title.
     @ObservationIgnored private var requestAudioPicks: [String: MediaRequestAudio] = [:]
+    /// Per-title resolution picks for the next request, keyed like the audio picks.
+    @ObservationIgnored private var requestVideoPicks: [String: MediaRequestVideo] = [:]
 
     private struct ServerCache {
         let revision: UUID
@@ -832,49 +834,106 @@ public final class SeerService {
         requestAudioKey(for: item).flatMap { requestAudioPicks[$0] } ?? requestAudioDefault
     }
 
-    /// The audio formats the default Radarr server has a profile for, with
-    /// Best Available first. `nil` when Seerr isn't connected or the account
-    /// can't choose a quality profile (the menu is then hidden).
-    public func requestAudioChoices() async -> [MediaRequestAudio]? {
+    // MARK: - Request video
+
+    /// The default resolution for the active Plozz profile's requests.
+    public var requestVideoDefault: MediaRequestVideo {
+        profileConnections.requestVideoDefault
+    }
+
+    /// Saves the active Plozz profile's default request resolution. It never
+    /// changes the connection itself.
+    public func setRequestVideoDefault(_ video: MediaRequestVideo) throws {
+        synchronizeProfile()
+        guard let activeProfileID else { throw AppError.unauthorized }
+        var state = profileConnections
+        state.requestVideo = video == .bestAvailable ? nil : video.rawValue
+        try accountConnectionStore.save(state, profileID: activeProfileID)
+        profileConnections = state
+    }
+
+    /// Picks the resolution for the next request of `item` only; `nil`
+    /// returns to the profile default. Cleared once the request is sent.
+    public func selectRequestVideo(_ video: MediaRequestVideo?, for item: MediaItem) {
+        guard let key = requestQualityKey(for: item) else { return }
+        requestVideoPicks[key] = video
+    }
+
+    /// The resolution the next request of `item` asks for: its pick, else the default.
+    public func requestVideo(for item: MediaItem) -> MediaRequestVideo {
+        requestQualityKey(for: item).flatMap { requestVideoPicks[$0] } ?? requestVideoDefault
+    }
+
+    /// The default Radarr server's quality profiles. `nil` when Seerr isn't
+    /// connected or the account can't choose a quality profile.
+    public func requestQualityCatalog() async -> MediaRequestQualityCatalog? {
         synchronizeProfile()
         guard case let .available(destinations) = await requestDestinations(
             mediaType: "movie", config: config, revision: connectionRevision
         ), let server = destinations.first else { return nil }
-        return MediaRequestAudio.choices(profileNames: server.profiles.map(\.name))
+        return server.qualityCatalog
     }
 
-    /// The audio choice for one movie: what Request will ask for, the formats
-    /// on offer, and the format of its open request. `nil` for series, when
-    /// Seerr isn't connected, or when the account can't choose a profile.
+    /// The audio formats the default Radarr server has a profile for at the
+    /// default resolution, with Best Available first. `nil` when Seerr isn't
+    /// connected or the account can't choose a quality profile (the menu is
+    /// then hidden).
+    public func requestAudioChoices() async -> [MediaRequestAudio]? {
+        guard let catalog = await requestQualityCatalog() else { return nil }
+        return catalog.audioChoices(for: catalog.normalized(requestVideoDefault))
+    }
+
+    /// The quality choice for one title: what Request will ask for, the
+    /// resolutions and (movies only) audio formats on offer, and the quality
+    /// of a movie's open request. `nil` when Seerr isn't connected or the
+    /// account can't choose a profile.
     public func requestAudioState(for item: MediaItem) async -> MediaRequestAudioState? {
         synchronizeProfile()
         let activeConfig = config
         let activeRevision = connectionRevision
-        guard item.kind == .movie, let tmdbID = SeerMapper.tmdbID(for: item),
+        guard let mediaType = SeerMapper.requestMediaType(for: item),
+              let tmdbID = SeerMapper.tmdbID(for: item),
               case let .available(destinations) = await requestDestinations(
-                  mediaType: "movie", config: activeConfig, revision: activeRevision
+                  mediaType: mediaType, config: activeConfig, revision: activeRevision
               ),
               let server = destinations.first
         else { return nil }
-        let choices = MediaRequestAudio.choices(profileNames: server.profiles.map(\.name))
+        let isMovie = mediaType == "movie"
+        let catalog = server.qualityCatalog
+        let videoChoices = catalog.videoChoices
+        var audioChoicesByVideo: [MediaRequestVideo: [MediaRequestAudio]] = [:]
+        for video in videoChoices {
+            audioChoicesByVideo[video] = isMovie ? catalog.audioChoices(for: video) : [.bestAvailable]
+        }
         var requested: MediaRequestAudio?
+        var requestedVideo: MediaRequestVideo?
         var requestIsPending = false
-        let client = SeerClient(config: activeConfig, http: http)
-        if let details = try? await client.mediaDetails(mediaType: "movie", tmdbID: tmdbID),
-           let request = Self.openRequest(in: details),
-           let profileID = request.profileId {
-            let server = destinations.first { $0.id == request.serverId } ?? server
-            requested = server.profiles.first { $0.id == profileID }
-                .map { MediaRequestAudio.audio(forProfileName: $0.name) } ?? .bestAvailable
-            requestIsPending = request.status == Self.pendingRequestStatus
+        if isMovie {
+            let client = SeerClient(config: activeConfig, http: http)
+            if let details = try? await client.mediaDetails(mediaType: "movie", tmdbID: tmdbID),
+               let request = Self.openRequest(in: details),
+               let profileID = request.profileId {
+                let server = destinations.first { $0.id == request.serverId } ?? server
+                let profile = server.profiles.first { $0.id == profileID }
+                requested = profile.map { MediaRequestAudio.audio(forProfileName: $0.name) } ?? .bestAvailable
+                requestedVideo = profile.flatMap { MediaRequestVideo.resolution(forProfileName: $0.name) }
+                requestIsPending = request.status == Self.pendingRequestStatus
+            }
         }
         guard connectionRevision == activeRevision, !Task.isCancelled else { return nil }
-        let selected = requestAudio(for: item)
+        let selectedVideo = catalog.normalized(requestVideo(for: item))
+        let choices = audioChoicesByVideo[selectedVideo] ?? [.bestAvailable]
+        let selected = isMovie ? requestAudio(for: item) : .bestAvailable
         return MediaRequestAudioState(
             choices: choices,
             selected: choices.contains(selected) ? selected : .bestAvailable,
             requested: requested,
-            requestIsPending: requestIsPending
+            requestIsPending: requestIsPending,
+            videoChoices: videoChoices,
+            selectedVideo: selectedVideo,
+            requestedVideo: requestedVideo,
+            bestAvailableVideo: catalog.bestAvailableVideo,
+            audioChoicesByVideo: audioChoicesByVideo
         )
     }
 
@@ -939,24 +998,32 @@ public final class SeerService {
     private static let approvedRequestMessage =
         "This request is already approved, so Seerr can’t change it. Change its profile in Radarr."
 
-    /// Radarr options for a specific audio format on the default server.
-    private enum AudioOptionsResult {
+    /// Radarr/Sonarr options for a specific resolution and audio format on the
+    /// default server.
+    private enum QualityOptionsResult {
+        case serverDefault
         case options(SeerRequestOptions)
         case notPermitted
         case missingProfile
         case failed
     }
 
-    private func audioRequestOptions(
-        _ audio: MediaRequestAudio, config activeConfig: SeerConfig, revision activeRevision: UUID
-    ) async -> AudioOptionsResult {
-        switch await requestDestinations(mediaType: "movie", config: activeConfig, revision: activeRevision) {
+    private func qualityRequestOptions(
+        video: MediaRequestVideo, audio: MediaRequestAudio, mediaType: String,
+        config activeConfig: SeerConfig, revision activeRevision: UUID
+    ) async -> QualityOptionsResult {
+        switch await requestDestinations(mediaType: mediaType, config: activeConfig, revision: activeRevision) {
         case let .available(destinations):
-            guard let server = destinations.first,
-                  let profile = server.profiles.first(where: { audio.matches(profileName: $0.name) }),
-                  let options = server.options(profileID: profile.id)
-            else { return .missingProfile }
-            return .options(options)
+            guard let server = destinations.first else { return .missingProfile }
+            switch server.qualityCatalog.resolve(video: video, audio: audio) {
+            case .serverDefault:
+                return .serverDefault
+            case let .profile(profile):
+                guard let options = server.options(profileID: profile.id) else { return .missingProfile }
+                return .options(options)
+            case .missing:
+                return .missingProfile
+            }
         case .notPermitted:
             return .notPermitted
         case .unavailable, .failed:
@@ -971,8 +1038,14 @@ public final class SeerService {
     }
 
     private func requestAudioKey(for item: MediaItem) -> String? {
-        guard item.kind == .movie, let tmdbID = SeerMapper.tmdbID(for: item) else { return nil }
-        return "\(activeProfileID ?? ""):movie:\(tmdbID)"
+        guard item.kind == .movie else { return nil }
+        return requestQualityKey(for: item)
+    }
+
+    private func requestQualityKey(for item: MediaItem) -> String? {
+        guard let mediaType = SeerMapper.requestMediaType(for: item),
+              let tmdbID = SeerMapper.tmdbID(for: item) else { return nil }
+        return "\(activeProfileID ?? ""):\(mediaType):\(tmdbID)"
     }
 
     /// Complete metadata-only episode roster for one TV season. Unlike the
@@ -1238,20 +1311,28 @@ public final class SeerService {
         let activeClient = SeerClient(config: activeConfig, http: http)
         let actingUserID = identity.userID
 
-        // A movie's audio choice is a Radarr profile; Best Available keeps the
-        // default body below. A missing profile fails instead of silently
-        // downloading other audio.
+        // A resolution or (movie) audio choice is a Radarr/Sonarr profile;
+        // Best Available keeps the default body below. A missing profile fails
+        // instead of silently downloading another quality.
         var options = options
+        let video = options != nil ? MediaRequestVideo.bestAvailable : requestVideo(for: item)
         let audio = isTV || options != nil ? MediaRequestAudio.bestAvailable : requestAudio(for: item)
-        if audio != .bestAvailable {
-            let audioName = String(localized: audio.title)
-            switch await audioRequestOptions(audio, config: activeConfig, revision: activeRevision) {
+        if video != .bestAvailable || audio != .bestAvailable {
+            let qualityName = [video.shortTitle, audio.shortTitle].compactMap { $0 }
+                .map { String(localized: $0) }.joined(separator: " · ")
+            switch await qualityRequestOptions(
+                video: video, audio: audio, mediaType: mediaType, config: activeConfig, revision: activeRevision
+            ) {
+            case .serverDefault:
+                break
             case let .options(resolved):
                 options = resolved
             case .notPermitted:
                 return .failure(.noPermission)
             case .missingProfile:
-                return .failure(.unknown("Radarr has no \(audioName) profile. Choose Best Available."))
+                return .failure(.unknown(isTV
+                    ? "Sonarr has no \(qualityName) profile. Choose Best Available."
+                    : "Radarr has no \(qualityName) profile. Choose Best Available."))
             case .failed:
                 return .failure(.unreachable)
             }
@@ -1342,7 +1423,10 @@ public final class SeerService {
             switch result {
             case let .created(response, status, rawBody):
                 let outcome = interpretCreate(response: response, status: status, rawBody: rawBody)
-                if case .success = outcome { selectRequestAudio(nil, for: item) }
+                if case .success = outcome {
+                    selectRequestAudio(nil, for: item)
+                    selectRequestVideo(nil, for: item)
+                }
                 if case .success = outcome, let selected, let requestProfileID, requestProfileID == profileSource?().id {
                     var state = profileConnections
                     state.lastSuccessfulID = selected.id

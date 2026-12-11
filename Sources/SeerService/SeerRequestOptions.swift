@@ -59,6 +59,14 @@ public struct SeerRequestDestination: Hashable, Sendable, Identifiable {
     public let defaultRootFolder: String?
     public let defaultLanguageProfileID: Int?
 
+    /// The server's profiles, for resolving a resolution or audio choice.
+    public var qualityCatalog: MediaRequestQualityCatalog {
+        MediaRequestQualityCatalog(
+            profiles: profiles.map { .init(id: $0.id, name: $0.name) },
+            defaultProfileID: defaultProfileID
+        )
+    }
+
     /// Options requesting `profileID` on this server. Returns `nil` when the
     /// profile is not offered by the server.
     public func options(profileID: Int, rootFolder: String? = nil) -> SeerRequestOptions? {
