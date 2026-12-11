@@ -28,6 +28,8 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
     private let lock = NSLock()
     private var loaded: [String: Station]?
     private var namesByCountry: [String: Set<String>]?
+    private var stationsByFoldedID: [String: Station]?
+    private var stationsByCallSign: [String: [Station]]?
     private let supplied: [String: Station]?
     public static let shared = IPTVOrgStationDirectory()
 
@@ -43,8 +45,12 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
            Self.normalizedCountry(explicit.country) == station.country, country == nil || station.country == country {
             if let feed = explicit.feedID, !station.feeds.isEmpty,
                !station.feeds.contains(where: { $0.caseInsensitiveCompare(feed) == .orderedSame }) { return nil }
-            if explicit.feedID == nil, let inferred = feedHint(channel.guideName ?? channel.name, known: station.feeds) {
-                return IPTVOrgStationID("\(explicit.channelID)@\(inferred)")
+            if requiresOwnFeed(channel.guideName ?? channel.name),
+               let feed = explicit.feedID, feedHint(channel.guideName ?? channel.name, known: [feed]) == nil { return nil }
+            if explicit.feedID == nil {
+                let inferred = feedHint(channel.guideName ?? channel.name, known: station.feeds)
+                if requiresOwnFeed(channel.guideName ?? channel.name), inferred == nil { return nil }
+                if let inferred { return IPTVOrgStationID("\(explicit.channelID)@\(inferred)") }
             }
             return explicit
         }
@@ -56,13 +62,15 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
         // Call signs are strong, explicit identifiers, but only when the bundled database
         // has a unique station entry declaring that exact hint.
         let sign = Self.callSign(name)
-        if let sign {
-            let signed = rows.values.filter { $0.country == country && $0.callSigns.contains(where: { $0.caseInsensitiveCompare(sign) == .orderedSame }) }
-            if signed.count == 1 { candidates = [signed[0].id] }
-            else if !signed.isEmpty { return nil }
+        if let sign, key == Self.key(sign) {
+            let signed = callSignIndex(in: rows)[sign] ?? []
+            let inCountry = signed.filter { $0.country == country }
+            if inCountry.count == 1 { candidates = [inCountry[0].id] }
+            else if !inCountry.isEmpty { return nil }
         }
         guard candidates.count == 1, let id = candidates.first, let station = rows[id] else { return nil }
         let feed = feedHint(name, known: station.feeds)
+        if requiresOwnFeed(name), feed == nil { return nil }
         return IPTVOrgStationID(feed.map { "\(id)@\($0)" } ?? id)
     }
 
@@ -95,7 +103,23 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
     }
 
     private func lookup(_ id: String, in rows: [String: Station]) -> Station? {
-        rows[id] ?? rows.values.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
+        if let exact = rows[id] { return exact }
+        lock.lock(); defer { lock.unlock() }
+        if stationsByFoldedID == nil {
+            stationsByFoldedID = Dictionary(rows.values.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        return stationsByFoldedID?[id.lowercased()]
+    }
+
+    private func callSignIndex(in rows: [String: Station]) -> [String: [Station]] {
+        lock.lock(); defer { lock.unlock() }
+        if let stationsByCallSign { return stationsByCallSign }
+        var index: [String: [Station]] = [:]
+        for station in rows.values {
+            for sign in station.callSigns { index[sign.uppercased(), default: []].append(station) }
+        }
+        stationsByCallSign = index
+        return index
     }
     private func records() -> [String: Station] {
         lock.lock(); defer { lock.unlock() }
@@ -139,12 +163,17 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
     }
 
     private func feedHint(_ name: String, known: [String]) -> String? {
-        let lower = name.lowercased()
-        let hints: [(String, [String])] = [("east", ["east"]), ("west", ["west"]), ("+1", ["plus1", "1"])]
-        for (needle, aliases) in hints where lower.contains(needle) {
-            if let feed = known.first(where: { aliases.contains($0.lowercased()) }) { return feed }
-        }
-        return nil
+        let parsed = IPTVChannelName.split(name).name
+        let hints: [(String, Set<String>)] = [("east", ["east"]), ("west", ["west"]),
+                                             ("pacific", ["pacific"]), ("+1", ["plus1", "1"])]
+        guard let hint = hints.first(where: { parsed.range(of: #"(?i)(?:^|\s)" + NSRegularExpression.escapedPattern(for: $0.0) + #"$"#,
+                                                       options: .regularExpression) != nil }) else { return nil }
+        return known.first(where: { hint.1.contains($0.lowercased()) })
+    }
+
+    private func requiresOwnFeed(_ name: String) -> Bool {
+        let parsed = IPTVChannelName.split(name).name
+        return parsed.range(of: #"(?i)(?:^|\s)(?:west|pacific|\+\s*\d+)$"#, options: .regularExpression) != nil
     }
     private static func key(_ value: String) -> String {
         value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()

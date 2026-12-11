@@ -232,7 +232,7 @@ final class LiveTVGuideMatcherTests: XCTestCase {
         let directory = IPTVOrgStationDirectory(stations: [station])
         let row = channel(id: "row", name: "Example News", guideID: "ExampleNews.us")
         let matched = LiveTVGuideMatcher(provider: .plex, stationDirectory: directory).matching(
-            channels: [row], guideChannels: ["plex-id": ["Example News"]], trustsGuideIDs: true
+            channels: [row], guideChannels: ["plex-id": ["Guide label differs"]], trustsGuideIDs: true
         )
         XCTAssertEqual(matched.assignments["row"]?.guideChannelID, "plex-id")
         XCTAssertEqual(matched.assignments["row"]?.method.sourceLabel, "iptv-org")

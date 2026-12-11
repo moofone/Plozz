@@ -55,27 +55,6 @@ public struct LiveTVGuideMatcher: Sendable {
             // A row without a station of its own id is read by name and country, the same way for every country.
             var nameIndex = preparedStations
             var classifier = LiveTVLineupClassifier()
-            // Resolve bundled station identity before heuristic guide-name matching. Prefer
-            // exact guide station IDs with programmes, then the station's recognized source mapping.
-            for channel in channels {
-                guard let station = stationDirectory.stationID(for: channel) else { continue }
-                let feedExact = guideChannels.keys.filter { $0.caseInsensitiveCompare(station.rawValue) == .orderedSame }
-                let channelOnly = station.feedID == nil
-                    ? guideChannels.keys.filter { $0.caseInsensitiveCompare(station.channelID) == .orderedSame } : []
-                let exact = feedExact.isEmpty && channelOnly.count == 1 ? channelOnly : feedExact
-                let withListings = exact.first(where: { !(guideChannels[$0] ?? []).isEmpty })
-                if let guideID = withListings ?? exact.first {
-                    result[guideID, default: []].append(channel)
-                    assignments[channel.id] = LiveTVGuideMatch(guideChannelID: guideID, method: .iptvOrg)
-                    continue
-                }
-                let streamProvider = LiveTVStreamIdentity(url: channel.streamURL).provider ?? provider
-                if let streamProvider, let guideID = stationDirectory.guideID(for: station, provider: streamProvider),
-                   let actual = guideChannels.keys.first(where: { $0.caseInsensitiveCompare(guideID) == .orderedSame }) {
-                    result[actual, default: []].append(channel)
-                    assignments[channel.id] = LiveTVGuideMatch(guideChannelID: actual, method: .iptvOrg)
-                }
-            }
             for channel in channels where assignments[channel.id] == nil {
                 if let override = overrides[channel.id], guideChannels[override] != nil {
                     result[override, default: []].append(channel)
@@ -158,7 +137,30 @@ public struct LiveTVGuideMatcher: Sendable {
                 if LiveTVGuideStationIndex.isLocalWithoutCallSign(facts) { continue }
                 if let found = names.resolution(facts: facts, country: country(), language: language) { assign(found) }
             }
-            return (result, assignments)
+            // Use the station snapshot only after existing provider-ID and name/call-sign
+            // decisions. This preserves their established trust and override semantics.
+            if spellings == nil { spellings = Self.spellings(of: guideChannels) }
+            for channel in channels where assignments[channel.id] == nil {
+                guard let station = stationDirectory.stationID(for: channel) else { continue }
+                let feedExact = spellings[Self.foldedGuideID(station.rawValue)] ?? []
+                let channelOnly = station.feedID == nil ? (spellings[Self.foldedGuideID(station.channelID)] ?? []) : []
+                let exact = feedExact.isEmpty && channelOnly.count == 1 ? channelOnly : feedExact
+                let guideID = exact.first(where: { $0 == station.rawValue })
+                    ?? exact.first(where: { !(guideChannels[$0] ?? []).isEmpty }) ?? exact.first
+                if let guideID {
+                    result[guideID, default: []].append(channel)
+                    assignments[channel.id] = LiveTVGuideMatch(guideChannelID: guideID, method: .iptvOrg)
+                    continue
+                }
+                let streamProvider = LiveTVStreamIdentity(url: channel.streamURL).provider ?? provider
+                if let streamProvider, let mapped = stationDirectory.guideID(for: station, provider: streamProvider),
+                   let actual = (spellings[Self.foldedGuideID(mapped)] ?? []).first(where: { $0 == mapped })
+                    ?? (spellings[Self.foldedGuideID(mapped)] ?? []).first {
+                    result[actual, default: []].append(channel)
+                    assignments[channel.id] = LiveTVGuideMatch(guideChannelID: actual, method: .iptvOrg)
+                }
+            }
+            return (result.filter { !$0.value.isEmpty }, assignments)
         }
         let identities = channels.reduce(into: [String: LiveTVStreamIdentity]()) {
             $0[$1.id] = LiveTVStreamIdentity(url: $1.streamURL)
@@ -199,6 +201,25 @@ public struct LiveTVGuideMatcher: Sendable {
                guideChannels[id] != nil {
                 result[id, default: []].append(channel)
                 assignments[channel.id] = LiveTVGuideMatch(guideChannelID: id, method: .nativeID)
+            }
+        }
+        let guideSpellings = Self.spellings(of: guideChannels)
+        for channel in channels where assignments[channel.id] == nil && overrides[channel.id] == nil {
+            guard let station = stationDirectory.stationID(for: channel) else { continue }
+            let exact = guideSpellings[Self.foldedGuideID(station.rawValue)] ?? []
+            let channelOnly = station.feedID == nil ? (guideSpellings[Self.foldedGuideID(station.channelID)] ?? []) : []
+            if let guideID = exact.first(where: { $0 == station.rawValue })
+                ?? (channelOnly.count == 1 ? channelOnly.first : nil) {
+                result[guideID, default: []].append(channel)
+                assignments[channel.id] = LiveTVGuideMatch(guideChannelID: guideID, method: .iptvOrg)
+                continue
+            }
+            let streamProvider = identity?.provider ?? provider
+            if let streamProvider, let mapped = stationDirectory.guideID(for: station, provider: streamProvider),
+               let guideID = (guideSpellings[Self.foldedGuideID(mapped)] ?? []).first(where: { $0 == mapped })
+                ?? (guideSpellings[Self.foldedGuideID(mapped)] ?? []).first {
+                result[guideID, default: []].append(channel)
+                assignments[channel.id] = LiveTVGuideMatch(guideChannelID: guideID, method: .iptvOrg)
             }
         }
 
