@@ -6,7 +6,9 @@ import Observation
 public enum ArtworkSource: String, CaseIterable, Codable, Hashable, Sendable {
     /// TMDB's artwork for the title, found by the TMDB id the provider reports.
     case tmdb
-    /// The artwork the provider lists itself.
+    /// The other metadata providers (TheTVDB, TVmaze, Wikidata, …), in the Metadata Providers order.
+    case metadataProviders
+    /// The artwork the provider lists itself: posters, or channel icons.
     case provider
 }
 
@@ -14,8 +16,8 @@ public enum ArtworkSource: String, CaseIterable, Codable, Hashable, Sendable {
 /// divider are used in order, sources below it never are. Stored as raw values so a record written by a build that
 /// knows another source still decodes.
 public struct ArtworkSourceSettings: Codable, Equatable, Sendable {
-    /// The order a new install uses: TMDB first, the provider's own artwork when TMDB cannot identify the title.
-    public static let defaultOrder: [ArtworkSource] = [.tmdb, .provider]
+    /// The order a new install uses: TMDB, then the other metadata providers, then the provider's own artwork.
+    public static let defaultOrder: [ArtworkSource] = [.tmdb, .metadataProviders, .provider]
     public static let `default` = ArtworkSourceSettings()
 
     public var enabledOrder: [String]
@@ -30,13 +32,18 @@ public struct ArtworkSourceSettings: Codable, Equatable, Sendable {
         self.init(enabledOrder: enabled.map(\.rawValue), disabledOrder: disabled.map(\.rawValue))
     }
 
-    /// Both sections with every known source exactly once: saved placements first, unknown values dropped, and a
-    /// source the record never named enabled at the end in default order.
+    /// Both sections with every known source exactly once: saved placements first and unknown values dropped. A
+    /// source the record never named is enabled just after the source that precedes it in the default order, so a
+    /// record saved before a source existed keeps its meaning.
     public var sections: OrderedVisibilityList.Sections<ArtworkSource> {
         var seen = Set<ArtworkSource>()
         let disabled = disabledOrder.compactMap(ArtworkSource.init(rawValue:)).filter { seen.insert($0).inserted }
         var enabled = enabledOrder.compactMap(ArtworkSource.init(rawValue:)).filter { seen.insert($0).inserted }
-        enabled += Self.defaultOrder.filter { seen.insert($0).inserted }
+        for (index, source) in Self.defaultOrder.enumerated() where seen.insert(source).inserted {
+            let predecessor = Self.defaultOrder[..<index].last { enabled.contains($0) }
+            let position = predecessor.flatMap { enabled.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+            enabled.insert(source, at: position)
+        }
         return .init(enabled: enabled, disabled: disabled)
     }
 
