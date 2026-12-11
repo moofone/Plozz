@@ -2102,7 +2102,8 @@ struct MainTabView: View {
             select: { [seer] audio, item in seer.selectRequestAudio(audio, for: item) },
             switchToBestAvailable: { [seer] item in
                 seerRequestResult(await seer.switchToBestAvailable(item), actingName: seer.requestAccountName)
-            }
+            },
+            selectVideo: { [seer] video, item in seer.selectRequestVideo(video, for: item) }
         ))
         .environment(
             \.seasonRequestContextID,

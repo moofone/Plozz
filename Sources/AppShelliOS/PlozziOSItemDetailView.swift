@@ -554,7 +554,7 @@ private struct PlozziOSCanonicalItemDetailView: View {
         }
         .task(id: requestAudioKey) {
             guard isDiscoveryItem, let seerService, seerService.isConfigured,
-                  let item = viewModel.state.value?.item, item.kind == .movie
+                  let item = viewModel.state.value?.item, item.kind == .movie || item.kind == .series
             else { requestAudio = nil; return }
             let state = await seerService.requestAudioState(for: item)
             guard !Task.isCancelled else { return }
@@ -927,7 +927,9 @@ private struct PlozziOSCanonicalItemDetailView: View {
                 actingName: appModel.activeSeerrRequestActingName,
                 onRequest: { beginRequest($0) },
                 seasonAvailability: availability,
-                onOpenSeasonRequests: { seasonSheet = .requests }
+                onOpenSeasonRequests: { seasonSheet = .requests },
+                audio: requestAudio,
+                onSelectVideo: { video in selectRequestVideo(video, for: item) }
             )
         }
         guard !hasPlayAction, isDiscoveryItem, item.kind == .movie,
@@ -956,8 +958,20 @@ private struct PlozziOSCanonicalItemDetailView: View {
                 seerService.selectRequestAudio(audio, for: item)
                 requestAudio?.selected = audio
             },
-            onSwitchToBestAvailable: { switchToBestAvailable(item) }
+            onSwitchToBestAvailable: { switchToBestAvailable(item) },
+            onSelectVideo: { video in selectRequestVideo(video, for: item) }
         )
+    }
+
+    /// Picks the resolution; an audio pick without a profile at it falls back
+    /// to Best Available so Request never asks for a missing profile.
+    private func selectRequestVideo(_ video: MediaRequestVideo, for item: MediaItem) {
+        guard let seerService, var state = requestAudio else { return }
+        seerService.selectRequestVideo(video, for: item)
+        let previous = state.selected
+        let audio = state.selectVideo(video)
+        if audio != previous, item.kind == .movie { seerService.selectRequestAudio(audio, for: item) }
+        requestAudio = state
     }
 
     private var requestAudioKey: String {
@@ -1520,6 +1534,8 @@ private struct PlozziOSCanonicalItemDetailView: View {
         switch outcome {
         case .successElsewhere: break
         case let .success(status):
+            // A sent request clears the one-time quality pick; show the default again.
+            requestAudioReload &+= 1
             if let seasons {
                 guard requestScope == seasonRequestScope else { return }
                 seasonRequestState.accept(seasons)
