@@ -94,8 +94,8 @@ public final class SonosPlaybackSession {
         guard eventsTask == nil else { return }
         eventsTask = Task { [weak self] in
             guard let self else { return }
-            let attached = await SonosVolumeEventHub.shared.attach(self)
-            if !Task.isCancelled { self.hasEvents = attached }
+            // Events count as working once the first one arrives (`receive`); until then polling stays quick.
+            _ = await SonosVolumeEventHub.shared.attach(self)
         }
     }
 
@@ -108,6 +108,7 @@ public final class SonosPlaybackSession {
 
     /// A pushed volume or mute change.
     func receive(_ event: SonosVolumeEvent) {
+        if eventsTask != nil { hasEvents = true }
         guard var updated = live else { return }
         let volume = event.volume ?? updated.volume
         let muted = event.isMuted ?? updated.isMuted

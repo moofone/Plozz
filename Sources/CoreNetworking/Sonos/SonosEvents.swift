@@ -150,8 +150,16 @@ public final class SonosVolumeEvents: @unchecked Sendable {
 
     // MARK: Listener
 
+    /// A fixed port first (one listener per speaker in practice), so the callback is easy to check on the network.
+    static let preferredPort: UInt16 = 3401
+
     private func listen() async throws -> UInt16 {
-        let listener = try NWListener(using: .tcp, on: .any)
+        if let port = try? await listen(on: NWEndpoint.Port(rawValue: Self.preferredPort) ?? .any) { return port }
+        return try await listen(on: .any)
+    }
+
+    private func listen(on port: NWEndpoint.Port) async throws -> UInt16 {
+        let listener = try NWListener(using: .tcp, on: port)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
         return try await withCheckedThrowingContinuation { continuation in
@@ -164,6 +172,7 @@ public final class SonosVolumeEvents: @unchecked Sendable {
                     continuation.resume(returning: listener.port?.rawValue ?? 0)
                 case .failed(let error):
                     resumed = true
+                    listener.cancel()
                     continuation.resume(throwing: error)
                 case .cancelled:
                     resumed = true
