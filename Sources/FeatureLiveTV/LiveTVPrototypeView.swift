@@ -118,7 +118,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var searchRetainsToolbar = false
     #endif
     #if os(tvOS)
-    @State private var searchScope: PrototypeSearchScope = .channels
+    @State private var searchScope: PrototypeSearchScope = .all
     @State private var searchOpenedFromQuickMenu = false
     #endif
     @State private var searchFocusRequest = 0
@@ -1460,6 +1460,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         #if DEBUG
         .modifier(LiveTVDebugRemoteReceiver(perform: performDebugRemote))
+        .task { await churnCatalogForTesting() }
         #endif
         #endif
         #if os(tvOS)
@@ -1689,7 +1690,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                                 selection: multiviewSelection, cancel: finishMultiviewSelection)
                         }
                         searchScopePicker
-                        if searchScope == .channels {
+                        if searchScope == .channels || model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             PrototypeSearchSummary(channelCount: model.visibleChannels.count, category: model.category)
                         }
                         searchResults(closeSearch: dismissSearch)
@@ -2368,11 +2369,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #if os(tvOS)
     private var searchScopePicker: some View {
         Picker("Search in", selection: $searchScope) {
+            Text("All").tag(PrototypeSearchScope.all)
             Text("Channels").tag(PrototypeSearchScope.channels)
             Text("Programs").tag(PrototypeSearchScope.programs)
         }
         .pickerStyle(.segmented)
-        .frame(maxWidth: 640, alignment: .leading)
+        .frame(maxWidth: 840, alignment: .leading)
         .accessibilityIdentifier("live-tv-search-scope")
         .onChange(of: searchScope) { _, _ in
             focusedProgram = nil
@@ -2402,7 +2404,31 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             )
         }
         #else
-        if searchScope == .channels {
+        if searchScope == .all, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
+                    if !model.matchingCategories.isEmpty {
+                        PrototypeCategorySearchResults(categories: model.matchingCategoryResults) { category in
+                            guard model.matchingCategories.contains(category) else { return }
+                            pendingSearchCategory = category
+                            closeSearch()
+                        }
+                    }
+                    PrototypeChannelSearchResults(
+                        channels: model.visibleChannels, model: model,
+                        watch: { tune($0.id) },
+                        showAll: { searchScope = .channels }
+                    )
+                    LiveTVProgramSearchView(
+                        imports: imports, model: model, query: model.query,
+                        watch: { tune($0.id) },
+                        showDetails: { sheet = .program($0) }
+                    )
+                }
+                .padding(PrototypeLayout.sectionGap)
+            }
+            .accessibilityIdentifier("live-tv-search-all-results")
+        } else if searchScope != .programs {
             VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
                 if !model.matchingCategories.isEmpty {
                     PrototypeCategorySearchResults(categories: model.matchingCategoryResults) { category in
@@ -3457,6 +3483,28 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #endif
 
     #if DEBUG && os(tvOS)
+    /// DEBUG, launch argument `-PlozzLiveTVCatalogChurn`: while search is open, hides and shows again, once a second, a channel
+    /// the search doesn't name, and moves the clock on, as the channel scan, a guide refresh and programme boundaries do on a
+    /// real lineup. Remote tests use it to check results keep focus while the catalogue changes under them.
+    private func churnCatalogForTesting() async {
+        guard ProcessInfo.processInfo.arguments.contains("-PlozzLiveTVCatalogChurn") else { return }
+        var hidden = false
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            guard isSearching else { continue }
+            let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !query.isEmpty,
+                  let bystander = model.channels.last(where: { !$0.name.lowercased().contains(query) }) else { continue }
+            hidden.toggle()
+            model.setScanHiddenChannelIDs(hidden ? [bystander.id] : [])
+            // A new minute, but never past the half-hour, so the same programmes stay on now.
+            let later = model.now.addingTimeInterval(61)
+            if LiveTVGuideClock.windowStart(for: later) == LiveTVGuideClock.windowStart(for: model.now) {
+                model.synchronizeClock(to: later)
+            }
+        }
+    }
+
     /// The DEBUG URL channel (`plozz-debug://livetv/…`, see `LiveTVDebugRemote`). Each command goes through the same paths as the
     /// matching remote press; nothing here bypasses the activity, profile or playback authorization checks.
     private func performDebugRemote(_ command: LiveTVDebugRemoteCommand) -> LiveTVDebugRemoteOutcome {
@@ -3593,6 +3641,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             return
         }
         #if os(tvOS)
+        searchScope = .all
         searchOpenedFromQuickMenu = fromQuickMenu
         // Exclude both native and custom shell navigation before UIKit presents
         // its keyboard and claims focus.
@@ -3865,7 +3914,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             cancelChannelSequenceTask()
             let revision = channelSequenceRevision
             #if os(tvOS)
-            let isProgramSearch = isSearching && searchScope == .programs
+            let isProgramSearch = isSearching && searchScope != .channels
             let programSearchAllowed = isProgramSearch ? model.programmeSearchChannelIDs : []
             let unhiddenCatalog = isProgramSearch ? model.unhiddenCatalogChannels : []
             let guideSnapshot = isProgramSearch ? [] : model.guideChannels

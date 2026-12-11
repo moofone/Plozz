@@ -3,8 +3,10 @@ import FeatureLiveTVCore
 import SwiftUI
 
 #if os(tvOS)
+/// What the tvOS search page lists. `all` is the default: channels named by the search, channels airing it now, then
+/// programmes, so a spoken request ("find channels with hockey", "the rookie") answers without choosing a tab first.
 enum PrototypeSearchScope {
-    case channels, programs
+    case all, channels, programs
 }
 #endif
 
@@ -458,6 +460,50 @@ struct PrototypeSearchRowHost<Content: View>: UIViewControllerRepresentable {
     ) -> CGSize? {
         guard let width = proposal.width else { return nil }
         return uiViewController.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height))
+    }
+}
+#endif
+
+#if os(tvOS)
+/// The channels a search names, as buttons that tune: the top of the All results. A long list shows its first rows and
+/// offers the full guide of matches.
+struct PrototypeChannelSearchResults: View {
+    let channels: [LiveTVPrototypeChannel]
+    let model: LiveTVPrototypeModel
+    let watch: (LiveTVPrototypeChannel) -> Void
+    let showAll: () -> Void
+    static let limit = 8
+
+    var body: some View {
+        if !channels.isEmpty {
+            SettingsSectionGroup("Channels") {
+                ForEach(channels.prefix(Self.limit)) { channel in
+                    Button { watch(channel) } label: {
+                        HStack(spacing: PrototypeLayout.gap) {
+                            PrototypeStationMark(channel: channel, size: 44)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(channel.name).font(.headline)
+                                if let program = model.currentProgram(for: channel.id) {
+                                    Text(program.title).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                    .accessibilityIdentifier("live-tv-search-channel-\(channel.id)")
+                }
+                if channels.count > Self.limit {
+                    Button(action: showAll) {
+                        Text("Show all \(channels.count) channels in the guide")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                    .accessibilityIdentifier("live-tv-search-show-all-channels")
+                }
+            }
+        }
     }
 }
 #endif
