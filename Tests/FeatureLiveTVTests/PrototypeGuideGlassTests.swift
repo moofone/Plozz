@@ -112,6 +112,17 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertFalse(uses(sdk: false), "older systems keep their fallback")
     }
 
+    func testIdleBackdropDisappearsForPlaybackAndChannelHandoffs() {
+        func shows(visible: Bool = true, mounted: Bool = false, retained: Bool = false) -> Bool {
+            PrototypePlayingGlass.showsIdleBackdrop(
+                guideVisible: visible, hasMountedPicture: mounted, retainingPicture: retained)
+        }
+        XCTAssertTrue(shows())
+        XCTAssertFalse(shows(visible: false))
+        XCTAssertFalse(shows(mounted: true))
+        XCTAssertFalse(shows(retained: true))
+    }
+
     /// The rows sit on the frosted sheet with or without a picture; Multiview, Reduce Transparency and increased contrast keep the
     /// plain look.
     func testGuideFrostShowsWithOrWithoutAPictureUnlessTransparencyIsReduced() {
