@@ -252,7 +252,9 @@ struct PrototypeBrowser: View {
                                 .focused($recoveryFocused)
                         }
                     }
-                } else if model.visibleChannels.isEmpty {
+                } else if model.guideChannels.isEmpty, model.searchGuide?.isComplete ?? true {
+                    // A search guide lists channels airing a match even when no channel's name matches the words, so only
+                    // an empty guide (not an empty name match) has nothing to show.
                     ContentUnavailableView {
                         if model.guideOnly && imports.guidePhase == .loading {
                             Label("Loading guide listings", systemImage: "calendar")
