@@ -84,10 +84,40 @@ struct SearchLiveTVIntent: ShowInAppSearchResultsIntent {
     @Parameter(title: "Search", requestValueDialog: IntentDialog("What would you like to find?"))
     var criteria: StringSearchCriteria
 
+    @Parameter(title: "When")
+    var when: LiveTVSearchTimeAppEnum?
+
     @MainActor
     func perform() async throws -> some IntentResult {
-        LiveTVLinkRouter.shared.deliver(.search(criteria.term))
+        // The search reads the time from its words ("smurfs now"), as it does for typed and dictated text.
+        let term = [criteria.term, when?.words].compactMap { $0 }.joined(separator: " ")
+        LiveTVLinkRouter.shared.deliver(.search(term))
         return .result()
+    }
+}
+
+/// When the programmes a search guide lists air (`LiveTVSearchWindow`).
+enum LiveTVSearchTimeAppEnum: String, AppEnum {
+    case now, nextFewHours, tonight, anyTime
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { "Time" }
+    static var caseDisplayRepresentations: [Self: DisplayRepresentation] {
+        [
+            .now: DisplayRepresentation(title: "now", synonyms: ["on now", "right now"]),
+            .nextFewHours: DisplayRepresentation(title: "in the next few hours", synonyms: ["soon", "later"]),
+            .tonight: DisplayRepresentation(title: "tonight", synonyms: ["this evening"]),
+            .anyTime: DisplayRepresentation(title: "any time", synonyms: ["this week", "coming up"]),
+        ]
+    }
+
+    /// The words appended to the search; `LiveTVSearchPhrase` reads them as the window.
+    var words: String {
+        switch self {
+        case .now: "now"
+        case .nextFewHours: "in the next few hours"
+        case .tonight: "tonight"
+        case .anyTime: "any time"
+        }
     }
 }
 
@@ -169,7 +199,10 @@ struct PlozzShortcuts: AppShortcutsProvider {
                 "Search \(.applicationName)",
                 "Search in \(.applicationName)",
                 "Search Live TV in \(.applicationName)",
-                "Find something to watch in \(.applicationName)"
+                "Find something to watch in \(.applicationName)",
+                "Find something to watch \(\.$when) in \(.applicationName)",
+                "Search \(.applicationName) for what's on \(\.$when)",
+                "What's on \(\.$when) in \(.applicationName)"
             ],
             shortTitle: "Search Live TV",
             systemImageName: "magnifyingglass"

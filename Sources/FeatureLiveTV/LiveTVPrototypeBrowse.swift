@@ -312,6 +312,7 @@ struct PrototypeBrowser: View {
                                     canHide: hideChannel != nil,
                                     routesGlassPresentation: onChannelSelect != nil || onProgramHold != nil,
                                     reminders: onProgramRemind == nil ? [] : model.reminders.programIDs(on: row.channelID),
+                                    searchMatches: model.searchGuideProgramIDs(on: row.channelID),
                                     page: timeline.page)
                             }
                         },
@@ -683,6 +684,8 @@ struct PrototypeBrowser: View {
         let routesGlassPresentation: Bool
         /// The row's programmes that have a reminder (their cells draw a bell).
         let reminders: Set<String>
+        /// The row's programmes the open search names (their cells are marked).
+        let searchMatches: Set<String>
         let page: Int
     }
 
@@ -845,7 +848,8 @@ struct PrototypeBrowser: View {
             onChannelSelect: onChannelSelect.map { action in { action(channel) } },
             onProgramHold: onProgramHold.map { action in { program, frame in action(channel, program, frame) } },
             onProgramRemind: onProgramRemind.map { action in { program in action(channel, program) } },
-            reminderProgramIDs: onProgramRemind == nil ? [] : model.reminders.programIDs(on: channel.id)
+            reminderProgramIDs: onProgramRemind == nil ? [] : model.reminders.programIDs(on: channel.id),
+            searchMatchIDs: model.searchGuideProgramIDs(on: channel.id)
         )
     }
 
@@ -1053,6 +1057,7 @@ struct PrototypeBrowser: View {
             selectionMarked: marked,
             offersReminders: onProgramRemind != nil,
             reminders: onProgramRemind == nil ? [] : model.reminders.programIDs(on: channel.id),
+            searchMatches: model.searchGuideProgramIDs(on: channel.id),
             gatesFocus: gatesFocus,
             returnTarget: gatesFocus && returnTarget?.rowID == row ? returnTarget : nil,
             plate: PrototypeGuideGlassPlateModel(
@@ -1630,6 +1635,8 @@ struct PrototypeGuideRow: View {
     var onProgramRemind: ((LiveTVPrototypeProgram) -> Void)?
     /// The programmes of this row that have a reminder.
     var reminderProgramIDs: Set<String> = []
+    /// The programmes of this row the open search names (`LiveTVSearchGuide`): their cells are marked.
+    var searchMatchIDs: Set<String> = []
     #if os(tvOS)
     /// Set once a hold fires, so the release that follows doesn't also act as a tap.
     @State private var holdConsumedSelect = false
@@ -1947,6 +1954,11 @@ struct PrototypeGuideRow: View {
         ))
         #endif
         .focusEffectDisabled()
+        .overlay {
+            if searchMatchIDs.contains(program.id) {
+                PrototypeSearchGuideMark()
+            }
+        }
         .padding(.vertical, PrototypeLayout.programInset)
         .padding(.trailing, trailingGap)
         .frame(width: slotWidth, height: rowHeight)
