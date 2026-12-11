@@ -1,5 +1,6 @@
 import CoreModels
 import Foundation
+import SQLite3
 import XCTest
 @testable import ProviderIPTV
 
@@ -45,7 +46,7 @@ final class IPTVIdentityCacheTests: XCTestCase {
             case "get_live_streams": payload = "[]"
             case "get_vod_info": payload = #"{"info":{"plot":"Plot","tmdb_id":"555"},"movie_data":{"container_extension":"mkv"}}"#
             case "get_series_info":
-                payload = #"{"info":{"plot":"Series plot"},"episodes":{"1":[{"id":31,"episode_num":1,"title":"Pilot","container_extension":"mp4"}]}}"#
+                payload = #"{"info":{"plot":"Series plot"},"episodes":{"1":[{"id":31,"episode_num":1,"title":"Pilot","container_extension":"mp4","info":{"video":{"codec_name":"h264","width":1920,"height":1080}}}]}}"#
             default: throw URLError(.unsupportedURL)
             }
             return (200, ["Content-Type": "application/json"], Data(payload.utf8))
@@ -143,6 +144,53 @@ final class IPTVIdentityCacheTests: XCTestCase {
         try await relaunched.ensureCatalog("series", force: true)
         _ = try await relaunched.children("series:30")
         XCTAssertEqual(requests("get_series_info"), 2)
+    }
+
+    /// Strips the current format from every stored details marker, as a catalogue saved by an older build has them.
+    private func makeDetailsMarkersOlderFormat() throws {
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "sqlite" } ?? []
+        var rewritten = 0
+        for file in files {
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { continue }
+            defer { sqlite3_close(db) }
+            sqlite3_busy_timeout(db, 5_000)
+            let sql = "UPDATE details_state SET stamp = substr(stamp, \(IPTVClient.detailsFormat.utf8.count + 1))"
+            if sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK { rewritten += Int(sqlite3_changes(db)) }
+        }
+        XCTAssertGreaterThan(rewritten, 0)
+    }
+
+    func testDetailsSavedInAnOlderFormatAreFetchedOnceMore() async throws {
+        let client = try makeClient()
+        _ = try await movies(client)
+        _ = try await client.record("movie:21", details: true)
+        let seasons = try await client.children("series:30")
+        XCTAssertEqual(requests("get_vod_info"), 1)
+        XCTAssertEqual(requests("get_series_info"), 1)
+        let stored = try await client.children(seasons[0].id)
+        XCTAssertEqual(stored.first?.mediaInfo?.video?.height, 1080)
+        try makeDetailsMarkersOlderFormat()
+
+        let relaunched = try makeClient()
+        let episodes = try await relaunched.children(seasons[0].id)
+        XCTAssertEqual(episodes.map(\.id), ["episode:30:31"])
+        XCTAssertEqual(episodes.first?.mediaInfo?.video?.height, 1080)
+        _ = try await relaunched.record("movie:21", details: true)
+        XCTAssertEqual(requests("get_series_info"), 2, "Older details are fetched once more.")
+        XCTAssertEqual(requests("get_vod_info"), 2)
+        let page = try await movies(relaunched)
+        XCTAssertEqual(page.first { $0.id == "movie:21" }?.catalogIdentityIsComplete, true)
+
+        _ = try await relaunched.children("series:30")
+        _ = try await relaunched.record("movie:21", details: true)
+        try await relaunched.ensureCatalog("series", force: true)
+        try await relaunched.ensureCatalog("movies", force: true)
+        _ = try await relaunched.children("series:30")
+        _ = try await relaunched.record("movie:21", details: true)
+        XCTAssertEqual(requests("get_series_info"), 2, "Upgraded details survive repeats and an unchanged listing refetch.")
+        XCTAssertEqual(requests("get_vod_info"), 2)
     }
 
     func testListingFingerprintChangesOnlyWhenTheListingDoes() async throws {

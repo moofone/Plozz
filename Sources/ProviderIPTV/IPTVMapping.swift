@@ -63,7 +63,101 @@ enum IPTVMapping {
                 return MediaPerson(id: "iptv-person:" + digest(name), name: name)
             }
         }
+        if [.movie, .episode, .video].contains(record.item.kind),
+           let facts = streamFacts(value, container: record.container) {
+            result.item.mediaInfo = facts
+        }
         return result
+    }
+
+    /// The panel's probe of one file (`info.video`, `info.audio`, `info.bitrate` in kbit/s), or nil when it
+    /// reports neither stream. Xtream panels fill this for series episodes; most send `null` for movies.
+    static func streamFacts(_ value: IPTVObject, container: String?) -> MediaSourceMetadata? {
+        let video = value.object("video")
+        let audio = value.object("audio")
+        guard !video.isEmpty || !audio.isEmpty else { return nil }
+        func positive(_ number: Int?) -> Int? { number.flatMap { $0 > 0 ? $0 : nil } }
+        var facts = MediaSourceMetadata(container: container?.lowercased())
+        if !video.isEmpty {
+            let codec = video.text("codec_name")?.lowercased()
+            let dolbyVision = video.array("side_data_list").map(\.object).first { $0.integer("dv_profile") != nil }
+            facts.video = MediaSourceMetadata.VideoStream(
+                codec: codec,
+                codecTag: video.text("codec_tag_string").flatMap { tag in
+                    tag.count == 4 && tag.allSatisfy { $0.isLetter || $0.isNumber } ? tag.lowercased() : nil
+                },
+                profile: videoProfile(video.text("profile"), codec: codec),
+                isInterlaced: video.text("field_order").flatMap { order in
+                    order == "progressive" ? false : ["tt", "bb", "tb", "bt"].contains(order) ? true : nil
+                },
+                width: positive(video.integer("width")),
+                height: positive(video.integer("height")),
+                bitDepth: bitDepth(video),
+                // The file's own total when the panel has no per-stream figure.
+                bitrate: positive(video.integer("bit_rate")) ?? positive(value.integer("bitrate")).map { $0 * 1_000 },
+                frameRate: frameRate(video.text("avg_frame_rate")) ?? frameRate(video.text("r_frame_rate")),
+                videoRangeType: dolbyVision.map { side in
+                    switch side.integer("dv_bl_signal_compatibility_id") {
+                    case 1, 6: "DOVIWithHDR10"
+                    case 2: "DOVIWithSDR"
+                    case 4: "DOVIWithHLG"
+                    default: "DOVI"
+                    }
+                },
+                colorTransfer: video.text("color_transfer")?.lowercased(),
+                dolbyVisionProfile: dolbyVision?.integer("dv_profile")
+            )
+        }
+        if !audio.isEmpty {
+            // ffprobe's numeric profile ids (`1` for AAC LC) say nothing a badge can use; named ones are kept.
+            let profile = audio.text("profile").flatMap { $0.allSatisfy(\.isNumber) ? nil : $0 }
+            facts.audio = MediaSourceMetadata.AudioStream(
+                codec: audio.text("codec_name")?.lowercased(),
+                profile: profile,
+                channels: positive(audio.integer("channels")),
+                channelLayout: audio.text("channel_layout"),
+                sampleRate: positive(audio.integer("sample_rate")),
+                bitrate: positive(audio.integer("bit_rate")),
+                language: audio.object("tags").text("language")
+            )
+        }
+        return facts
+    }
+
+    /// ffprobe reports H.264/HEVC profiles as their numeric ids; the badges and diagnostics expect names.
+    private static func videoProfile(_ raw: String?, codec: String?) -> String? {
+        guard let raw else { return nil }
+        guard let id = Int(raw) else { return raw }
+        switch (codec, id) {
+        case ("hevc", 1): return "Main"
+        case ("hevc", 2): return "Main 10"
+        case ("hevc", 4): return "Rext"
+        case ("h264", 66): return "Baseline"
+        case ("h264", 77): return "Main"
+        case ("h264", 100): return "High"
+        case ("h264", 110): return "High 10"
+        default: return nil
+        }
+    }
+
+    /// `bits_per_raw_sample` when present, otherwise the pixel format (`yuv420p10le` is 10-bit, `yuv420p` 8-bit).
+    private static func bitDepth(_ video: IPTVObject) -> Int? {
+        if let bits = video.integer("bits_per_raw_sample"), bits > 0 { return bits }
+        guard let format = video.text("pix_fmt")?.lowercased() else { return nil }
+        let trimmed = format.hasSuffix("le") || format.hasSuffix("be") ? String(format.dropLast(2)) : format
+        let digits = trimmed.reversed().prefix { $0.isNumber }
+        if let bits = Int(String(digits.reversed())), trimmed.dropLast(digits.count).hasSuffix("p"), bits > 8 {
+            return bits
+        }
+        return trimmed.hasSuffix("p") ? 8 : nil
+    }
+
+    /// `24000/1001` → 23.976; `0/0` and malformed values are unknown.
+    private static func frameRate(_ text: String?) -> Double? {
+        guard let parts = text?.split(separator: "/"), parts.count == 2,
+              let numerator = Double(parts[0]), let denominator = Double(parts[1]),
+              numerator > 0, denominator > 0 else { return nil }
+        return numerator / denominator
     }
 
     static func season(_ series: IPTVRecord, number: Int) -> IPTVRecord {
