@@ -128,6 +128,7 @@ final class SonosVolumeEventHub {
             Task { @MainActor in SonosVolumeEventHub.shared.deliver(event, host: host) }
         }
         let events = SonosVolumeEvents(onEvent: deliver)
+        events.onDrop = { Task { @MainActor in SonosVolumeEventHub.shared.dropped(host: host) } }
         subscription.events = events
         let playerID = session.player.id
         let starting = Task { @MainActor () -> Bool in
@@ -159,6 +160,10 @@ final class SonosVolumeEventHub {
         } else {
             subscriptions[host] = subscription
         }
+    }
+
+    func dropped(host: String) {
+        for entry in subscriptions[host]?.sessions ?? [] { entry.session?.hasEvents = false }
     }
 
     func deliver(_ event: SonosVolumeEvent, host: String) {

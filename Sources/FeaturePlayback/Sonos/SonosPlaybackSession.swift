@@ -129,6 +129,7 @@ public final class SonosPlaybackSession {
             isReachable = true
             if announce, showsVolume, let previous,
                previous.volume != fresh.volume || previous.isMuted != fresh.isMuted {
+                SonosEventTrace.note("full read caught volume=\(fresh.volume) (events \(hasEvents ? "on" : "off"))")
                 showVolumeToast()
             }
         } catch {
@@ -151,6 +152,7 @@ public final class SonosPlaybackSession {
             let reading = try await controller.volume(of: player)
             isReachable = true
             guard var updated = live, updated.volume != reading.volume || updated.isMuted != reading.isMuted else { return }
+            SonosEventTrace.note("poll caught volume=\(reading.volume) (events \(hasEvents ? "on" : "off"))")
             updated.volume = reading.volume
             updated.isMuted = reading.isMuted
             live = updated

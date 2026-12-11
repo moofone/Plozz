@@ -11,6 +11,31 @@ public struct SonosVolumeEvent: Sendable, Equatable {
     }
 }
 
+/// A short on-device log of the speaker connection (Library/Caches/sonos-events.log), read with devicectl when the
+/// toast is slow on a real Apple TV. Kept under 64 KB.
+public enum SonosEventTrace {
+    private static let lock = NSLock()
+    private static let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("sonos-events.log")
+
+    public static func note(_ message: String) {  // l10n:content — developer-facing log line, never localized
+        guard let url else { return }
+        let line = String(format: "%.3f ", Date().timeIntervalSince1970) + message + "\n"
+        lock.withLock {
+            if let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int, size > 64_000 {
+                try? FileManager.default.removeItem(at: url)
+            }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                handle.seekToEndOfFile()
+                handle.write(Data(line.utf8))
+                try? handle.close()
+            } else {
+                try? Data(line.utf8).write(to: url)
+            }
+        }
+    }
+}
+
 /// Pure parsing for the speaker's local event connection.
 public enum SonosEventParser {
     /// `[{header}, {"_objectType":"playerVolume","volume":24,"muted":false}]` → the level and mute.
@@ -39,6 +64,8 @@ public final class SonosVolumeEvents: NSObject, URLSessionDelegate, @unchecked S
     private static let apiKey = "123e4567-e89b-12d3-a456-426655440000"
 
     private let onEvent: @Sendable (SonosVolumeEvent) -> Void
+    /// Called when the connection drops, so the caller checks quickly again until it is back.
+    public var onDrop: (@Sendable () -> Void)?
     private let lock = NSLock()
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -55,14 +82,26 @@ public final class SonosVolumeEvents: NSObject, URLSessionDelegate, @unchecked S
         let ip = host.split(separator: ":").first.map(String.init) ?? host
         guard let url = URL(string: "wss://\(ip):1443/websocket/api") else { throw SonosError.badResponse }
         lock.withLock { speakerIP = ip; stopped = false }
-        try await connect(url: url, playerID: playerID)
+        SonosEventTrace.note("connect \(ip)")
+        do {
+            try await connect(url: url, playerID: playerID)
+        } catch {
+            SonosEventTrace.note("connect failed: \(error)")
+            throw error
+        }
         keepAlive = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 guard let self, !Task.isCancelled else { return }
                 if await !self.ping() {
+                    SonosEventTrace.note("ping failed; reconnecting")
+                    self.onDrop?()
                     try? await Task.sleep(for: .seconds(5))
-                    try? await self.connect(url: url, playerID: playerID)
+                    do {
+                        try await self.connect(url: url, playerID: playerID)
+                    } catch {
+                        SonosEventTrace.note("reconnect failed: \(error)")
+                    }
                 }
             }
         }
@@ -104,7 +143,12 @@ public final class SonosVolumeEvents: NSObject, URLSessionDelegate, @unchecked S
             guard let self else { return }
             switch result {
             case .success(.string(let text)):
-                if let event = SonosEventParser.volumeEvent(fromMessage: text) { self.onEvent(event) }
+                if let event = SonosEventParser.volumeEvent(fromMessage: text) {
+                    SonosEventTrace.note("event volume=\(event.volume.map(String.init) ?? "-") muted=\(event.isMuted.map { $0 ? "1" : "0" } ?? "-")")
+                    self.onEvent(event)
+                } else {
+                    SonosEventTrace.note("message \(text.prefix(160))")
+                }
                 self.receive(on: task)
             case .success(.data(let data)):
                 if let event = SonosEventParser.volumeEvent(fromMessage: String(decoding: data, as: UTF8.self)) {
@@ -113,8 +157,10 @@ public final class SonosVolumeEvents: NSObject, URLSessionDelegate, @unchecked S
                 self.receive(on: task)
             case .success:
                 self.receive(on: task)
-            case .failure:
-                break // The keep-alive notices and reconnects.
+            case .failure(let error):
+                SonosEventTrace.note("receive failed: \(error)")
+                if !self.lock.withLock({ self.stopped }) { self.onDrop?() }
+                // The keep-alive notices and reconnects.
             }
         }
     }
