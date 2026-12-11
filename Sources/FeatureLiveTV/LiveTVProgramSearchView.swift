@@ -148,6 +148,7 @@ public struct LiveTVProgramSearchView: View {
                     #endif
             }
             .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+            .accessibilityIdentifier("live-tv-search-program-\(program.id)")
         }
     }
 
@@ -180,6 +181,16 @@ public struct LiveTVProgramSearchView: View {
     }
 
     var searchRequest: LiveTVProgramSearchRequest {
+        Self.request(query: query, model: model, imports: imports, excludedChannelIDs: excludedChannelIDs)
+    }
+
+    /// A programme search for `query` among the channels `model` lets the search look in, as the catalogue, guide and
+    /// clock stand now.
+    @MainActor
+    static func request(
+        query: String, model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel,
+        excludedChannelIDs: Set<String> = []
+    ) -> LiveTVProgramSearchRequest {
         let seconds = model.now.timeIntervalSince1970
         return LiveTVProgramSearchRequest(
             query: query.trimmingCharacters(in: .whitespacesAndNewlines),

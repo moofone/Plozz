@@ -13,12 +13,18 @@ import Foundation
 ///
 /// Readings are lower-cased with diacritics folded; apostrophes are kept straight ("grey's") and abbreviation stops
 /// are kept ("u.s."), so they still match the channel names and guide text they came from.
+///
+/// When the request ends by saying when ("smurfs now", "channels playing hockey in the next 2 hours", "news tonight"),
+/// that is its `window` and not part of the readings. The words as said stay the last reading, so a name that ends in
+/// such a word is still found.
 public struct LiveTVSearchPhrase: Equatable, Sendable {
     /// At most three readings, most specific first. Empty only when the text is blank.
     public let readings: [String]
+    /// The time the request names, if it names one.
+    public let window: LiveTVSearchWindow?
 
     public init(_ text: String) {
-        readings = Self.read(String(text.prefix(2_048)))
+        (readings, window) = Self.read(String(text.prefix(2_048)))
     }
 
     /// The most specific reading; empty when the text is blank.
@@ -44,19 +50,22 @@ public struct LiveTVSearchPhrase: Equatable, Sendable {
         let isCountryUS: Bool
     }
 
-    private static func read(_ text: String) -> [String] {
+    private static func read(_ text: String) -> ([String], LiveTVSearchWindow?) {
         if let quoted = quotedSubject(text) {
             let words = normalizedWords(quoted)
-            return words.isEmpty ? [] : [words.map(\.text).joined(separator: " ")]
+            // "\"the smurfs\" tonight": the time is said outside the quotes.
+            let window = timeSuffix(in: normalizedWords(text))?.window
+            return (words.isEmpty ? [] : [words.map(\.text).joined(separator: " ")], window)
         }
         let words = normalizedWords(text)
         guard !words.isEmpty else {
             // Symbols alone ("#####") are searched as typed, never widened to everything.
             let typed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return typed.isEmpty ? [] : [typed]
+            return (typed.isEmpty ? [] : [typed], nil)
         }
+        let time = timeSuffix(in: words)
         var readings: [[Word]] = []
-        let parsed = parse(words)
+        let parsed = parse(time.map { Array(words.dropLast($0.length)) } ?? words)
         readings.append(contentsOf: parsed)
         // Wording that was stripped may yet be the name ("Show Boat"): the text as said is the last resort.
         readings.append(words)
@@ -67,7 +76,7 @@ public struct LiveTVSearchPhrase: Equatable, Sendable {
             if seen.insert(joined).inserted { result.append(joined) }
             if result.count == 3 { break }
         }
-        return result
+        return (result, time?.window)
     }
 
     /// Readings after removing request wording, most specific first; empty when nothing was wording.
@@ -145,6 +154,76 @@ public struct LiveTVSearchPhrase: Equatable, Sendable {
     private static func ends(_ words: ArraySlice<Word>, with keys: [String]) -> Bool {
         words.count >= keys.count && zip(words.suffix(keys.count), keys).allSatisfy { $0.key == $1 }
     }
+
+    // MARK: Time
+
+    /// The time said at the end of the request and how many words say it. Nil unless a subject is left once it is taken
+    /// away: "what's on tonight" and "show me now" name no subject, and "Today" alone is a programme.
+    private static func timeSuffix(in words: [Word]) -> (window: LiveTVSearchWindow, length: Int)? {
+        let keys = words.map(\.key)
+        guard var match = timeSuffixMatch(keys), match.length < words.count else { return nil }
+        // "star trek on next": the "on" belongs to the time.
+        if match.length + 1 < keys.count, keys[keys.count - match.length - 1] == "on" { match.length += 1 }
+        let rest = Array(words.dropLast(match.length))
+        let subject = parse(rest).first ?? rest
+        guard !subject.isEmpty, !subject.allSatisfy({ wordingWords.contains($0.key) }) else { return nil }
+        return match
+    }
+
+    /// Words that only ever word a request. Nouns are not among them: "movies tonight" searches for movies.
+    private static let wordingWords: Set<String> = {
+        var words = objects.union(quantifiers)
+        for list in [politeness, commands, connectors] { for phrase in list { words.formUnion(phrase) } }
+        return words
+    }()
+
+    private static func timeSuffixMatch(_ keys: [String]) -> (window: LiveTVSearchWindow, length: Int)? {
+        if let hours = hoursSuffix(keys) { return hours }
+        for (window, phrases) in fixedTimes {
+            if let phrase = phrases.first(where: { keys.count >= $0.count && Array(keys.suffix($0.count)) == $0 }) {
+                return (window, phrase.count)
+            }
+        }
+        return nil
+    }
+
+    /// "next hour", "in the next 2 hours", "over the next few hours", "for the next couple of hours".
+    private static func hoursSuffix(_ keys: [String]) -> (window: LiveTVSearchWindow, length: Int)? {
+        guard let last = keys.last, last == "hour" || last == "hours",
+              let next = keys.lastIndex(of: "next"), next < keys.count - 1 else { return nil }
+        let count = keys[(next + 1)..<(keys.count - 1)].filter { $0 != "of" }
+        let hours: Int
+        switch count.count {
+        case 0: hours = 1
+        case 1:
+            guard let value = Int(count[count.startIndex]) ?? hourWords[count[count.startIndex]] else { return nil }
+            hours = value
+        default: return nil
+        }
+        var start = next
+        if start > 0, keys[start - 1] == "the" { start -= 1 }
+        if start > 0, ["in", "within", "over", "for", "during", "on"].contains(keys[start - 1]) { start -= 1 }
+        if start > 0, keys[start - 1] == "on" { start -= 1 }
+        return (LiveTVSearchWindow(hours: hours), keys.count - start)
+    }
+
+    private static let hourWords: [String: Int] = [
+        "one": 1, "a": 1, "an": 1, "two": 2, "couple": 2, "three": 3, "few": 3, "four": 4, "several": 4, "five": 5,
+        "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    ]
+
+    /// Longest first within each window.
+    private static let fixedTimes: [(LiveTVSearchWindow, [[String]])] = [
+        (.now, phrases([
+            "on right now", "right now", "on at the moment", "at the moment", "on now", "currently on", "now",
+            "currently",
+        ])),
+        (.tonight, phrases(["on later tonight", "later tonight", "on tonight", "tonight", "this evening"])),
+        (.today, phrases(["on later today", "later today", "on today", "today"])),
+        (.anyTime, phrases([
+            "at any time", "any time", "anytime", "coming up", "upcoming", "on later", "later", "next", "soon",
+        ])),
+    ]
 
     // MARK: Wording
 

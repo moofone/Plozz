@@ -372,6 +372,13 @@ public struct LiveTVBrowseCategory: Identifiable, Equatable, Sendable {
 }
 
 @MainActor
+/// The guide a search shows (`LiveTVPrototypeModel.searchGuide`): its own observable facet, so the model's tracked state
+/// does not grow with it.
+@Observable
+private final class LiveTVSearchGuideState {
+    var guide: LiveTVSearchGuide?
+}
+
 @Observable
 private final class LiveTVLineupRevisionState {
     var channelsRevision = 0
@@ -573,7 +580,7 @@ public final class LiveTVPrototypeModel {
         _ = guideChannels
         guard let row else { return nil }
         if let ordinal = guideEntries.ordinals[row] { return ordinal - 1 }
-        for section in [LiveTVGuideSection.recent, .favorites, .channels] {
+        for section in [LiveTVGuideSection.airing, .recent, .favorites, .channels] {
             if let ordinal = guideEntries.ordinals[.init(channelID: row.channelID, section: section)] {
                 return ordinal - 1
             }
@@ -2300,7 +2307,7 @@ public final class LiveTVPrototypeModel {
             _ = persistPreferences(currentPreferences)
         }
         filteredCatalog = build.filtered
-        install(build.rows)
+        if searchGuide == nil { install(build.rows) } else { refreshGuideChannels() }
     }
 
     /// Placeholders (section markers, idle and ended event slots: `LiveTVPlaceholder`) are classified from the supplied names
@@ -2762,16 +2769,56 @@ public final class LiveTVPrototypeModel {
     }
 
     private func refreshGuideChannels() {
+        if let searchGuide {
+            install(Self.searchGuideRows(
+                searchGuide, visible: visibleChannels, channels: channelsByID, hidden: effectiveHiddenChannelIDs))
+            return
+        }
         install(Self.guideRows(
             visible: visibleChannels, recentIDs: showsRecentChannels ? recentChannelIDs : [],
             favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs
         ))
     }
 
+    /// The guide a search shows (`LiveTVSearchGuide`), while one is open: its channels airing a match, then the channels
+    /// whose name matches. Recents and favourites are not repeated above them. Nil leaves the ordinary guide.
+    public var searchGuide: LiveTVSearchGuide? { searchGuideState.guide }
+    private let searchGuideState = LiveTVSearchGuideState()
+
+    public func setSearchGuide(_ guide: LiveTVSearchGuide?) {
+        guard guide != searchGuide else { return }
+        searchGuideState.guide = guide
+        refreshGuideChannels()
+    }
+
+    /// The programmes the open search marks on `channelID`.
+    public func searchGuideProgramIDs(on channelID: String) -> Set<String> {
+        searchGuide?.programIDs(on: channelID) ?? []
+    }
+
+    private nonisolated static func searchGuideRows(
+        _ guide: LiveTVSearchGuide, visible: [LiveTVPrototypeChannel],
+        channels: LiveTVCatalogIndex<LiveTVPrototypeChannel>, hidden: Set<String>
+    ) -> GuideRows {
+        // Channels starting a match together (all those on now) keep their lineup order.
+        let airing = guide.ordered(byLineup: { channels.ordinals[$0] })
+            .compactMap { id in hidden.contains(id) ? nil : channels[id] }
+        let airingIDs = Set(airing.map(\.id))
+        let named = visible.filter { !airingIDs.contains($0.id) }
+        var rows: [LiveTVGuideChannel] = []
+        rows.reserveCapacity(airing.count + named.count)
+        for (section, list) in [(LiveTVGuideSection.airing, airing), (.channels, named)] {
+            for (index, channel) in list.enumerated() {
+                rows.append(LiveTVGuideChannel(channel: channel, section: section, startsSection: index == 0))
+            }
+        }
+        return GuideRows(rows: rows, ids: rows.map(\.id), index: LiveTVCatalogIndex(rows))
+    }
+
     /// Updates only the `.recent` prefix rows in O(recents) when `recordWatched` changes recent
     /// ordering without altering visible channels or favorites, avoiding rebuilding a 14k-row index.
     private func refreshRecentGuideRows() {
-        guard showsRecentChannels else { return }
+        guard showsRecentChannels, searchGuide == nil else { return }
         let newRecentChannels = recentChannelIDs.compactMap {
             guideEntries[LiveTVGuideRowID(channelID: $0, section: .channels)]?.channel
         }
