@@ -75,6 +75,30 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
         return IPTVOrgStationID(feed.map { "\(id)@\($0)" } ?? id)
     }
 
+    /// Share a logo only for recognised US imports with no domestic namesake. Never share schedules here.
+    public func logoStationID(for channel: LiveTVPrototypeChannel) -> IPTVOrgStationID? {
+        // The catalogue already stripped provider tags. Reject impossible name-only rows
+        // with a dictionary lookup before invoking the full parser on the scrolling path.
+        if channel.guideID == nil, channel.guideName == nil, !channel.tags.isEmpty {
+            let index = nameIndex(in: records())
+            guard let key = LiveTVGuideStationIndex.key(of: channel.name),
+                  index["CA|" + key] != nil || index["US|" + key] != nil || index["GB|" + key] != nil
+                    || LiveTVTMDbLogoMatcher.isCrossBorderNetwork(channel.name) else { return nil }
+        }
+        if let local = stationID(for: channel) { return local }
+        var classifier = LiveTVLineupClassifier()
+        guard LiveTVGuideStationIndex.country(of: channel, classifier: &classifier) == "CA" else { return nil }
+        let name = channel.guideName ?? channel.name
+        let facts = LiveTVGuideStationIndex.RowFacts(name: name, groups: channel.categories)
+        guard !facts.shifted, facts.callSign == nil, LiveTVTMDbLogoMatcher.isCrossBorderNetwork(facts.cleaned) else { return nil }
+        let key = Self.stationKey(name)
+        let index = nameIndex(in: records())
+        guard index["CA|" + key] == nil else { return nil }
+        let importedKey = key == Self.stationKey("Fox News") ? Self.stationKey("Fox News Channel") : key
+        guard let ids = index["US|" + importedKey], ids.count == 1, let id = ids.first else { return nil }
+        return IPTVOrgStationID(id)
+    }
+
     public func station(for stationID: IPTVOrgStationID) -> Station? { lookup(stationID.channelID, in: records()) }
 
     public func guideID(for stationID: IPTVOrgStationID, provider: LiveTVGuideProvider) -> String? {
