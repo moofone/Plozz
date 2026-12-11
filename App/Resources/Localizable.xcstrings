@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "" : {
+
+    },
     " Reduced qualities are transcoded by your media server." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1633,6 +1636,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%1$@ %2$@%3$@"
+          }
+        }
+      }
+    },
+    "%@ (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ (%2$@)"
           }
         }
       }
@@ -6060,6 +6073,9 @@
           }
         }
       }
+    },
+    "%@ is connected" : {
+
     },
     "%@ is offline." : {
       "localizations" : {
@@ -10775,7 +10791,6 @@
     },
     "%@ · %@" : {
       "comment" : "Two independent Live Activity details separated compactly. First is an episode code, media title, or localized Downloading status. Second is a localized percentage or preparation/finalization status.",
-      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -16825,6 +16840,16 @@
         }
       }
     },
+    "%@, muted, volume %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@, muted, volume %2$lld"
+          }
+        }
+      }
+    },
     "%@, offline" : {
       "comment" : "Accessibility label for an unavailable source row in the playback source picker. %@ is the source name.",
       "localizations" : {
@@ -17054,6 +17079,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@，離線"
+          }
+        }
+      }
+    },
+    "%@, volume %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@, volume %2$lld"
           }
         }
       }
@@ -94654,6 +94689,7 @@
       }
     },
     "%lld need another check" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "variations" : {
@@ -117592,6 +117628,7 @@
       }
     },
     "%lld reachable" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "variations" : {
@@ -126403,6 +126440,7 @@
       }
     },
     "%lld unavailable and hidden" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "variations" : {
@@ -136664,6 +136702,9 @@
         }
       }
     },
+    ", " : {
+
+    },
     ", Live TV" : {
       "localizations" : {
         "ar" : {
@@ -139224,6 +139265,9 @@
           }
         }
       }
+    },
+    "1080p" : {
+
     },
     "1080p · 20 Mbps" : {
       "localizations" : {
@@ -142012,6 +142056,9 @@
         }
       }
     },
+    "4K" : {
+
+    },
     "5 Mbps" : {
       "localizations" : {
         "ar" : {
@@ -142942,6 +142989,9 @@
           }
         }
       }
+    },
+    "720p" : {
+
     },
     "720p · 2 Mbps" : {
       "localizations" : {
@@ -163677,6 +163727,9 @@
         }
       }
     },
+    "Add a setting" : {
+
+    },
     "Add a short description of what happened." : {
       "localizations" : {
         "ar" : {
@@ -169955,6 +170008,9 @@
           }
         }
       }
+    },
+    "Add to %@" : {
+
     },
     "Add to Favorites" : {
       "localizations" : {
@@ -176925,9 +176981,6 @@
           }
         }
       }
-    },
-    "Adult" : {
-
     },
     "Advance automatically" : {
       "localizations" : {
@@ -187265,7 +187318,7 @@
         }
       }
     },
-    "Already a favourite filter" : {
+    "Already a Smart Guide" : {
 
     },
     "Already available on %@." : {
@@ -191094,6 +191147,9 @@
         }
       }
     },
+    "Always" : {
+
+    },
     "Always Keep" : {
 
     },
@@ -192258,6 +192314,9 @@
           }
         }
       }
+    },
+    "Ambient" : {
+
     },
     "An API key gives this profile administrator access." : {
       "localizations" : {
@@ -208794,6 +208853,9 @@
         }
       }
     },
+    "Atmos" : {
+
+    },
     "Atmos present; route may fall back to %@" : {
       "comment" : "Output row in the player diagnostics overlay's AUDIO section when an Atmos stream is present but the current route may only get a fallback mix. %@ is the fallback channel description, such as 5.1 or channel-bed audio.",
       "localizations" : {
@@ -214620,6 +214682,7 @@
       }
     },
     "Auto preview" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -227647,6 +227710,9 @@
         }
       }
     },
+    "Bass" : {
+
+    },
     "Batch Completed" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -230674,6 +230740,15 @@
           }
         }
       }
+    },
+    "Best Available" : {
+
+    },
+    "Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it." : {
+
+    },
+    "Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there." : {
+
     },
     "Bitrate" : {
       "comment" : "Label for bitrate information, used in title details and in the playback diagnostics audio and video sections.",
@@ -241371,6 +241446,9 @@
           }
         }
       }
+    },
+    "Build guides for exactly what you want." : {
+
     },
     "Build your library" : {
       "localizations" : {
@@ -252384,6 +252462,7 @@
       }
     },
     "Category and regional filtering is active. Review filtered channels in Live TV > Manage channels > Hidden channels." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -252614,6 +252693,9 @@
           }
         }
       }
+    },
+    "Category and regional filtering is active. Review filtered channels in Live TV > Show Hidden Channels." : {
+
     },
     "Category choices apply to new channels after a playlist refresh. Hidden channels are kept, not deleted. These choices belong to this profile." : {
       "localizations" : {
@@ -256109,6 +256191,18 @@
           }
         }
       }
+    },
+    "Change the sound at night" : {
+
+    },
+    "Change the sound for TV shows" : {
+
+    },
+    "Change the sound for movies" : {
+
+    },
+    "Change the sound for other video" : {
+
     },
     "Change this PublicMetaDB record?" : {
       "localizations" : {
@@ -263993,6 +264087,9 @@
     "Channel is serving an offline placeholder clip." : {
 
     },
+    "Channel list" : {
+
+    },
     "Channel name" : {
       "localizations" : {
         "ar" : {
@@ -264226,6 +264323,7 @@
       }
     },
     "Channel names" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -267477,6 +267575,9 @@
         }
       }
     },
+    "Channels you hid one by one." : {
+
+    },
     "Chapter %lld" : {
       "comment" : "Fallback chapter title; the number is its position in the video's chapter list.",
       "localizations" : {
@@ -269101,6 +269202,9 @@
           }
         }
       }
+    },
+    "Check that your Sonos and this Apple TV are on the same network, and that Plozz is allowed to use the local network in Apple TV’s privacy settings." : {
+
     },
     "Check the address, guide URL, and authentication fields. Header names must be unique." : {
       "extractionState" : "stale",
@@ -281639,6 +281743,9 @@
         }
       }
     },
+    "Checking your home network. This takes a few seconds." : {
+
+    },
     "Checking your libraries" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -282109,6 +282216,7 @@
 
     },
     "Checks reachability, not playback support." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -293726,6 +293834,9 @@
         }
       }
     },
+    "Choose the audio to request" : {
+
+    },
     "Choose the catalogs used for Featured. Titles may not be in your libraries. Seerr is only needed to request titles." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -294655,6 +294766,9 @@
           }
         }
       }
+    },
+    "Choose the resolution to request" : {
+
     },
     "Choose theme" : {
       "comment" : "Title of the first-run theme picker when profiles are off, above the theme choices.",
@@ -299544,6 +299658,7 @@
       }
     },
     "Clean channel names" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -299777,6 +299892,7 @@
     },
     "Cleans up extra symbols and spacing. Names you've edited stay the same." : {
       "comment" : "IPTV channel-name formatting footer. User-renamed channels are not changed.",
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -300239,6 +300355,9 @@
           }
         }
       }
+    },
+    "Clear %@" : {
+
     },
     "Clear Cache" : {
       "comment" : "Destructive button in Metadata Diagnostics that clears cached metadata and artwork.",
@@ -357520,6 +357639,9 @@
         }
       }
     },
+    "Couldn’t reach the speaker." : {
+
+    },
     "Couldn’t reach this FTP server." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -360077,7 +360199,7 @@
         }
       }
     },
-    "Couldn’t save the filter" : {
+    "Couldn’t save the Smart Guide" : {
 
     },
     "Couldn’t save the server address. Try again." : {
@@ -378216,6 +378338,9 @@
         }
       }
     },
+    "DTS-HD MA" : {
+
+    },
     "DTS-HD passthrough" : {
       "comment" : "Playback diagnostics label indicating DTS-HD audio can be sent through without decoding.",
       "localizations" : {
@@ -378913,6 +379038,9 @@
           }
         }
       }
+    },
+    "DTS:X" : {
+
     },
     "DTS:X heights require 7.1.4 or 9.1.6." : {
       "extractionState" : "stale",
@@ -394868,6 +394996,9 @@
           }
         }
       }
+    },
+    "Dense" : {
+
     },
     "Description (optional)" : {
       "localizations" : {
@@ -414407,7 +414538,6 @@
       }
     },
     "Dolby Atmos" : {
-      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -433573,6 +433703,9 @@
         }
       }
     },
+    "During the schedule, on top of whatever is playing. Only the settings listed change." : {
+
+    },
     "E-AC-3 JOC Atmos passthrough expected" : {
       "localizations" : {
         "ar" : {
@@ -435662,6 +435795,9 @@
           }
         }
       }
+    },
+    "Each one starts where the speaker is now" : {
+
     },
     "Each profile gets its own settings, watch history, and libraries." : {
       "extractionState" : "stale",
@@ -437991,12 +438127,6 @@
         }
       }
     },
-    "Edit Favourite Filter" : {
-
-    },
-    "Edit Favourite Filters" : {
-
-    },
     "Edit Profile" : {
       "comment" : "Title of the profile editor when changing an existing profile, and the iOS first-run button that opens that editor.",
       "localizations" : {
@@ -438462,6 +438592,9 @@
           }
         }
       }
+    },
+    "Edit Smart Guide" : {
+
     },
     "Edit connection" : {
       "localizations" : {
@@ -446603,6 +446736,9 @@
           }
         }
       }
+    },
+    "Ends" : {
+
     },
     "Ends at %@" : {
       "comment" : "Estimated playback completion time on the clock, for example Ends at 11:42 PM.",
@@ -465070,6 +465206,7 @@
 
     },
     "Example" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -475990,12 +476127,6 @@
         }
       }
     },
-    "Favourite Filters" : {
-
-    },
-    "Favourite filter" : {
-
-    },
     "Favourites and Recently Watched" : {
 
     },
@@ -482861,6 +482992,9 @@
           }
         }
       }
+    },
+    "Find my Sonos" : {
+
     },
     "Find the same channel" : {
       "localizations" : {
@@ -494587,6 +494721,9 @@
         }
       }
     },
+    "Found your Sonos" : {
+
+    },
     "Frame Rate" : {
       "comment" : "Playback diagnostics label for video frames per second.",
       "localizations" : {
@@ -497155,6 +497292,9 @@
         }
       }
     },
+    "From the provider: %@" : {
+
+    },
     "From this device" : {
       "localizations" : {
         "ar" : {
@@ -497386,6 +497526,9 @@
           }
         }
       }
+    },
+    "Full" : {
+
     },
     "Full Screen" : {
       "localizations" : {
@@ -499710,6 +499853,9 @@
           }
         }
       }
+    },
+    "Get Best Available" : {
+
     },
     "Get Help" : {
       "comment" : "Section header in iOS Diagnostics settings above links for reporting problems, sending feedback, and viewing recent activity.",
@@ -505759,6 +505905,9 @@
         }
       }
     },
+    "Guide density" : {
+
+    },
     "Guide listings are out of date" : {
       "localizations" : {
         "ar" : {
@@ -509778,6 +509927,9 @@
           }
         }
       }
+    },
+    "Guide sources" : {
+
     },
     "Guide sources off · Channels ready" : {
       "localizations" : {
@@ -516761,6 +516913,9 @@
         }
       }
     },
+    "Height level" : {
+
+    },
     "Help & Diagnostics" : {
       "localizations" : {
         "ar" : {
@@ -519086,6 +519241,12 @@
         }
       }
     },
+    "Hidden Channels" : {
+
+    },
+    "Hidden Channels are in Set Up My Channels." : {
+
+    },
     "Hidden by a channel scan. Review scan results in Sources." : {
       "localizations" : {
         "ar" : {
@@ -519551,6 +519712,7 @@
       }
     },
     "Hidden channels" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -524195,6 +524357,9 @@
         }
       }
     },
+    "High" : {
+
+    },
     "History" : {
       "localizations" : {
         "ar" : {
@@ -525124,6 +525289,9 @@
       }
     },
     "Hold Select to move or delete" : {
+
+    },
+    "Hold Select to remove a setting" : {
 
     },
     "Home" : {
@@ -538164,6 +538332,7 @@
       }
     },
     "Import a playlist before scanning." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -559410,6 +559579,7 @@
       }
     },
     "Keep the watched channel playing instead of previewing other channels." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -560339,6 +560509,7 @@
       }
     },
     "Keep watching while browsing" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -561265,9 +561436,6 @@
           }
         }
       }
-    },
-    "Keeps the channel list and a downloaded programme guide up to date while Plozz is open. When off, they update only when you open Live TV." : {
-
     },
     "Keeps the items in both lists." : {
       "localizations" : {
@@ -585100,6 +585268,9 @@
           }
         }
       }
+    },
+    "Listings for channels your provider's guide misses." : {
+
     },
     "Listings from these guides fill channels your provider's guide doesn't cover. XMLTV or .xml.gz." : {
 
@@ -609243,6 +609414,9 @@
         }
       }
     },
+    "Look again" : {
+
+    },
     "Look ahead" : {
       "localizations" : {
         "ar" : {
@@ -610170,6 +610344,9 @@
           }
         }
       }
+    },
+    "Looking for Sonos" : {
+
     },
     "Looking for a device to set up…" : {
       "extractionState" : "stale",
@@ -611100,6 +611277,9 @@
           }
         }
       }
+    },
+    "Looking for your Sonos…" : {
+
     },
     "Looking on your local network…" : {
       "localizations" : {
@@ -613194,6 +613374,9 @@
           }
         }
       }
+    },
+    "Loudness" : {
+
     },
     "Low" : {
       "comment" : "Label for a low setting level, used for Circadian dimness, theme-music volume, and playback-diagnostics buffer health.",
@@ -623889,6 +624072,9 @@
         }
       }
     },
+    "Max" : {
+
+    },
     "Maximum" : {
       "localizations" : {
         "ar" : {
@@ -628860,6 +629046,9 @@
           }
         }
       }
+    },
+    "Mentioned in details" : {
+
     },
     "Merge Next Up rows" : {
       "extractionState" : "stale",
@@ -646761,6 +646950,9 @@
         }
       }
     },
+    "Music in surrounds" : {
+
+    },
     "Music player" : {
       "localizations" : {
         "ar" : {
@@ -646992,6 +647184,9 @@
           }
         }
       }
+    },
+    "Music surround level" : {
+
     },
     "Mute theme music" : {
       "localizations" : {
@@ -653980,9 +654175,6 @@
         }
       }
     },
-    "New Favourite Filter" : {
-
-    },
     "New Profile" : {
       "comment" : "Title for the create-profile screen in the profile editor, including the editor header and default preview name before the user types one.",
       "localizations" : {
@@ -654447,6 +654639,12 @@
           }
         }
       }
+    },
+    "New Smart Guide" : {
+
+    },
+    "New Smart Guides start with %@" : {
+
     },
     "New episode" : {
       "localizations" : {
@@ -656076,9 +656274,6 @@
           }
         }
       }
-    },
-    "New filters start with %@" : {
-
     },
     "New profiles from Plex" : {
       "localizations" : {
@@ -659801,6 +659996,34 @@
         }
       }
     },
+    "Night" : {
+
+    },
+    "Night limit %lld" : {
+
+    },
+    "Night on" : {
+
+    },
+    "Night on until %@" : {
+
+    },
+    "Night sound" : {
+
+    },
+    "Night sound on" : {
+
+    },
+    "Night until %@, limit %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Night until %1$@, limit %2$lld"
+          }
+        }
+      }
+    },
     "No" : {
       "comment" : "Negative answer button on the tvOS device-pairing code confirmation screen when the codes do not match.",
       "extractionState" : "stale",
@@ -660964,6 +661187,9 @@
           }
         }
       }
+    },
+    "No Hidden Channels" : {
+
     },
     "No Home rows to show. Add rows in Settings > Screens & Navigation > Customize Home > Rows." : {
       "localizations" : {
@@ -664219,6 +664445,9 @@
           }
         }
       }
+    },
+    "No Sonos found" : {
+
     },
     "No Video Libraries" : {
       "localizations" : {
@@ -676079,6 +676308,9 @@
           }
         }
       }
+    },
+    "No later airings in the retained guide." : {
+
     },
     "No libraries available." : {
       "localizations" : {
@@ -704443,6 +704675,9 @@
         }
       }
     },
+    "Nothing is changed yet. Add a setting to begin." : {
+
+    },
     "Nothing matched in your language. Check that a subtitle source, such as OpenSubtitles, is set up on your server." : {
       "localizations" : {
         "ar" : {
@@ -708631,6 +708866,9 @@
         }
       }
     },
+    "Off removes its channels from Live TV. Your sign-in and settings are kept." : {
+
+    },
     "Off unless turned on with the Parental PIN. Never on Kids profiles." : {
 
     },
@@ -709112,6 +709350,9 @@
         }
       }
     },
+    "Off. Nights are treated like any other time." : {
+
+    },
     "Off. Set to always on." : {
       "localizations" : {
         "ar" : {
@@ -709343,6 +709584,15 @@
           }
         }
       }
+    },
+    "Off. The speaker is left alone when a movie starts." : {
+
+    },
+    "Off. The speaker is left alone when an episode starts." : {
+
+    },
+    "Off. The speaker is left alone when other video starts." : {
+
     },
     "Offers to turn off Offline Mode." : {
       "localizations" : {
@@ -711440,6 +711690,9 @@
         }
       }
     },
+    "On now" : {
+
+    },
     "On the device you want to set up, open Plozz and choose “Set up from another device.” It’ll appear here." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -712835,6 +713088,9 @@
           }
         }
       }
+    },
+    "On, until %@" : {
+
     },
     "One Parental PIN approval allows all channels in this source." : {
       "localizations" : {
@@ -719927,6 +720183,15 @@
         }
       }
     },
+    "Only what’s listed changes when a movie starts. It goes back afterwards, unless you changed it yourself." : {
+
+    },
+    "Only what’s listed changes when an episode starts. It goes back afterwards, unless you changed it yourself." : {
+
+    },
+    "Only what’s listed changes when other video starts. It goes back afterwards, unless you changed it yourself." : {
+
+    },
     "Only you can see this list." : {
       "localizations" : {
         "ar" : {
@@ -721322,9 +721587,6 @@
           }
         }
       }
-    },
-    "Open Live TV once to list your countries." : {
-
     },
     "Open MyAnimeList" : {
       "comment" : "Button in iOS/iPadOS MyAnimeList settings that opens the authorization webpage during account connection.",
@@ -735503,6 +735765,9 @@
           }
         }
       }
+    },
+    "Other video" : {
+
     },
     "Other views" : {
       "extractionState" : "stale",
@@ -782012,6 +782277,9 @@
         }
       }
     },
+    "Plozz looks on your home network, so Apple TV may ask for permission. Finding a speaker changes nothing on it." : {
+
+    },
     "Plozz manages this channel's schedule. Use the Plozz channels switch to control your automatic lineup." : {
       "localizations" : {
         "ar" : {
@@ -782243,6 +782511,9 @@
           }
         }
       }
+    },
+    "Plozz now shows its volume on screen. Sound profiles stay off until you set one up." : {
+
     },
     "Plozz on GitHub" : {
       "localizations" : {
@@ -783637,6 +783908,9 @@
           }
         }
       }
+    },
+    "Plozz sends it unchanged" : {
+
     },
     "Plozz skips titles during playback. To update their history, sync after playback ends." : {
       "localizations" : {
@@ -798061,6 +798335,7 @@
       }
     },
     "Preview after watching" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -798293,6 +798568,7 @@
       }
     },
     "Preview after watching keeps the channel playing behind the guide when you leave full screen. Recently watched shows the channels you watched last at the top of the guide." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -799685,6 +799961,7 @@
       }
     },
     "Preview the focused channel as you browse." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -814564,7 +814841,7 @@
         }
       }
     },
-    "Provider Groups" : {
+    "Provider Groups (Legacy)" : {
 
     },
     "Provider health" : {
@@ -829667,6 +829944,9 @@
         }
       }
     },
+    "Read from the speaker once a second while Plozz is open. Nothing on this tab changes it." : {
+
+    },
     "Read-ahead" : {
       "comment" : "Playback diagnostics: the current constraint on buffering ahead.",
       "localizations" : {
@@ -834891,6 +835171,12 @@
           }
         }
       }
+    },
+    "Receiving" : {
+
+    },
+    "Receiving TV sound now" : {
+
     },
     "Recent / avg" : {
       "comment" : "Playback diagnostics: combined audio and video bitrate, recent (~10 seconds) then session average, not download speed.",
@@ -850465,9 +850751,6 @@
         }
       }
     },
-    "Regions" : {
-
-    },
     "Related" : {
       "comment" : "Section heading above movies or shows related to the title currently open.",
       "localizations" : {
@@ -862332,6 +862615,9 @@
           }
         }
       }
+    },
+    "Remove from %@" : {
+
     },
     "Remove from Favorites" : {
       "localizations" : {
@@ -896939,6 +897225,9 @@
     "Restore Default" : {
 
     },
+    "Restore Hidden Channels" : {
+
+    },
     "Restore all" : {
       "localizations" : {
         "ar" : {
@@ -897869,6 +898158,7 @@
       }
     },
     "Restore hidden channels" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -898795,6 +899085,9 @@
           }
         }
       }
+    },
+    "Restore speaker now" : {
+
     },
     "Restoring Live TV sources…" : {
       "localizations" : {
@@ -962018,6 +962311,9 @@
         }
       }
     },
+    "See your speaker’s real volume on screen, and let Plozz set its sound for what you watch." : {
+
+    },
     "Seeded shuffle" : {
       "localizations" : {
         "ar" : {
@@ -966202,6 +966498,9 @@
         }
       }
     },
+    "Select adds · Back closes" : {
+
+    },
     "Select all" : {
       "localizations" : {
         "ar" : {
@@ -966897,6 +967196,9 @@
           }
         }
       }
+    },
+    "Select to adjust. Hold Select to remove." : {
+
     },
     "Select to change." : {
       "localizations" : {
@@ -968057,6 +968359,12 @@
           }
         }
       }
+    },
+    "Select: on until %@" : {
+
+    },
+    "Select: turn off" : {
+
     },
     "Selected" : {
       "comment" : "Accessibility value announced for the currently selected option in custom segmented or chip pickers.",
@@ -983754,6 +984062,9 @@
         }
       }
     },
+    "Set up sound profiles" : {
+
+    },
     "Set up this device" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -995507,9 +995818,6 @@
         }
       }
     },
-    "Show Channel Numbers" : {
-
-    },
     "Show Common Sense age" : {
       "localizations" : {
         "ar" : {
@@ -995974,6 +996282,9 @@
           }
         }
       }
+    },
+    "Show Hidden Channels" : {
+
     },
     "Show Music" : {
       "extractionState" : "stale",
@@ -998069,6 +998380,9 @@
           }
         }
       }
+    },
+    "Show all %lld channels in the guide" : {
+
     },
     "Show calendar" : {
       "localizations" : {
@@ -1001093,6 +1001407,7 @@
       }
     },
     "Show hidden" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -1001325,6 +1001640,7 @@
       }
     },
     "Show hidden only" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -1006438,6 +1006754,9 @@
         }
       }
     },
+    "Show the format label" : {
+
+    },
     "Show the hero on Home" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1006670,6 +1006989,9 @@
           }
         }
       }
+    },
+    "Show the volume on screen" : {
+
     },
     "Show unwatched episode count" : {
       "localizations" : {
@@ -1011535,6 +1011857,9 @@
           }
         }
       }
+    },
+    "Shows the channels you watched last at the top of the guide." : {
+
     },
     "Shows the results for each library." : {
       "localizations" : {
@@ -1041884,6 +1042209,12 @@
         }
       }
     },
+    "Smart Guide" : {
+
+    },
+    "Smart Guides" : {
+
+    },
     "Some IPTV sources need parental approval in Sources." : {
       "localizations" : {
         "ar" : {
@@ -1047223,6 +1047554,9 @@
           }
         }
       }
+    },
+    "Sonos" : {
+
     },
     "Sort" : {
       "localizations" : {
@@ -1054890,6 +1055224,9 @@
         }
       }
     },
+    "Speech enhancement" : {
+
+    },
     "Speed" : {
       "localizations" : {
         "ar" : {
@@ -1058844,6 +1059181,9 @@
         }
       }
     },
+    "Start volume" : {
+
+    },
     "Start watching" : {
       "comment" : "Play an unstarted first episode. The season and episode numbers follow this label.",
       "localizations" : {
@@ -1060472,6 +1060812,9 @@
           }
         }
       }
+    },
+    "Starts" : {
+
     },
     "Starts %@" : {
 
@@ -1062322,6 +1062665,9 @@
           }
         }
       }
+    },
+    "Stop" : {
+
     },
     "Stop Playing" : {
       "localizations" : {
@@ -1064179,6 +1064525,12 @@
           }
         }
       }
+    },
+    "Stops waiting for this audio format" : {
+
+    },
+    "Stops waiting for this audio format." : {
+
     },
     "Storage" : {
       "comment" : "Section header in iOS Downloads for storage usage and delete-all-downloads actions.",
@@ -1067667,6 +1068019,15 @@
           }
         }
       }
+    },
+    "Sub" : {
+
+    },
+    "Sub %@" : {
+
+    },
+    "Sub level" : {
+
     },
     "Submit a rating" : {
       "localizations" : {
@@ -1075567,6 +1075928,12 @@
           }
         }
       }
+    },
+    "Surround level" : {
+
+    },
+    "Surrounds" : {
+
     },
     "SwiftUI (forced)" : {
       "comment" : "Debug value in tvOS Settings showing that the Hero Foreground renderer has been forced to SwiftUI.",
@@ -1086506,6 +1086873,9 @@
           }
         }
       }
+    },
+    "TV Dialog Sync" : {
+
     },
     "TV Premiere" : {
       "localizations" : {
@@ -1150191,6 +1150561,9 @@
         }
       }
     },
+    "These are still being tested. They may change, break or be removed, and support is limited or not available." : {
+      "comment" : "Notice at the top of Settings › Experimental. “These” are the experimental features listed on that page."
+    },
     "These choices apply to this profile. Missing images can fall back to another source. Changing the main preference keeps view customizations. Choose Use default for one view, or Remove view customizations for all." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1211096,6 +1211469,9 @@
         }
       }
     },
+    "Treble" : {
+
+    },
     "Trending" : {
       "comment" : "Section header on the iOS Home screen for the featured trending shelf.",
       "localizations" : {
@@ -1212726,6 +1213102,9 @@
         }
       }
     },
+    "TrueHD" : {
+
+    },
     "TrueHD Atmos and DTS:X" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1213422,6 +1213801,9 @@
           }
         }
       }
+    },
+    "Trueplay" : {
+
     },
     "Trust & Browse" : {
       "extractionState" : "stale",
@@ -1217141,6 +1217523,9 @@
           }
         }
       }
+    },
+    "Try new features early" : {
+      "comment" : "Heading of the notice at the top of Settings › Experimental, the page that lists features still being tested."
     },
     "Trying H.264…" : {
       "localizations" : {
@@ -1234692,6 +1235077,9 @@
         }
       }
     },
+    "Until %@" : {
+
+    },
     "Unwatched" : {
       "localizations" : {
         "ar" : {
@@ -1236895,6 +1237283,15 @@
         }
       }
     },
+    "Up to 1080p" : {
+
+    },
+    "Up to 4K" : {
+
+    },
+    "Up to 720p" : {
+
+    },
     "Up to date · synced %@" : {
       "comment" : "Status summary on the Cloud Sync settings screen when the last sync succeeded. %@ is the relative time since the last sync, such as 2m ago.",
       "localizations" : {
@@ -1238288,9 +1238685,6 @@
           }
         }
       }
-    },
-    "Update guide automatically" : {
-
     },
     "Update library watch history from Plozz channels" : {
       "extractionState" : "stale",
@@ -1257675,6 +1258069,9 @@
         }
       }
     },
+    "Use the provider's name" : {
+
+    },
     "Use the same Silo server, account, and profile as this sign-in." : {
       "localizations" : {
         "ar" : {
@@ -1273261,6 +1273658,9 @@
           }
         }
       }
+    },
+    "Volume limit" : {
+
     },
     "Volume unavailable" : {
       "localizations" : {
@@ -1295725,6 +1296125,9 @@
         }
       }
     },
+    "When it changes" : {
+
+    },
     "When it starts" : {
 
     },
@@ -1297589,6 +1297992,9 @@
           }
         }
       }
+    },
+    "Which room does your Apple TV play through?" : {
+
     },
     "While playing" : {
       "localizations" : {
@@ -1301079,6 +1301485,7 @@
       }
     },
     "With guide listings" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -1301309,9 +1301716,6 @@
           }
         }
       }
-    },
-    "Without a Country" : {
-
     },
     "Work" : {
       "comment" : "Metric label in Metadata > Diagnostics on tvOS and iOS. Shows background metadata-enrichment work status, such as running, queued, or idle.",
@@ -1302476,6 +1302880,9 @@
           }
         }
       }
+    },
+    "XMLTV guide" : {
+
     },
     "XMLTV guide URL" : {
 
@@ -1312936,6 +1313343,7 @@
       }
     },
     "Your channels are still saved. Review Hidden channels to show them again." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -1313166,6 +1313574,9 @@
           }
         }
       }
+    },
+    "Your channels are still saved. Show Hidden Channels to bring them back." : {
+
     },
     "Your code has expired" : {
       "localizations" : {
@@ -1319244,6 +1319655,9 @@
           }
         }
       }
+    },
+    "Your pre-filtered channel list." : {
+
     },
     "Your preferences" : {
       "extractionState" : "stale",
@@ -1335396,10 +1335810,8 @@
         }
       }
     },
-    "channel numbers guide search lists show hide" : {
-
-    },
     "channel preview keep watching browsing recently watched guide" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -1335630,6 +1336042,9 @@
           }
         }
       }
+    },
+    "channel preview recently watched guide" : {
+
     },
     "choose select version edition video file quality ask automatically multiple versions" : {
       "localizations" : {
@@ -1342498,6 +1342913,9 @@
           }
         }
       }
+    },
+    "dense compact smaller text two lines programme program titles" : {
+
     },
     "diagnostics privacy logs errors performance troubleshooting" : {
       "localizations" : {
@@ -1351941,9 +1352359,6 @@
         }
       }
     },
-    "favourite favorite filters provider groups categories playlist group-title" : {
-
-    },
     "full timeline" : {
       "comment" : "Diagnostic phrase in the playback diagnostics overlay for the seekable-window row. Shown when the current seekable window covers the entire media timeline.",
       "localizations" : {
@@ -1359235,6 +1359650,7 @@
       }
     },
     "hide channels favorites only guide listings filters" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -1359465,6 +1359881,9 @@
           }
         }
       }
+    },
+    "hide channels hidden" : {
+
     },
     "hide player controls fade keep visible while playing paused" : {
       "localizations" : {
@@ -1372682,6 +1373101,7 @@
       }
     },
     "iptv names cleanup decorations spacing region quality labels" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -1376439,6 +1376859,7 @@
       }
     },
     "live television visible hide channels favorites listings" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -1399277,6 +1399698,12 @@
           }
         }
       }
+    },
+    "not tuned yet" : {
+
+    },
+    "now %@" : {
+
     },
     "on another device" : {
       "localizations" : {
@@ -1443056,6 +1443483,9 @@
         }
       }
     },
+    "smart guides favourite favorite filters provider groups categories playlist group-title" : {
+
+    },
     "smbShare.section.share" : {
       "comment" : "Section header for the SMB share name when adding a network share. The noun for a shared network folder, not the verb 'to share'.",
       "extractionState" : "stale",
@@ -1464962,6 +1465392,9 @@
         }
       }
     },
+    "until %@" : {
+
+    },
     "up next lead time credits countdown video player playback" : {
       "localizations" : {
         "ar" : {
@@ -1466363,6 +1466796,9 @@
           }
         }
       }
+    },
+    "volume held at %lld" : {
+
     },
     "watch state synchronize watched progress across servers" : {
       "localizations" : {

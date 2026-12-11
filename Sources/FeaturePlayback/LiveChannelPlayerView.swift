@@ -148,6 +148,7 @@ public struct LiveChannelPlayerView: View {
     @Environment(\.videoCardFocus) private var videoCardFocus
     @State private var engineInitializationFailed = false
     @State private var controlsVisible = true
+    @State private var sonos = SonosPlaybackHolder()
     @State private var touchGestures = PlayerTouchGestureState()
     @State private var touchScrubbing = false
     @State private var touchBackgroundTapRevision = 0
@@ -511,6 +512,7 @@ public struct LiveChannelPlayerView: View {
                     if controlsVisible || touchGestures.skip != nil,
                        hasInlineControls || !sourceMatches || model.interruption == nil {
                         LiveChannelOverlay(
+                            sonos: sonos.session,
                             title: title,
                             logoURL: logoURL,
                             plozzChannelID: plozzChannelID,
@@ -668,6 +670,11 @@ public struct LiveChannelPlayerView: View {
                     value: displayTransition.veil.veilOpacity
                 )
         }
+        .overlay {
+            if isExpanded, let session = sonos.session {
+                SonosToastHost(session: session, transportVisible: controlsVisible)
+            }
+        }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsVisible)
         .animation(isMultiview && !reduceMotion ? MultiviewMotion.animation : nil, value: model == nil)
         #if os(iOS)
@@ -727,8 +734,14 @@ public struct LiveChannelPlayerView: View {
         }
     }
 
+    /// Sonos only runs for the one expanded player, never a guide preview or a multiview tile.
+    private var sonosKind: SonosProfileKind? {
+        isActive && isAuthorized && isExpanded && !isMultiview ? .tvShows : nil
+    }
+
     public var body: some View {
         presentationObservedRoot
+            .sonosPlayback(sonos, kind: sonosKind, transportVisible: controlsVisible, hostsToast: false)
             #if os(iOS)
             .preference(key: LiveChannelRotationTargetKey.self, value: rotationTarget)
             .playerTouchLevelSession(
@@ -1592,6 +1605,8 @@ enum LiveChannelControl: Hashable {
     case timeline
     case playback
     case audio
+    /// Sonos Night: the moon beside Audio, only while a speaker session exists.
+    case sonosNight
     case subtitles
     case cardTab(LiveChannelCardTab)
     /// Invisible strip above the open card's tab row. Focusing it IS the
@@ -1639,7 +1654,7 @@ enum LiveChannelPlaybackFocusPolicy {
         func contains(_ control: LiveChannelControl?) -> Bool {
             guard isPresented, let control else { return false }
             switch control {
-            case .previous, .next, .timeline, .playback, .audio, .subtitles, .cardTab, .cardExit,
+            case .previous, .next, .timeline, .playback, .audio, .sonosNight, .subtitles, .cardTab, .cardExit,
                  .onNowItem, .trackRow, .playbackInfo:
                 return true
             case .playPause:
