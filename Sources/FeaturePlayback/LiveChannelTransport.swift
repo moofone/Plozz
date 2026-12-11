@@ -122,6 +122,8 @@ enum LiveChannelTransportNavigation {
 /// card. Channels change on the remote's Channel Up / Down buttons, handled by
 /// the player rather than here.
 struct LiveChannelOverlay: View {
+    /// The Sonos speaker session, when one is running; adds the Night moon and the Audio menu's Sonos section.
+    var sonos: SonosPlaybackSession?
     let title: String // l10n:content — provider-supplied channel name
     let logoURL: URL?
     let plozzChannelID: String?
@@ -740,6 +742,7 @@ struct LiveChannelOverlay: View {
             audioScreen: $audioScreen, additionalPlaybackRows: multiviewRows
         )
         .reportSubtitleControlsFrame(in: tracks.subtitles.controlsLayout, region: .menu, isVisible: !styleEditing)
+        .environment(sonos)
         .id(kind)
         .plozzFocusSection()
     }
@@ -818,6 +821,9 @@ struct LiveChannelOverlay: View {
                 }
                 #endif
             }
+            if let sonos {
+                sonosNightBadge(sonos)
+            }
             if showsAudio {
                 badge(
                     LiveChannelTrackMenuKind.audio.title, systemImage: LiveChannelTrackMenuKind.audio.icon,
@@ -856,6 +862,7 @@ struct LiveChannelOverlay: View {
     private var availableBadges: [LiveChannelControl] {
         var controls: [LiveChannelControl] = []
         if canGoLive { controls.append(.goLive) }
+        if sonos != nil { controls.append(.sonosNight) }
         if showsAudio { controls.append(.audio) }
         if showsSubtitles { controls.append(.subtitles) }
         if showsZoom || onMultiview != nil { controls.append(.playback) }
@@ -904,6 +911,35 @@ struct LiveChannelOverlay: View {
         }
     }
     #endif
+
+    /// The Sonos Night moon, beside Audio. Lit while Night is on; the tip names what Select does.
+    private func sonosNightBadge(_ sonos: SonosPlaybackSession) -> some View {
+        SonosNightButton(isOn: sonos.isNightOn, identifier: "live-channel-sonos-night") {
+            Task { await sonos.toggleNight() }
+        }
+        .focused($focus, equals: .sonosNight)
+        .disabled(openMenu != nil || cardOpen || menuReturnLocksOut(.sonosNight))
+        .overlay(alignment: .top) {
+            if focus == .sonosNight {
+                SonosNightTip(isOn: sonos.isNightOn, until: sonos.nightEnds)
+                    .fixedSize()
+                    .alignmentGuide(.top) { $0[.bottom] + 14 }
+            }
+        }
+        #if os(tvOS)
+        .background {
+            if returningMenu?.control == .sonosNight {
+                NativeFocusRegionObserver { returningMenu = nil }
+            }
+            if openMenu == nil, !cardOpen {
+                TVFocusActivityObserver(
+                    onActivity: {}, observesDirectionalPresses: false,
+                    onFailedMove: { recoverMove(from: .sonosNight, direction: $0) }
+                )
+            }
+        }
+        #endif
+    }
 
     private func badge(
         _ title: LocalizedStringResource, systemImage: String, control: LiveChannelControl,
@@ -1382,7 +1418,7 @@ struct LiveChannelOverlay: View {
         switch control {
         case .cardTab(let tab):
             tabFocused(tab)
-        case .timeline, .audio, .subtitles, .goLive, .playback, .openLibraryTitle:
+        case .timeline, .audio, .sonosNight, .subtitles, .goLive, .playback, .openLibraryTitle:
             // Leaving the tab row upward is leaving the card, as in VOD.
             if cardOpen { closeCard() }
         case .cardExit:
