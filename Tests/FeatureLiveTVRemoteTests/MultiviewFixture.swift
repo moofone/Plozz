@@ -450,6 +450,13 @@ struct LiveTVRootFixture: View {
     private var guide: some View {
         RetainedFullscreenWorkspace { guideContent }
             .ignoresSafeArea()
+            .task {
+                // `--live-root-search=<words>`: the search a Siri request or `plozz://livetv/search` link opens.
+                let prefix = "--live-root-search="
+                if let raw = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }) {
+                    LiveTVLinkRouter.shared.deliver(.search(String(raw.dropFirst(prefix.count))))
+                }
+            }
     }
 
     private var liveTVContent: some View {

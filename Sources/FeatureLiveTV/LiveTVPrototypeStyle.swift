@@ -246,6 +246,7 @@ extension LiveTVGuideSection {
         case .recent: "Recently watched"
         case .favorites: "Favorites"
         case .channels: "Channels"
+        case .airing: "Airing"
         }
     }
 }

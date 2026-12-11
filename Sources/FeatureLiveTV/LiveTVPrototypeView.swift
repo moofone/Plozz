@@ -118,7 +118,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var searchRetainsToolbar = false
     #endif
     #if os(tvOS)
-    @State private var searchScope: PrototypeSearchScope = .all
+    @State private var searchScope: PrototypeSearchScope = .guide
+    /// The time the search guide covers, when the viewer chose one; otherwise the time the words say, or the standard window.
+    @State private var searchWindowChoice: LiveTVSearchWindow?
     @State private var searchOpenedFromQuickMenu = false
     #endif
     @State private var searchFocusRequest = 0
@@ -1462,6 +1464,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .modifier(LiveTVDebugRemoteReceiver(perform: performDebugRemote))
         .task { await churnCatalogForTesting() }
         #endif
+        .modifier(LiveTVLinkReceiver(readiness: linkReadiness, perform: performLink))
+        .task(id: siriSnapshotKey) { await saveSiriSnapshot() }
         #endif
         #if os(tvOS)
         .onChange(of: imports.catalogPhase) { old, new in
@@ -2369,6 +2373,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #if os(tvOS)
     private var searchScopePicker: some View {
         Picker("Search in", selection: $searchScope) {
+            Text("Guide").tag(PrototypeSearchScope.guide)
             Text("All").tag(PrototypeSearchScope.all)
             Text("Channels").tag(PrototypeSearchScope.channels)
             Text("Programs").tag(PrototypeSearchScope.programs)
@@ -2376,9 +2381,34 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .pickerStyle(.segmented)
         .frame(maxWidth: 840, alignment: .leading)
         .accessibilityIdentifier("live-tv-search-scope")
-        .onChange(of: searchScope) { _, _ in
+        .onChange(of: searchScope) { _, scope in
             focusedProgram = nil
             playback.focus(nil)
+            if scope != .guide { model.setSearchGuide(nil) }
+        }
+    }
+
+    /// The time the search guide covers: the viewer's choice, else the time the words say ("smurfs now"), else now and
+    /// the next three hours.
+    private var searchWindow: Binding<LiveTVSearchWindow> {
+        Binding(
+            get: { searchWindowChoice ?? LiveTVSearchPhrase(model.query).window ?? .standard },
+            set: { searchWindowChoice = $0 }
+        )
+    }
+
+    /// The guide answering the search: channels airing a programme it names in `searchWindow`, then channel-name matches.
+    private func searchGuide(closeSearch: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
+            PrototypeSearchGuideHeader(
+                guide: model.searchGuide, subject: LiveTVSearchPhrase.subject(of: model.query),
+                window: searchWindow, now: model.now)
+            guideBrowser(closeSearch: closeSearch)
+        }
+        .searchGuideUpdates(model: model, imports: imports, query: model.query, window: searchWindow.wrappedValue)
+        .onChange(of: LiveTVSearchPhrase(model.query).window) { _, _ in
+            // Saying a time in the words ("… tonight") overrides the one picked before.
+            searchWindowChoice = nil
         }
     }
     #endif
@@ -2404,7 +2434,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             )
         }
         #else
-        if searchScope == .all, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if searchScope == .guide, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            searchGuide(closeSearch: closeSearch)
+        } else if searchScope == .all, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
                     if !model.matchingCategories.isEmpty {
@@ -3482,6 +3514,95 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
     #endif
 
+    #if os(tvOS)
+    /// What a waiting outside request (`LiveTVLinkRouter`) needs before it can be carried out; a change tries it again.
+    private struct LinkReadiness: Equatable {
+        let isActive: Bool
+        let isAuthorized: Bool
+        let isLoading: Bool
+        let catalogRevision: Int
+        let smartGuideIDs: [String]
+    }
+
+    private var linkReadiness: LinkReadiness {
+        LinkReadiness(
+            isActive: isActive && activity.acceptsInteraction, isAuthorized: isProfileAuthorized(),
+            isLoading: isInitialCatalogLoading, catalogRevision: model.catalogRevision,
+            smartGuideIDs: model.favoriteFilterList.map(\.id)
+        )
+    }
+
+    /// Carries out a `plozz://livetv/…` link, a Siri request or a Shortcut through the same paths as the remote: the activity,
+    /// profile and playback checks all still apply. Waits (`retry`) while Live TV is off screen or its catalogue is loading.
+    private func performLink(_ link: LiveTVLink) -> LiveTVLinkReceiver<LinkReadiness>.Outcome {
+        guard isActive, activity.acceptsInteraction else { return .retry }
+        guard isProfileAuthorized() else { return .refused("profile-not-authorized") }
+        if case .open = link { return .done }
+        if isInitialCatalogLoading { return .retry }
+        guard !multiview.isEnabled else { return .refused("multiview") }
+        // From full-screen playback, the guide comes back with the picture behind it, as Back does.
+        func showGuide() {
+            glassTransition(.close)
+            sheet = nil
+            if presentsExpandedPlayer, playback.ownsPlayerPresentation(playback.presentationID) {
+                leavePlaybackForGuide()
+            }
+        }
+        switch link {
+        case .open:
+            return .done
+        case let .search(query):
+            showGuide()
+            openSearch()
+            searchScope = .guide
+            searchWindowChoice = nil
+            model.query = query
+            return .done
+        case let .watch(channelID):
+            guard model.unhiddenCatalogChannels.contains(where: { $0.id == channelID }) else {
+                return .refused("channel-not-available")
+            }
+            if isSearching { closeSearch() }
+            glassTransition(.close)
+            sheet = nil
+            tune(channelID)
+            return .done
+        case let .smartGuide(id):
+            guard model.favoriteFilterList.contains(where: { $0.id == id }) else { return .refused("smart-guide-not-found") }
+            showGuide()
+            if isSearching { closeSearch() }
+            showFavoriteFilter(id)
+            return .done
+        case .myChannels:
+            showGuide()
+            if isSearching { closeSearch() }
+            showCategory(nil)
+            return .done
+        }
+    }
+
+    /// What Siri can name changes with the lineup and the Smart Guides; the snapshot is rewritten after a pause.
+    private var siriSnapshotKey: String {
+        "\(profileID)|\(model.catalogRevision)|\(model.favoriteFilterList.map { "\($0.id)=\(model.favoriteFilters.name(of: $0))" })"
+    }
+
+    private func saveSiriSnapshot() async {
+        guard isProfileAuthorized(), !isInitialCatalogLoading, !model.channels.isEmpty else { return }
+        try? await Task.sleep(for: .seconds(3))
+        guard !Task.isCancelled, isProfileAuthorized() else { return }
+        let snapshot = LiveTVSiriSnapshot(
+            channels: model.unhiddenCatalogChannels.map { (id: $0.id, name: $0.name) },
+            favoriteIDs: model.favoriteIDs,
+            smartGuides: model.favoriteFilterList.map { (id: $0.id, name: model.favoriteFilters.name(of: $0)) }
+        )
+        do {
+            if try LiveTVSiriSnapshotStore.save(snapshot) { LiveTVSiriSnapshotStore.didSave?() }
+        } catch {
+            LiveTVLinkRouter.logSnapshotFailure()
+        }
+    }
+    #endif
+
     #if DEBUG && os(tvOS)
     /// DEBUG, launch argument `-PlozzLiveTVCatalogChurn`: while search is open, hides and shows again, once a second, a channel
     /// the search doesn't name, and moves the clock on, as the channel scan, a guide refresh and programme boundaries do on a
@@ -3641,7 +3762,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             return
         }
         #if os(tvOS)
-        searchScope = .all
+        searchScope = .guide
+        searchWindowChoice = nil
         searchOpenedFromQuickMenu = fromQuickMenu
         // Exclude both native and custom shell navigation before UIKit presents
         // its keyboard and claims focus.
@@ -3681,6 +3803,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             model.matchingCategories.contains($0) ? $0 : nil
         }
         pendingSearchCategory = nil
+        model.setSearchGuide(nil)
         if let selectedCategory {
             showCategory(selectedCategory)
             return
@@ -3732,6 +3855,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         _ category: String?, enteringGuide: Bool = true, keepsFavoriteFilter: Bool = false, leavesFocus: Bool = false
     ) {
         playback.cancelWatch()
+        model.setSearchGuide(nil)
         model.query = ""
         // A provider group or Events and a Smart Guide are separate ways to narrow the guide.
         if !keepsFavoriteFilter { model.selectFavoriteFilter(nil) }
@@ -3914,7 +4038,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             cancelChannelSequenceTask()
             let revision = channelSequenceRevision
             #if os(tvOS)
-            let isProgramSearch = isSearching && searchScope != .channels
+            // The search guide's own rows are the sequence; the result lists step through every channel the search could tune.
+            let isProgramSearch = isSearching && searchScope != .channels && searchScope != .guide
             let programSearchAllowed = isProgramSearch ? model.programmeSearchChannelIDs : []
             let unhiddenCatalog = isProgramSearch ? model.unhiddenCatalogChannels : []
             let guideSnapshot = isProgramSearch ? [] : model.guideChannels

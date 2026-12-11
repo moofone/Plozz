@@ -42,6 +42,8 @@ struct PrototypeGuideGlassRowModel: Equatable {
     /// Select on a later programme sets a reminder (G7), so its cell shows the reminder mark.
     let offersReminders: Bool
     let reminders: Set<String>
+    /// The programmes the open search names (`LiveTVSearchGuide`): their cells are marked.
+    var searchMatches: Set<String> = []
     /// The rail or a focus handoff owns directional entry: only `returnTarget` may take focus.
     let gatesFocus: Bool
     let returnTarget: LiveTVGuideFocusTarget?
@@ -108,7 +110,7 @@ struct PrototypeGuideGlassRowModel: Equatable {
             && rowHeight == other.rowHeight && fontSize == other.fontSize && favorite == other.favorite
             && playing == other.playing && gapState == other.gapState && selectionAction == other.selectionAction
             && selectionMarked == other.selectionMarked && offersReminders == other.offersReminders
-            && reminders == other.reminders && plate == other.plate && animatesBars == other.animatesBars
+            && reminders == other.reminders && searchMatches == other.searchMatches && plate == other.plate && animatesBars == other.animatesBars
             && isRightToLeft == other.isRightToLeft && locale == other.locale && timeZone == other.timeZone
             && calendar == other.calendar && titleLines == other.titleLines
     }
@@ -754,6 +756,11 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         return false
     }
 
+    private func isSearchMatch(_ model: PrototypeGuideGlassRowModel) -> Bool {
+        guard !model.searchMatches.isEmpty, case .program(let program, _, _, _) = content else { return false }
+        return model.searchMatches.contains(program.id)
+    }
+
     private func programPhase(_ model: PrototypeGuideGlassRowModel) -> LiveTVProgramPhase {
         if case .program(let program, _, _, _) = content { return LiveTVProgramPhase(program: program, now: model.now) }
         return .ended
@@ -805,10 +812,15 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         let tone = self.tone
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        backgroundColor = lit ? .white : UIColor.white.withAlphaComponent(tone.fillOpacity)
-        // A resting cell's glass edge; the white card has none.
-        let rimWidth: CGFloat = lit ? 0 : 1
+        let matched = isSearchMatch(model)
+        backgroundColor = lit ? .white : UIColor.white.withAlphaComponent(
+            tone.fillOpacity + (matched ? PrototypeSearchGuideMark.extraFillOpacity : 0))
+        // A resting cell's glass edge; the white card has none. A programme the search names has a bright edge.
+        let rimWidth: CGFloat = lit ? 0 : (matched ? PrototypeSearchGuideMark.rimWidth : 1)
         if layer.borderWidth != rimWidth { layer.borderWidth = rimWidth }
+        let rim = UIColor.white.withAlphaComponent(
+            matched ? PrototypeSearchGuideMark.rimOpacity : PrototypePlayingGlass.cellRimOpacity).cgColor
+        if layer.borderColor != rim { layer.borderColor = rim }
         track.isHidden = !(lit && tone == .onNow)
         let weight: UIFont.Weight = lit && isProgram ? .semibold : .medium
         Self.setFont(Self.font(model.fontSize, weight), on: title)
@@ -1026,9 +1038,10 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             guard let model else { return nil }
             switch content {
             case .program(let program, _, _, _):
-                let times = program.isContinuousLoop
+                var times = program.isContinuousLoop
                     ? LiveTVPrototypeProgram.loopTag
                     : model.text("\(model.time(program.start)) to \(model.time(program.end))")
+                if model.searchMatches.contains(program.id) { times = "\(times), \(model.text("Matches your search"))" }
                 guard model.offersReminders,
                       let words = PrototypeGuideReminderMark.accessibilityValue(
                         tone: tone, isSet: model.reminders.contains(program.id)) else { return times }
