@@ -22,15 +22,13 @@ struct SonosProfilesPage: View {
     }
 }
 
-/// The room is the page: its main speaker drawn plainly, the room's name large and the speaker's name under it.
+/// The room is the page: the room's name large and the speaker's name under it.
 private struct SonosRoomHeader: View {
     let room: SonosPlayer?
     let roomName: String?
 
     var body: some View {
         VStack(spacing: 10) {
-            SonosSpeakerArt(modelName: room?.modelName ?? "")
-                .frame(height: 120)
             if let roomName {
                 Text(verbatim: roomName).font(.title3.weight(.semibold))
             }
