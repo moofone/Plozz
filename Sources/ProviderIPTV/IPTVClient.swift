@@ -882,6 +882,33 @@ actor IPTVClient: ApplicationStorageParticipant {
         return parts.joined(separator: ";")
     }
 
+    /// Keeps what playback learned about a movie or episode. A listing refresh keeps it; a file the panel adds again
+    /// under the same id is learned afresh.
+    func recordPlayedFacts(_ facts: PlayedStreamFacts, itemID: String) async throws {
+        let item = try await record(itemID).item
+        guard item.kind == .movie || item.kind == .episode else { return }
+        let payload = String(decoding: try JSONEncoder().encode(facts), as: UTF8.self)
+        try catalog.storePlayedFacts(payload, id: itemID, revision: Self.playedRevision(item))
+    }
+
+    func playedFacts(for items: [MediaItem]) throws -> [String: PlayedStreamFacts] {
+        let files = items.filter { $0.kind == .movie || $0.kind == .episode }
+        guard !files.isEmpty else { return [:] }
+        let stored = try catalog.playedFacts(ids: files.map(\.id))
+        var result: [String: PlayedStreamFacts] = [:]
+        for item in files {
+            guard let entry = stored[item.id], entry.revision == Self.playedRevision(item),
+                  let facts = try? JSONDecoder().decode(PlayedStreamFacts.self, from: Data(entry.payload.utf8))
+            else { continue }
+            result[item.id] = facts
+        }
+        return result
+    }
+
+    private static func playedRevision(_ item: MediaItem) -> String {
+        item.librarySortValues?.dateAdded.map { String(Int64($0.timeIntervalSince1970)) } ?? ""
+    }
+
     /// User-initiated rebuild: details are fetched again the next time they are needed.
     func forgetFetchedDetails() throws { try catalog.clearDetailsState() }
 

@@ -942,8 +942,14 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     private func applyingWatch(_ items: [MediaItem]) async -> [MediaItem] {
         let records = await watch.records(for: items.map(\.id))
         let artwork = artworkSources()
+        let played: [String: PlayedStreamFacts]
+        do { played = try await client.playedFacts(for: items) } catch {
+            PlozzLog.playback.error("IPTV played stream facts could not be read")
+            played = [:]
+        }
         return items.map { original in
             var item = IPTVArtworkSources.applying(artwork, to: original)
+            if let facts = played[item.id] { item = item.applyingPlayedStreamFacts(facts) }
             item.sourceAccountID = context.accountID
             if let record = records[item.id] {
                 item.resumePosition = record.position
@@ -952,6 +958,14 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 item.runtime = record.duration ?? item.runtime
             }
             return item
+        }
+    }
+}
+
+extension IPTVProvider: PlayedStreamFactsRecording {
+    public func recordPlayedStreamFacts(_ facts: PlayedStreamFacts, itemID: String) async {
+        do { try await client.recordPlayedFacts(facts, itemID: itemID) } catch {
+            PlozzLog.playback.error("IPTV played stream facts could not be kept")
         }
     }
 }
