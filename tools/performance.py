@@ -154,6 +154,13 @@ SCENARIOS = {
         }
         for provider in ("plex", "jellyfin", "subsonic")
     },
+    "showcase-series-live-jellyfin": {
+        "suite": "network", "target": "AppRuntimeTests", "platforms": ["tvOS"], "explicitOnly": True,
+        "test": "LiveHomeContentTests/testPerformanceJellyfinShowcaseSeries",
+        "file": "Tests/AppRuntimeTests/LiveHomeContentTests.swift",
+        "description": "Authorized live Jellyfin: compare prior and fixed Showcase enrichment of the same series, alternating order.",
+        "counters": ["priorCalls", "fixedCalls", "priorBytes", "fixedBytes", "priorMicroseconds", "fixedMicroseconds"],
+    },
     "home-jellyfin-live": {
         "suite": "network", "target": "FeatureHomeCoreTests", "explicitOnly": True,
         "test": "JellyfinHomePerformanceTests/testPerformanceLiveHome",
@@ -228,6 +235,15 @@ SCENARIOS = {
         "description": "Capture 12,000 immutable schedule inputs, advance the published guide five times, then capture changed inputs.",
         "counters": ["captures", "fullSnapshotEncodes", "initialItems", "changedItems", "initialEncodedBytes"],
     },
+    "guide-warm-saved-lineup": {
+        "suite": "network", "target": "AppRuntimeTests",
+        "test": "IPTVLineupProbeTests/testPerformanceWarmSavedLineup",
+        "file": "Tests/AppRuntimeTests/IPTVLineupProbeTests.swift",
+        "description": "Real account provider and encrypted XMLTV indexes: eight overlapping 256-channel windows from 6,000 committed channels and two feeds; fresh reader per sample, no HTTP in the measured windows.",
+        "counters": ["rows", "httpRequests", "fullClientMaps", "providerIDMaps", "adapterMaps",
+                     "projectionBuilds", "nonemptySourceQueries", "guideDownloads", "guideImports",
+                     "firstWindowNanoseconds", "warmWindowsNanoseconds"],
+    },
     "guide-large-batches": {
         "suite": "network", "target": "ProviderIPTVTests",
         "test": "IPTVPerformanceProbeTests/testPerformanceLargeGuideBatches",
@@ -271,6 +287,23 @@ SCENARIOS = {
         "file": "Tests/FeatureHomeCoreTests/HomeContentPagerTests.swift",
         "description": "Load 21 unique cards from 2, 8 and 32 sources of 100,000 titles, with bounded parallel requests.",
         "counters": ["items", "requests", "fetched", "maximumConcurrent"],
+    },
+    **{
+        f"home-network-{name}": {
+            "suite": "network", "target": "AppRuntimeTests",
+            "test": f"MultiServerNetworkPerformanceTests/testPerformance{method}",
+            "file": "Tests/AppRuntimeTests/MultiServerNetworkPerformanceTests.swift",
+            "description": "Production Home aggregation, navigation discovery and overlapping detail reads against independent loopback Jellyfin/Emby origins; all owned listeners stop after each sample.",
+            "counters": [
+                "servers", "libraries", "items", "failedAccounts", "wireRequests", "responseBytes",
+                "peakServerRequests", "detailTransfers", "firstContentMicroseconds", "allContentMicroseconds",
+                "detailMicroseconds", "maximumMainActorGapMicroseconds", "sampledPeakFootprintBytes",
+            ],
+        }
+        for name, method in [
+            ("one", "OneServer"), ("three", "ThreeServers"), ("ten", "TenServers"),
+            ("twenty", "TwentyServers"), ("large", "LargeResponses"), ("adverse", "AdverseServers"),
+        ]
     },
     "home-overlapping-source-browse": {
         "suite": "core", "target": "FeatureHomeCoreTests",
@@ -540,6 +573,14 @@ SCENARIOS = {
         "description": "The same 24 loading cards with implicit animations disabled; verify stable pixels before measuring idle CPU.",
         "counters": ["placeholders", "observationMilliseconds"], "timing": ["cpuMilliseconds"],
     },
+    "artwork-first-paint": {
+        "suite": "ui", "explicitOnly": True,
+        "test": "ArtworkStabilityHostedTests/testPerformanceFirstPaintAndLateMetadata",
+        "file": "Tests/PerformancePresentationSupport/ArtworkStabilityHostedTests.swift",
+        "description": "Mount production artwork with a 150-ms preferred-source lookup and twelve late candidate updates; local generated images, not live provider latency.",
+        "counters": ["mountedImages", "metadataUpdates", "sourceLookups", "distinctSelections", "firstPaintMicroseconds"],
+        "timing": ["wallMilliseconds", "cpuMilliseconds"],
+    },
     "cards-idle": {
         "suite": "ui", "test": "CardPerformanceTests/testPerformanceIdle",
         "file": "Tests/PerformancePresentationSupport/CardPerformanceTests.swift",
@@ -598,12 +639,29 @@ SCENARIOS = {
         "counters": ["realizedArtworkHosts", "rowContentSizeQueries", "rowContentPlacements",
                      "cardInputBuilds", "outerHostLayoutPasses"] + HOME_HOST_FITTING_COUNTERS,
     },
+    **{
+        f"showcase-enrichment-{provider}": {
+            "suite": "ui", "platforms": ["tvOS"],
+            "test": f"ShowcaseEnrichmentPerformanceTests/test{provider.title()}",
+            "file": "Tests/FocusIntegrationTests/ShowcaseEnrichmentPerformanceTests.swift",
+            "description": "Showcase row enrichment with production providers and in-memory HTTP; refocus, Play, carousel and non-series controls.",
+            "counters": ["showcaseItemDetails", "showcaseSeriesChildren", "showcaseSeasonChildren",
+                         "warmRefocusRequests", "selectedSeriesPlayRequests", "carouselRequests", "movieAndEpisodeRequests"],
+        } for provider in ("jellyfin", "emby", "plex")
+    },
     "home-series-artwork-identity": {
         "suite": "ui",
         "test": "HomeMetadataPerformanceTests/testPerformanceSeriesArtworkIdentity",
         "file": "Tests/PerformancePresentationSupport/HomeMetadataPerformanceTests.swift",
         "description": "Four complete identity passes over 408 metadata-bearing movie/episode artwork sources; no network or rendering.",
         "counters": ["items", "identities", "identityBytes"],
+    },
+    "home-continue-watching-refresh": {
+        "suite": "ui", "test": "HomeMetadataPerformanceTests/testPerformanceContinueWatchingRefresh",
+        "file": "Tests/PerformancePresentationSupport/HomeMetadataPerformanceTests.swift",
+        "description": "Revalidate eight Continue Watching titles while Recently Added takes 400 ms; measure model publication and complete all requests.",
+        "counters": ["providerRequests", "continueWatchingItems", "continueWatchingMicroseconds",
+                     "allContentMicroseconds"],
     },
     "home-metadata-publication": {
         "suite": "ui", "test": "HomeMetadataPerformanceTests/testPerformanceHomeMetadataPublication",
@@ -680,7 +738,9 @@ SCENARIOS = {
                      "loadingScrollTargets", "finishedRowsWhileScrolling", "maxMainActorGapMicroseconds",
                      "scrollCPUTimeMicroseconds", "scrollWallMicroseconds",
                      "firstRowMicroseconds", "allRowsMicroseconds", "scrollableDistancePoints"],
-    } for count, method in [("one", "OneServerLoads"), ("three", "ThreeServersLoad")]},
+    } for count, method in [
+        ("one", "OneServerLoads"), ("three", "ThreeServersLoad"), ("ten", "TenServersLoad")
+    ]},
     "mobile-home-multi-server-startup-scroll": {
         "suite": "ui", "platforms": ["iOS"],
         "test": "HomeMultiServerLoadingTests/testPerformanceScrollingWhileTwentyServersLoad",

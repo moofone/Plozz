@@ -1,5 +1,15 @@
 # CoreUI
 
+`SettingsAdjustmentFocusScope` optionally reports `onEditingEnded(cancelled:)`.
+Arrow release commits an adjustment; focus loss, disappearance, app deactivation
+and recognizer cancellation discard pending input. Swipes default to one step;
+`SettingsStepper.swipeToAdjust` opts into continuous distance-based adjustment.
+The same native input owner tracks the gesture through lift or cancellation,
+including the final sample of a fast flick. The control accumulates whole steps
+and clamps each update, allowing immediate reversal at either bound. Its editing
+callback begins before the first value update and ends only on lift/cancellation.
+Existing immediate settings adjustments do not need the callbacks.
+
 `ProfileSettingsCategory.localizedTitle` contains app copy only. Branded categories
 such as Seerr have no localized title; their platform rows render the name verbatim.
 
@@ -18,6 +28,17 @@ On iOS, `PosterCardView` supplies the card visuals, not a tap handler. Callers
 must wrap it in a native button or navigation link; `MediaArtworkZoomButton`
 supports closure-driven selection with the shared artwork transition. tvOS
 selection remains owned by the card's focus control.
+
+`MediaRowScroll` owns the horizontal lazy stack, shared card spacing, and unclipped
+focus-lift clearance for Home rails and TV Upcoming date rails. Its callers apply
+the shared rail clearance offsets to preserve heading and inter-row spacing.
+Upcoming retains release identities rather than deduplicating by media identity,
+so different releases of the same series keep their own cards and captions.
+
+`mediaRowRefreshStatus` opts a rail heading into a reserved, subtle refresh/status
+indicator. Both native TV and mobile headings use the same control; card content
+does not inherit it. Failures open recovery details only on selection, never an
+automatic alert. Reduce Motion uses a static refresh symbol.
 
 `PlozziOSPageHeader` owns the mobile scrolling header's 20-point horizontal
 insets, 44-point minimum height and 12-point action spacing. Callers must not
@@ -47,9 +68,22 @@ with `browsingRow`; existing collection-detail `onSeeAll` headers elsewhere keep
 their behavior. Passing `nil` opts into Home browsing without showing an action
 or falling back to the old header action. Browse actions carry no media identity
 or context-menu actions.
-Pinned-sidebar rail parking clamps both native targets and idle corrections to
-the scrollable content bounds. A partial final slot must not overscroll: UIKit
-would clamp it when returning from a page, then parking would shift it again.
+Horizontal card rails fit a whole number of cards plus one quarter of the next
+visible card. Density and text size select the number of cards; they must not
+scale away the quarter-card preview. On Apple TV, Text Size scales row headings
+and captions; portrait, Libraries, ordinary landscape and Featured rows make
+room for larger labels by fitting fewer cards. Two neighboring text settings
+can therefore have different type sizes but the same card width. Continue
+Watching’s landscape width already accounts for its playback caption; it is
+not enlarged a second time. At the end of the content the last card
+is fully visible instead. Pinned-sidebar parking treats the trailing boundary
+as a valid stop for native targets and idle corrections, even when it lies
+less than half a card beyond the previous whole slot.
+Apple TV Home also fits these rows vertically. Classic leaves room for the next
+Down move; Showcase and Immersive reserve the selected title's area above the
+active row. If the heading, artwork and enabled captions would not fit together,
+the rail adds a whole column rather than shrinking the text or clipping the
+focused card. Placeholders use the same fit as the loaded rows.
 Full-bleed media rows retain the consumed trailing safe area as content padding,
 so the final card's native focus lift fits on screen without overscrolling.
 This changes the scrollable tail, not the viewport or portrait density.
@@ -68,11 +102,16 @@ cache that every feature module reuses on tvOS and iOS/iPadOS — guarded behind
 Mobile Settings roots and detail pages share `MobileSettingsMetrics`: 16-point
 page/row insets, 28-point section gaps, 52-point minimum rows and 26-point
 continuous group corners. Rows grow with their content and Dynamic Type.
+Each updating library in the Settings scan card gets the normal row padding above
+its name and below its counts; the bar keeps the group's full content width.
+[Settings copy and placement](../../docs/swiftui-guidelines.md#settings-copy-and-placement)
+explains when a row needs a helper instead of a group footer.
 `SettingsDescribedControl` keeps a control and its helper in one row, so the
 separator follows the description rather than splitting it from the control.
-The control keeps the same top clearance as a plain row, and the helper retains
-the matching bottom inset. On mobile, no extra gap separates the control's
-minimum-height area from its helper. Supporting copy uses `SettingsRowMetrics.descriptionFont`
+On Apple TV, leave slightly less space below the last line of help than between
+the title and the help. Rows without help keep their normal height. On mobile,
+no extra gap separates the control's minimum-height area from its helper.
+Supporting copy uses `SettingsRowMetrics.descriptionFont`
 through `settingsHelperText()` (including group footers); do not add local font
 sizes or manually spaced control/description stacks.
 `SettingsIconLabelStyle` supplies title anchors for one-pixel group separators:
@@ -177,7 +216,11 @@ not presented-frame timing; see [diagnostic interpretation](../../docs/performan
 `PlozzMetrics.desktop` supplies artwork width limits for the iOS-on-Mac shell
 without scaling touch controls, captions, or overlays with the artwork.
 `fittingDesktopRail` resolves those limits against the content viewport, leaving
-a gap-sized preview of the next card at every width. Page containers publish
+a quarter of the next picture at every width. The iPhone and iPad rails
+also choose a whole-card count before fitting the artwork; frame insets
+and gaps do not count toward the preview. Native view alignment keeps the
+same leading inset between swipes and leaves the final card reachable.
+Page containers publish
 the resolved metrics through `plozzDesktopMediaRailLayout`; Featured rows use
 the same fitting policy for their 4:5 cards.
 Poster breakpoints preserve eight full cards plus a ninth-card preview around
@@ -221,22 +264,18 @@ button or menu's hit area, with a 44-point minimum height. A container value tel
 the group not to add those insets twice. Keep `SettingsDisclosureLabel` padding-free.
 
 Ordinary Settings fields use `SettingsInputRow` inside their existing group or
-panel. It supplies a persistent, wrapping label and forwards that name to the
-native input for accessibility without speaking a second static label. Callers
+panel. The native placeholder gives way to the value when typing; the field
+keeps its accessible name without a separate caption. Callers
 retain bindings, keyboard/content types, secure entry, focus and submit behavior.
-Short form values can opt into `axis: .horizontal` for an inline label and input;
-accessibility text sizes fall back to the stacked layout. Other fields retain
-their existing stacked presentation.
-An optional secondary-sized status shares the label's baseline in the stacked
-layout or sits below the trailing input in the inline layout, without hiding its
-accessibility text. Autosaving editors own that status and its announcement; the
-input row does not imply persistence or add a focus target.
-Simple iPhone/iPad sign-in forms opt into `settingsSignInFields()`. Native
-placeholders replace the duplicate small labels, while `SettingsInputRow` keeps
-its accessible name after entry. The shared plain field style supplies a minimum
+Short form values can opt into `axis: .horizontal` for a native labeled value
+when the placeholder alone (for example, “Optional”) would be ambiguous.
+An optional secondary-sized status sits below the input. Autosaving editors own
+that status and its announcement; the input row does not imply persistence or
+add a focus target.
+Simple iPhone/iPad sign-in forms opt into `settingsSignInFields()`.
+The shared plain field style supplies a minimum
 44-point input and vertical breathing room inside the existing group insets.
 Keep account/server section context, content types, focus, and submit behavior.
-Ordinary settings retain persistent visible labels; tvOS presentation is unchanged.
 The row owns no background or outer insets; do not nest settings surfaces around
 it. Search, code-entry, and message-composition controls are intentional exceptions.
 Composite rows use `settingsControlTarget()` inside each control label for separate,
@@ -318,7 +357,8 @@ wraps independently, preserving the avatar, native focus treatment, and trailing
 selection indicator without squeezing the name alongside badges.
 
 `PlozzTypography` owns semantic text metrics, including additional line spacing,
-and composes local adjustments with `plozzAppTextScale` once at a surface boundary.
+and composes local adjustments with `plozzHeroBaseTextScale` once at a surface boundary.
+On tvOS that baseline includes the native metadata text scale and `plozzAppTextScale`.
 SwiftUI text and the UIKit Home foreground resolve the same styles; badge children
 receive the resolved `metadataTextScale`, not another multiplier. Episode captions,
 loading placeholders, and the Detail preview use the same episode styles.
@@ -387,7 +427,11 @@ Keep it in the header's full-width focus section and scroll the header with the
 page; do not add a separate action strip or shrink the native button.
 
 `SettingsStepper` retains every adjustment stop while limiting dense range tracks
-to 21 visual ticks. `ThemeMusicPreviewControlling` is the Settings-to-runtime
+to 21 visual ticks. `onDirectionalAdjustment` lets a caller own TV hold acceleration
+and release/cancellation handling while retaining the stepper's single native focus
+target and input scope. Dense numeric values can reserve width using representative
+extremes through `reservingValueWidth(for:)` rather than hidden labels for every stop.
+`ThemeMusicPreviewControlling` is the Settings-to-runtime
 preview seam; it carries ownership, availability, and errors without coupling
 Settings to the Home feature or a concrete audio player.
 The shared TV adjustment scope defaults to its standard hold-repeat speed.
@@ -400,6 +444,16 @@ layout: a name-first title and inset pixel-mascot signature. Its optional
 Category tint blends over `themePalette.cardOpaqueSurface`, so Light, Dark,
 and Black keep their own brightness and foreground contrast. Supplied logos
 always retain precedence; external channels keep the ordinary name fallback.
+Native guide controls opt into `usesControlBackground` so native focus can
+illuminate the original full-tile plate. The plate stays opaque at rest and
+becomes partly translucent on focus; artwork and text stay opaque with their
+existing contrast treatment. The shared cached logo analysis supplies source
+background colours or a restrained brand tint, without additional image work.
+Generated Plozz wordmarks use the same backdrop behavior. Standalone artwork
+keeps its existing plate and colours by default.
+Independent `horizontalArtworkInset` lets dense guide cells reserve side clearance
+for wide marks without reducing the height available to square or tall marks.
+Stacked marks also respect a square logo's area budget; the backing plate is unchanged.
 
 `ChannelLogoArtwork` defaults to the themed plate (`ChannelLogoStyle.plate`). The Live
 TV guide's channel column opts into `ChannelLogoStyle.bare`, which draws only the
@@ -429,9 +483,17 @@ Loading placeholders share `shimmering()`. Its static gradient band is rasterize
 before the animated translation, avoiding repeated gradient work without
 rasterizing the placeholder content or changing the sweep, masking, or intensity.
 Inactive placeholders remain unmodified; Reduce Motion retains the static dim.
+Covered pages can set `shimmerAnimationsEnabled` to false to remove the animated
+overlay while retaining placeholder geometry. Mobile Home ties this to its
+existing frontmost-page signal and active scene, so opening Settings stops hidden
+loading animation, including during new-profile setup. Returning to Home restores
+the normal sweep; other callers remain enabled by default.
+
 Eager scroll containers can set `plozzShimmerEnabled` to false for offscreen
 rows, retaining their static geometry without mounting animated gradient layers.
-Visible rows resume the same sweep; the Reduce Motion appearance is unchanged.
+Visible rows resume the same sweep only when the page also allows it; row
+visibility does not change the Reduce Motion appearance.
+
 The simulator lab's `skeletons-idle` and `skeletons-static` scenarios isolate this
 cost from loaded cards and network/provider work.
 
@@ -441,6 +503,8 @@ default delay; individual callers can still supply an explicit grace period.
 
 Continue Watching's profile-scoped Playback details choice applies to Artwork + logo,
 Thumbnail, and Poster, on Home and library rows.
+Mobile Home's reserved row includes the refresh indicator's header height even
+when idle, so the fixed row cannot compress the artwork and remove its reflection.
 Detailed keeps the existing play/progress/text overlay; Progress only uses the
 shared white progress bar without that overlay. Other cards are unaffected.
 The previously stored portrait-only preference is retained.
@@ -571,6 +635,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   enabled entries only and keeps them enabled through native dragging, remote
   lift-and-move and context-menu movement. It has no Hidden divider or Hide/Show
   actions. Existing callers keep the reorder-and-hide behavior by default.
+  On mobile, an empty hidden or disabled section is a dotted drop target with
+  a centered hint. Only items have reorder handles, never the heading or hint.
   Rows can opt into `providerMarkInSubtitle` to place their provider/transport
   mark beside the secondary source name; other callers retain leading marks.
   Menu edge moves stay within the item's current section and preserve peer order.
@@ -616,22 +682,64 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   top for a softly faded reflection, shifting the original artwork below more
   of the status-bar chrome without moving metadata or growing the hero.
   Home and Details share this still-image layout, including swipe reflections.
-  Only Home adds progressive blur across the top reflection; Details keep it sharp
-  rather than stacking that treatment with native navigation chrome.
+  Home and Details share progressive blur across the top reflection, with the
+  same sharp fallback when Reduce Transparency is enabled.
   The bottom reflection and minimum dissolve span remain intact; trailers keep
   their full-stage presentation. Landscape and tvOS heroes are unchanged.
 
   Detail title artwork stays attached to the page's root title, not its Play
   episode, on both compact and regular-width mobile layouts. A visible logo
-  remains while additive metadata or artwork references for the same subject
-  resolve, including genre or added-ID enrichment that changes its metadata
-  routing (for example, TV to anime); the full request still keys resolution and
-  memoization. Changed subjects, accounts, languages, artwork policies or
+  remains unchanged during additive metadata or artwork-reference enrichment,
+  including genre or added-ID enrichment that changes metadata routing.
+  Richer requests are available to later presentations, not replacements for
+  an already painted logo. Changed subjects, accounts, languages, artwork policies or
   conflicting lookup facts clear the old logo immediately. A completed miss
   returns to the text fallback.
   Detail pages on iOS/iPadOS and tvOS keep that text invisible during the initial
   logo lookup and decoding, rather than flashing it before the logo arrives.
   Titles with no logo sources show text immediately; cached logos also paint immediately.
+
+  `ArtworkPresentationPolicy` and `MediaArtworkSource` own source ordering;
+  `MediaArtworkSource.heroFallback` supplies the same placement-aware online
+  chooser and last-resort library poster to both platform heroes. Episode stills explicitly use the Episodes
+  preference. Placements can intentionally choose different pictures.
+  `ItemDetailViewModel.artworkSourceIsReady` releases the hero's
+  `plozzArtworkSourceReady` gate after native hydration or discovery ownership
+  settles, before request status, children, ratings or trailers. List/snapshot seeds must not
+  establish a preferred source prematurely; recoverable offline failures may
+  release an already usable cached detail instead.
+  Mobile Home hero navigation can reuse its actual displayed bitmap before that
+  gate opens. This page-local handoff requires the same subject, profile and
+  effective artwork policy, and a landscape bitmap for a landscape destination;
+  it does not select or authorize a different preferred source.
+  The handoff also carries the actual processed Home wordmark, independently of
+  backdrop readiness. Detail paints it synchronously and retains it when source
+  resolution completes, without another logo lookup. The existing logo request
+  identity rejects changed subjects, accounts, languages, policies, credential
+  revisions or conflicting metadata; compatible enrichment keeps the wordmark.
+  Only the active hero's displayed logo is eligible, not a speculative preload.
+  Mobile detail uses `FallbackAsyncImage.resolvedBitmap(reportingHeroArtwork:)`
+  to share one resolved bitmap across the original and reflected images. Only a
+  late first image fades, after native entry completes with the artwork still
+  missing: the composed layer reveals over 0.15 seconds, or immediately with
+  Reduce Motion. Images arriving during navigation or while the page is covered,
+  cached and handed-off images remain immediate. Resolution upgrades do not
+  restart the reveal. `plozzOnPageAppearanceChange` shares the native lifecycle
+  reader; metadata opts into entry start while artwork observes entry completion.
+  TV transition prefetches are reusable work, not permission to paint. The
+  transition cover receives its image only from the ready destination renderer.
+  `ArtworkDisplayIdentity` separates the visible subject/policy from changing
+  candidates in SwiftUI and native TV cells. Once a preferred-source result
+  paints, only that asset's resolution may improve. New subjects, account scopes,
+  policies, shapes, spoiler protection or network credential revisions start a fresh selection.
+  Prepared cache entries remain exact-request-qualified; cache warmth never
+  selects a different provisional image. Stable lookup identities qualify
+  metadata-dependent prepared results; per-appearance shared-work identities
+  group concurrent requests without preventing prepared-cache reuse.
+  Detail and playback data loading remain independent of artwork, as do native
+  navigation and Play. A cold preferred source can keep a placeholder visible
+  longer. The optional TV zoom cover waits for the destination's artwork-ready
+  or artwork-unavailable signal instead of choosing its own image.
 
 - **Setup presentation** — `ConnectionCodeView` shares the readable monospaced
   code panel across server sign-in and device pairing. `SetupCodeComparisonView`
@@ -801,7 +909,13 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   of artwork. `metadataTextScale` scales badge fonts, icons, borders, and spacing
   together without changing `mediaBadgeScale`'s existing compact-format styling.
   Scope it to the metadata subtree, not buttons, cards, or whole pages.
-  The default is 1; mobile preserves Dynamic Type in addition to the chosen size.
+  The local default is 1; the TV hero uses native Text Size as its baseline.
+  TV Settings renders a sample certificate, genre, wrapping synopsis and (where
+  applicable) Play label at screen size before shrinking the illustration. The
+  synopsis follows the full profile adjustment; secondary metadata uses the
+  gentler positive adjustment, and Play follows only system text size. Home
+  and library Recommended use the same illustrations as the Home layout cards.
+  Mobile retains its separate Dynamic Type behavior.
 - **Hero scrim coverage** — `heroScrimHeightScale` extends both the analytic gradient
   and cached texture upward from their bottom anchor, within the existing bounds
   and before the backdrop's dissolve mask. Default coverage remains unchanged.
@@ -810,7 +924,10 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   a control and its helper in one child view; the divider belongs after both.
   Conditional rows keep their SwiftUI identity, and separators add no focus or
   accessibility stops. Focus fills stay within row bounds, with the shared
-  8pt `dividerFocusClearance` on each side of the line. Icon-led category lists
+  8pt `dividerFocusClearance` on each side of the line. In TV form cards,
+  `SettingsDescribedControl` leaves one 28pt gap from the description to the
+  next divider or the card bottom, counting the inset already supplied there.
+  Settings screens should not add padding below descriptions. Icon-led category lists
   start their dividers at `SettingsRowMetrics.iconTitleInset`, sharing the actual
   row icon width, gap and content padding; leading alignment also follows RTL.
   Illustrated Settings groups instead use a 16pt gap and 16pt padding without
@@ -908,8 +1025,10 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   matching that custom wash. Gradient Off and Reduce Transparency keep the
   underlying information band opaque, so changes behind it cannot tint the cards.
   SwiftUI surfaces keep their
-  shadow and a matching hairline edge. Gradient Off or Reduce Transparency restores the original solid
-  surface and border; unrelated raised cards remain unchanged.
+  shadow and a matching hairline edge. Gradient Off restores the original solid
+  surface and border. With gradients on and glass off, tvOS Settings groups and resting
+  glass-card controls use a solid fill and a hairline edge. Dark lifts the fill;
+  Black and Light retain their near-black and white fills.
   PIN digit/delete keys use native Liquid Glass at rest and during interaction
   on iOS/tvOS 26+, independent of the page gradient. `PINDialPad` and `PINKeyStyle`
   own this for profile, Plex, parental, and Live TV authorization/setup prompts.
@@ -919,7 +1038,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   The system owns their glass appearance, focus, hover, and press treatment;
   digits keep their original circular size and Delete spans two columns at the
   same height. Mobile activation retains haptic feedback. Reduce Transparency
-  and older OS versions retain the previous shared keypad fallback and exact key sizes.
+  and older OS versions retain the shared keypad fallback and exact key sizes.
+  Its bright focus plate uses dark digits and a dark Delete glyph in every theme.
   Mobile PIN headings use native Title 2 bold, matching the profile picker.
   The shared scaffold keeps this typography consistent across PIN flows;
   tvOS retains its larger viewing-distance heading.
@@ -927,8 +1047,12 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   avatar/name are the primary identity, with the PIN type in smaller text.
   `PINEntryScaffold` retains this identity through live verification and errors;
   it mounts the progressively revealed dial pad only after protection is
-  confirmed. Its portrait stack and landscape columns scroll at constrained
-  heights. Standalone PIN prompts and tvOS keep their existing presentation.
+  confirmed. After PIN entry the keypad stays in place until Home appears.
+  Only selections that never presented a PIN use the centered avatar.
+  The portrait stack and landscape columns scroll at constrained heights.
+  During submission a small indicator appears beside the mobile profile name.
+  It scales with the text and has reserved space, so neither the name nor the
+  keypad moves. Prompts without an identity use the PIN dots instead.
   The detail information band retains its darker 40%-opaque surface.
   Compact mobile detail metadata and actions reveal the page gradient instead
   of covering it with a solid rectangle, including with Reduce Transparency:
@@ -942,7 +1066,13 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   retaining the original actions, menus and navigation gestures. Shared tab
   shells and dialog presenters install it; toolbar updates are observed through
   a passive UIKit update link without requesting continuous frames or replacing
-  navigation delegates. Back uses a temporary native back item; restoration also
+  navigation delegates. The link is resolved at runtime: some Macs running the
+  iPad app do not export it. On those hosts the bridge still applies updates on
+  layout and SwiftUI changes. To verify the Mac launch regression, inspect the
+  **device** binary with `xcrun dyld_info -imports /path/to/Plozz.app/Plozz`:
+  it must not require `_OBJC_CLASS_$_UIUpdateLink`. A passing iPhone navigation
+  test alone cannot detect that launch failure.
+  Back uses a temporary native back item; restoration also
   refreshes UIKit's cached Back rendering, with pixel coverage for the live
   On/Off transition in both themes. Multi-item
   UIKit groups are temporarily separated because UIKit otherwise ignores their
@@ -1152,12 +1282,17 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   the optimistic local change, not lingering progress wording. A failed save
   replaces that confirmation with "Couldn't update Watchlist".
   Ordinary feedback and guide-progress toasts share `transientStatusSurface`:
-  an 18-point rounded rectangle, 24-point horizontal / 16-point vertical insets,
-  and the lighter `ThemePalette.toast` surface rather than modal overlay colors.
+  an 18-point rounded rectangle with 24-point horizontal / 16-point vertical insets.
+  Its native glass backing (regular material before OS 26) becomes the opaque
+  `ThemePalette.toast` surface when either the profile or OS reduces transparency.
   The opt-in `.compact` surface is for short dismissible notices: content-sized
   width, a 16-point leading inset, and 4-point top/bottom/trailing insets around
   a centered 44-by-44 dismissal target. A normal one-line notice is 52 points
   tall; longer or accessibility-sized text can wrap without shrinking the target.
+  On iPhone and iPad, Home also uses this compact notice when an active source
+  needs sign-in. Its `ProviderBrandMark` appears beside the source name.
+  Tapping the source opens its sign-in sheet over Home; closing
+  the notice leaves the source unchanged and recovery available in Settings.
   Standard feedback and multi-line guide progress retain their existing spacing.
   Guide progress uses a leading spinner centered beside a left-aligned title and
   detail column, with dismissal centered at the trailing edge. Determinate
@@ -1197,7 +1332,10 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   movie/show cards have a separate `landscapeCard` key-art placement: advertised
   Jellyfin/Emby Thumb images and validated share landscape/thumb sidecars do not
   depend on the hero's backdrop ordering. Artwork-only cards can fill a missing
-  native slot from enabled metadata providers; explicit Library stays native-first.
+  native slot from enabled metadata providers; explicit Library uses the selected
+  server background before alternate detail-page artwork when no landscape thumbnail exists.
+  Browse and media-row lookahead use the card's area-specific preference when warming those images.
+  Showcase uses that same row preference to avoid repeating the focused card's image in the hero.
   Custom collection rows persist Logo as On or Off (default); retired Automatic
   values decode as Off. On prefers clean backgrounds and reuses Continue
   Watching's logo composition, but artwork-type and textless-availability guesses
@@ -1290,6 +1428,11 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   existing spoiler-safe title inside the artwork slot. Loaded art remains
   label-free, visible captions are not duplicated, and loading/failure never
   changes card height. Spoiler blur applies to images, not fallback names.
+  The mobile series episode rail and Episode Info use `EpisodeArtworkSource`.
+  Blur obscures an unstarted episode's still; Placeholder Art selects only show
+  artwork or a neutral placeholder, even after the real still was cached.
+  In-progress episodes keep their still, but their title and synopsis remain
+  protected until watched. Hiding ratings is a separate profile preference.
 - **Content state** — `ContentStateView` renders the `LoadState`
   loading / loaded / empty / failed states identically across features.
 - **Mobile settings surfaces** — `SettingsPageSurface` keeps the native scroll
@@ -1422,8 +1565,10 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   Missing sections leave no reserved grid cells. Cast rails lazily show the complete
   supplied cast on both platforms, without a separate More button or dialog,
   and keep person navigation bound to the owning source. The shared
-  `MediaPersonCredit` presentation starts with seven billed actors, then up to four
-  key-crew portraits, then the remaining actors and crew. The preview takes the
+  `MediaPersonCredit` presentation moves the first director to the front of the
+  rail, retaining a single card for a director who also acts. All other credits
+  keep their order: seven billed actors, featured crew, then remaining actors and crew.
+  Without a director, the order is unchanged. The preview takes the
   first available person for directing/creation, writing, production and music;
   one person's combined roles cover those groups without adding more preview slots.
   Seven is a presentation breakpoint, not a principal-cast classification.
@@ -1605,7 +1750,7 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   This keeps lazy-row estimation out of the expensive rendering path without
   adding another observable loading state to the row.
   Portrait television rows fit six full cards and a quarter of the seventh at
-  standard display size. `PlozzMetrics.portraitRowSlotWidth` uses the actual
+  standard display size and ordinary system text. `PlozzMetrics.portraitRowSlotWidth` uses the actual
   navigation-safe viewport and visible card margins, shared by loaded cards,
   placeholders and pinned-sidebar scroll parking. Only viewport-width changes
   update sizing; scrolling does not invalidate the row. Showcase's row viewport
@@ -1615,8 +1760,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   they are still visible in the overscan gutter. The trailing viewport is not
   expanded, preserving row density and pinned slot parking. Hosted loaded-artwork
   checks cover both screen edges in both scroll directions and navigation styles.
-  Display-size preferences still adjust density; library Browse
-  grids, landscape/episode card widths and mobile sizing are unchanged.
+  Display-size preferences still adjust density. Library Browse grids and
+  mobile sizing have their own layout rules.
   Native Browse uses the correction for both borderless and framed system-focus
   cells. Debug's `--original-library-posters` opts out of Browse only.
   Browse rasterizes its SwiftUI overlay to concrete pixels on the main actor

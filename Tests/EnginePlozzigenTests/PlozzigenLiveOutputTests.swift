@@ -79,6 +79,19 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         XCTAssertEqual(engine.liveStartupCushionSeconds, 10)
         engine.stop()
         XCTAssertNil(engine.liveStartupCushionSeconds)
+
+        let tsURL = try XCTUnwrap(URL(string: "http://127.0.0.1/live/channel.ts"))
+        preference = .automatic
+        let fastTS = engine.liveLoadOptions(httpHeaders: [:], url: tsURL)
+        XCTAssertNil(fastTS.liveEdgeCushionSeconds, "fast-join MPEG-TS uses Aether adaptive rebuffer escalation instead of a DVR cushion ring")
+        XCTAssertNil(engine.liveStartupCushionSeconds)
+        XCTAssertTrue(fastTS.liveFastJoin)
+        XCTAssertEqual(fastTS.preferredDecodePath, .software)
+
+        preference = .tenSeconds
+        let manualTS = engine.liveLoadOptions(httpHeaders: [:], url: tsURL)
+        XCTAssertEqual(manualTS.liveEdgeCushionSeconds, 10)
+        XCTAssertFalse(manualTS.liveFastJoin)
     }
 
     @MainActor
@@ -179,5 +192,68 @@ final class PlozzigenLiveOutputTests: XCTestCase {
         PlozzigenVideoEngine.applyLiveOutputPolicy(.init(), to: &options)
         XCTAssertTrue(options.matchContentEnabled)
         XCTAssertFalse(options.suppressDisplayCriteria)
+    }
+
+    func testSingleChannelLiveTransportStreamRoutesToSoftwareHostAndMultiviewStaysAutomatic() throws {
+        let tsURL = try XCTUnwrap(URL(string: "http://127.0.0.1/live/channel.ts"))
+        let hlsURL = try XCTUnwrap(URL(string: "http://127.0.0.1/live/channel.m3u8"))
+        let singleChannelPolicy = LiveChannelOutputPolicy(
+            isAudible: true, sharesAudioSession: false, suppressesDisplayMatching: false, allowsFastJoin: true
+        )
+        let multiviewPolicy = LiveChannelOutputPolicy(
+            isAudible: true, sharesAudioSession: true, suppressesDisplayMatching: true, allowsFastJoin: false
+        )
+
+        var singleTS = PlozzigenVideoEngine.liveLoadOptions(
+            httpHeaders: [:], url: tsURL, outputPolicy: singleChannelPolicy
+        )
+        PlozzigenVideoEngine.applyLiveOutputPolicy(singleChannelPolicy, to: &singleTS)
+        XCTAssertTrue(singleTS.liveFastJoin)
+        XCTAssertEqual(singleTS.preferredDecodePath, .software)
+        XCTAssertNil(singleTS.liveStartupSingleSegmentMinimumSeconds)
+
+        var multiviewTS = PlozzigenVideoEngine.liveLoadOptions(
+            httpHeaders: [:], url: tsURL, outputPolicy: multiviewPolicy
+        )
+        PlozzigenVideoEngine.applyLiveOutputPolicy(multiviewPolicy, to: &multiviewTS)
+        XCTAssertFalse(multiviewTS.liveFastJoin)
+        XCTAssertEqual(multiviewTS.preferredDecodePath, .automatic)
+
+        let singleHLS = PlozzigenVideoEngine.liveLoadOptions(
+            httpHeaders: [:], url: hlsURL, outputPolicy: singleChannelPolicy
+        )
+        XCTAssertTrue(singleHLS.liveFastJoin)
+        XCTAssertTrue(singleHLS.nativeRemoteHLS)
+        XCTAssertEqual(singleHLS.preferredDecodePath, .automatic)
+    }
+
+    @MainActor
+    func testExplicitDVRWindowPropagatesToLiveLoadOptionsWhileDefaultStaysNil() throws {
+        let tsURL = try XCTUnwrap(URL(string: "http://127.0.0.1/live/channel.ts"))
+        let singleChannelPolicy = LiveChannelOutputPolicy(
+            isAudible: true, sharesAudioSession: false, suppressesDisplayMatching: false, allowsFastJoin: true
+        )
+
+        let defaultEngine = try PlozzigenVideoEngine()
+        defer { defaultEngine.stop() }
+        let defaultTSOptions = defaultEngine.liveLoadOptions(
+            httpHeaders: [:], url: tsURL, outputPolicy: singleChannelPolicy
+        )
+        XCTAssertNil(defaultTSOptions.dvrWindowSeconds)
+        XCTAssertTrue(defaultTSOptions.liveFastJoin)
+        XCTAssertEqual(defaultTSOptions.preferredDecodePath, .software)
+
+        var windowSeconds: TimeInterval? = 180
+        let engine = try PlozzigenVideoEngine(liveDVRWindowPreference: { windowSeconds })
+        defer { engine.stop() }
+        let dvrOptions = engine.liveLoadOptions(httpHeaders: [:], url: tsURL, outputPolicy: singleChannelPolicy)
+        XCTAssertEqual(dvrOptions.dvrWindowSeconds, 180)
+        windowSeconds = nil
+        let clearedTSOptions = engine.liveLoadOptions(httpHeaders: [:], url: tsURL, outputPolicy: singleChannelPolicy)
+        XCTAssertNil(clearedTSOptions.dvrWindowSeconds)
+        XCTAssertTrue(clearedTSOptions.liveFastJoin)
+        XCTAssertEqual(clearedTSOptions.preferredDecodePath, .software)
+        XCTAssertEqual(PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:], dvrWindowSeconds: 90).dvrWindowSeconds, 90)
+        XCTAssertNil(PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:], dvrWindowSeconds: 0).dvrWindowSeconds)
     }
 }

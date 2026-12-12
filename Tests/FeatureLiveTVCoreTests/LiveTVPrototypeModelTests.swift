@@ -28,11 +28,7 @@ final class LiveTVPrototypeModelTests: XCTestCase {
             XCTAssertEqual(lhs.favoriteIDs, rhs.favoriteIDs, line: line)
         }
 
-        func cleaning() -> LiveTVPrototypeModel {
-            let model = LiveTVPrototypeModel(channels: [])
-            model.cleanChannelNames = true
-            return model
-        }
+        func cleaning() -> LiveTVPrototypeModel { LiveTVPrototypeModel(channels: []) }
 
         let direct = cleaning()
         try direct.replaceCatalog(channels: lineup, programs: [])
@@ -824,6 +820,30 @@ final class LiveTVPrototypeModelTests: XCTestCase {
         try model.replaceChannels(channels)
         XCTAssertTrue(model.visibleChannels.contains { $0.id == hidden.id })
         XCTAssertTrue(model.categories.contains(hidden.category))
+    }
+
+    func testReloadRestoresHiddenChannelWithoutChangingCatalogOrFilters() throws {
+        let store = HiddenChannelsFixtureStore()
+        let channels = hiddenChannelFixtures
+        let hidden = channels[0]
+        let model = LiveTVPrototypeModel(channels: channels, preferencesStore: store)
+        let originalRows = model.guideChannels
+        let originalCategories = model.categories
+
+        XCTAssertTrue(model.hideChannel(hidden))
+        XCTAssertFalse(model.visibleChannels.contains { $0.id == hidden.id })
+        XCTAssertFalse(model.categories.contains(hidden.category))
+        try store.save(store.value.restoringChannel(id: hidden.id))
+
+        model.reloadPreferences()
+
+        XCTAssertTrue(model.hiddenChannels.isEmpty)
+        XCTAssertEqual(model.visibleChannels, channels)
+        XCTAssertEqual(model.guideChannels, originalRows)
+        XCTAssertEqual(model.categories, originalCategories)
+        let revision = model.catalogRevision
+        model.reloadPreferences()
+        XCTAssertEqual(model.catalogRevision, revision)
     }
 
     func testReloadRestoresHiddenChannelSubjectToCurrentFilters() throws {

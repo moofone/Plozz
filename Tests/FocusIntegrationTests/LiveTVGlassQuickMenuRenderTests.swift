@@ -28,7 +28,7 @@ final class LiveTVGlassQuickMenuRenderTests: XCTestCase {
             State(name: "1-mockup-canada-focused", entries: LiveTVGlassQuickMenuFixture.mockup, focusID: "filter:canada"),
             State(name: "2-no-favourites", entries: [
                 .init(id: "all", kind: .myChannels, title: "My Channels", count: "16.3k", focusedTotal: "34.5k", isSelected: true),
-                .init(id: "newFilter", kind: .newFilter, title: "New Favourite Filter", glyph: .plus)
+                .init(id: "newFilter", kind: .newFilter, title: "New Smart Guide", glyph: .plus)
             ] + tools, focusID: "all", headingTitle: "My Channels", headingCount: "16.3k"),
             State(name: "3-toolbar-focused", entries: LiveTVGlassQuickMenuFixture.mockup, focusID: "multiview"),
             State(name: "4-kids-profile", entries: [
@@ -40,13 +40,13 @@ final class LiveTVGlassQuickMenuRenderTests: XCTestCase {
                 .init(id: "filter:long", kind: .favoriteFilter, title: "Premier League · Football · English · 4K · Live Events",
                       count: "1.2k", isSelected: true),
                 .init(id: "filter:sports", kind: .favoriteFilter, title: "Sports · 4K", count: "5"),
-                .init(id: "editFilters", kind: .facet, title: "Edit Favourite Filters", glyph: .pencil)
+                .init(id: "editFilters", kind: .facet, title: "Edit Smart Guides", glyph: .pencil)
             ] + tools, focusID: "filter:long", headingTitle: "Premier League · Football · English · 4K · Live Events", headingCount: "1.2k"),
             State(name: "6-my-channels-total-focused", entries: [
                 .myChannels(id: "all", title: "My Channels", count: 16_300, mergedTotal: 34_500, showsTotal: true, isSelected: true),
                 .init(id: "filter:canada", kind: .favoriteFilter, title: "Canada", count: "7"),
                 .init(id: "filter:sports", kind: .favoriteFilter, title: "Sports · 4K", count: "5"),
-                .init(id: "editFilters", kind: .facet, title: "Edit Favourite Filters", glyph: .pencil)
+                .init(id: "editFilters", kind: .facet, title: "Edit Smart Guides", glyph: .pencil)
             ] + tools, focusID: "all", headingTitle: "My Channels", headingCount: "16.3k")
         ]
     }

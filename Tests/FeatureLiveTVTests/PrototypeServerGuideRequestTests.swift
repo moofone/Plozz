@@ -157,5 +157,19 @@ final class PrototypeServerGuideRequestTests: XCTestCase {
             from: start, to: start.addingTimeInterval(21_600)
         )
     }
+
+    /// After the screen's rows, the rest of the guide's server channels load nearest first, so rows are filled before they
+    /// are scrolled to; channels of other sources and repeats are left out.
+    func testTheRestOfTheGuideLoadsNearestFirst() {
+        let rows = (0..<8).map { LiveTVGuideRowID(channelID: "c\($0)") } + [LiveTVGuideRowID(channelID: "c4", section: .favorites)]
+        var references = [String: LiveTVServerChannelReference]()
+        for index in 0..<8 where index != 6 {
+            references["c\(index)"] = LiveTVServerChannelReference(
+                sourceID: index == 7 ? "other" : "server", accountID: "a", authorizationID: "z", channelID: "n\(index)")
+        }
+        let rest = PrototypeServerGuideRequest.remainingChannelIDs(
+            rows: rows, requested: ["c3", "c4"], references: references, enabledSourceIDs: ["server"])
+        XCTAssertEqual(rest, ["c2", "c1", "c5", "c0"])
+    }
 }
 #endif

@@ -7,7 +7,7 @@ import CoreNetworking
 /// Holds an authenticated `JellyfinClient` and maps Jellyfin DTOs onto the
 /// provider-agnostic `CoreModels` types. Feature modules depend only on
 /// `MediaProvider`; this is the single place Jellyfin specifics live.
-public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProviding, SeriesResumeProviding, SeriesIdentityProviding, AuthenticatedHTTPOriginProviding, ServerAddressUpdating {
+public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProviding, SeriesResumeProviding, SeriesIdentityProviding, SeriesPremiereProviding, AuthenticatedHTTPOriginProviding, ServerAddressUpdating, EpisodeListingEvidenceProviding {
     public var playbackInventoryRequiresEnrichment: Bool { true }
 
     public let kind: ProviderKind
@@ -97,7 +97,7 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
             MediaLibrary(
                 id: dto.Id,
                 title: dto.Name ?? "Library",
-                kind: Self.kind(forCollectionType: dto.CollectionType),
+                kind: libraryKind(for: dto),
                 // A view with no name of its own gets ours, so it is copy.
                 synthesizedName: dto.Name == nil ? .generic : nil,
                 imageURL: Self.imageURL(for: dto, kind: .primary, maxWidth: 400, client: client),
@@ -110,22 +110,45 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
                 id: collectionDirectoryID, title: "Collections", kind: .collection, synthesizedName: .collections
             ))
         }
-        for index in libraries.indices where libraries[index].kind == .collection {
-            do {
-                libraries[index].hasCollections = try await collectionDirectoryHasItems(
-                    in: libraries[index].id
-                )
-            } catch {
-                let failure = (error as? AppError) ?? .invalidResponse
-                if Task.isCancelled || error is CancellationError || failure == .cancelled {
-                    throw CancellationError()
-                }
-                PlozzLog.networking.error(
-                    "Collection availability failed provider=\(kind.rawValue) error=\(HandoffDiagnostics.errorCode(failure))"
-                )
+        let probes = libraries.enumerated().filter { $0.element.kind == .collection }
+            .map { (index: $0.offset, id: $0.element.id) }
+        let availability = try await withThrowingTaskGroup(of: (Int, Bool?).self) { group in
+            try Task.checkCancellation()
+            var next = min(4, probes.count)
+            for probe in probes.prefix(next) {
+                group.addTask { (probe.index, try await collectionAvailability(in: probe.id)) }
             }
+            var result: [Int: Bool] = [:]
+            for try await (index, available) in group {
+                try Task.checkCancellation()
+                if let available { result[index] = available }
+                if next < probes.count {
+                    let probe = probes[next]
+                    next += 1
+                    group.addTask { (probe.index, try await collectionAvailability(in: probe.id)) }
+                }
+            }
+            return result
+        }
+        for (index, available) in availability {
+            libraries[index].hasCollections = available
         }
         return libraries
+    }
+
+    private func collectionAvailability(in libraryID: String) async throws -> Bool? {
+        do {
+            return try await collectionDirectoryHasItems(in: libraryID)
+        } catch {
+            let failure = (error as? AppError) ?? .invalidResponse
+            if Task.isCancelled || error is CancellationError || failure == .cancelled {
+                throw CancellationError()
+            }
+            PlozzLog.networking.error(
+                "Collection availability failed provider=\(kind.rawValue) error=\(HandoffDiagnostics.errorCode(failure))"
+            )
+            return nil
+        }
     }
 
     public func libraryHubs(libraryID: String, kind: MediaItemKind, limit: Int) async throws -> [LibrarySection] {
@@ -275,6 +298,14 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
         let dates = try await seriesLastPlayedDatesBestEffort(for: episodes)
         let stamped = episodes.map(map(item:)).map { stampingSeriesRecency($0, using: dates) }
         return orderedByEffectiveRecency(stamped).first
+    }
+
+    public func firstEpisodeAirDate(inSeries seriesID: String) async throws -> Date? {
+        let episode = try await client.firstSeasonEpisode(userID: session.userID, seriesID: seriesID)
+        guard let episode, episode.Type == "Episode", episode.SeriesId == seriesID,
+              episode.ParentIndexNumber == 1, episode.IndexNumber == 1,
+              episode.LocationType == "FileSystem" else { return nil }
+        return MediaItem.calendarDayReleaseDate(snapping: Self.parseDate(episode.PremiereDate))
     }
 
     public func seriesProviderIDs(for seriesIDs: [String]) async throws -> [String: [String: String]] {
@@ -441,7 +472,7 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
 
     /// Best-effort map of `seriesID → series last-played date`, used to stamp
     /// NextUp episodes with their series' true recency. Only series referenced by
-    /// this feed are fetched, in bounded batches, so an exhaustive Continue
+    /// this feed are fetched, with at most four concurrent requests, so an exhaustive Continue
     /// Watching load never becomes an exhaustive library scan.
     private func seriesLastPlayedDatesBestEffort(
         for items: [BaseItemDto]
@@ -476,36 +507,43 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
             result[dto.Id] = date
         }
         let missing = seriesIDs.filter { result[$0] == nil }
-        for start in stride(from: 0, to: missing.count, by: 4) {
+        let dates = try await withThrowingTaskGroup(of: (String, Date?).self) { group in
             try Task.checkCancellation()
-            let batch = missing[start..<min(start + 4, missing.count)]
-            let dates = try await withThrowingTaskGroup(of: (String, Date?).self) { group in
-                for seriesID in batch {
-                    group.addTask {
-                        do {
-                            let episode = try await client.lastPlayedEpisode(userID: session.userID, seriesID: seriesID)
-                            return (seriesID, Self.parseDate(episode?.UserData?.LastPlayedDate))
-                        } catch let error as AppError where error == .cancelled {
-                            throw error
-                        } catch is CancellationError {
-                            throw CancellationError()
-                        } catch {
-                            PlozzLog.networking.error(
-                                "Continue Watching episode-recency lookup failed; keeping undated Next Up: \(String(describing: error))"
-                            )
-                            return (seriesID, nil)
-                        }
-                    }
-                }
-                var dates: [String: Date] = [:]
-                for try await (seriesID, date) in group {
-                    dates[seriesID] = date
-                }
-                return dates
+            var next = min(4, missing.count)
+            for seriesID in missing.prefix(next) {
+                group.addTask { try await lastPlayedDate(forSeriesID: seriesID) }
             }
-            result.merge(dates) { existing, _ in existing }
+            var dates: [String: Date] = [:]
+            for try await (seriesID, date) in group {
+                try Task.checkCancellation()
+                dates[seriesID] = date
+                if next < missing.count {
+                    let seriesID = missing[next]
+                    next += 1
+                    group.addTask { try await lastPlayedDate(forSeriesID: seriesID) }
+                }
+            }
+            return dates
         }
+        result.merge(dates) { existing, _ in existing }
         return result
+    }
+
+    private func lastPlayedDate(forSeriesID seriesID: String) async throws -> (String, Date?) {
+        do {
+            let episode = try await client.lastPlayedEpisode(userID: session.userID, seriesID: seriesID)
+            return (seriesID, Self.parseDate(episode?.UserData?.LastPlayedDate))
+        } catch let error as AppError where error == .cancelled {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            PlozzLog.networking.error(
+                "Continue Watching episode-recency lookup failed; keeping undated Next Up: \(String(describing: error))"
+            )
+            return (seriesID, nil)
+        }
     }
 
     /// Stamps a Continue Watching item that carries no play timestamp of its own —
@@ -864,11 +902,33 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
     }
 
     public func children(of itemID: String) async throws -> [MediaItem] {
-        let children = try await client.children(
-            userID: session.userID,
-            parentID: itemID
-        ).map(map(item:))
-        return Self.canonicalChildOrder(children)
+        try await episodeListing(containerID: itemID, seriesID: nil).items
+    }
+
+    public func episodes(inSeason seasonID: String, ofSeries seriesID: String) async throws -> [MediaItem] {
+        try await episodeListing(containerID: seasonID, seriesID: seriesID).items
+    }
+
+    public func episodeListing(containerID: String, seriesID: String?) async throws -> EpisodeChildListing {
+        let response: [BaseItemDto]
+        let origin: EpisodeRailDiagnostic.List.Origin
+        if kind == .jellyfin, let seriesID {
+            response = try await client.episodes(userID: session.userID, seriesID: seriesID, seasonID: containerID)
+            origin = .seasonRequest
+        } else {
+            response = try await client.children(userID: session.userID, parentID: containerID)
+            origin = .childrenRequest
+        }
+        var returnedEpisodes = 0
+        let children = response.compactMap { dto -> MediaItem? in
+            let child = map(item: dto)
+            if child.kind == .episode { returnedEpisodes += 1 }
+            return child.isMetadataOnlyEpisode ? nil : child
+        }
+        return EpisodeChildListing(
+            items: origin == .seasonRequest ? children : Self.canonicalChildOrder(children),
+            evidence: .init(origin: origin, returnedEpisodes: returnedEpisodes)
+        )
     }
 
     /// Emby and Jellyfin can apply `SortName` differently (e.g. Episode 10 before
@@ -1280,6 +1340,7 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
         switch kind {
         case .movie: return (true, ["Movie"])
         case .series: return (true, ["Series"])
+        case .mixedLibrary: return (true, ["Movie", "Series"])
         case .episode: return (true, ["Episode"])
         default: return (false, [])
         }
@@ -1470,7 +1531,7 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
         }
         if let streaming, source.TranscodingUrl != nil {
             source.TranscodingUrl = try source.boundedTranscodingURL(
-                streaming, supportsHEVC: client.canRequestHEVC, forceVideoTranscode: mustConvert
+                streaming, supportsHEVC: client.canRequestHEVC, forceVideoTranscode: mustConvert, provider: kind
             )
         }
 
@@ -2814,6 +2875,7 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
             id: dto.Index,
             kind: isSubtitle ? .subtitle : .audio,
             displayTitle: TrackLabeling.trackDisplayTitle(title, sourceTitles: [dto.Title]),
+            sourceTitle: dto.Title,
             language: dto.Language,
             codec: dto.Codec,
             profile: isSubtitle ? nil : MediaSourceMetadata.audioProfile(
@@ -2826,7 +2888,8 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
                 || TrackLabeling.isHearingImpaired(dto.Title)
                 || TrackLabeling.isHearingImpaired(dto.DisplayTitle),
             isImageBasedSubtitle: isSubtitle
-                && !(dto.IsTextSubtitleStream ?? isTextSubtitleCodec(dto.Codec))
+                && !(dto.IsTextSubtitleStream ?? isTextSubtitleCodec(dto.Codec)),
+            isExternal: isSubtitle && dto.IsExternal == true
         )
     }
 
@@ -2854,6 +2917,7 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
             displayTitle: TrackLabeling.trackDisplayTitle(
                 dto.DisplayTitle ?? dto.Language ?? dto.Codec ?? "Track \(dto.Index)", sourceTitles: [dto.Title]
             ),
+            sourceTitle: dto.Title,
             language: dto.Language,
             codec: dto.Codec,
             isDefault: dto.IsDefault ?? false,
@@ -2941,11 +3005,13 @@ public struct JellyfinProvider: LibraryItemBatchProviding, ServerRatingsProvidin
         }
     }
 
-    private static func kind(forCollectionType type: String?) -> MediaItemKind {
-        switch type {
+    private func libraryKind(for view: BaseItemDto) -> MediaItemKind {
+        switch view.CollectionType?.lowercased() {
         case "movies": return .movie
         case "tvshows": return .series
         case "boxsets": return .collection
+        case nil, "", "mixed":
+            return kind == .emby && view.Type == "CollectionFolder" ? .mixedLibrary : .folder
         default: return .folder
         }
     }

@@ -16,7 +16,11 @@ final class SettingsWorkspaceNavigationTests: XCTestCase {
         navigation.path = [.appearance, .artwork]
         for _ in 0..<3 {
             navigation.openHomeCustomization()
+            #if os(tvOS)
+            XCTAssertEqual(navigation.section, .screensNavigation)
+            #else
             XCTAssertEqual(navigation.section, .customizeHome)
+            #endif
             XCTAssertEqual(navigation.path, [.customizeHome])
             XCTAssertTrue(navigation.enteringDetail)
             XCTAssertFalse(navigation.restoringSidebar)
@@ -26,6 +30,11 @@ final class SettingsWorkspaceNavigationTests: XCTestCase {
             #endif
             navigation.path.append(.searchResult("home-row-arrangement"))
         }
+        navigation.returnToSidebar()
+        #if os(tvOS)
+        XCTAssertEqual(navigation.section, .screensNavigation)
+        #endif
+        XCTAssertTrue(navigation.path.isEmpty)
     }
 
     func testAdvancedPlaybackKeepsExternalPlayerWithoutRetiredConversionControls() throws {
@@ -223,7 +232,7 @@ final class SettingsWorkspaceNavigationTests: XCTestCase {
 
     func testEveryCategoryIsTheFirstPageUntilExplicitReturn() {
         let navigation = SettingsNavigationModel()
-        for route: SettingsRoute in [.playback, .myLibraries, .appearance, .screensNavigation, .subtitles, .liveTV, .metadata, .topShelf, .about] {
+        for route: SettingsRoute in [.playback, .myLibraries, .appearance, .screensNavigation, .subtitles, .liveTV, .metadata, .topShelf, .experimental, .about] {
             navigation.select(route)
             navigation.enterDetail()
             XCTAssertEqual(navigation.path, [route])
@@ -246,7 +255,7 @@ final class SettingsWorkspaceNavigationTests: XCTestCase {
 
     func testHouseholdRoutesRemainUnavailableToKidsEvenAfterUnlock() {
         let routes: [SettingsRoute] = [
-            .servers, .server(key: "server"), .profile, .parentalPIN, .topShelf,
+            .servers, .server(key: "server"), .profile, .parentalPIN, .topShelf, .experimental,
             .metadata, .metadataDiagnostics, .seerr, .seerUserPicker(profileID: "child"),
             .syncSetup, .syncTroubleshooting, .profileSettings(profileID: "adult"),
             .profileAppearance(profileID: "adult"), .profileLockSetup(profileID: "adult")

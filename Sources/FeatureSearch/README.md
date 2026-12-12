@@ -26,8 +26,9 @@ ranks them with a shared policy.
 - **Federated across active accounts.** Fans out over the active
   `[ResolvedAccount]` set from `AppState`, the same way `FeatureHome`
   does.
-- **`LoadState` everywhere.** Loading/empty/failure rendering uses
-  `CoreUI.ContentStateView`.
+- **No matches are not an error.** When a library search finishes with no
+  matches, Apple TV, iPhone and iPad show the same sad mascot and message
+  (`CoreUI.PlozzEmptyStateView`). Idle, loading and failure stay distinct.
 - **Compiles without UI.** `SearchPolicy` and `SearchDeduplicator` are
   plain Swift, Linux-portable, and unit-tested in
   `Tests/FeatureSearchTests`.
@@ -51,6 +52,11 @@ opt-out or app restart; completed entries expire after 48 hours. Enable reportin
 before reproducing and submit before restarting. No search text, media titles,
 server addresses, profile names, credentials or cursor values are collected.
 
+Refreshing the same normalized query keeps its loaded cards visible until the
+response arrives, preserving native context menus and focus during background
+identity updates. A different query still shows loading; an empty or failed
+refresh replaces the previous results with the corresponding explicit state.
+
 ## Where to look first
 
 The mobile presentation lives in `AppShelliOS/PlozziOSSearchView.swift`. Its input
@@ -72,13 +78,15 @@ interactive Back does not scale the Search page into an inset background.
 The title/profile row collapses as search activates, moving that same field up
 and revealing a separate native Cancel button. Cancel clears the query and
 dismisses the keyboard; ending an empty search restores the title and profile.
-Native More navigation keeps its own Back/title row instead of duplicating it.
+When Search is in More, it uses the centered title beside Back from the start
+of the push. When Search is a direct tab, it keeps its large resting heading.
 Theme text colors keep it legible in light, dark, and black appearances. The native
 Settings navigation entry displays the active profile avatar. Search keeps a
 local avatar only when that navigation entry is not visible, including compact
 layouts where Settings is under More.
 
-On iPhone and iPad, the mobile screen owns the input's native SwiftUI focus.
+On iPhone and iPad, opening Search leaves the keyboard dismissed until the
+viewer taps the field. Tapping the Search tab again does not clear the query.
 Tapping the content below the header dismisses the keyboard without clearing the
 query or consuming result/retry actions; scrolling results dismisses it
 interactively. The full input capsule takes focus, and its clear button keeps

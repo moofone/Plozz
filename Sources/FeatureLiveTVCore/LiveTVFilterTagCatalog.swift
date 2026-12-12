@@ -1,6 +1,6 @@
 import Foundation
 
-/// A tag a favourite filter can require: the mockup's curated vocabulary, never free text.
+/// A tag a Smart Guide can require: the mockup's curated vocabulary, never free text.
 /// `Arabic` is both a region and a language and is one tag (the mockup keys tags by identifier), listed in both sections.
 public struct LiveTVFilterTag: Hashable, Sendable {
     public enum Section: String, CaseIterable, Sendable {
@@ -58,6 +58,20 @@ public enum LiveTVFilterTagCatalog {
     public static let twentyFourSevenID = tagID("24/7")
     public static let radioID = tagID("Radio")
     public static let payPerViewID = tagID("Pay-per-view")
+    /// "No 24/7": leaves out the single-show loops (`24/7: PEPPA PIG`) that otherwise fill a country's guide.
+    public static let noTwentyFourSevenID = tagID("No 24/7")
+
+    /// Exclusion tags → the stored tag whose channels they remove. An exclusion tag is never stored on a channel and never
+    /// widens or narrows with other tags; a filter with only exclusion tags is every channel but those.
+    public static let exclusions: [String: String] = [noTwentyFourSevenID: twentyFourSevenID]
+
+    /// The stored tag `tagID` removes, when it is an exclusion tag.
+    public static func excludedTagID(for tagID: String) -> String? { exclusions[tagID] }
+
+    /// The tag that cannot be picked alongside `tagID` (`24/7` and `No 24/7`), if any.
+    public static func opposite(of tagID: String) -> String? {
+        exclusions[tagID] ?? exclusions.first { $0.value == tagID }?.key
+    }
 
     /// Tags decided from the live favourites and recents, never from the lineup build.
     public static let liveTagIDs: Set<String> = [favouriteChannelsID, recentlyWatchedID]
@@ -73,17 +87,23 @@ public enum LiveTVFilterTagCatalog {
                   "Lifestyle", "Food", "Nature", "History", "Religion"]),
         (.sport, ["Football", "Hockey", "Formula 1", "Motorsport", "Golf", "Tennis", "Cricket", "Rugby", "Basketball", "American Football",
                   "Baseball", "Boxing & MMA", "Cycling", "Darts & Snooker"]),
-        (.channels, ["Favourite Channels", "Recently Watched", "Live Events", "4K", "24/7", "Radio", "Pay-per-view"]),
+        (.channels, ["Favourite Channels", "Recently Watched", "Live Events", "4K", "24/7", "No 24/7", "Radio", "Pay-per-view"]),
         (.countryRegion, ["United Kingdom", "Ireland", "United States", "Canada", "Australia", "New Zealand", "France", "Germany", "Spain",
                           "Italy", "Portugal", "Netherlands", "Belgium", "Switzerland", "Austria", "Sweden", "Norway", "Denmark",
-                          "Finland", "Poland", "Turkey", "Greece", "India", "Pakistan", "Brazil", "Mexico", "Argentina", "Philippines",
-                          "Israel", "Saudi Arabia", "Africa", "Arabic", "Latin America", "Balkans"]),
+                          "Finland", "Poland", "Czech Republic", "Hungary", "Romania", "Bulgaria", "Croatia", "Serbia", "Montenegro",
+                          "Albania", "Ukraine", "Russia", "Malta", "Turkey", "Greece", "Iran", "India", "Pakistan", "Malaysia",
+                          "Vietnam", "China", "Taiwan", "Brazil", "Mexico", "Argentina", "Philippines",
+                          "Israel", "Saudi Arabia", "Africa", "Arabic", "Asia", "Latin America", "Caribbean", "Balkans", "Kurdistan"]),
         (.region, LiveTVPlaceNames.tagPlaces),
         (.language, ["English", "Arabic", "Spanish", "German", "Turkish", "French", "Dutch", "Italian", "Portuguese", "Polish", "Greek",
-                     "Russian", "Persian", "Hindi", "Urdu", "Punjabi", "Tamil", "Swedish"]),
-        (.network, ["Sky", "BBC", "ITV", "Channel 4", "Now TV", "TNT Sports", "Eurosport", "DAZN", "ESPN", "beIN Sports", "Canal+",
-                    "SuperSport", "Paramount+", "Discovery", "National Geographic", "Comedy Central", "CNN", "Fox", "NBC", "DStv",
-                    "CBC", "CTV", "TSN", "Sportsnet"])
+                     "Russian", "Persian", "Hindi", "Urdu", "Punjabi", "Tamil", "Swedish", "Danish", "Norwegian", "Finnish", "Hebrew",
+                     "Albanian", "Czech", "Serbian", "Croatian", "Bulgarian", "Romanian", "Hungarian", "Kurdish", "Filipino", "Ukrainian"]),
+        (.network, ["Sky", "BBC", "ITV", "Channel 4", "Now TV", "TNT Sports", "Premier Sports", "Eurosport", "DAZN", "ESPN", "beIN Sports",
+                    "Canal+", "TF1", "France TV", "M6", "Arte", "RMC Sport", "BFM", "OCS", "CNews", "Ligue1+", "L'Équipe",
+                    "SuperSport", "Paramount+", "Discovery", "National Geographic", "Comedy Central", "HBO", "Disney",
+                    "CNN", "Fox", "NBC", "CBS", "ABC", "DStv",
+                    "CBC", "CTV", "Global", "TSN", "Sportsnet", "RDS",
+                    "Movistar+", "Viaplay", "RTL", "ARD", "ZDF", "ORF", "RAI", "NPO", "Polsat", "TVN", "TVP", "Globo"])
     ]
     private typealias Tag = LiveTVFilterTag
 
@@ -108,12 +128,16 @@ public enum LiveTVFilterTagCatalog {
     /// mockup's `TAG_SEC` keeps the first).
     private static let matchingSection: [String: LiveTVFilterTag.Section] = {
         var result: [String: LiveTVFilterTag.Section] = [:]
-        for tag in all where result[tag.id] == nil { result[tag.id] = tag.section }
+        for tag in all where result[tag.id] == nil && exclusions[tag.id] == nil { result[tag.id] = tag.section }
         return result
     }()
 
+    /// The section a tag belongs to when combining filter sections (tags in the same section widen; different sections narrow).
+    public static func section(forMatching tagID: String) -> LiveTVFilterTag.Section? { matchingSection[tagID] }
+
     /// The picked tags by section, each section's in the order picked, the sections in the order first picked (the mockup's
-    /// `tagGroups`). Tags in one group widen (any of them), groups narrow (every group). A tag outside the catalog is a group of its own.
+    /// `tagGroups`). Tags in one group widen (any of them), groups narrow (every group). A tag outside the catalog, or an exclusion
+    /// tag, is a group of its own.
     public static func groups(of tagIDs: [String]) -> [[String]] {
         var order: [String] = []
         var grouped: [String: [String]] = [:]

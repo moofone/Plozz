@@ -580,8 +580,7 @@ final class SettingsInteractionTests: XCTestCase {
     func testSettingsSearchRevealsNestedSubtitleAndCardControls() {
         for (query, id) in [
             ("theme", "theme"),
-            ("make subtitles bigger", "subtitle-size"), ("show progress bars", "progress-bars"),
-            ("remember subtitles per series", "subtitle-remember")
+            ("make subtitles bigger", "subtitle-size"), ("show progress bars", "progress-bars")
         ] {
             launchNavigation(directPresentation: true)
             app.buttons["fixture-open-settings"].tap()
@@ -601,20 +600,45 @@ final class SettingsInteractionTests: XCTestCase {
                     format: "label == %@ OR label BEGINSWITH %@", "Appearance", "Appearance,"
                 )).firstMatch
             case "subtitle-size": target = app.staticTexts["Text Size"].firstMatch
-            case "subtitle-remember": target = app.switches["Remember subtitles per series"].firstMatch
             default: target = app.switches["progress-bars-toggle"].firstMatch
             }
             XCTAssertTrue(target.waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(target.isHittable, "Reveal \(id) without a manual scroll.")
-            if id == "subtitle-remember" {
-                XCTAssertGreaterThanOrEqual(target.frame.minY, app.navigationBars["Playback"].frame.maxY)
-                XCTAssertLessThanOrEqual(target.frame.maxY, app.frame.maxY)
-            }
             capture("settings-search-\(id)")
             if id == "theme" {
                 target.tap()
                 XCTAssertTrue(app.buttons["Light"].waitForExistence(timeout: 3),
                               "The highlighted picker must still accept taps.")
+            }
+            app.terminate()
+        }
+    }
+
+    func testSettingsSearchOpensRelocatedPlaybackPreferences() {
+        for (label, id, title) in [
+            ("Chapters", "player-tab-chapters", "Player tabs"),
+            ("Remember subtitles per series", "subtitle-remember", "Subtitles"),
+            ("Sync watch state across servers", "cross-server-watch-sync", "Trackers")
+        ] {
+            launch(settingsRoot: true)
+            let field = app.searchFields.firstMatch
+            if !field.waitForExistence(timeout: 2) { app.buttons["Search"].tap() }
+            field.tap()
+            field.typeText(label)
+            let result = app.buttons["settings-search-result-\(id)"]
+            XCTAssertTrue(result.waitForExistence(timeout: 5))
+            result.tap()
+            let page = app.navigationBars[title]
+            let target = app.switches[id == "cross-server-watch-sync" ? id : label].firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: 5))
+            XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertGreaterThanOrEqual(target.frame.minY, page.frame.maxY)
+            XCTAssertLessThanOrEqual(target.frame.maxY, app.frame.maxY)
+            if id == "cross-server-watch-sync" {
+                let description = app.staticTexts["Keep watched status and playback progress in sync."]
+                XCTAssertTrue(description.exists)
+                XCTAssertGreaterThanOrEqual(description.frame.minY, target.frame.maxY)
+                capture("cross-server-watch-sync")
             }
             app.terminate()
         }
@@ -763,7 +787,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(more.isSelected)
     }
 
-    func testMoreDestinationsKeepBackTitleAndProfileInOneNavigationRow() throws {
+    func testMoreDestinationsKeepTheirHeadersAndReturnThroughTheCorrectStack() throws {
         launchNavigation(arguments: ["--content-in-more"])
         try XCTSkipIf(app.windows.firstMatch.frame.width >= 600, "Regular-width iPad has direct tabs.")
         let more = app.tabBars.buttons["More"]
@@ -775,30 +799,135 @@ final class SettingsInteractionTests: XCTestCase {
             row.tap()
             let back = app.buttons["more-navigation-back"]
             XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
-            let bar = app.navigationBars[title]
-            XCTAssertTrue(bar.waitForExistence(timeout: 5), app.debugDescription)
-            let heading = bar.staticTexts[title]
-            let avatar = bar.buttons.matching(NSPredicate(
-                format: "label BEGINSWITH %@", "Settings for "
-            )).firstMatch
-            XCTAssertTrue(heading.exists, app.debugDescription)
-            XCTAssertTrue(avatar.isHittable, app.debugDescription)
             XCTAssertEqual(app.navigationBars.allElementsBoundByIndex.filter(\.isHittable).count, 1)
-            XCTAssertEqual(heading.frame.midY, back.frame.midY, accuracy: 6, "\(title) title alignment")
-            XCTAssertEqual(avatar.frame.midY, back.frame.midY, accuracy: 6, "\(title) profile alignment")
-            XCTAssertFalse(app.buttons["search-settings-avatar"].exists)
             capture("more-single-header-\(title)")
             if title == "Downloads" {
+                let heading = app.scrollViews.staticTexts[title]
+                let avatar = app.buttons["downloads-settings-avatar"]
+                XCTAssertTrue(heading.exists && avatar.isHittable, app.debugDescription)
+                XCTAssertEqual(heading.frame.midY, avatar.frame.midY, accuracy: 6)
                 app.buttons["Download Settings"].tap()
                 let innerBack = app.buttons["BackButton"]
                 XCTAssertTrue(innerBack.waitForExistence(timeout: 5), app.debugDescription)
                 XCTAssertFalse(back.exists, "A deeper page must go back within the existing destination stack.")
                 innerBack.tap()
                 XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            } else {
+                let bar = app.navigationBars[title]
+                let heading = bar.staticTexts[title]
+                let avatar = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settings for ")).firstMatch
+                XCTAssertTrue(heading.exists && avatar.isHittable, app.debugDescription)
+                XCTAssertEqual(heading.frame.midY, back.frame.midY, accuracy: 6)
+                XCTAssertEqual(avatar.frame.midY, back.frame.midY, accuracy: 6)
+                XCTAssertFalse(app.buttons["search-settings-avatar"].exists)
             }
             back.tap()
             XCTAssertTrue(app.navigationBars["More"].waitForExistence(timeout: 5), app.debugDescription)
         }
+    }
+
+    func testUpcomingCanReopenFromMoreAfterBack() throws {
+        launchNavigation(arguments: ["--content-in-more"])
+        try XCTSkipIf(app.windows.firstMatch.frame.width >= 600, "Regular-width iPad has direct tabs.")
+        app.tabBars.buttons["More"].tap()
+        let row = app.tables.cells.containing(.staticText, identifier: "Upcoming").firstMatch
+        let back = app.buttons["more-navigation-back"]
+        for _ in 0..<2 {
+            XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            row.tap()
+            XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            back.tap()
+            XCTAssertTrue(app.navigationBars["More"].waitForExistence(timeout: 5))
+        }
+    }
+
+    func testMoreBackgroundMatchesNormalPageWithGradient() throws {
+        try verifyMoreBackground(gradient: true)
+    }
+
+    func testMoreBackgroundMatchesNormalPageWithoutGradient() throws {
+        try verifyMoreBackground(gradient: false)
+    }
+
+    private func verifyMoreBackground(gradient: Bool) throws {
+        for light in [false, true] {
+            let name = "more-background-\(light ? "light" : "dark")-\(gradient ? "gradient" : "flat")"
+            launchNavigation(arguments: ["--content-in-more"]
+                + (light ? ["--search-light-theme"] : [])
+                + (gradient ? [] : ["--navigation-flat-background"]))
+            try XCTSkipIf(app.windows.firstMatch.frame.width >= 600, "Regular-width iPad has direct tabs.")
+            let more = app.tabBars.buttons["More"]
+            XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            more.tap()
+            let bar = app.navigationBars["More"]
+            XCTAssertTrue(bar.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            let search = app.tables.cells.containing(.staticText, identifier: "Search").firstMatch
+            XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            let screen = app.frame
+            let rows = app.tables.cells.allElementsBoundByIndex.filter(\.isHittable)
+            let lastRow = try XCTUnwrap(rows.map(\.frame.maxY).max())
+            // Inside each More row but outside Search's inset field and navigation controls.
+            let x = screen.minX + 6
+            let regions: [(String, CGRect)] = rows.enumerated().map { index, row in
+                ("row-\(index)", CGRect(x: x, y: row.frame.midY, width: 6, height: 6))
+            } + [
+                ("below-rows", CGRect(x: x, y: lastRow + 60, width: 6, height: 6)),
+                ("lower-page", CGRect(x: x, y: screen.height * 0.83, width: 6, height: 6))
+            ]
+            let initial = app.screenshot()
+            capture("\(name)-at-rest")
+            search.tap()
+            let back = app.buttons["more-navigation-back"]
+            XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.textFields["Search your libraries"].waitForExistence(timeout: 5))
+            let normal = app.screenshot()
+            capture("\(name)-search")
+            back.tap()
+            XCTAssertTrue(bar.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            XCTAssertTrue(search.isHittable)
+            XCTAssertTrue(more.isSelected)
+            let returned = app.screenshot()
+            capture("\(name)-returned")
+            for (region, frame) in regions {
+                let expected = try backgroundColor(normal, in: frame)
+                for (phase, screenshot) in [("at-rest", initial), ("returned", returned)] {
+                    let actual = try backgroundColor(screenshot, in: frame)
+                    let difference = zip(actual, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(
+                        difference, 8,
+                        "\(name) \(phase) \(region) must match the normal page: \(actual) versus \(expected)"
+                    )
+                }
+            }
+            let top = try backgroundColor(normal, in: regions[0].1)
+            let bottom = try backgroundColor(normal, in: regions[regions.count - 1].1)
+            let variation = zip(top, bottom).map { abs(Int($0) - Int($1)) }.max() ?? 0
+            if gradient {
+                XCTAssertGreaterThan(variation, 8, "The reference must really render the enabled gradient.")
+            } else {
+                XCTAssertLessThanOrEqual(variation, 2, "The reference must really render the disabled gradient.")
+            }
+            app.terminate()
+        }
+    }
+
+    private func backgroundColor(_ screenshot: XCUIScreenshot, in frame: CGRect) throws -> [UInt8] {
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let scale = CGFloat(image.width) / app.frame.width
+        let crop = try XCTUnwrap(image.cropping(to: CGRect(
+            x: frame.minX * scale, y: frame.minY * scale,
+            width: frame.width * scale, height: frame.height * scale
+        )))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        try pixel.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(CGContext(
+                data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return Array(pixel.prefix(3))
     }
 
     func testAllLibrariesFromMoreCombinesMoviesAndShows() throws {
@@ -936,9 +1065,17 @@ final class SettingsInteractionTests: XCTestCase {
         let cards = app.buttons["appearance-cards"]
         XCTAssertTrue(cards.waitForExistence(timeout: 5), app.debugDescription)
         cards.tap()
-        capture("after-tapping-cards")
         XCTAssertTrue(app.navigationBars["Cards"].waitForExistence(timeout: 3), app.debugDescription)
         XCTAssertTrue(app.buttons["card-label-picker"].exists)
+        let picker = app.buttons["watch-indicator-picker"]
+        let color = app.staticTexts.matching(NSPredicate(format: "label == %@", "Color")).firstMatch
+        let preview = app.descendants(matching: .any)["watch-indicator-preview"].firstMatch
+        let heading = app.staticTexts["WATCH INDICATORS"]
+        XCTAssertEqual(preview.frame.minY - heading.frame.maxY, 8 + 16, accuracy: 1,
+                       "The preview starts a full row inset below the section's 8-point header gap.")
+        XCTAssertEqual(color.frame.minY - picker.frame.maxY, 2 * 16, accuracy: 2,
+                       "The two illustrated rows each contribute one full inset at their shared divider.")
+        capture("after-tapping-cards")
         XCTAssertFalse(app.buttons["Micro"].exists)
         XCTAssertFalse(app.buttons["Huge"].exists)
     }
@@ -1054,7 +1191,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Cards"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["appearance-cards"].waitForNonExistence(timeout: 5))
         let white = app.buttons["watch-indicator-color-white"]
-        reveal(white, fullyVisible: true)
+        revealColorRail()
         XCTAssertTrue(white.isSelected)
         let colors = ["white", "blue", "green", "yellow", "orange", "red", "pink", "purple"]
         let buttons = colors.map { app.buttons["watch-indicator-color-\($0)"] }
@@ -1087,8 +1224,25 @@ final class SettingsInteractionTests: XCTestCase {
         app.buttons["appearance-cards"].tap()
         XCTAssertTrue(app.navigationBars["Cards"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["appearance-cards"].waitForNonExistence(timeout: 5))
-        reveal(purple, fullyVisible: true)
-        XCTAssertTrue(purple.isSelected, "Returning must restore the selection and reveal it on the rail.")
+        revealColorRail()
+        XCTAssertTrue(purple.isSelected)
+        XCTAssertTrue(purple.isHittable, "Returning must reveal the selected color on the rail.")
+    }
+
+    private func revealColorRail() {
+        let page = app.collectionViews.firstMatch
+        let rail = app.scrollViews.containing(.button, identifier: "watch-indicator-color-white").firstMatch
+        for _ in 0..<4 {
+            if rail.exists, page.frame.contains(rail.frame), rail.frame.minY > app.navigationBars.firstMatch.frame.maxY {
+                return
+            }
+            // A short drag on the page gutter doesn't pan the nested horizontal rail
+            // or fling the entire row past the top of a compact screen.
+            page.coordinate(withNormalizedOffset: .init(dx: 0.04, dy: 0.76))
+                .press(forDuration: 0.1, thenDragTo: page.coordinate(withNormalizedOffset: .init(dx: 0.04, dy: 0.5)),
+                       withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTFail("The color rail didn't scroll fully into view.")
     }
 
     func testDisplaySizeIsLastInCardsAndRemainsAnIndependentMenu() {
@@ -1116,14 +1270,72 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertFalse(app.buttons["Micro"].exists)
     }
 
-    func testTrackersHideUnreleasedWetrakr() {
-        openSettingsPage("Trackers")
-        let wetrakr = NSPredicate(format: "label CONTAINS[c] %@", "WeTrakr")
-        for _ in 0..<3 {
-            XCTAssertEqual(app.buttons.matching(wetrakr).count, 0, app.debugDescription)
-            XCTAssertEqual(app.staticTexts.matching(wetrakr).count, 0, app.debugDescription)
-            app.collectionViews.firstMatch.swipeUp()
+    func testConfiguredTrackersShowEveryInteriorDivider() throws {
+        app.launchEnvironment["WETRAKR_CLIENT_ID"] = "fixture"
+        openSettingsPage("Trackers", verifyTitleLayout: false)
+        let ids = ["trakt", "simkl", "wetrakr", "anilist", "mal", "publicmetadb"]
+        let rows = ids.map { app.buttons["settings-page-\($0)"] }
+        for row in rows { XCTAssertTrue(row.waitForExistence(timeout: 3), row.identifier) }
+        let screenshot = app.screenshot()
+        capture("configured-tracker-list")
+        let scale = CGFloat(try XCTUnwrap(screenshot.image.cgImage).width) / app.frame.width
+        for (upper, lower) in zip(rows, rows.dropFirst()) {
+            let middle = (upper.frame.maxY + lower.frame.minY) / 2
+            let x = upper.frame.midX
+            func sample(_ y: CGFloat) throws -> [UInt8] {
+                try backgroundColor(screenshot, in: CGRect(x: x, y: y, width: 12, height: 1 / scale))
+            }
+            let fill = try sample(middle - 5)
+            let contrasts = try (-6...6).map { offset in
+                let color = try sample(((middle * scale).rounded() + CGFloat(offset)) / scale)
+                return zip(color, fill).map { abs(Int($0) - Int($1)) }.max() ?? 0
+            }
+            XCTAssertGreaterThan(contrasts.max() ?? 0, 5, "Missing divider between \(upper.label) and \(lower.label)")
         }
+    }
+
+    func testTrackersOpenNamedAccountPagesAndReturnToOneList() {
+        openSettingsPage("Trackers")
+        XCTAssertFalse(app.buttons["settings-page-wetrakr"].exists)
+        XCTAssertFalse(app.buttons["settings-page-lastfm"].exists)
+        XCTAssertFalse(app.buttons["publicmetadb.pair"].exists, "The index has links, not account controls.")
+        for (id, title) in [("trakt", "Trakt"), ("simkl", "Simkl"), ("anilist", "AniList"),
+                            ("mal", "MyAnimeList"), ("publicmetadb", "PublicMetaDB")] {
+            let row = app.buttons["settings-page-\(id)"]
+            reveal(row)
+            row.tap()
+            let bar = app.navigationBars[title]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5), app.debugDescription)
+            if id == "publicmetadb" {
+                XCTAssertTrue(app.buttons["publicmetadb.pair"].waitForExistence(timeout: 5))
+            } else {
+                XCTAssertFalse(app.buttons["publicmetadb.pair"].exists)
+            }
+            bar.buttons["BackButton"].tap()
+            XCTAssertTrue(app.navigationBars["Trackers"].waitForExistence(timeout: 5))
+        }
+    }
+
+    func testTrackerSearchOpensAccountControlWithoutVisitingIndex() {
+        launchNavigation(directPresentation: true)
+        app.buttons["fixture-open-settings"].tap()
+        let field = app.searchFields.firstMatch
+        if !field.waitForExistence(timeout: 2) { app.buttons["Search"].tap() }
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("PublicMetaDB API key")
+        let result = app.buttons["settings-search-result-publicmetadb-account"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
+        let bar = app.navigationBars["PublicMetaDB"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let connect = app.buttons["publicmetadb.pair"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        XCTAssertTrue(connect.isHittable, "The connection prerequisite must be visible without scrolling.")
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            bar.buttons["BackButton"].tap()
+        }
+        XCTAssertTrue(result.waitForExistence(timeout: 5), "Search must not add Trackers to the back stack.")
     }
 
     func testRootOrganizationMatchesAcrossAdaptiveLayouts() {
@@ -1583,6 +1795,80 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["fixture-erasure-count"].label, "Erasures: 0")
     }
 
+    func testCustomMetadataProvidersCanDisableAndReenableFromTheRow() {
+        openSettingsPage("Metadata Providers", verifyTitleLayout: false,
+                         arguments: ["--all-metadata-providers-enabled"])
+        let provider = app.staticTexts["TMDB"].firstMatch
+        let neighbor = app.staticTexts["TheTVDB"].firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout: 5))
+        XCTAssertLessThan(abs(provider.frame.midY - neighbor.frame.midY), 60)
+        provider.press(forDuration: 1)
+        let disable = app.buttons["Disable"]
+        XCTAssertTrue(disable.waitForExistence(timeout: 3))
+        disable.tap()
+
+        let divider = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Disabled'")).firstMatch
+        for _ in 0..<4 where !provider.isHittable || provider.frame.maxY > app.frame.height * 0.85 {
+            scrollPageDown()
+        }
+        XCTAssertTrue(divider.isHittable)
+        XCTAssertTrue(provider.isHittable)
+        XCTAssertGreaterThan(provider.frame.midY, divider.frame.midY)
+        provider.press(forDuration: 1)
+        let enable = app.buttons["Enable"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 3))
+        enable.tap()
+        let empty = app.staticTexts["Drag a provider here to turn it off"]
+        for _ in 0..<4 where !empty.isHittable || empty.frame.maxY > app.frame.height * 0.85 {
+            scrollPageDown()
+        }
+        XCTAssertTrue(empty.isHittable)
+        XCTAssertLessThan(provider.frame.midY, divider.frame.midY)
+    }
+
+    func testMetadataProviderCanBeDraggedIntoAndOutOfTheEmptyDropTarget() {
+        openSettingsPage("Metadata Providers", verifyTitleLayout: false,
+                         arguments: ["--all-metadata-providers-enabled"])
+        let provider = app.staticTexts["MusicBrainz"].firstMatch
+        let divider = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Disabled'")).firstMatch
+        let empty = app.staticTexts["Drag a provider here to turn it off"]
+        for _ in 0..<4 where !empty.isHittable || empty.frame.maxY > app.frame.height * 0.85 {
+            scrollPageDown()
+        }
+        XCTAssertTrue(empty.isHittable)
+        capture("metadata-provider-disabled-drop-target")
+
+        let section = app.collectionViews.cells.containing(.table, identifier: nil).firstMatch
+        let footer = section.staticTexts["Drag to reorder, or touch and hold a provider for options."]
+        let target = empty.frame
+        let sideInset = target.minX - section.frame.minX
+        XCTAssertEqual(section.frame.maxX - target.maxX, sideInset, accuracy: 1)
+        // The section cell includes its footer, separated from the card by an 8-point gap.
+        XCTAssertEqual(footer.frame.minY - 8 - target.maxY, sideInset, accuracy: 1)
+
+        let reorder = NSPredicate(format: "label BEGINSWITH 'Reorder'")
+        let destinationCell = app.tables.cells.containing(.staticText, identifier: empty.label).firstMatch
+        XCTAssertTrue(destinationCell.exists)
+        XCTAssertFalse(destinationCell.buttons.matching(reorder).firstMatch.exists,
+                       "The empty destination must not have a reorder handle.")
+        func dragProvider(to target: XCUIElement) {
+            let grip = app.tables.cells.containing(.staticText, identifier: "MusicBrainz")
+                .buttons.matching(reorder).firstMatch
+            XCTAssertTrue(grip.isHittable)
+            let center = CGVector(dx: 0.5, dy: 0.5)
+            grip.coordinate(withNormalizedOffset: center).press(
+                forDuration: 1, thenDragTo: target.coordinate(withNormalizedOffset: center),
+                withVelocity: .slow, thenHoldForDuration: 0.5
+            )
+        }
+        dragProvider(to: empty)
+        XCTAssertTrue(empty.waitForNonExistence(timeout: 3))
+        XCTAssertGreaterThan(provider.frame.midY, divider.frame.midY)
+        dragProvider(to: app.staticTexts["Deezer"].firstMatch)
+        XCTAssertTrue(empty.waitForExistence(timeout: 3))
+        XCTAssertLessThan(provider.frame.midY, divider.frame.midY)
+    }
+
     func testMetadataArtworkLinkReturnsWithoutStackingDuplicatePages() {
         openSettingsPage("Metadata Providers", verifyTitleLayout: false)
         let hadBackButton = app.navigationBars.buttons["BackButton"].exists
@@ -1624,11 +1910,99 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
     }
 
+    func testLogoChoicesChangeTheInstalledIconAndSurviveRelaunch() throws {
+        launch()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func showPicker() {
+            let page = app.collectionViews.firstMatch
+            let first = app.buttons["plozz-logo-Default"]
+            for _ in 0..<8 {
+                if first.exists, page.frame.contains(first.frame), first.isHittable { return }
+                page.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.75))
+                    .press(forDuration: 0.1, thenDragTo: page.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.45)),
+                           withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            XCTFail("Could not scroll the logo choices into view.")
+        }
+        showPicker()
+        let first = app.buttons["plozz-logo-Default"]
+        XCTAssertEqual(app.buttons["plozz-logo-Mascot"].label, "Plozzy")
+        XCTAssertGreaterThan(first.frame.minY, app.buttons["appearance-circadian"].frame.maxY)
+        let icon = first.images.firstMatch.frame
+        XCTAssertGreaterThan(icon.width, 0)
+        XCTAssertEqual(icon.minY - first.frame.minY, icon.minX - first.frame.minX, accuracy: 1)
+        XCTAssertEqual(icon.midX, first.frame.midX, accuracy: 1)
+        XCTAssertFalse(app.buttons["plozz-logo-Legible"].exists)
+        XCTAssertFalse(app.buttons["plozz-logo-Filled"].exists)
+        for name in ["Mascot", "Classic"] {
+            let frame = app.buttons["plozz-logo-\(name)"].frame
+            XCTAssertEqual(frame.minY, first.frame.minY, accuracy: 1)
+            XCTAssertGreaterThan(frame.minX, first.frame.minX)
+        }
+        let strip = app.scrollViews.containing(.button, identifier: "plozz-logo-Default").firstMatch
+        for name in ["Mascot", "Classic", "Default"] {
+            let option = app.buttons["plozz-logo-\(name)"]
+            if option.frame.maxX > strip.frame.maxX { strip.swipeLeft() }
+            if option.frame.minX < strip.frame.minX { strip.swipeRight() }
+            option.tap()
+            let confirmation = springboard.alerts.buttons["OK"].firstMatch
+            if confirmation.waitForExistence(timeout: 3) {
+                confirmation.tap()
+            } else if !option.isEnabled {
+                // Duo can composite the native confirmation over the app without
+                // exposing it in either the app's or SpringBoard's accessibility tree.
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                let image = try XCTUnwrap(app.screenshot().image.cgImage)
+                try VNImageRequestHandler(cgImage: image).perform([request])
+                let words = request.results ?? []
+                if words.contains(where: { $0.topCandidates(1).first?.string.localizedCaseInsensitiveContains("changed the icon") == true }),
+                   let ok = words.first(where: { $0.topCandidates(1).first?.string == "OK" }) {
+                    app.coordinate(withNormalizedOffset: .init(dx: ok.boundingBox.midX, dy: 1 - ok.boundingBox.midY)).tap()
+                }
+            }
+            XCTAssertTrue(option.wait(for: \.isSelected, toEqual: true, timeout: 10), app.debugDescription)
+            capture("logo-picker-\(name)")
+            if name == "Mascot" {
+                app.terminate()
+                launch()
+                showPicker()
+                XCTAssertTrue(option.isSelected, "The picker should read back the installed alternate on launch.")
+            }
+        }
+    }
+
+    func testAppearanceStripsScrollAtAccessibilityTextSizes() {
+        launch(arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        for (firstID, lastID) in [("theme-option-oled", "theme-option-system"),
+                                  ("plozz-logo-Default", "plozz-logo-Classic")] {
+            let first = app.buttons[firstID]
+            reveal(first)
+            let last = app.buttons[lastID]
+            let strip = app.scrollViews.containing(.button, identifier: firstID).firstMatch
+            let initialX = first.frame.minX
+            XCTAssertEqual(first.frame.minY, last.frame.minY, accuracy: 1)
+            if last.frame.maxX > strip.frame.maxX {
+                for _ in 0..<4 where !strip.frame.contains(last.frame) { strip.swipeLeft() }
+                XCTAssertLessThan(first.frame.minX, initialX)
+            }
+            XCTAssertTrue(last.isHittable)
+        }
+    }
+
     func testThemeCardsMenusAndMusicLinkKeepSeparateActions() {
         launch()
         XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
         let light = app.buttons["theme-option-light"]
         XCTAssertTrue(light.waitForExistence(timeout: 3), app.debugDescription)
+        let system = app.buttons["theme-option-system"]
+        for name in ["oled", "dark", "light"] {
+            let frame = app.buttons["theme-option-\(name)"].frame
+            XCTAssertEqual(frame.minY, system.frame.minY, accuracy: 1)
+            XCTAssertEqual(frame.width, system.frame.width, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(frame.width, 75)
+        }
+        capture("appearance-theme-strip")
         light.tap()
         XCTAssertTrue(light.isSelected)
         let gradient = app.switches["Gradient Backgrounds"]
@@ -1650,7 +2024,7 @@ final class SettingsInteractionTests: XCTestCase {
         reveal(music)
         music.tap()
         XCTAssertTrue(app.navigationBars["Music player"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["music-appearance-matchTheme"].exists)
+        XCTAssertTrue(app.buttons["Match App Theme"].waitForExistence(timeout: 3))
     }
 
     func testLabelEditsEnterCustomAndPresetsReplaceAllViews() {
@@ -1999,28 +2373,78 @@ final class SettingsInteractionTests: XCTestCase {
         openSettingsPage("Playback")
         let backward = button("Skip backward")
         let forward = button("Skip forward")
-        let rewind = button("Resume rewind")
-        reveal(backward)
-        let forwardBefore = forward.label
+        let rewind = button("Rewind on resume")
+        reveal(rewind, fullyVisible: true)
         let rewindBefore = rewind.label
+        reveal(backward, fullyVisible: true)
+        let forwardBefore = forward.label
         backward.tap()
         let five = seconds(5)
         XCTAssertTrue(app.buttons[five].waitForExistence(timeout: 3))
         app.buttons[five].tap()
         XCTAssertTrue(backward.staticTexts[five].exists)
         XCTAssertEqual(forward.label, forwardBefore)
-        XCTAssertEqual(rewind.label, rewindBefore)
+        reveal(forward, fullyVisible: true)
         forward.tap()
         let sixty = seconds(60)
         app.buttons[sixty].tap()
         XCTAssertTrue(forward.staticTexts[sixty].exists)
         XCTAssertTrue(backward.staticTexts[five].exists)
+        reveal(rewind, towardTop: true, fullyVisible: true)
+        XCTAssertEqual(rewind.label, rewindBefore)
         rewind.tap()
         let two = seconds(2)
         XCTAssertTrue(app.buttons[two].waitForExistence(timeout: 3))
         app.buttons[two].tap()
         XCTAssertTrue(rewind.staticTexts[two].exists)
+        reveal(forward, fullyVisible: true)
         XCTAssertTrue(forward.staticTexts[sixty].exists)
+    }
+
+    func testPlaybackGroupsPlayerSeekingAndAudioControlsByTopic() {
+        launchPlayback("--custom-zoom-fixture")
+        XCTAssertTrue(app.switches["Autoplay next episode"].isHittable)
+        capturePlaybackScreen("Playback-first-screen")
+        let seek = app.switches["Seek without pausing"].firstMatch
+        reveal(seek, fullyVisible: true)
+        let seeking = app.cells.containing(.switch, identifier: "Seek without pausing").firstMatch
+        XCTAssertTrue(seeking.staticTexts["Skip backward"].exists)
+        XCTAssertTrue(seeking.staticTexts["Skip forward"].exists)
+
+        let tabs = app.buttons["playback-player-tabs"]
+        reveal(tabs, fullyVisible: true)
+        let player = app.cells.containing(.button, identifier: "default-video-zoom").firstMatch
+        XCTAssertTrue(player.sliders["custom-video-zoom"].waitForExistence(timeout: 5))
+        XCTAssertTrue(player.staticTexts["Auto-hide controls"].exists)
+        XCTAssertTrue(player.switches["playback-volume-brightness-gestures"].exists)
+        XCTAssertEqual(player.buttons["playback-orientation"].exists, UIDevice.current.userInterfaceIdiom == .phone)
+
+        XCTAssertTrue(player.buttons["playback-player-tabs"].exists)
+        XCTAssertFalse(app.switches["Chapters"].exists)
+        tabs.tap()
+        let child = app.navigationBars["Player tabs"]
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        for title in ["Chapters", "Cast", "Episodes", "Playlist", "Continue Watching"] {
+            XCTAssertTrue(app.switches[title].isHittable, title)
+        }
+        capturePlaybackScreen("Playback-player-tabs")
+        child.buttons.firstMatch.tap()
+        XCTAssertTrue(tabs.wait(for: \.isHittable, toEqual: true, timeout: 5))
+
+        let background = app.switches["Background Audio"].firstMatch
+        reveal(background, fullyVisible: true)
+        let audio = app.cells.containing(.switch, identifier: "Background Audio").firstMatch
+        XCTAssertTrue(audio.switches["Remember audio language per series"].exists)
+        XCTAssertTrue(audio.switches["lossless-surround-toggle"].exists)
+        XCTAssertTrue(audio.switches["Identify songs"].exists)
+        XCTAssertFalse(audio.switches["Remember subtitles per series"].exists)
+    }
+
+    private func capturePlaybackScreen(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testPlayerOrientationChoicesStayInPlaybackSettingsOnIPhone() {
@@ -2032,8 +2456,8 @@ final class SettingsInteractionTests: XCTestCase {
         }
         let orientation = app.buttons["playback-orientation"]
         reveal(orientation)
-        XCTAssertTrue(orientation.staticTexts["Landscape"].exists)
-        for choice in ["Landscape", "Portrait", "Auto"] {
+        XCTAssertTrue(orientation.staticTexts["Landscape auto"].exists)
+        for choice in ["Landscape left", "Landscape right", "Portrait", "Follow device orientation", "Landscape auto"] {
             orientation.tap()
             XCTAssertTrue(app.buttons[choice].waitForExistence(timeout: 3))
             app.buttons[choice].tap()
@@ -2044,7 +2468,8 @@ final class SettingsInteractionTests: XCTestCase {
     func testPlaybackSettingsKeepTechnicalDetailsInAdvanced() {
         launchPlayback()
         let advanced = app.buttons["streaming-advanced"]
-        XCTAssertTrue(advanced.waitForExistence(timeout: 5), app.debugDescription)
+        let local = button("Local network")
+        reveal(local, fullyVisible: true)
         XCTAssertFalse(app.buttons["streaming-codec"].exists)
         XCTAssertFalse(app.switches["streaming-force-transcoding"].exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(
@@ -2055,7 +2480,6 @@ final class SettingsInteractionTests: XCTestCase {
         )).firstMatch.exists)
         capture("playback-simplified")
 
-        let local = button("Local network")
         XCTAssertTrue(local.isEnabled)
         XCTAssertFalse(app.buttons["streaming-unavailable"].exists)
         XCTAssertFalse(app.staticTexts["Unavailable for network shares."].exists)
@@ -2065,6 +2489,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Playback"].exists, "Quality menus must not open Advanced.")
         let remoteBefore = button("Remote Wi-Fi / Ethernet").label
         let cellularBefore = button("Cellular").label
+        reveal(advanced, fullyVisible: true)
         advanced.tap()
         XCTAssertTrue(app.navigationBars["Streaming quality"].waitForExistence(timeout: 5))
         for prefix in ["Lets the server", "Uses your server", "Silo currently", "Limits apply"] {
@@ -2100,6 +2525,7 @@ final class SettingsInteractionTests: XCTestCase {
     func testCustomQualityEditorCancelKeepsTheExistingQuality() {
         launchPlayback()
         let local = button("Local network")
+        reveal(local, fullyVisible: true)
         let original = local.value as? String
         local.tap()
         app.buttons["Custom…"].tap()
@@ -2127,7 +2553,7 @@ final class SettingsInteractionTests: XCTestCase {
     func testStreamingQualityMakesShareOnlyRestrictionExplicit() {
         launchPlayback("--share-only-playback")
         let quality = app.buttons["streaming-unavailable"]
-        XCTAssertTrue(quality.waitForExistence(timeout: 5))
+        reveal(quality, fullyVisible: true)
         XCTAssertFalse(quality.isEnabled)
         XCTAssertTrue(quality.staticTexts["Original quality"].exists)
         XCTAssertTrue(app.staticTexts["Unavailable for network shares."].exists)
@@ -2135,8 +2561,10 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertFalse(button("Remote Wi-Fi / Ethernet").exists)
         XCTAssertFalse(button("Cellular").exists)
         XCTAssertFalse(app.buttons["streaming-advanced"].exists)
-        XCTAssertTrue(app.buttons["playback-read-ahead"].isEnabled)
         capture("playback-quality-unavailable")
+        let buffer = app.buttons["playback-read-ahead"]
+        reveal(buffer, towardTop: true, fullyVisible: true)
+        XCTAssertTrue(buffer.isEnabled)
     }
 
     func testUnavailableStreamingQualityExplanationRemainsVisibleAtAccessibilitySize() {
@@ -2153,7 +2581,9 @@ final class SettingsInteractionTests: XCTestCase {
 
     func testPlaybackAdvancedKeepsUnsupportedCodecsDisabled() {
         launchPlayback("--silo-streaming")
-        app.buttons["streaming-advanced"].tap()
+        let advanced = app.buttons["streaming-advanced"]
+        reveal(advanced, fullyVisible: true)
+        advanced.tap()
         let codec = app.buttons["streaming-codec"]
         XCTAssertTrue(codec.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(
@@ -2194,7 +2624,10 @@ final class SettingsInteractionTests: XCTestCase {
 
     func testPlaybackPrivacyDisclosureRemainsVisibleAtAccessibilitySize() throws {
         launchPlayback("--large-text")
-        let copy = "Looks up missing markers on IntroDB and TheIntroDB using IMDb/TMDB IDs."
+        let customize = app.buttons["skip-marker-settings"]
+        reveal(customize, fullyVisible: true)
+        customize.tap()
+        let copy = "From IntroDB and TheIntroDB when your server has none. Shares IMDb/TMDB IDs."
         let disclosure = app.staticTexts[copy]
         reveal(disclosure, fullyVisible: true)
         XCTAssertTrue(disclosure.isHittable)
@@ -2214,6 +2647,11 @@ final class SettingsInteractionTests: XCTestCase {
         launchPlayback("--share-only-playback", "--reset-read-ahead")
         let picker = app.buttons["playback-read-ahead"]
         reveal(picker, fullyVisible: true)
+        let video = app.cells.containing(.button, identifier: "playback-read-ahead").firstMatch
+        for id in ["video-upscaling", "live-playback-buffer"] {
+            XCTAssertTrue(video.buttons[id].exists, "\(id) belongs in the same Video section as the video buffer.")
+        }
+        XCTAssertFalse(video.buttons["default-video-zoom"].exists, "Zoom is a Player preference.")
         XCTAssertTrue(picker.staticTexts["Automatic"].exists)
         for choice in ["1 minute", "5 minutes", "10 minutes", "Maximum available", "Automatic", "10 minutes"] {
             picker.tap()
@@ -2239,9 +2677,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(app.buttons["Maximum available"].waitForExistence(timeout: 3))
         app.buttons["Maximum available"].tap()
         XCTAssertTrue(picker.staticTexts["Maximum available"].exists)
-        let explanation = app.staticTexts[
-            "Larger buffers use more storage. Unavailable with Apple’s native player."
-        ]
+        let explanation = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Larger buffers")).firstMatch
         reveal(explanation, fullyVisible: true)
         XCTAssertTrue(explanation.isHittable)
         capture("read-ahead-maximum-large-text")
@@ -2336,7 +2772,7 @@ final class SettingsInteractionTests: XCTestCase {
     }
 
     func testSpoilerSwitchesAndMenuRemainIndependent() {
-        openSettingsPage("Spoiler Protection", verifyTitleLayout: false)
+        openSettingsPage("All screens", verifyTitleLayout: false)
         let protection = app.switches["Protect unwatched episodes"]
         let ratings = app.switches["Hide ratings until watched"]
         let treatment = button("Thumbnail treatment")
@@ -2419,7 +2855,7 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(sort.waitForExistence(timeout: 3))
         sort.buttons["Name"].tap()
         XCTAssertTrue(sort.buttons["Name"].isSelected)
-        let preview = app.switches["Preview after watching"]
+        let preview = app.switches["Stop without Wi-Fi or Ethernet"]
         let recent = app.switches["Recently watched"]
         let recentBefore = recent.value as? String
         let previewBefore = preview.value as? String
@@ -2745,7 +3181,9 @@ final class SettingsInteractionTests: XCTestCase {
     }
 
     func testHomeRowNativeDragReordersAndPersists() {
-        openSettingsPage("Customize Home")
+        openSettingsPage("Screens & Navigation")
+        app.buttons["screens-home"].tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 3))
         let hero = app.buttons["home-section-hero"]
         let heroLabel = hero.label
         openHomeSections()
@@ -2941,7 +3379,7 @@ final class SettingsInteractionTests: XCTestCase {
     ) {
         launch(settingsRoot: true, arguments: arguments)
         let parent: String? = switch title {
-        case "Customize Home", "Customize Libraries", "App navigation", "Detail Page", "Spoiler Protection":
+        case "Customize Home", "Customize Libraries", "App navigation", "Detail Page", "All screens":
             "Screens & Navigation"
         case "Music player", "Circadian Mode": "Appearance"
         default: nil

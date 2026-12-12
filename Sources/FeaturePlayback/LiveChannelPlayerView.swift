@@ -65,7 +65,9 @@ public extension View {
 /// caller owns any server-specific live session. Video still runs through Plozz's production
 /// AetherEngine adapter and its existing video surface.
 public struct LiveChannelPlayerView: View {
+    @Environment(PlaybackSettingsModel.self) private var playbackSettingsModel: PlaybackSettingsModel?
     private let channelID: String
+    @Environment(\.liveTVShowsActivityInHeader) private var showsActivityInHeader
     private let title: String // l10n:content — provider-supplied channel name
     private let input: LiveChannelInput
     private let logoURL: URL?
@@ -127,6 +129,8 @@ public struct LiveChannelPlayerView: View {
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var autoHideVoiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
     @Environment(GlassPerformanceModel.self) private var glassPerformance: GlassPerformanceModel?
     @State private var model: LiveChannelPlayerModel?
@@ -144,6 +148,7 @@ public struct LiveChannelPlayerView: View {
     @Environment(\.videoCardFocus) private var videoCardFocus
     @State private var engineInitializationFailed = false
     @State private var controlsVisible = true
+    @State private var sonos = SonosPlaybackHolder()
     @State private var touchGestures = PlayerTouchGestureState()
     @State private var touchScrubbing = false
     @State private var touchBackgroundTapRevision = 0
@@ -179,11 +184,7 @@ public struct LiveChannelPlayerView: View {
     }
 
     private var allowsDisplayMatching: Bool {
-        #if os(tvOS)
-        isExpanded || isMultiview
-        #else
-        true
-        #endif
+        LiveChannelDisplayPolicy.matchesDisplay(isExpanded: isExpanded, isMultiview: isMultiview)
     }
 
     private var hasInlineControls: Bool {
@@ -511,6 +512,7 @@ public struct LiveChannelPlayerView: View {
                     if controlsVisible || touchGestures.skip != nil,
                        hasInlineControls || !sourceMatches || model.interruption == nil {
                         LiveChannelOverlay(
+                            sonos: sonos.session,
                             title: title,
                             logoURL: logoURL,
                             plozzChannelID: plozzChannelID,
@@ -576,9 +578,7 @@ public struct LiveChannelPlayerView: View {
                             onClose: dismissPlayer
                         )
                     } else if !sourceMatches || model.showsActivityIndicator, !overlayShowsActivity {
-                        LiveChannelActivityView(
-                            phase: sourceMatches ? model.phase : .loading
-                        )
+                        LiveChannelActivityView(phase: sourceMatches ? model.phase : .loading)
                             .allowsHitTesting(false)
                     }
                 } else if sourceMatches, let interruption = model.interruption {
@@ -590,13 +590,7 @@ public struct LiveChannelPlayerView: View {
                     LiveChannelCompactStatusView(icon: "pause.fill", title: "Paused")
                 } else if (!sourceMatches || model.showsActivityIndicator),
                           !isMultiview || (sourceMatches && model.hasPresentedFrame) {
-                    LiveChannelCompactStatusView(
-                        icon: nil,
-                        title: sourceMatches
-                            ? model.phase.activityLabel
-                            : LiveChannelPlaybackPhase.loading.activityLabel,
-                        showsProgress: true
-                    )
+                    previewActivity((sourceMatches ? model.phase : .loading).activityLabel)
                 }
                 if let presentationControls {
                     presentationControls(.init(
@@ -621,14 +615,14 @@ public struct LiveChannelPlayerView: View {
                         in: model.subtitles.controlsLayout, region: .topControls,
                         isVisible: controlsVisible && isExpanded && !touchScrubbing
                     )
-                    #endif
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    #if os(iOS)
                     // Beside the overlay's close button, as VOD's top bar.
                     .padding(.top, LiveChannelOverlay.touchTopBarInset)
                     .padding(.leading, LiveChannelOverlay.touchPresentationLeadingInset)
-                    .modifier(PlayerTouchChromePadding(isEnabled: isExpanded))
+                    .playerCameraSafeRow(minimumHitHeight: 44)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .modifier(PlayerTouchChromePadding(isEnabled: isExpanded, clearsCameraByRow: true))
                     #else
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.top, 112)
                     .padding(.horizontal, 16)
                     #endif
@@ -662,11 +656,7 @@ public struct LiveChannelPlayerView: View {
                     )
                     .onAppear { focusAfterPresentation(.close) }
                 } else {
-                    LiveChannelCompactStatusView(
-                        icon: nil,
-                        title: "Connecting",
-                        showsProgress: true
-                    )
+                    previewActivity("Connecting")
                 }
             }
         }
@@ -679,6 +669,11 @@ public struct LiveChannelPlayerView: View {
                     reduceMotion ? nil : .easeInOut(duration: displayTransition.veil.configuration.veilFade),
                     value: displayTransition.veil.veilOpacity
                 )
+        }
+        .overlay {
+            if isExpanded, let session = sonos.session {
+                SonosToastHost(session: session, transportVisible: controlsVisible)
+            }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsVisible)
         .animation(isMultiview && !reduceMotion ? MultiviewMotion.animation : nil, value: model == nil)
@@ -711,8 +706,7 @@ public struct LiveChannelPlayerView: View {
         .task(id: autoHideRevision) {
             let startedAt = ProcessInfo.processInfo.systemUptime
             while !Task.isCancelled {
-                guard hasInteractiveControls, controlsVisible, !tracksArePresented, !guidePresented,
-                      model?.phase == .playing else { return }
+                guard hasInteractiveControls, controlsVisible, allowsAutoHide else { return }
                 let remaining = hudInactivity.remainingDelay(
                     startedAt: startedAt,
                     now: ProcessInfo.processInfo.systemUptime
@@ -731,8 +725,23 @@ public struct LiveChannelPlayerView: View {
     }
 
     // Split in two so the modifier chain type-checks in reasonable time.
+    @ViewBuilder private func previewActivity(_ label: LocalizedStringResource) -> some View {
+        if showsActivityInHeader {
+            Color.clear.frame(width: 0, height: 0)
+                .preference(key: LiveTVPreviewActivityKey.self, value: .init(channelID: channelID, label: label))
+        } else {
+            LiveChannelCompactStatusView(icon: nil, title: label, showsProgress: true)
+        }
+    }
+
+    /// Sonos only runs for the one expanded player, never a guide preview or a multiview tile.
+    private var sonosKind: SonosProfileKind? {
+        isActive && isAuthorized && isExpanded && !isMultiview ? .tvShows : nil
+    }
+
     public var body: some View {
         presentationObservedRoot
+            .sonosPlayback(sonos, kind: sonosKind, transportVisible: controlsVisible, hostsToast: false)
             #if os(iOS)
             .preference(key: LiveChannelRotationTargetKey.self, value: rotationTarget)
             .playerTouchLevelSession(
@@ -827,7 +836,7 @@ public struct LiveChannelPlayerView: View {
         .task(id: ResolutionSamplingKey(channelID: channelID, isPresenting: sourceMatchesCurrentModel && (model?.hasPresentedFrame ?? false))) {
             await sampleDecodedResolution()
         }
-        .onChange(of: tracksArePresented) { _, _ in autoHideRevision &+= 1 }
+        .onChange(of: allowsAutoHide) { autoHideRevision &+= 1 }
         .onChange(of: diagnosticsEnabled) { _, enabled in updateDiagnosticsSampling(enabled) }
         .onChange(of: GlassDemandKey(
             expanded: isExpanded, presentedFrame: model?.hasPresentedFrame ?? false, reportingID: reportingID
@@ -1007,8 +1016,7 @@ public struct LiveChannelPlayerView: View {
             settings: displayTransitionSettings()
         )
         if let model {
-            displayTask = Task {
-                guard await displayTransition.preparePlayback(token) else { return }
+            let runSourceUpdate: @MainActor () -> Void = {
                 model.setDisplayMatchingAllowed(allowsDisplayMatching)
                 if sourceLoadNeeded {
                     sourceLoadNeeded = false
@@ -1023,6 +1031,14 @@ public struct LiveChannelPlayerView: View {
                         }
                         if !Task.isCancelled { updateDisplayTransition() }
                     }
+                }
+            }
+            if displayTransition.preparePlaybackImmediatelyIfUnveiled(token) {
+                runSourceUpdate()
+            } else {
+                displayTask = Task {
+                    guard await displayTransition.preparePlayback(token) else { return }
+                    runSourceUpdate()
                 }
             }
             return
@@ -1047,9 +1063,14 @@ public struct LiveChannelPlayerView: View {
             engine: engine, channelID: channelID, input: input,
             outputGroup: outputGroup, outputID: outputID ?? UUID(), isAudible: isAudible,
             allowsDisplayMatching: allowsDisplayMatching,
+            allowsFastJoin: !isMultiview,
             trackPreferences: trackPreferences,
+            defaultVideoZoom: { displayTransitionSettings().videoZoom[.current] },
             bufferAdaptation: isMultiview ? nil : bufferAdaptation
         )
+        if let playbackSettingsModel {
+            playerModel.videoZoom.bindAutoCropFraming(to: playbackSettingsModel, platform: .current)
+        }
         model = playerModel
         playerModel.onExternalContinuationChanged = onExternalContinuationChanged
         playerModel.setPermitsExternalPresentation(permitsExternalPresentation)
@@ -1057,13 +1078,22 @@ public struct LiveChannelPlayerView: View {
         playerModel.setWatching(countsAsWatching)
         playerModel.setSessionReporting(sessionReporting)
         playerModel.handleScenePhase(scenePhase)
-        displayTask = Task {
-            guard await displayTransition.preparePlayback(token) else { return }
+        if displayTransition.preparePlaybackImmediatelyIfUnveiled(token) {
             sourceLoadNeeded = false
             sourceTask = Task {
                 guard !Task.isCancelled else { return }
                 await playerModel.start()
                 if !Task.isCancelled { updateDisplayTransition() }
+            }
+        } else {
+            displayTask = Task {
+                guard await displayTransition.preparePlayback(token) else { return }
+                sourceLoadNeeded = false
+                sourceTask = Task {
+                    guard !Task.isCancelled else { return }
+                    await playerModel.start()
+                    if !Task.isCancelled { updateDisplayTransition() }
+                }
             }
         }
     }
@@ -1116,13 +1146,7 @@ public struct LiveChannelPlayerView: View {
         .init(source: source, reportingID: reportingID, allowsDisplayMatching: allowsDisplayMatching)
     }
 
-    private var liveDisplayFadesEnabled: Bool {
-        #if os(tvOS)
-        true
-        #else
-        false
-        #endif
-    }
+    private var liveDisplayFadesEnabled: Bool { LiveChannelDisplayPolicy.fadesDisplayChanges }
 
     private func updateDisplayTransition() {
         guard let model, sourceMatchesCurrentModel else { return }
@@ -1214,8 +1238,16 @@ public struct LiveChannelPlayerView: View {
         controlsVisible = false
     }
 
+    private var allowsAutoHide: Bool {
+        guard !autoHideVoiceOver, !switchControl, !tracksArePresented, !guidePresented,
+              !touchScrubbing, !touchGestures.isActive, !diagnosticsEnabled,
+              let phase = model?.phase, phase == .playing || phase == .paused else { return false }
+        let mode = playbackSettingsModel?.settings.controlsAutoHide ?? displayTransitionSettings().controlsAutoHide
+        return mode.allowsHiding(paused: phase == .paused)
+    }
+
     private func hideControls() {
-        guard hasInteractiveControls, model?.phase == .playing else { return }
+        guard hasInteractiveControls, allowsAutoHide else { return }
         focusedControl = nil
         controlsVisible = false
         focusAfterPresentation(.surface)
@@ -1304,16 +1336,37 @@ public struct LiveChannelPlayerView: View {
 
     /// Samples the playing channel for Playback Info, as the VOD player does,
     /// only while it's showing: the sampler polls every second.
-    /// Samples the height of the video actually being decoded every 2 s while the picture is presented, and reports the height this
-    /// play held longest (the first 10 s and brief adaptive dips do not count) when the play ends. Playback only: no extra requests.
+    /// Samples the height of the video actually being decoded every 2 s while the picture is presented.
+    /// Immediately certifies 4K once two consecutive 4K (`>= 2000p`) samples are observed so a channel flips to Certified 4K
+    /// while watching (non-blocking, zero extra requests), and reports the steady-state height when the play ends.
     private func sampleDecodedResolution() async {
         guard let model, sourceMatchesCurrentModel, model.hasPresentedFrame else { return }
         var recorder = LiveChannelResolutionRecorder()
+        var consecutive4KSamples = 0
+        var certified4KReported = false
         while !Task.isCancelled {
-            if let height = model.engine.decodedVideoHeight { recorder.record(height: height, at: Date()) }
+            if let height = model.engine.decodedVideoHeight {
+                recorder.record(height: height, at: Date())
+                if !certified4KReported {
+                    if LiveChannelResolutionLabel(height: height).isUltraHD {
+                        consecutive4KSamples += 1
+                        if consecutive4KSamples >= 2 {
+                            certified4KReported = true
+                            onMeasuredResolution(height)
+                        }
+                    } else {
+                        consecutive4KSamples = 0
+                    }
+                }
+            }
             do { try await Task.sleep(for: .seconds(2)) } catch { break }
         }
-        if let height = recorder.steadyHeight(endingAt: Date()) { onMeasuredResolution(height) }
+        if let height = recorder.steadyHeight(endingAt: Date()) {
+            // Avoid double-recording the exact same 4K play if already certified live.
+            if !(certified4KReported && LiveChannelResolutionLabel(height: height).isUltraHD) {
+                onMeasuredResolution(height)
+            }
+        }
     }
 
     private func updateDiagnosticsSampling(_ enabled: Bool) {
@@ -1407,7 +1460,7 @@ public struct LiveChannelPlayerView: View {
                     TouchFeedback.shared.emit(.selection)
                 },
                 onBoostChanged: { _ in },
-                onZoom: { model.videoZoom.settings.mode = $0 ? .fill : .fit },
+                onZoom: { model.videoZoom.setPinchZoom(fillsScreen: $0) },
                 onGestureStarted: dismissControls
             )
             .ignoresSafeArea()
@@ -1552,6 +1605,8 @@ enum LiveChannelControl: Hashable {
     case timeline
     case playback
     case audio
+    /// Sonos Night: the moon beside Audio, only while a speaker session exists.
+    case sonosNight
     case subtitles
     case cardTab(LiveChannelCardTab)
     /// Invisible strip above the open card's tab row. Focusing it IS the
@@ -1599,7 +1654,7 @@ enum LiveChannelPlaybackFocusPolicy {
         func contains(_ control: LiveChannelControl?) -> Bool {
             guard isPresented, let control else { return false }
             switch control {
-            case .previous, .next, .timeline, .playback, .audio, .subtitles, .cardTab, .cardExit,
+            case .previous, .next, .timeline, .playback, .audio, .sonosNight, .subtitles, .cardTab, .cardExit,
                  .onNowItem, .trackRow, .playbackInfo:
                 return true
             case .playPause:
@@ -1965,6 +2020,7 @@ final class LiveChannelPlayerModel {
     /// From this attempt's tune to its first frame on screen, for Playback Info.
     @ObservationIgnored private(set) var tuneToFirstFrameSeconds: TimeInterval?
     var audioTracks: [MediaTrack] { trackState.audioTracks }
+    private(set) var volumeBoost: PlayerVolumeBoost = .off
     var subtitleTracks: [MediaTrack] { trackState.subtitleTracks }
     var selectedAudioID: Int? { trackState.selectedAudioID }
     var selectedSubtitleID: Int? { trackState.selectedSubtitleID }
@@ -1985,6 +2041,7 @@ final class LiveChannelPlayerModel {
     }
 
     private var source: Source
+    private let defaultVideoZoom: @MainActor () -> VideoZoomPreference
     private let uptime: @MainActor () -> TimeInterval
     private let idleSleepGuard = DisplayWakeLease()
     @ObservationIgnored private var monitorTask: Task<Void, Never>?
@@ -2037,18 +2094,23 @@ final class LiveChannelPlayerModel {
         outputID: UUID = UUID(),
         isAudible: Bool = true,
         allowsDisplayMatching: Bool = true,
+        allowsFastJoin: Bool = true,
         trackPreferences: LiveChannelTrackPreferences? = nil,
+        defaultVideoZoom: @escaping @MainActor () -> VideoZoomPreference = { .onDemandDefault },
         bufferAdaptation: LiveBufferAdaptationScope? = nil,
         playbackJournal: PlaybackDiagnosticJournal = .shared
     ) {
         self.engine = engine
+        self.defaultVideoZoom = defaultVideoZoom
         self.bufferAdaptation = bufferAdaptation
-        videoZoom.supportsActivePicture = engine.supportsActivePictureAnalysis
+        videoZoom.restoreForPlayback(nil, defaultPreference: defaultVideoZoom(),
+                                     supportsActivePicture: engine.supportsActivePictureAnalysis)
         self.playbackJournal = playbackJournal
         self.outputGroup = outputGroup
         self.outputID = outputID
         outputPolicy = LiveChannelOutputPolicy(
-            isAudible: isAudible, suppressesDisplayMatching: !allowsDisplayMatching
+            isAudible: isAudible, suppressesDisplayMatching: !allowsDisplayMatching,
+            allowsFastJoin: allowsFastJoin
         )
         self.trackState = LiveChannelPlayerTrackState(preferences: trackPreferences ?? LiveChannelTrackPreferences())
         source = Source(
@@ -2059,7 +2121,8 @@ final class LiveChannelPlayerModel {
         startTiming = LiveStartTiming(selectedAt: uptime())
         if let outputGroup {
             outputGroup.register(
-                engine, id: outputID, audible: isAudible, allowsDisplayMatching: allowsDisplayMatching
+                engine, id: outputID, audible: isAudible,
+                allowsDisplayMatching: allowsDisplayMatching, allowsFastJoin: allowsFastJoin
             )
         } else {
             engine.configureLiveOutput(outputPolicy)
@@ -2076,13 +2139,14 @@ final class LiveChannelPlayerModel {
         outputID: UUID = UUID(),
         isAudible: Bool = true,
         allowsDisplayMatching: Bool = true,
+        allowsFastJoin: Bool = true,
         trackPreferences: LiveChannelTrackPreferences? = nil,
         bufferAdaptation: LiveBufferAdaptationScope? = nil
     ) {
         self.init(
             engine: engine, channelID: channelID, input: .stream(url: streamURL, httpHeaders: httpHeaders),
             uptime: uptime, outputGroup: outputGroup, outputID: outputID, isAudible: isAudible,
-            allowsDisplayMatching: allowsDisplayMatching,
+            allowsDisplayMatching: allowsDisplayMatching, allowsFastJoin: allowsFastJoin,
             trackPreferences: trackPreferences, bufferAdaptation: bufferAdaptation
         )
     }
@@ -2356,7 +2420,13 @@ final class LiveChannelPlayerModel {
         trackState.setSubtitleStyle(style, engine: engine)
     }
 
+    func setVolumeBoost(_ boost: PlayerVolumeBoost) {
+        engine.setVolumeBoost(boost)
+        volumeBoost = engine.volumeBoost
+    }
+
     private func refreshTracks() {
+        volumeBoost = engine.volumeBoost
         trackState.refresh(engine: engine, isReady: !isLoading && hasPresentedFrame)
     }
 
@@ -2416,7 +2486,10 @@ final class LiveChannelPlayerModel {
         setSessionReporting(reporting, reset: changed)
         guard changed else { return }
 
-        if nextSource != source { videoZoom.settings = PlayerVideoZoom() }
+        if nextSource != source {
+            videoZoom.restoreForPlayback(nil, defaultPreference: defaultVideoZoom(),
+                                         supportsActivePicture: engine.supportsActivePictureAnalysis)
+        }
         source = nextSource
         sourceDynamicRange = nil
         resetProgrammeTracks()
@@ -2612,6 +2685,7 @@ final class LiveChannelPlayerModel {
         engine.onProgrammeChanged = nil
         engine.onTracksChanged = nil
         engine.onSubtitleCues = nil
+        engine.onLiveOutputReadinessChanged = nil
         cancelPendingSeek()
         subtitles.clear()
         outputGroup?.unregister(outputID, engine: engine)
@@ -2710,6 +2784,12 @@ final class LiveChannelPlayerModel {
             self.subtitles.tick(self.engine.subtitlePresentationTime)
             self.subtitles.updateLiveCues(cues)
         }
+        engine.onLiveOutputReadinessChanged = { [weak self] in
+            guard let self, !self.stopped, !self.isLoading, !self.hasPresentedFrame,
+                  self.attemptGeneration == generation,
+                  self.engine.liveSnapshot.firstFrameReady else { return }
+            self.refreshFromEngine()
+        }
         trackState.refreshStyle(engine: engine)
     }
 
@@ -2729,8 +2809,8 @@ final class LiveChannelPlayerModel {
         monitorTask?.cancel()
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                // Poll quickly until the first frame so a tune shows it promptly, then settle.
-                let interval = (self?.hasPresentedFrame ?? true)
+                // Poll quickly until the first frame is playing so transitions publish promptly, then settle.
+                let interval = (self?.hasPresentedFrame == true && self?.phase == .playing)
                     ? Self.steadyMonitorInterval : Self.firstFrameMonitorInterval
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
@@ -2905,6 +2985,7 @@ final class LiveChannelPlayerModel {
     }
 
     private func resetProgrammeTracks() {
+        volumeBoost = .off
         trackState.resetProgramme()
     }
 
@@ -3182,7 +3263,7 @@ enum LiveChannelPlaybackPhase: Equatable {
 
 enum LibraryChannelPlaybackCopy {
     static func returnToCurrentTitle(isScheduledChannel: Bool) -> LocalizedStringResource {
-        isScheduledChannel ? "Jump to now" : "Go Live"
+        isScheduledChannel ? "Jump to now" : "Jump to live"
     }
 
     static func failureTitle(for kind: MediaItemKind?) -> LocalizedStringResource {
@@ -3266,3 +3347,19 @@ private struct LiveChannelInterruption {
     }
 }
 #endif
+
+/// Live TV never asks the Apple TV to change its display mode. Matching a channel's frame rate or dynamic range blanked the
+/// screen on every move between the guide and full screen, so live channels keep the TV's menu format and need no fade.
+/// Movies and episodes still match through `PlayerView`.
+enum LiveChannelDisplayPolicy {
+    static func matchesDisplay(isExpanded: Bool, isMultiview: Bool) -> Bool {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
+    }
+
+    /// No mode change, so nothing to hide behind a black fade.
+    static var fadesDisplayChanges: Bool { false }
+}

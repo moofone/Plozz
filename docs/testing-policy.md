@@ -77,6 +77,12 @@ is not proof that cold-encoder buffering has finished. The server's returned
 range is recorded rather than assumed to be SDR from a request parameter.
 Each owned encoding session and test login is released, including on failure.
 
+The mid-title quality-switch regression uses `PLOZZ_LIVE_EMBY_SWITCH_CONFIGURATION`
+with the same JSON shape, but exactly one disposable 1080p title longer than
+26:40. It starts at 25:09 and switches through the player's 720p and 480p
+controls, checking resume position and decoded-frame continuity for 20 seconds
+at each quality. It restores the test user's item data before logging out.
+
 The native presenting layer must be ready and attached to the active player.
 Where the OS supports PiP, the test also starts and stops the real controller.
 Where it does not, the evidence explicitly records that limitation; layer
@@ -418,7 +424,9 @@ build lease through remaining delivery and retain exact artifacts as usual.
 
 For hosted UI speed, replace setup sleeps only with observable readiness.
 `waitForHostedLayout` bounds waits for stable layer geometry and completed
-animations in static library/multiview matrices. Keep loading/shimmer waits and
+animations in static library/multiview matrices. Stable geometry does not mean
+tvOS has assigned focus: the PIN keypad fixture waits for native focus inside
+its host before settling the layout and capturing each appearance. Keep loading/shimmer waits and
 negative focus-observation windows intact; continuously animated fixtures are
 not candidates for this helper. Viewport, Dynamic Type, OCR, and pixel assertions
 must remain unchanged. Record actual timings rather than assuming a shorter
@@ -526,6 +534,8 @@ Set `PLOZZ_VERDICT_GRACE=0` to check results as soon as the bundles report.
 last bundle reports, allowing Xcode's 600-second simulator diagnostic collection
 to finish. This is a ceiling, not a fixed wait. A readable result bundle is
 always required; reaching the grace period alone never interrupts its writer.
+After the writer exits, the final summary read has a separate 180-second limit
+for large package shards. A timeout or unreadable summary still fails the run.
 If finalization or the no-progress watchdog times out, the run fails even if a
 later summary becomes readable after termination.
 
@@ -550,9 +560,14 @@ On iOS, Settings can be hidden from the tab bar because page-header controls
 remain available. The default tvOS policy still keeps Settings visible.
 `NavigationStyleSettingsStoreTests` covers cross-platform persistence, the
 last-destination safeguard, and iPhone overflow labels when six tabs are enabled.
-On iPhone and compact iPad layouts, overflow uses four direct native tabs plus a
-Plozz More destination with themed shortcut rows. Overflow destinations share
-that tab's navigation stack; Settings opens its existing sheet directly.
+On compact layouts with overflow, UIKit's More list pushes the existing tab
+stacks. Check placement before selecting a row: Search should already use its
+subpage header, and the same placement should survive the push and return.
+A pending More row selection must not push another page once the list has left
+or while it is returning. After Back settles, the same row must open again.
+More uses the same page background as Search, including the flat fill when
+Gradient Backgrounds is off, both on entry and after returning from a row.
+Settings opens its existing sheet directly.
 Returning to More stops the hidden Live TV preview, and changing the enabled
 order re-resolves the current destination. Regular-width iPad tabs remain native.
 
@@ -585,7 +600,58 @@ the normal isolated retry only after every requested bundle reported.
 Runner verdict regressions use the existing host-side unittest runner:
 `python3 -m unittest discover -s tools/tests -p 'test_xcresult_summary.py'`.
 
+### Opt-in tracker acceptance
+
+`PlozzTrackerConnectionTests` and `PlozziOSTrackerConnectionTests` drive an
+already-installed normal app on an explicitly selected owned simulator.
+`PlozzTrackerStateTests` and `PlozziOSTrackerStateTests` provide independent,
+read-only share-history observation inside that app's normal signed host.
+The observer requires one explicit profile and share, preserves the existing
+Keychain access groups, and accepts only item-not-found as absent history.
+On tvOS it uses the production user-independent Keychain namespace, with no
+per-system-user fallback; omitting that query attribute reads a different store.
+Use these alongside real native actions and source/build provenance; a passing
+readback alone does not establish that the expected history was present.
+SMB source-selection drivers require the exact declared fixture before changing
+any switches. The Emby-only methods are separate from the Emby/Silo/NFS methods;
+missing sources must not silently reduce the scope of an acceptance run.
+Native share watch-state actions also require the declared share account and
+content type. Revocation checks should use a fresh remote change against an
+eligible local state, not a conflict that would already prevent delivery.
+Tracker snapshot changes reject imports before dispatch with a page-level error;
+destination changes detected during dispatch have per-row outcomes. Native race
+checks must assert the appropriate rejection and independently verify that the
+destination history stayed unchanged.
+Label controlled runtime edits separately from authentic playback evidence.
+Compatibility checks should cover the inclusive limit and the next representable
+value outside it, not just a large mismatch.
+Use exact real tracker identities for unmatched-library checks. Distinguish
+discarding an unconfirmed selection on relaunch from cancelling an in-flight
+delivery; the former is not evidence of queued-mutation recovery.
+For active-playback checks, correlate sync diagnostics with native player
+open/close times and independently compare saved progress with the real player's
+position. Calibrate capture with an observed attempt and respect the automatic
+interval. If foreground admission postpones the attempt until player dismissal,
+record that separately from a per-item playback skip; only the skip diagnostic
+proves that guard ran. Unchanged history alone proves neither.
+
+When pausing an acceptance campaign, preserve its task/dependency ledger, exact
+source identity, uncommitted test changes, independent state snapshots, raw
+results and attachments outside any removable worktree or session directory.
+Keep credentials and private evidence out of Git. Separate reproducible build
+products from historical evidence: use reusable incremental build directories
+and immutable per-run result directories. Restoring evidence does not restore
+simulator state, credentials or runnable manifests. Rebuild the required current
+driver, recheck external state and rerun affected scenarios; never promote an
+old result or an incomplete task to a fresh pass.
+
 ## App-hosted focus integration
+
+The guide’s elapsed-time boundary test runs in the app-hosted targets: tvOS’s
+native button labels and scroll views need a scene-backed capture. It samples
+both sides of the time line for an empty row and a gap before a later listing.
+The pinned-rail fixture measures the hero through loading and the page bounds
+through native guide entry, when the category pane intentionally collapses.
 
 Episode-panel fixtures activate native window focus before reissuing their
 SwiftUI Browse entry request. Repeated window handoffs must start on Browse and
@@ -682,6 +748,32 @@ variables need the `TEST_RUNNER_` prefix when forwarded through `xcodebuild`.
 Its separate status-inspection method uses `PLOZZ_CAPTURE_INSPECT_STATUS=1`
 and `PLOZZ_CAPTURE_BUNDLE_ID` to retain the actual TV badge screenshot and
 accessibility tree without sending input.
+
+For iPhone Duo captures, build the host with the **iOS 27.1 SDK or newer**.
+Selecting a 27.1 simulator alone is not enough: a 27.0-linked host runs in a
+678 × 386 pt compatibility window on the folded 678 × 466 pt landscape display.
+Select Xcode per command with `DEVELOPER_DIR`; verify the installed host's
+`DTSDKName`. Do not change the deployment target or compensate with player insets.
+Launch `PlozziOSPresentationHost` with `--player-layout-fixture --live-player --video --capture-player-landscape`
+for a repeatable live-controls capture; use `--capture-player-landscape-left`
+instead of `--capture-player-landscape` for the opposite camera corner.
+`PlayerLayoutInteractionTests.testLandscapePlayerCaptureFillsPhoneDisplay`
+compares the app frame with the raw display before any screenshot resizing.
+`testLandscapePlayerMarginsInBothRotations` checks the main and behind-live
+controls against both edges and the folded Duo's reserved camera corner,
+including both time-label edges, their alignment with the ellipsis, and clearance
+for the full 44-point hit area. Use its AX frames for measurements.
+`testCompactLivePresentationRowDropsFullscreenCameraClearance` collapses the
+same Live player with its presentation-controls row over the upper-left corner.
+The fullscreen row must clear the camera; the compact row must use only its
+preview-local spacing.
+For visual evidence capture the whole folded display with
+`xcrun simctl io "$PLOZZ_SIM_ID" screenshot --display=1 player.png`, not an
+XCTest app crop. For the Big Buck Bunny footage capture, place a rights-cleared
+excerpt of the [Blender Foundation trailer](https://download.blender.org/peach/trailer/)
+in the test host's `Documents/player-capture.mp4` and add `--capture-open-movie`
+to `--video`. Omit `--live-player` for the main player. Credit the film and
+its [CC BY 3.0 license](https://creativecommons.org/licenses/by/3.0/) with the captures.
 
 The `PlozziOSPresentationTests` scheme supplies a separate iOS app scene for
 native Form/picker and sheet rendering. Run it on an explicitly owned iOS
@@ -1288,15 +1380,17 @@ Nine-move native-focus bursts at 0, 30, 80, 150, and 300ms intervals end on each
 row, across all three focus styles. The final focused item must be fully visible,
 its page destination correct, and scrolling enabled. These exact-target bursts
 exercise animation races, not directional candidate selection.
-`DetailReturnFocusRemoteTests.testEpisodeRelatedDirectionsRevealTheFocusedRow`
-separately uses actual remote Up/Down on the production series detail. Remote
-calls may wait for idle; the hosted burst matrix supplies the rapid timing.
+`DetailReturnFocusRemoteTests.testEpisodeCastDirectionsRevealTheFocusedRow`
+separately uses actual remote Up/Down on the production series detail. First
+entry must focus the first cast member; after one Right, re-entry must focus
+the second. Remote calls may wait for idle; the hosted burst matrix supplies
+the rapid timing.
 Its sparse-row cases use real remote directions from left, middle, right, and
-horizontally scrolled episode positions with one or three Related cards and a
-competing Cast row. Every populated Related row must receive focus before Cast;
-an empty Related row must allow direct Cast entry. Both directions and all card
-focus styles are covered.
-`testRapidPassThroughEpisodesPreservesTheBrowsedEpisode` moves among Related
+horizontally scrolled episode positions. A single cast member must receive
+focus before Related; without cast, a single Related card must be reachable.
+An empty Related row must not block Cast. Both directions and all card focus
+styles are covered.
+`testRapidPassThroughEpisodesPreservesTheBrowsedEpisode` moves among Cast
 columns, immediately sends three Up presses through Episodes and Seasons to the
 hero, then returns Down. Across every focus style, actual native focus must
 return to Episode 1 (then a deliberately browsed Episode 4), rather than
@@ -1660,8 +1754,11 @@ instead of choosing an older installed runtime. The full package matrix has a
 Run `39888935447` spent about 23 minutes on setup and compilation, then passed
 41 complete test bundles before the former 40-minute limit interrupted the
 still-progressing CoreModels bundle. The longer total budget preserves the
-runner's existing no-progress watchdog and result-finalization checks, with
-outer headroom for setup, termination, and retained diagnostic uploads.
+runner's result-finalization checks and leaves outer headroom for setup,
+termination, and retained diagnostic uploads. Cold Swift batch compilation has
+a ten-minute no-output limit. When the built test manifest starts executing,
+the silence clock resets and the three-minute test limit applies. Neither
+phase gets more time on the combined shard deadline.
 Hosted integration builds once with
 `build-for-testing`, then runs `test-without-building`, with separate build/test
 deadlines and retained build/test logs and result bundles. It uses optimized

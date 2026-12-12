@@ -188,6 +188,13 @@ or reporting is disabled. A replaced owner or consent generation cannot append
 late measurements. Off-screen time is not measured as a scheduling stall.
 App Store builds do not run this extra sampler.
 
+`PLZSTALL=1` is the separate one-off console probe: both app entry points arm a
+100 ms main-actor wake-up check that emits `PLZBOOT STALL <ms>ms screen=<context>`
+for overshoots of at least 150 ms. It is a scheduling-delay signal, not presented
+FPS or a hitch count, and costs nothing unless the variable is set. Use it with
+`devicectl device process launch --console` when a navigation report needs a
+real stall measurement rather than a screenshot guess.
+
 The operation recorder itself adds no polling task. The scoped mobile observer
 uses cancellable sleeps; neither adds automatic tracing, file logging, or extra
 Sentry events. Serialization happens only when an existing report is captured.
@@ -224,8 +231,9 @@ crash-reporting consent and limited to one warning per category per reporter
 lifecycle. These measurements diagnose an unavailable input; a screenshot of the
 generic import error alone cannot establish which limit was reached.
 
-Automatic IPTV setup reports are enabled for **all TestFlight builds**, including
-hotfixes, and local Debug verification, never App Store builds. There is no
+Automatic IPTV setup reports are available on recognized **TestFlight installs**,
+including hotfixes, and local Debug builds, never on an App Store install of the
+same binary. See [install channel detection](release-versioning.md). There is no
 build-number allowlist or automatic build-based expiry; retire the investigation
 explicitly once the setup issues are resolved. This is not a remote configuration
 switch. They reuse Share Crash Reports (including explicit opt-outs), not the
@@ -250,8 +258,14 @@ Local **Details** are separate from automatic reporting. Failed IPTV sign-in/imp
 forms and terminal Live TV playback errors retain a small in-memory support report
 even without crash-reporting consent, including in App Store builds. Where known,
 it shows the failed stage, HTTP status, response type, numeric network/engine/storage
-codes, aggregate import counts and timings, and app/OS versions. iPhone and iPad
-can share the report through the system share sheet; Apple TV displays it locally.
+codes, aggregate import counts and timings, and app/OS versions. Error **Details**
+on Apple TV, iPhone and iPad also offer the Settings diagnostic submission form,
+including for Home sections and library refresh failures. **Send to Developer**
+requires a nonblank message and diagnostic-sharing consent. Opening Details or
+enabling sharing does not submit anything. Explicit submission adds the displayed
+error's allowlisted support fields to the usual technical attachment; the message
+is sent separately as linked feedback. iPhone and iPad can still share just the
+technical details through the system share sheet.
 The report excludes addresses, headers, credentials, account/channel names and
 arbitrary error descriptions. Unknown causes remain unknown rather than implying
 a subscription, regional restriction or unsupported codec.

@@ -68,13 +68,15 @@ struct PlozziOSSettingsView: View {
         }
         .environment(appModel.profiles)
         .environment(appModel.settings.themeMusic)
+        .modifier(MobileProfileSourceRoutes(appModel: appModel, onAdd: showAddServer, onAddUser: showAddUser(on:)))
         .environment(\.managedProviderSetupRouter, providerSetupRouter)
         .plozzSheet(item: $providerSetupRouter.addressAccount) { account in
             let profileID = appModel.profiles.activeProfileID
             ServerAddressesView(
                 account: account, store: appModel.accountStore,
                 isAuthorized: {
-                    appModel.profiles.activeProfileID == profileID && !appModel.managementRequiresParentalPIN
+                    appModel.profiles.activeProfileID == profileID && appModel.isActiveProfileAuthorized
+                        && !appModel.managementRequiresParentalPIN && appModel.accountsProviders.activeAccountIDs.contains(account.id)
                 },
                 onChanged: { appModel.accountsProviders.reloadAccounts(updatingServerAddressesFor: account.id) }
             )
@@ -109,6 +111,7 @@ struct PlozziOSSettingsView: View {
         )
         .offlineStatusOverlay(appModel: appModel, palette: palette)
         .environment(appModel.guidePreparation)
+        .environment(appModel.liveTVAlternateAddresses)
         .environment(appModel.extraGuides)
         .environment(\.themePalette, palette)
         .environment(\.colorScheme, palette.isLight ? .light : .dark)
@@ -149,6 +152,13 @@ struct PlozziOSSettingsView: View {
                 appModel: appModel, accountIDs: selection.accountIDs
             )
         }
+        // Setup belongs to the Settings shell, not a removable child page.
+        .plozzFullScreenCover(isPresented: Binding(
+            get: { appModel.isPresentingProfileOnboarding(from: .settings) },
+            set: { if !$0 { appModel.cancelProfileOnboarding() } }
+        )) {
+            PlozziOSProfileOnboardingCover(appModel: appModel)
+        }
     }
 
     /// Signs an additional user in to a server that's already added — the iOS half
@@ -164,7 +174,8 @@ struct PlozziOSSettingsView: View {
             appModel.transientStatusPresenter.present(icon: "wifi.slash", text: "Unavailable in Offline Mode.")
             return
         }
-        appModel.beginManagedServerPresentation()
+        if let addUserServer { appModel.beginAddingUser(on: addUserServer) }
+        else { appModel.beginManagedServerPresentation() }
         showingAddServer = true
     }
 
@@ -300,7 +311,13 @@ struct PlozziOSSettingsCategoryLabel: View {
                 }
             }
         } icon: {
-            Image(systemName: isSealed ? "lock.fill" : category.symbol)
+            if isSealed {
+                Image(systemName: "lock.fill")
+            } else if let asset = category.assetIcon {
+                SettingsBrandIcon(name: asset)
+            } else {
+                Image(systemName: category.symbol)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -381,7 +398,7 @@ private struct PlozziOSProfileSettingsPage: View {
         case .subtitles:
             PlozziOSSubtitleSettingsView(
                 behavior: appModel.settings.subtitleBehavior, policy: appModel.settings.subtitlePolicy,
-                style: appModel.settings.subtitleStyle
+                style: appModel.settings.subtitleStyle, playback: appModel.settings.playback
             )
         case .liveTV:
             LiveTVSettingsView(
@@ -405,7 +422,8 @@ private struct PlozziOSProfileSettingsPage: View {
             .id(appModel.profiles.activeProfile.id)
         case .libraries:
             PlozziOSMyLibrariesSettingsView(
-                appModel: appModel, onAddServer: onAddServer, onAddUser: onAddUser
+                appModel: appModel, onAddServer: onAddServer, onAddUser: onAddUser,
+                parentalAccess: { canManageProviders }
             )
         case .downloads:
             PlozziOSDownloadSettingsView(model: appModel.downloads, appModel: appModel)
@@ -543,7 +561,7 @@ private struct PlozziOSSettingsSplitView: View {
                         SettingsSectionGroup(KidsProfileCopy.parentalControls) {
                             sealableRow(
                                 .myLibraries,
-                                title: SettingsCopy.libraries,
+                                title: SettingsCopy.sources,
                                 systemImage: "rectangle.stack"
                             )
                             sealableRow(
@@ -565,11 +583,6 @@ private struct PlozziOSSettingsSplitView: View {
                     // shared section needs no caption. See the tvOS twin.
                     if !appModel.profiles.activeProfile.isKids {
                         SettingsSectionGroup(deviceSettingsTitle) {
-                            settingsRow(
-                                .servers,
-                                title: SettingsCopy.sources,
-                                systemImage: "externaldrive.connected.to.line.below"
-                            )
                             Button {
                                 selection = .profiles
                             } label: {
@@ -799,7 +812,7 @@ private struct PlozziOSSettingsSplitView: View {
         case .profiles:
             PlozziOSProfilesView(appModel: appModel, onClose: onClose, onSwitchTo: onSwitchTo)
         case .servers:
-            PlozziOSServersSettingsView(
+            PlozziOSMyLibrariesSettingsView(
                 appModel: appModel,
                 onAddServer: onAddServer
             )
@@ -830,7 +843,7 @@ private struct PlozziOSSettingsSplitView: View {
             PlozziOSMyLibrariesSettingsView(
                 appModel: appModel,
                 onAddServer: onAddServer,
-                onAddUser: onAddUser
+                onAddUser: onAddUser, parentalAccess: { !isParentalSealed }
             )
         case .profile(let category):
             PlozziOSProfileSettingsPage(
@@ -871,8 +884,6 @@ struct PlozziOSSignOutSettingsSection: View {
 }
 
 struct PlozziOSCommunitySettingsSection: View {
-    @ScaledMetric(relativeTo: .body) private var iconSize = 22
-
     var body: some View {
         SettingsSectionGroup("Community") {
             communityLink(
@@ -894,12 +905,7 @@ struct PlozziOSCommunitySettingsSection: View {
                 Label {
                     title
                 } icon: {
-                    Image(icon)
-                        .renderingMode(.template)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: iconSize, height: iconSize)
-                        .accessibilityHidden(true)
+                    SettingsBrandIcon(name: icon)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "arrow.up.forward")
@@ -1094,7 +1100,7 @@ private struct PlozziOSSettingsCompactMenu: View {
                                 PlozziOSMyLibrariesSettingsView(
                                     appModel: appModel,
                                     onAddServer: onAddServer,
-                                    onAddUser: onAddUser
+                                    onAddUser: onAddUser, parentalAccess: { !isParentalSealed }
                                 )
                             }
                         } label: {
@@ -1138,19 +1144,6 @@ private struct PlozziOSSettingsCompactMenu: View {
                 // everything).
                 if !appModel.profiles.activeProfile.isKids {
                     SettingsSectionGroup(deviceSettingsTitle) {
-                        SettingsPageLink {
-                            PlozziOSServersSettingsView(
-                                appModel: appModel,
-                                onAddServer: onAddServer
-                            )
-                        } label: {
-                            Label {
-                                Text(SettingsCopy.sources)
-                            } icon: {
-                                Image(systemName: "externaldrive.connected.to.line.below")
-                            }
-                        }
-                        .settingsActionRow()
                         SettingsPageLink {
                             PlozziOSProfilesView(
                                 appModel: appModel,
@@ -1242,7 +1235,7 @@ private struct PlozziOSSettingsCompactMenu: View {
 
                 if let accountError = appModel.accountError {
                     SettingsSectionGroup {
-                        Label(accountError, systemImage: "exclamationmark.triangle.fill")
+                        Label { accountError.text } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                             .labelStyle(.titleAndIcon)
                             .foregroundStyle(.red)
                     }
@@ -1337,6 +1330,7 @@ private struct PlozziOSSettingsSearch: ViewModifier {
                         query: query,
                         platform: UIDevice.current.userInterfaceIdiom == .phone ? .phone : .tablet,
                         isKids: appModel.profiles.activeProfile.isKids,
+                        wetrakrConfigured: appModel.wetrakrService.isConfigured,
                         featureFlags: appModel.runtimeFeatureFlags
                     ) { entry, _ in
                         isFocused = false
@@ -1376,7 +1370,11 @@ private struct PlozziOSSettingsSearchDestination: View {
     }
 
     private var targetID: String {
-        needsSeparateSubtitleStyle ? "live-subtitle-style" : entry.anchorID
+        if needsSeparateSubtitleStyle { return "live-subtitle-style" }
+        if entry.id == "custom-video-zoom", appModel.settings.playback.settings.videoZoom[.current].mode != .custom {
+            return "default-video-zoom"
+        }
+        return entry.anchorID
     }
 
     var body: some View {
@@ -1423,6 +1421,7 @@ private struct PlozziOSSettingsSearchDestination: View {
     @ViewBuilder private var destination: some View {
         switch entry.destinationPage(on: UIDevice.current.userInterfaceIdiom == .phone ? .phone : .tablet) {
         case .playback: profilePage(.playback)
+        case .playerTabs: PlayerTabSettingsView(model: appModel.settings.playback)
         case .playbackAdvanced:
             PlaybackAdvancedSettingsView()
         case .streamingAdvanced:
@@ -1453,9 +1452,7 @@ private struct PlozziOSSettingsSearchDestination: View {
             SkipMarkerSettingsView(
                 model: appModel.settings.playback, initialKind: entry.skipKind, initialCategory: entry.contentCategory
             )
-        case .subtitles:
-            if entry.id == "subtitle-remember" { profilePage(.playback) }
-            else { profilePage(.subtitles) }
+        case .subtitles: profilePage(.subtitles)
         case .subtitleStyle:
             @Bindable var style = appModel.settings.subtitleStyle
             SubtitleStyleSettingsView(style: $style.style, initialPage: entry.subtitlePage)
@@ -1535,6 +1532,8 @@ private struct PlozziOSSettingsSearchDestination: View {
         case .liveTV, .liveTVSources, .liveTVGuide, .liveTVVisibility: profilePage(.liveTV)
         case .language: profilePage(.language)
         case .trackers: profilePage(.trackers)
+        case .publicMetaDB, .trakt, .simkl, .wetrakr, .anilist, .myanimelist:
+            PlozziOSTrackerAccountPage(page: entry.page, appModel: appModel)
         case .downloads: profilePage(.downloads)
         case .profiles:
             List {
@@ -1570,7 +1569,7 @@ private struct PlozziOSSettingsSearchDestination: View {
             } else {
                 ContentUnavailableView("Setting unavailable", systemImage: "magnifyingglass")
             }
-        case .topShelf:
+        case .topShelf, .lastfm:
             ContentUnavailableView("Setting unavailable", systemImage: "magnifyingglass")
         case .releaseNotes:
             ReleaseNotesSettingsView(model: .shared)
@@ -1602,6 +1601,7 @@ private struct PlozziOSProfilesView: View {
     @Environment(\.themePalette) private var palette
     let appModel: PlozziOSAppModel
     @State private var showingAddProfile = false
+    @State private var pendingNewProfile: ProfileDraft?
     @State private var editingProfile: Profile?
     @State private var selectedProfileRoute: PlozziOSProfileSettingsRoute?
     /// Closes Settings, so a switch can raise its gates from the root.
@@ -1728,10 +1728,15 @@ private struct PlozziOSProfilesView: View {
                 profileID: route.profileID
             )
         }
-        .plozzSheet(isPresented: $showingAddProfile) {
+        .plozzSheet(isPresented: $showingAddProfile, onDismiss: {
+            guard let draft = pendingNewProfile else { return }
+            pendingNewProfile = nil
+            appModel.saveProfile(draft)
+        }) {
             NavigationStack {
                 PlozziOSProfileEditorHost(
                     appModel: appModel,
+                    onCreate: { pendingNewProfile = $0 },
                     onFinished: { showingAddProfile = false }
                 )
             }
@@ -1745,27 +1750,6 @@ private struct PlozziOSProfilesView: View {
                     onFinished: { editingProfile = nil }
                 )
             }
-        }
-        // New-profile setup. A profile is created holding EVERY server, so this
-        // runs before its first watchlist import and asks which servers it
-        // actually uses and who it watches as on each — otherwise the household's
-        // aggregate watchlist lands in a brand new (often child) profile. See
-        // `PlozziOSAppModel.ProfileOnboardingStep`.
-        //
-        // Presented from this page, which is the one that presents Add Profile:
-        // a cover asked for from the root would be blocked by the Settings sheet
-        // this page lives inside and silently never appear.
-        //
-        // ONE cover for the whole sequence, switching its content, rather than a
-        // cover per step: presenting on `item` would tear the cover down and put
-        // a new one up on every step, and SwiftUI drops a presentation requested
-        // while another is still dismissing — which is exactly how the theme step
-        // went missing before.
-        .plozzFullScreenCover(isPresented: Binding(
-            get: { appModel.isPresentingProfileOnboarding(from: .settings) },
-            set: { if !$0 { appModel.cancelProfileOnboarding() } }
-        )) {
-            PlozziOSProfileOnboardingCover(appModel: appModel)
         }
     }
 }
@@ -1991,6 +1975,10 @@ struct PlozziOSAppearanceSettingsView: View {
                     .accessibilityIdentifier("appearance-\(page.rawValue)")
                 }
             }
+            SettingsSectionGroup("Plozz logo") {
+                PlozzLogoPicker().settingsSearchAnchor("plozz-logo")
+            }
+            .settingsSearchGroup(["plozz-logo"])
         }
         .settingsPageSurface()
         .navigationTitle("Appearance")
@@ -2384,8 +2372,8 @@ private struct PlozziOSDetailPageSettingsView: View {
                 .settingsSearchAnchor("detail-size")
             }
             .settingsSearchGroup(["detail-size", "detail-logo-size", "detail-text-size"])
-            SettingsSectionGroup("Review scores") {
-                Toggle("Show review scores", isOn: $detailPage.settings.showsHeaderRatings)
+            SettingsSectionGroup("Ratings") {
+                Toggle("Show ratings", isOn: $detailPage.settings.showsHeaderRatings)
                     .settingsSearchAnchor(
                         "detail-ratings",
                         fallbackFor: detailPage.settings.showsHeaderRatings ? [] : ["detail-rating-count"]
@@ -2426,45 +2414,75 @@ private struct PlozziOSDetailPageSettingsView: View {
 
 private struct PlozziOSDetailRatingPriorityView: View {
     @Bindable var model: DetailPageSettingsModel
+    @State private var measuredListHeight: CGFloat?
+    @Environment(\.themePalette) private var palette
 
     var body: some View {
-        List {
-            Section {
-                ForEach(model.settings.orderedSources, id: \.self) { source in
-                    Toggle(isOn: Binding(
-                        get: { model.settings.enabledRatingSources.contains(source) },
-                        set: { enabled in
-                            if enabled {
-                                model.settings.enabledRatingSources.insert(source)
-                            } else {
-                                model.settings.enabledRatingSources.remove(source)
-                            }
-                        }
-                    )) {
-                        switch source {
-                        case .community: Text("Community")
-                        case .critic: Text("Critics")
-                        default: Text(verbatim: source.displayName)
-                        }
+        let sources = model.settings.orderedSources
+        SettingsPageScroll {
+            VStack(alignment: .leading, spacing: 8) {
+                List {
+                    ForEach(sources, id: \.self) { source in
+                        ratingToggle(source, first: source == sources.first)
+                            .listRowSeparator(.hidden, edges: source == sources.last ? .bottom : [])
+                            .listRowSeparatorTint(palette.separator)
+                            .listRowInsets(EdgeInsets(
+                                top: MobileSettingsMetrics.controlVerticalInset, leading: MobileSettingsMetrics.rowInset,
+                                bottom: MobileSettingsMetrics.controlVerticalInset, trailing: MobileSettingsMetrics.rowInset
+                            ))
+                            .settingsSearchGroup(
+                                ["rating-source-\(source.rawValue)"] + (source == sources.first ? ["rating-source-enabled"] : [])
+                            )
                     }
-                    .settingsSearchAnchor(
-                        "rating-source-\(source.rawValue)",
-                        fallbackFor: source == model.settings.orderedSources.first ? ["rating-source-enabled"] : []
-                    )
+                    .onMove { offsets, destination in
+                        var order = sources
+                        order.move(fromOffsets: offsets, toOffset: destination)
+                        model.settings.ratingSourceOrder = order
+                    }
                 }
-                .onMove { offsets, destination in
-                    var order = model.settings.orderedSources
-                    order.move(fromOffsets: offsets, toOffset: destination)
-                    model.settings.ratingSourceOrder = order
+                .listStyle(.plain)
+                .listRowSpacing(0)
+                .scrollContentBackground(.hidden)
+                .contentMargins(.vertical, 0, for: .scrollContent)
+                .environment(\.defaultMinListRowHeight, MobileSettingsMetrics.rowMinHeight)
+                .scrollDisabled(true)
+                // The page scrolls as one piece; let native rows grow for larger text and edit handles.
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                    if height > 0 { measuredListHeight = height }
                 }
-            } footer: {
+                .frame(height: measuredListHeight ?? CGFloat(sources.count) * MobileSettingsMetrics.rowMinHeight)
+                .clipShape(RoundedRectangle(cornerRadius: MobileSettingsMetrics.groupCornerRadius))
+                .settingsGroupSurface(cornerRadius: MobileSettingsMetrics.groupCornerRadius)
                 Text("Enable as many sources as you want, then tap Edit to set their priority. Not every title has every score. The header shows the first available enabled sources, up to your chosen maximum. AniList is used only for anime.")
+                    .settingsHelperText()
+                    .padding(.horizontal, MobileSettingsMetrics.rowInset)
             }
         }
-        .toggleStyle(SettingsSwitchToggleStyle())
-        .settingsPageSurface()
         .navigationTitle("Rating sources & order")
         .toolbar { EditButton().settingsSearchAnchor("rating-source-order") }
+    }
+
+    private func ratingToggle(_ source: RatingSource, first: Bool) -> some View {
+        Toggle(isOn: Binding(
+            get: { model.settings.enabledRatingSources.contains(source) },
+            set: { enabled in
+                if enabled {
+                    model.settings.enabledRatingSources.insert(source)
+                } else {
+                    model.settings.enabledRatingSources.remove(source)
+                }
+            }
+        )) {
+            switch source {
+            case .community: Text("Community")
+            case .critic: Text("Critics")
+            default: Text(verbatim: source.displayName)
+            }
+        }
+        .settingsSearchAnchor(
+            "rating-source-\(source.rawValue)", fallbackFor: first ? ["rating-source-enabled"] : [],
+            clearListRowBackground: true
+        )
     }
 }
 
@@ -2476,6 +2494,7 @@ struct PlozziOSPlaybackSettingsView: View {
     let streamingSupport: StreamingQualitySupport
     @State private var showsAdvancedStreaming = false
     @State private var showsAdvancedPlayback = false
+    @State private var showsPlayerTabs = false
     @State private var showsSkipMarkerSettings = false
 
     private static let policyCategories: [ContentCategory] = [.movie, .tvShow, .anime]
@@ -2486,31 +2505,92 @@ struct PlozziOSPlaybackSettingsView: View {
 
     var body: some View {
         List {
-            PlozziOSStreamingSettings(
-                settings: $model.settings.streaming, hasCompatibleServer: hasStreamingServer,
-                support: streamingSupport,
-                onShowAdvanced: { showsAdvancedStreaming = true }
-            )
-            PlaybackReadAheadControl()
-                .settingsSearchAnchor("read-ahead")
-            LivePlaybackBufferControl()
-                .settingsSearchAnchor("live-buffer")
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                SettingsSectionGroup {
+            ForEach(PlaybackFormSection.allCases, id: \.self) { section in
+                sectionView(section)
+            }
+        }
+        .settingsPageSurface()
+        .navigationTitle("Playback")
+        .navigationDestination(isPresented: $showsPlayerTabs) {
+            PlayerTabSettingsView(model: model)
+        }
+        .navigationDestination(isPresented: $showsSkipMarkerSettings) {
+            SkipMarkerSettingsView(model: model)
+        }
+        .navigationDestination(isPresented: $showsAdvancedStreaming) {
+            PlozziOSAdvancedStreamingSettings(settings: $model.settings.streaming, support: streamingSupport)
+        }
+        .navigationDestination(isPresented: $showsAdvancedPlayback) {
+            PlaybackAdvancedSettingsView()
+        }
+    }
+
+    @ViewBuilder private func sectionView(_ section: PlaybackFormSection) -> some View {
+        switch section {
+        case .player:
+            SettingsSectionGroup(section.title) {
+                DefaultVideoZoomControl(model: model)
+                if UIDevice.current.userInterfaceIdiom == .phone {
                     Picker("Player orientation", selection: $model.settings.orientation) {
                         ForEach(PlaybackOrientation.allCases, id: \.self) {
                             Text($0.title).tag($0)
                         }
                     }
-                    .pickerStyle(.menu)
                     .accessibilityIdentifier("playback-orientation")
                     .settingsSearchAnchor("player-orientation")
                 }
+                Picker("Auto-hide controls", selection: $model.settings.controlsAutoHide) {
+                    ForEach(PlaybackControlsAutoHide.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .settingsSearchAnchor("auto-hide-controls")
+                SettingsDescribedControl {
+                    Toggle("Volume and brightness gestures", isOn: $model.settings.volumeBrightnessGestures)
+                        .accessibilityIdentifier("playback-volume-brightness-gestures")
+                } description: {
+                    Text("Swipe up or down on the left for brightness, or on the right for system volume.")
+                }
+                .settingsSearchAnchor("volume-brightness")
+                Button { showsPlayerTabs = true } label: {
+                    SettingsDisclosureLabel { Text("Player tabs") }
+                }
+                .settingsActionRow()
+                .accessibilityIdentifier("playback-player-tabs")
             }
-            SkipMarkerSettingsControl(model: model, onOpenSettings: { showsSkipMarkerSettings = true })
-                .settingsSearchGroup(["skip-intros"])
-
-            SettingsSectionGroup("Skipping") {
+            .settingsSearchGroup([
+                "default-video-zoom", "custom-video-zoom", "player-orientation", "auto-hide-controls", "volume-brightness"
+            ])
+        case .versions:
+            SettingsSectionGroup(section.title) {
+                SettingsDescribedControl {
+                    PlaybackVersionPreferencePicker(model: model)
+                        .settingsSearchAnchor("version-selection")
+                } description: {
+                    Text("Ask each time, let Plozz choose, or use the server's first version.")
+                }
+                Toggle("Remember series version choices", isOn: $model.settings.rememberVersionPerSeries)
+                    .accessibilityIdentifier("playback-remember-series-version")
+                    .settingsSearchAnchor("remember-series-version")
+            }
+            .settingsSearchGroup(["version-selection", "remember-series-version"])
+        case .resuming:
+            SettingsSectionGroup(section.title) {
+                Toggle("Ask to resume or start over", isOn: $model.settings.askBeforeResuming)
+                    .accessibilityIdentifier("playback-ask-before-resuming")
+                    .settingsSearchAnchor("ask-before-resuming")
+                SettingsDescribedControl {
+                    Picker("Rewind on resume", selection: $model.settings.resumeRewindInterval) {
+                        ForEach(ResumeRewindInterval.allCases, id: \.self) {
+                            Text(verbatim: $0.title(locale: locale)).tag($0)
+                        }
+                    }
+                    .settingsSearchAnchor("resume-rewind")
+                } description: {
+                    Text(model.settings.resumeRewindInterval.effectDescription)
+                }
+            }
+            .settingsSearchGroup(["ask-before-resuming", "resume-rewind"])
+        case .seeking:
+            SettingsSectionGroup(section.title) {
                 Picker("Skip backward", selection: $model.settings.skipBackwardInterval) {
                     ForEach(SkipInterval.allCases, id: \.self) {
                         Text(verbatim: $0.title(locale: locale)).tag($0)
@@ -2523,120 +2603,65 @@ struct PlozziOSPlaybackSettingsView: View {
                     }
                 }
                 .settingsSearchAnchor("skip-forward")
-                Picker("Resume rewind", selection: $model.settings.resumeRewindInterval) {
-                    ForEach(ResumeRewindInterval.allCases, id: \.self) {
-                        Text(verbatim: $0.title(locale: locale)).tag($0)
-                    }
-                }
-                .settingsSearchAnchor("resume-rewind")
-            }
-            .settingsSearchGroup(["skip-backward", "skip-forward", "resume-rewind"])
-
-            SettingsSectionGroup("Playback") {
-                Toggle("Ask to resume or start over", isOn: $model.settings.askBeforeResuming)
-                    .accessibilityIdentifier("playback-ask-before-resuming")
-                    .settingsSearchAnchor("ask-before-resuming")
-                PlaybackVersionPreferencePicker(model: model)
-                    .settingsSearchAnchor("version-selection")
-                Toggle("Remember series version choices", isOn: $model.settings.rememberVersionPerSeries)
-                    .accessibilityIdentifier("playback-remember-series-version")
-                    .settingsSearchAnchor("remember-series-version")
-                Toggle("Background Audio", isOn: $model.settings.backgroundAudio)
-                    .settingsSearchAnchor("background-audio")
-                SettingsDescribedControl {
-                    Toggle("Volume and brightness gestures", isOn: $model.settings.volumeBrightnessGestures)
-                        .accessibilityIdentifier("playback-volume-brightness-gestures")
-                } description: {
-                    Text("Swipe up or down on the left for brightness, or on the right for system volume.")
-                }
-                .settingsSearchAnchor("volume-brightness")
                 Toggle("Seek without pausing", isOn: $model.settings.seekWithoutPausing)
                     .settingsSearchAnchor("seek-without-pausing")
-                // Autoplay first: whether the next episode starts at all, then
-                // whether the card announces it. Independent switches.
+            }
+            .settingsSearchGroup(["skip-backward", "skip-forward", "seek-without-pausing"])
+        case .skipMarkers:
+            SkipMarkerSettingsControl(model: model, onOpenSettings: { showsSkipMarkerSettings = true })
+                .settingsSearchGroup(["skip-intros"])
+        case .autoplay:
+            connectedCards(section) {
                 Toggle("Autoplay next episode", isOn: $model.settings.autoPlayNextEpisode)
                     .settingsSearchAnchor("autoplay-next-episode")
                 Toggle("Autoplay next playlist item", isOn: $model.settings.autoPlayNextPlaylistItem)
                     .settingsSearchAnchor("autoplay-next-playlist")
+            } second: {
                 Toggle("Show Up Next card", isOn: $model.settings.showUpNextCard)
                     .settingsSearchAnchor(
                         "show-up-next-card", fallbackFor: model.settings.showUpNextCard ? [] : ["up-next-lead"]
                     )
                 if model.settings.showUpNextCard {
-                    Picker("Up Next lead time", selection: $model.settings.upNextLeadSeconds) {
-                        ForEach(PlaybackSettings.upNextLeadSecondsOptions, id: \.self) {
-                            Text("\($0) sec").tag($0)
-                        }
-                    }.settingsSearchAnchor("up-next-lead")
-                }
-                Toggle(
-                    "Sync watch state across servers",
-                    isOn: $model.settings.syncWatchAcrossServers
-                ).settingsSearchAnchor("cross-server-watch-sync")
-            }
-            .settingsSearchGroup([
-                "ask-before-resuming", "version-selection", "remember-series-version", "background-audio",
-                "volume-brightness", "seek-without-pausing", "autoplay-next-episode",
-                "autoplay-next-playlist", "show-up-next-card", "up-next-lead",
-                "cross-server-watch-sync"
-            ])
-
-            PlayerTabSettingsControls(model: model)
-
-            SettingsSectionGroup(LocalizedStringResource(
-                "settings.section.tracks",
-                defaultValue: "Tracks",
-                comment: "Settings section for default audio and subtitle track selection. Media streams inside a video file, not music tracks."
-            )) {
-                // Set separately, "Everything else" takes over the one
-                // preference, so it isn't shown twice.
-                if audioPolicy.overrides.isEmpty {
-                    Picker("Preferred audio language", selection: $model.settings.audioLanguagePreference) {
-                        ForEach(Self.audioOptions, id: \.self) { preference in
-                            audioName(preference).tag(preference)
-                        }
-                    }
-                    .settingsSearchAnchor("audio-language")
-                }
-                Toggle("Set separately for movies, TV shows & anime", isOn: audioOverridesEnabled)
-                    .settingsSearchAnchor(
-                        "audio-separate",
-                        fallbackFor: audioPolicy.overrides.isEmpty
-                            ? Self.policyCategories.map { "audio-language-\($0.rawValue)" } : []
-                    )
-                if !audioPolicy.overrides.isEmpty {
-                    ForEach(Self.policyCategories + [.other], id: \.self) { category in
-                        Picker(selection: category == .other
-                            ? $model.settings.audioLanguagePreference
-                            : audioBinding(for: category)
-                        ) {
-                            ForEach(Self.audioOptions, id: \.self) { preference in
-                                audioName(preference).tag(preference)
+                    SettingsDescribedControl {
+                        Picker("Time before the end", selection: $model.settings.upNextLeadSeconds) {
+                            ForEach(PlaybackSettings.upNextLeadSecondsOptions, id: \.self) {
+                                Text("\($0) sec").tag($0)
                             }
-                        } label: {
-                            SeparateSettingLabel(category: category)
                         }
-                        .settingsSearchAnchor(category == .other ? "audio-language" : "audio-language-\(category)")
+                        .settingsSearchAnchor("up-next-lead")
+                    } description: {
+                        Text("When credits can't be detected")
                     }
                 }
-                Toggle(
-                    "Remember audio language per series",
-                    isOn: $model.settings.rememberAudioTrackPerSeries
-                )
-                .settingsSearchAnchor("remember-audio")
-                Toggle(
-                    "Remember subtitles per series",
-                    isOn: $model.settings.rememberSubtitleTrackPerSeries
-                )
-                .settingsSearchAnchor("subtitle-remember")
             }
-            .settingsSearchGroup(
-                ["audio-language", "audio-separate", "remember-audio", "subtitle-remember"]
-                    + Self.policyCategories.map { "audio-language-\($0.rawValue)" }
+            .settingsSearchGroup(["autoplay-next-episode", "autoplay-next-playlist", "show-up-next-card", "up-next-lead"])
+        case .video:
+            connectedCards(section) {
+                VideoUpscalingControl(selection: $model.settings.videoUpscaling)
+                if AppReleaseChannel.current.isBeta {
+                    DolbyVisionFELConversionControl(isOn: $model.settings.dolbyVisionFELConversion)
+                }
+            } second: {
+                PlaybackReadAheadControl()
+                    .settingsSearchAnchor("read-ahead")
+                LivePlaybackBufferControl()
+                    .settingsSearchAnchor("live-buffer")
+            }
+            .settingsSearchGroup(["video-upscaling", "read-ahead", "live-buffer"])
+        case .streaming:
+            PlozziOSStreamingSettings(
+                settings: $model.settings.streaming, hasCompatibleServer: hasStreamingServer,
+                support: streamingSupport,
+                onShowAdvanced: { showsAdvancedStreaming = true }
             )
-            SettingsSectionGroup("Audio") {
+        case .audio:
+            connectedCards(section) {
+                audioLanguageControls
+            } second: {
                 LosslessAudioControl()
                     .settingsSearchAnchor("lossless-audio")
+                Toggle("Background Audio", isOn: $model.settings.backgroundAudio)
+                    .settingsSearchAnchor("background-audio")
                 SettingsDescribedControl {
                     Toggle("Identify songs", isOn: $model.settings.identifySongs)
                 } description: {
@@ -2644,29 +2669,25 @@ struct PlozziOSPlaybackSettingsView: View {
                 }
                 .settingsSearchAnchor("identify-songs")
             }
-            .settingsSearchGroup(["lossless-audio", "identify-songs"])
-            if AppReleaseChannel.current.isBeta {
-                SettingsSectionGroup("Video") {
-                    SettingsDescribedControl {
-                        Toggle("P7 FEL → P8.1 conversion", isOn: $model.settings.dolbyVisionFELConversion)
-                    } description: {
-                        Text("Approximates enhancement-layer brightness without full FEL reconstruction. Turn off to use HDR10.")
-                    }
-                }
-            }
-            SettingsSectionGroup("Discs") {
+            .settingsSearchGroup(
+                ["audio-language", "audio-separate", "remember-audio", "lossless-audio", "background-audio", "identify-songs"]
+                    + Self.policyCategories.map { "audio-language-\($0.rawValue)" }
+            )
+        case .discs:
+            SettingsSectionGroup(section.title) {
                 SettingsDescribedControl {
                     Picker("Disc playback", selection: $model.settings.discPlayback) {
                         ForEach(DiscPlaybackBehavior.allCases, id: \.self) {
                             Text($0.title).tag($0)
                         }
                     }
+                    .settingsSearchAnchor("disc-playback")
                 } description: {
                     Text(DiscPlaybackBehavior.settingsNotice)
                 }
-                .settingsSearchAnchor("disc-playback")
             }
             .settingsSearchGroup(["disc-playback"])
+        case .advanced:
             SettingsSectionGroup {
                 Button { showsAdvancedPlayback = true } label: {
                     SettingsDisclosureLabel { Text("Advanced") }
@@ -2675,17 +2696,53 @@ struct PlozziOSPlaybackSettingsView: View {
                 .accessibilityIdentifier("playback-advanced")
             }
         }
-        .settingsPageSurface()
-        .navigationTitle("Playback")
-        .navigationDestination(isPresented: $showsSkipMarkerSettings) {
-            SkipMarkerSettingsView(model: model)
+    }
+
+    private func connectedCards<First: View, Second: View>(
+        _ section: PlaybackFormSection, @ViewBuilder first: () -> First, @ViewBuilder second: () -> Second
+    ) -> some View {
+        VStack(spacing: SettingsFormMetrics.connectedGroupSpacing) {
+            SettingsSectionGroup(section.title, content: first)
+                .connectedCard(first: true, last: false)
+            SettingsSectionGroup(content: second)
+                .connectedCard(first: false, last: true)
         }
-        .navigationDestination(isPresented: $showsAdvancedStreaming) {
-            PlozziOSAdvancedStreamingSettings(settings: $model.settings.streaming, support: streamingSupport)
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder private var audioLanguageControls: some View {
+        if audioPolicy.overrides.isEmpty {
+            Picker("Preferred audio language", selection: $model.settings.audioLanguagePreference) {
+                ForEach(Self.audioOptions, id: \.self) { preference in
+                    audioName(preference).tag(preference)
+                }
+            }
+            .settingsSearchAnchor("audio-language")
         }
-        .navigationDestination(isPresented: $showsAdvancedPlayback) {
-            PlaybackAdvancedSettingsView()
+        Toggle("Set separately for movies, TV shows & anime", isOn: audioOverridesEnabled)
+            .settingsSearchAnchor(
+                "audio-separate", fallbackFor: audioPolicy.overrides.isEmpty
+                    ? Self.policyCategories.map { "audio-language-\($0.rawValue)" } : []
+            )
+        if !audioPolicy.overrides.isEmpty {
+            ForEach(Self.policyCategories + [.other], id: \.self) { category in
+                Picker(selection: category == .other
+                    ? $model.settings.audioLanguagePreference
+                    : audioBinding(for: category)
+                ) {
+                    ForEach(Self.audioOptions, id: \.self) { preference in
+                        audioName(preference).tag(preference)
+                    }
+                } label: {
+                    SeparateSettingLabel(category: category)
+                }
+                .settingsSearchAnchor(category == .other ? "audio-language" : "audio-language-\(category.rawValue)")
+            }
         }
+        Toggle("Remember audio language per series", isOn: $model.settings.rememberAudioTrackPerSeries)
+            .settingsSearchAnchor("remember-audio")
     }
 
     private var audioOverridesEnabled: Binding<Bool> {
@@ -2732,6 +2789,7 @@ private struct PlozziOSSubtitleSettingsView: View {
     @Bindable var behavior: SubtitleBehaviorModel
     @Bindable var policy: SubtitlePolicyModel
     @Bindable var style: SubtitleStyleModel
+    @Bindable var playback: PlaybackSettingsModel
     @State private var showsSubtitleStyle = false
     @State private var showsLiveSubtitleStyle = false
 
@@ -2748,12 +2806,8 @@ private struct PlozziOSSubtitleSettingsView: View {
                 .accessibilityIdentifier("subtitle-style")
             }
             SettingsSectionGroup("Live TV subtitle style") {
-                SettingsDescribedControl {
-                    Toggle("Use a separate style for Live TV", isOn: $style.usesSeparateLiveTVStyle)
-                } description: {
-                    Text("Use the same subtitle appearance everywhere, or choose a separate look for Live TV.")
-                }
-                .settingsSearchAnchor("live-subtitle-style")
+                Toggle("Use a separate style for Live TV", isOn: $style.usesSeparateLiveTVStyle)
+                    .settingsSearchAnchor("live-subtitle-style")
                 if style.usesSeparateLiveTVStyle {
                     Button { showsLiveSubtitleStyle = true } label: {
                         SettingsDisclosureLabel { Text("Customize Live TV subtitles") }
@@ -2796,6 +2850,8 @@ private struct PlozziOSSubtitleSettingsView: View {
                         .settingsSearchAnchor(category == .other ? "subtitle-default" : "subtitle-default-\(category)")
                     }
                 }
+                Toggle("Remember subtitles per series", isOn: $playback.settings.rememberSubtitleTrackPerSeries)
+                    .settingsSearchAnchor("subtitle-remember")
                 Toggle(
                     "Download subtitles automatically",
                     isOn: $behavior.settings.autoDownloadSubtitles
@@ -2811,8 +2867,7 @@ private struct PlozziOSSubtitleSettingsView: View {
                                     ? nil
                                     : $0
                             }
-                        ),
-                        prompt: Text(verbatim: "")
+                        )
                     )
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -2834,7 +2889,7 @@ private struct PlozziOSSubtitleSettingsView: View {
                 .settingsSearchAnchor("subtitle-sdh")
             }
             .settingsSearchGroup(
-                ["subtitle-default", "subtitle-separate", "subtitle-download", "subtitle-language", "subtitle-sdh"]
+                ["subtitle-default", "subtitle-separate", "subtitle-remember", "subtitle-download", "subtitle-language", "subtitle-sdh"]
                     + Self.policyCategories.map { "subtitle-default-\($0.rawValue)" }
             )
 

@@ -190,10 +190,14 @@ final class NightShiftModelTests: XCTestCase {
     /// and "1.5h" also assumed a period as the decimal separator.
     /// The locale is pinned: the runner's own region changes the abbreviation (`en_CA` writes "45 mins").
     func testFadeLabel() {
-        let english = Locale(identifier: "en_US")
-        XCTAssertEqual(NightShiftSettingsModel.fadeLabel(minutes: 45, locale: english), "45 min")
-        XCTAssertEqual(NightShiftSettingsModel.fadeLabel(minutes: 60, locale: english), "1 hr")
-        XCTAssertEqual(NightShiftSettingsModel.fadeLabel(minutes: 90, locale: english), "1 hr, 30 min")
+        let usEnglish = Locale(identifier: "en_US")
+        XCTAssertEqual(NightShiftSettingsModel.fadeLabel(minutes: 45, locale: usEnglish), "45 min")
+        XCTAssertEqual(NightShiftSettingsModel.fadeLabel(minutes: 60, locale: usEnglish), "1 hr")
+        XCTAssertEqual(NightShiftSettingsModel.fadeLabel(minutes: 90, locale: usEnglish), "1 hr, 30 min")
+        XCTAssertEqual(
+            NightShiftSettingsModel.fadeLabel(minutes: 90),
+            NightShiftSettingsModel.fadeLabel(minutes: 90, locale: .current)
+        )
     }
 
     func testFadeLabelUsesExplicitAppLocale() {

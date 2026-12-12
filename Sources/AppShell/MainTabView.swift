@@ -2,6 +2,7 @@
 import SwiftUI
 import AppRuntime
 import CoreModels
+import CoreSecureStore
 import CoreNetworking
 import CoreUI
 import CrashReporting
@@ -275,9 +276,8 @@ struct MainTabView: View {
             Color.clear
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
-                .onChange(of: TopShelfSettingsModel.shared.settings, initial: true) { _, settings in
-                    TopShelfPublisher.settingsDidChange(settings)
-                    guard settings.isEnabled else { return }
+                .onChange(of: runtime.topShelf.authorizationID, initial: true) { _, authorization in
+                    guard authorization != nil else { return }
                     runtime.homeViewModel.existingValue(forKey: runtime.scopeKey)?.publishCurrentContent()
                 }
         }
@@ -1116,6 +1116,52 @@ struct MainTabView: View {
         )
     }
 
+    @Environment(ProfilesModel.self) private var sourceProfiles: ProfilesModel?
+
+    private func sourceScope(for profile: Profile) -> ProfileLibrariesScope {
+        ProfileLibrariesScope(
+            accounts: accountsProviders.accounts, activeProfile: profile,
+            discoveredLibraries: librariesStore.state, refreshingLibraryAccountIDs: librariesStore.refreshingAccountIDs,
+            unreachableLibraryAccountIDs: librariesStore.unreachableAccountIDs, libraryFailures: librariesStore.failures,
+            reloadLibraries: { await reloadLibrariesFromCurrentScope() }, homeVisibility: homeVisibility,
+            isAccountIncludedInActiveProfile: { sourceProfiles?.activeProfileID == profile.id && isAccountIncludedInActiveProfile($0) },
+            onSetAccountIncluded: { id, enabled in
+                guard sourceProfiles?.activeProfileID == profile.id else { return }
+                onSetAccountIncluded(id, enabled)
+                scheduleLibraryReloadFromCurrentScope(changedAccountID: id)
+            }, onAddAccount: onAddAccount, onAddUser: onAddUser, plexHomeUsersFetcher: plexHomeUsersFetcher,
+            onSelectPlexHomeUser: onSelectPlexHomeUser, onRescanShare: onRescanShare,
+            connectedIPTVMode: accountsProviders.connectedIPTVMode(accountID:)
+        )
+    }
+
+    private func profileLiveSection(_ presentation: LiveTVSourcesView.Presentation) -> some View {
+        LiveTVShellSourcesDestination(
+            profileID: activeProfile.id, preferencesNamespace: liveTVPreferencesNamespace,
+            accountsProviders: accountsProviders, connectServer: onAddAccount,
+            didConfigurePlaylist: onConfiguredIPTVPlaylist, isProfileAuthorized: isLiveTVProfileAuthorized,
+            sourcePresentation: presentation
+        )
+    }
+
+    private func sourceDestination(_ accountID: String, canManage: @escaping @MainActor () -> Bool) -> AnyView {
+        let profile = activeProfile
+        let owner = sourceProfiles
+        let pin = owner?.parentalPIN
+        let selection = owner?.selectionGeneration
+        return AnyView(ProfileSourceDetail(
+            profileID: profile.id, accountID: accountID, scope: { sourceScope(for: profile) },
+            isAuthorized: {
+                canManage() && isLiveTVProfileAuthorized() && owner?.activeProfileID == profile.id
+                    && owner?.selectionGeneration == selection
+                    && owner?.activeProfile.effectiveLockRevision == profile.effectiveLockRevision
+                    && owner?.activeProfile.effectiveKidsProfileRevision == profile.effectiveKidsProfileRevision
+                    && owner?.parentalPIN == pin
+            // Its Live TV controls live in Settings > Live TV > TV Sources, not again here.
+            }, liveControls: { EmptyView() }
+        ).environment(owner))
+    }
+
     private var settingsViewContent: some View {
             SettingsView(
                 subtitleBehavior: subtitleBehaviorModel,
@@ -1135,6 +1181,13 @@ struct MainTabView: View {
                 trakt: trakt,
                 simkl: simkl,
                 wetrakr: wetrakr,
+                publicMetaDB: syncServices.publicMetaDB,
+                makePublicMetaDBHistoryImport: syncServices.makePublicMetaDBHistoryImport,
+                makeTraktHistoryImport: syncServices.makeTraktHistoryImport,
+                makeSimklHistoryImport: syncServices.makeSimklHistoryImport,
+                makeWetrakrHistoryImport: syncServices.makeWetrakrHistoryImport,
+                makeAniListHistoryImport: syncServices.makeAniListHistoryImport,
+                makeMALHistoryImport: syncServices.makeMALHistoryImport,
                 seer: seer,
                 anilist: anilist,
                 mal: mal,
@@ -1285,6 +1338,8 @@ struct MainTabView: View {
     private var musicTabContent: some View {
         MusicAvailabilityScope(
             availability: musicAvailability,
+            accounts: accounts,
+            profileID: activeProfile.id,
             controller: audioController,
             authenticatedHTTPResolver: authenticatedHTTPResolver,
             appTheme: themeModel.theme,
@@ -1441,7 +1496,9 @@ struct MainTabView: View {
         case .music:
             return AnyView(musicTabContent)
         case .settings:
-            return AnyView(settingsTabContent)
+            // Give this native tab its own navigation root, independent of a
+            // detail pushed in the previous tab. Settings still owns its subpages.
+            return AnyView(NavigationStack { settingsTabContent })
         case .allLibraries, .library:
             guard let libraryEntry else {
                 return AnyView(homeTabContent(isActive: isActive))
@@ -1854,6 +1911,17 @@ struct MainTabView: View {
                 }
             )
         }
+        .background {
+            LiveTVLinkOpenRouter {
+                guard activeNavigationDestinations.contains(.liveTV), isLiveTVProfileAuthorized() else { return false }
+                if navigationStyle == .tabBar {
+                    selectedTab.wrappedValue = .liveTV
+                } else {
+                    libraryNavigationSelection.wrappedValue = .liveTV
+                }
+                return true
+            }
+        }
         #if DEBUG
         .background {
             LiveTVDebugRemoteOpenRouter {
@@ -2001,6 +2069,13 @@ struct MainTabView: View {
         let _ = plozzPrintChanges { Self._printChanges() }
         let _ = PlozzBodyRate.tick("MainTabView")
         return playbackShell
+        .homeAmbientGradientScope(homeRuntime.scopeKey)
+        .environment(\.profileSourceGuideStore, { id in
+            guard sourceProfiles?.activeProfileID == id, activeProfile.id == id else { return nil }
+            return LiveTVSourceStorage.approvalAwareStore(profileID: id, namespace: liveTVPreferencesNamespace)
+        })
+        .environment(\.profileSourceDestination, sourceDestination)
+        .environment(\.profileSourcePlaylists, { AnyView(profileLiveSection(.profilePlaylists)) })
         #if os(tvOS)
         .background(
             TVProfilePlaybackPresence(
@@ -2025,6 +2100,14 @@ struct MainTabView: View {
                 accounts: currentAccounts()
             )
         })
+        .environment(\.mediaRequestAudio, MediaRequestAudioActions(
+            state: { [seer] item in await seer.requestAudioState(for: item) },
+            select: { [seer] audio, item in seer.selectRequestAudio(audio, for: item) },
+            switchToBestAvailable: { [seer] item in
+                seerRequestResult(await seer.switchToBestAvailable(item), actingName: seer.requestAccountName)
+            },
+            selectVideo: { [seer] video, item in seer.selectRequestVideo(video, for: item) }
+        ))
         .environment(
             \.seasonRequestContextID,
             "\(seer.connectionRevision)|\(activeProfile.id)|\(activeProfile.seerrUserID.map(String.init) ?? "admin")|\(activeProfile.seerrServerIdentity?.canonicalURL ?? "")"
@@ -2067,6 +2150,7 @@ struct MainTabView: View {
         .environment(musicPlayerModel)
         .environment(uiDensityModel)
         .environment(cardStyleModel)
+        .environment(playbackModel)
         .environment(\.discPlaybackDefault, playbackModel.settings.discPlayback)
         .environment(watchStatusIndicatorModel)
         .environment(navigationStyleModel)
@@ -2107,11 +2191,16 @@ struct MainTabView: View {
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled, showsMusicDestination else { return }
             await MusicLandingPrefetch.warm(
-                accounts: musicAvailability.detectedAccounts,
-                visibleLibraryIDs: musicAvailability.visibleLibraryIDs
+                accounts: musicAvailability.currentDetectedAccounts(in: accounts),
+                visibleLibraryIDs: musicAvailability.visibleLibraryIDs,
+                profileID: activeProfile.id
             )
         }
         .mediaItemActionHandler(mediaItemActionHandler)
+        .onChange(of: syncServices.publicMetaDB?.catalogNavigation?.id) { _, _ in
+            guard let item = syncServices.publicMetaDB?.consumeCatalogNavigation() else { return }
+            openTitleFromLiveTV(item)
+        }
         .liveTVGuideAutoUpdate(
             accountIDs: accounts.map(\.account.id),
             authorizationID: accountsProviders.liveTVAuthorizationID,
@@ -2153,10 +2242,10 @@ struct MainTabView: View {
     /// **app-wide disabled** libraries change. Music availability keys off the
     /// enabled (disabled) state, not the Home-only "Show on Home" bit, so hiding a
     /// library from Home no longer re-probes Music while disabling it does.
-    private var musicProbeKey: String {
-        let ids = accounts.map(\.account.connectionScopeKey).sorted()
-        let disabled = homeVisibility.visibility.disabledKeys.sorted()
-        return (ids + ["|", scenePhase == .active ? "active" : "inactive"] + disabled).joined(separator: ",")
+    private var musicProbeKey: [[String]] {
+        [[activeProfile.id, scenePhase == .active ? "active" : "inactive"],
+         accounts.map(MusicContext.viewerKey), accounts.map(\.account.connectionScopeKey),
+         homeVisibility.visibility.disabledKeys.sorted()]
     }
 }
 #endif

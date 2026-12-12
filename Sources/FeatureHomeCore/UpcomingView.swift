@@ -14,6 +14,10 @@
             @Environment(\.plozzNavigationContentInset) private var navigationInset
             @Environment(\.plozzTopNavigationContentInsets) private var topNavigationInsets
             @State private var didChooseCalendarDate = false
+            @State private var dateFocusRequest: UUID?
+            @State private var displayedWeek = Calendar.current.startOfDay(for: Date())
+            @State private var headerHeight: CGFloat = 0
+            @FocusState private var calendarIsFocused: Bool
         #elseif os(iOS)
             @Environment(\.horizontalSizeClass) private var sizeClass
             @Environment(\.plozzCardStyle) private var cardStyle
@@ -27,7 +31,6 @@
         #endif
         @State private var selectedDay = Calendar.current.startOfDay(for: Date())
         @State private var showingCalendar = false
-        @State private var didScrollInitially = false
         private let interval: DateInterval
         private let trailingToolbar: TrailingToolbar
 
@@ -52,19 +55,37 @@
             let visibleReleases = upcomingAgendaReleases(model.visibleReleases)
             ScrollViewReader { proxy in
                 VStack(alignment: .leading, spacing: 20) {
-                    #if os(tvOS)
-                        HStack {
-                            Text("Upcoming").font(.title.bold())
-                            Spacer()
-                            toolbarControls
-                        }
-                        .padding(.horizontal, PlozzTheme.Metrics.screenPadding)
-                        .plozzActionButton(role: .secondary)
-                        .focusSection()
-                        .navigationEntryFocus(.fallback)
-                    #endif
                     HStack(alignment: .top, spacing: 0) {
                         ScrollView {
+                            #if os(tvOS)
+                            VStack(alignment: .leading, spacing: 20) {
+                                HStack {
+                                    Text("Upcoming").font(.title.bold())
+                                    Spacer()
+                                    toolbarControls
+                                }
+                                .plozzActionButton(role: .secondary)
+                                .focusSection()
+                                .navigationEntryFocus(.fallback)
+                                .id("upcoming.header")
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                                UpcomingTVAgenda(
+                                    model: model,
+                                    selectedDay: Binding(get: { selectedDay }, set: requestDateScroll),
+                                    displayedWeek: $displayedWeek,
+                                    interval: calendarInterval, hasReleases: !visibleReleases.isEmpty,
+                                    minimumLastDayHeight: visibleReleases.isEmpty
+                                        ? max(0, agendaHeight - headerHeight - 20) : agendaHeight,
+                                    contentWidth: agendaContentWidth,
+                                    focusRequest: dateFocusRequest,
+                                    onFocusRequestHandled: { request in
+                                        if dateFocusRequest == request { dateFocusRequest = nil }
+                                    }
+                                )
+                            }
+                            .padding(.vertical)
+                            .padding(.horizontal, PlozzTheme.Metrics.screenPadding + metrics.railShadowClearance)
+                            #else
                             UpcomingAgenda(
                                 model: model, selectedDay: selectedDay,
                                 minimumLastDayHeight: agendaHeight, contentWidth: agendaContentWidth
@@ -83,11 +104,9 @@
                             #endif
                             .opacity(visibleReleases.isEmpty ? 0 : 1)
                             .accessibilityHidden(visibleReleases.isEmpty)
-                            #if os(tvOS)
-                            .padding(.vertical)
-                            .padding(.horizontal, PlozzTheme.Metrics.screenPadding + metrics.railShadowClearance)
                             #endif
                         }
+                        #if os(iOS)
                         .overlay {
                             if visibleReleases.isEmpty {
                                 UpcomingFeedStatus(model: model)
@@ -95,7 +114,6 @@
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                             }
                         }
-                        #if os(iOS)
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .onGeometryChange(for: CGSize.self) { $0.size } action: { agendaSize = $0 }
                         .contentMargins(.horizontal, agendaInset, for: .scrollContent)
@@ -136,16 +154,13 @@
                             guard let request = dateScrollRequest else { return }
                             await Task.yield()
                             guard !Task.isCancelled, dateScrollRequest == request else { return }
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
-                                proxy.scrollTo(selectedDay, anchor: .top)
-                            }
-                        }
-                        .task(id: visibleReleases.isEmpty) {
-                            if !visibleReleases.isEmpty, !didScrollInitially {
-                                await Task.yield()
-                                guard !Task.isCancelled else { return }
-                                didScrollInitially = true
-                                proxy.scrollTo(selectedDay, anchor: .top)
+                            if model.visibleReleases.contains(where: { $0.date >= selectedDay }) {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                                    proxy.scrollTo(selectedDay, anchor: .top)
+                                }
+                            } else {
+                                proxy.scrollTo("upcoming.header", anchor: .top)
+                                calendarIsFocused = true
                             }
                         }
                         #endif
@@ -189,7 +204,7 @@
                 .sheet(isPresented: $showingCalendar, onDismiss: {
                     if didChooseCalendarDate {
                         didChooseCalendarDate = false
-                        dateScrollRequest = UUID()
+                        requestDateScroll(to: selectedDay)
                     }
                 }) {
                     UpcomingCalendar(selectedDay: Binding(
@@ -198,10 +213,7 @@
                             selectedDay = Calendar.current.startOfDay(for: $0)
                             didChooseCalendarDate = true
                         }
-                    ), interval: DateInterval(
-                        start: min(interval.end, max(interval.start, Calendar.current.startOfDay(for: Date()))),
-                        end: interval.end
-                    ))
+                    ), interval: calendarInterval)
                 }
                 #endif
             }
@@ -226,6 +238,9 @@
             .accessibilityValue(Text(selectedDay, format: .dateTime.month().day()))
             .accessibilityIdentifier("upcoming.calendar")
             .help(calendarActionTitle)
+            #if os(tvOS)
+            .focused($calendarIsFocused)
+            #endif
             #if os(iOS)
             .accessibilityAddTraits(showsInlineCalendar ? .isSelected : [])
             .popover(isPresented: $showingCalendar) {
@@ -247,6 +262,31 @@
             #endif
         }
 
+        private func requestDateScroll(to day: Date) {
+            #if os(iOS)
+            todayDetent.prepareForDateScroll()
+            scrollPosition.isPositionedByUser = true
+            #endif
+            selectedDay = Calendar.current.startOfDay(for: day)
+            #if os(tvOS)
+            displayedWeek = selectedDay
+            let hasDestination = model.visibleReleases.contains { $0.date >= selectedDay }
+            dateFocusRequest = hasDestination ? UUID() : nil
+            #else
+            hasScrolledAgenda = false
+            #endif
+            dateScrollRequest = UUID()
+        }
+
+        #if os(tvOS)
+        private var calendarInterval: DateInterval {
+            DateInterval(
+                start: min(interval.end, max(interval.start, Calendar.current.startOfDay(for: Date()))),
+                end: interval.end
+            )
+        }
+        #endif
+
         #if os(iOS)
         private var calendarSelection: Binding<Date> {
             Binding(
@@ -258,18 +298,10 @@
             )
         }
 
-        private func requestDateScroll(to day: Date) {
-            todayDetent.prepareForDateScroll()
-            scrollPosition.isPositionedByUser = true
-            selectedDay = Calendar.current.startOfDay(for: day)
-            hasScrolledAgenda = false
-            dateScrollRequest = UUID()
-        }
-
         private var agendaMetrics: PlozzMetrics {
             guard sizeClass == .compact else { return metrics }
-            return PlozziOSHomeRailLayout<EmptyView>.posterMetrics(
-                in: agendaSize.width,
+            return PlozziOSPosterGridLayout.compactAgendaMetrics(
+                viewport: agendaSize.width,
                 inset: PlozziOSMediaRailLayout.pageInset(for: sizeClass, usesDesktopSizing: metrics.usesDesktopSizing),
                 metrics: metrics, cardStyle: cardStyle
             )
@@ -321,6 +353,42 @@
             }
         #endif
     }
+
+    #if os(tvOS)
+    private struct UpcomingTVAgenda: View {
+        let model: UpcomingFeedModel
+        @Binding var selectedDay: Date
+        @Binding var displayedWeek: Date
+        let interval: DateInterval
+        let hasReleases: Bool
+        let minimumLastDayHeight: CGFloat
+        let contentWidth: CGFloat
+        let focusRequest: UUID?
+        let onFocusRequestHandled: (UUID) -> Void
+        @Environment(\.plozzMetrics) private var metrics
+        @State private var weekHeight: CGFloat = 0
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: metrics.rowSpacing) {
+                UpcomingWeekCalendar(selectedDay: $selectedDay, displayedWeek: $displayedWeek, interval: interval)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { weekHeight = $0 }
+                if hasReleases {
+                    UpcomingAgenda(
+                        model: model, selectedDay: selectedDay,
+                        minimumLastDayHeight: minimumLastDayHeight, contentWidth: contentWidth,
+                        focusRequest: focusRequest, onFocusRequestHandled: onFocusRequestHandled
+                    )
+                } else {
+                    UpcomingFeedStatus(model: model)
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: max(0, minimumLastDayHeight - weekHeight - metrics.rowSpacing)
+                        )
+                }
+            }
+        }
+    }
+    #endif
 
     private func upcomingAgendaReleases(_ releases: [UpcomingRelease]) -> [UpcomingRelease] {
         #if os(tvOS)
@@ -425,6 +493,8 @@
         let selectedDay: Date
         let minimumLastDayHeight: CGFloat
         let contentWidth: CGFloat
+        var focusRequest: UUID?
+        var onFocusRequestHandled: ((UUID) -> Void)?
         @Environment(\.plozzMetrics) private var metrics
         @Environment(\.plozzCardStyle) private var cardStyle
 
@@ -488,9 +558,10 @@
             }
             .scrollTargetLayout()
             #else
-            VStack(alignment: .leading, spacing: metrics.rowSpacing) {
+            LazyVStack(alignment: .leading, spacing: metrics.rowSpacing) {
                 dateGroupContent(days, groups: groups, columns: columns, metrics: metrics, width: width)
             }
+            .focusSection()
             #endif
         }
 
@@ -498,15 +569,30 @@
             _ days: [Date], groups: [Date: [UpcomingRelease]],
             columns: [GridItem], metrics: PlozzMetrics, width: CGFloat
         ) -> some View {
-            ForEach(days, id: \.self) { day in
+            let focusTargetID = model.visibleReleases.first { $0.date >= selectedDay }?.id
+            return ForEach(days, id: \.self) { day in
                 Group {
                     #if os(tvOS)
                     MediaRowSection(title: dayTitle(day), leadingInset: 0) {
                         if let releases = groups[day], !releases.isEmpty {
-                            releaseGrid(releases, columns: columns, metrics: metrics, width: width)
-                                .padding(.leading, metrics.cardRowLeadingPadding(0, cardStyle: cardStyle))
-                                .padding(.top, metrics.railTopPadding)
-                                .padding(.bottom, metrics.railVerticalPadding)
+                            MediaRowScroll(
+                                metrics: metrics,
+                                leadingInset: metrics.cardRowLeadingPadding(0, cardStyle: cardStyle),
+                                trailingInset: PlozzTheme.Metrics.screenPadding
+                            ) {
+                                ForEach(releases) { release in
+                                    UpcomingReleaseCard(
+                                        release: release,
+                                        focusRequest: release.id == focusTargetID ? focusRequest : nil,
+                                        onFocusRequestHandled: onFocusRequestHandled
+                                    )
+                                        .frame(width: width)
+                                        .contextMenu { Button("Hide title") { model.hide(release) } }
+                                        .navigationEntryFocus(day >= selectedDay ? .content : nil)
+                                }
+                            }
+                            .padding(.top, metrics.railTopClearanceOffset)
+                            .padding(.bottom, metrics.railBottomClearanceOffset)
                         }
                     }
                     .environment(\.plozzNavigationContentInset, 0)
@@ -650,6 +736,8 @@
 
     private struct UpcomingReleaseCard: View {
         let release: UpcomingRelease
+        var focusRequest: UUID?
+        var onFocusRequestHandled: ((UUID) -> Void)?
         @Environment(\.mediaItemNavigator) private var navigate
         #if os(iOS)
             @Environment(\.mediaItemArtworkNavigator) private var navigateArtwork
@@ -669,7 +757,11 @@
 
         private var card: some View {
             PosterCardView(
-                item: release.item, style: .poster, captionSubtitle: release.posterSubtitle
+                item: release.item, style: .poster, captionSubtitle: release.posterSubtitle,
+                focusRequest: focusRequest,
+                onFocusRequestHandled: {
+                    if let focusRequest { onFocusRequestHandled?(focusRequest) }
+                }
             ) { navigate?(release.item) }
         }
     }
@@ -767,6 +859,9 @@
         private func calendarCell(_ day: Date) -> some View {
             let calendar = Calendar.current
             return calendarControl(dayButton(day))
+                .modifier(UpcomingDateSelectionBackground(
+                    isSelected: calendar.isDate(day, inSameDayAs: selectedDay)
+                ))
                 .disabled(day < interval.start || day >= interval.end)
                 .accessibilityAddTraits(calendar.isDate(day, inSameDayAs: selectedDay) ? .isSelected : [])
                 .accessibilityLabel(Text(day, format: .dateTime.weekday().month().day()))
@@ -787,7 +882,6 @@
 
         private func dayButton(_ day: Date) -> some View {
             let isToday = Calendar.current.isDateInToday(day)
-            let isSelected = Calendar.current.isDate(day, inSameDayAs: selectedDay)
             return Button {
                 selectedDay = day
                 dismiss()
@@ -810,8 +904,8 @@
                     }
             }
             .buttonBorderShape(.roundedRectangle(radius: 16))
-            .plozzActionButton(role: isSelected ? .primary : .secondary)
-            .tint(palette.primaryText.opacity(isSelected ? 0.3 : 1))
+            .plozzActionButton(role: .secondary)
+            .tint(palette.primaryText)
         }
         #endif
     }

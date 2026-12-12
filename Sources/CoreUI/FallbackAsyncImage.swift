@@ -56,9 +56,11 @@ public struct FallbackAsyncImage<Content: View, Placeholder: View>: View {
     private let onResolveReference: ((ArtworkReference?) -> Void)?
     private let pinIdentity: String?
     private let sharedResolutionIdentity: String?
+    private let lookupIdentity: String?
     private let content: (Image) -> Content
     private let placeholder: () -> Placeholder
     private var showsPlaceholderWhileLoading = false
+    private var revealsColdPoster = false
 
     public init(
         references: [ArtworkReference],
@@ -72,6 +74,7 @@ public struct FallbackAsyncImage<Content: View, Placeholder: View>: View {
         onResolveReference: ((ArtworkReference?) -> Void)? = nil,
         pinIdentity: String? = nil,
         sharedResolutionIdentity: String? = nil,
+        lookupIdentity: String? = nil,
         @ViewBuilder content: @escaping (Image) -> Content,
         @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
@@ -86,31 +89,38 @@ public struct FallbackAsyncImage<Content: View, Placeholder: View>: View {
         self.onResolveReference = onResolveReference
         self.pinIdentity = pinIdentity
         self.sharedResolutionIdentity = sharedResolutionIdentity
+        self.lookupIdentity = lookupIdentity
         self.content = content
         self.placeholder = placeholder
     }
 
     public var body: some View {
         #if canImport(UIKit)
-        ArtworkPolicyReader(policy: artworkPolicy) { policy in
-            FilteredArtworkImage(
-                references: references,
-                prefersPrimaryReference: prefersPrimaryReference,
-                prefersLandscape: prefersLandscape,
-                maxAspectRatio: maxAspectRatio,
-                variant: variant,
-                previewVariant: previewVariant,
-                asyncFallbackURL: asyncFallbackURL,
-                prefersOnlineArtwork: policy.prefersOnlineArtwork,
-                providerPolicyIdentity: policy.identity,
-                onResolveReference: onResolveReference,
-                pinIdentity: pinIdentity,
-                sharedResolutionIdentity: sharedResolutionIdentity,
-                showsPlaceholderWhileLoading: showsPlaceholderWhileLoading,
-                content: .image(content),
-                placeholder: placeholder
-            )
-            .id(policy.identity)
+        ArtworkPolicyReader(policy: artworkPolicy) { policy, sourceReady in
+            if sourceReady {
+                FilteredArtworkImage(
+                    references: references,
+                    prefersPrimaryReference: prefersPrimaryReference,
+                    prefersLandscape: prefersLandscape,
+                    maxAspectRatio: maxAspectRatio,
+                    variant: variant,
+                    previewVariant: previewVariant,
+                    asyncFallbackURL: asyncFallbackURL,
+                    prefersOnlineArtwork: policy.prefersOnlineArtwork,
+                    providerPolicyIdentity: policy.identity,
+                    onResolveReference: onResolveReference,
+                    pinIdentity: pinIdentity,
+                    sharedResolutionIdentity: sharedResolutionIdentity,
+                    lookupIdentity: lookupIdentity,
+                    showsPlaceholderWhileLoading: showsPlaceholderWhileLoading,
+                    revealsColdPoster: revealsColdPoster,
+                    content: .image(content),
+                    placeholder: placeholder
+                )
+                .id(displayIdentity(policy))
+            } else {
+                placeholder()
+            }
         }
         #else
         SequentialAsyncImage(
@@ -133,58 +143,92 @@ public struct FallbackAsyncImage<Content: View, Placeholder: View>: View {
         return copy
     }
 
+    func revealingVisiblePoster() -> Self {
+        var copy = self
+        copy.revealsColdPoster = true
+        return copy
+    }
+
     #if canImport(UIKit)
     /// Reports the bitmap actually painted, including cached seeds and upgrades.
     public func reportingHeroArtwork(id: String?) -> some View {
-        ArtworkPolicyReader(policy: artworkPolicy) { policy in
-            FilteredArtworkImage(
-                references: references,
-                prefersPrimaryReference: prefersPrimaryReference,
-                prefersLandscape: prefersLandscape,
-                maxAspectRatio: maxAspectRatio,
-                variant: variant,
-                previewVariant: previewVariant,
-                asyncFallbackURL: asyncFallbackURL,
-                prefersOnlineArtwork: policy.prefersOnlineArtwork,
-                providerPolicyIdentity: policy.identity,
-                onResolveReference: onResolveReference,
-                pinIdentity: pinIdentity,
-                sharedResolutionIdentity: sharedResolutionIdentity,
-                reportedHeroID: id,
-                showsPlaceholderWhileLoading: showsPlaceholderWhileLoading,
-                content: .image(content),
-                placeholder: placeholder
-            )
-            .id(policy.identity)
+        ArtworkPolicyReader(policy: artworkPolicy) { policy, sourceReady in
+            if sourceReady {
+                FilteredArtworkImage(
+                    references: references,
+                    prefersPrimaryReference: prefersPrimaryReference,
+                    prefersLandscape: prefersLandscape,
+                    maxAspectRatio: maxAspectRatio,
+                    variant: variant,
+                    previewVariant: previewVariant,
+                    asyncFallbackURL: asyncFallbackURL,
+                    prefersOnlineArtwork: policy.prefersOnlineArtwork,
+                    providerPolicyIdentity: policy.identity,
+                    onResolveReference: onResolveReference,
+                    pinIdentity: pinIdentity,
+                    sharedResolutionIdentity: sharedResolutionIdentity,
+                    lookupIdentity: lookupIdentity,
+                    reportedHeroID: id,
+                    showsPlaceholderWhileLoading: showsPlaceholderWhileLoading,
+                    content: .image(content),
+                    placeholder: placeholder
+                )
+                .id(displayIdentity(policy))
+            } else {
+                placeholder()
+            }
         }
     }
 
     /// Supplies the resolver's initial cached bitmap directly to native artwork,
     /// retaining one content identity while an uncached image arrives. The key
     /// identifies the displayed resolution, including its source/policy boundary.
-    func resolvedBitmap<ResolvedContent: View>(
+    public func resolvedBitmap<ResolvedContent: View>(
+        reportingHeroArtwork id: String? = nil,
+        replay: ArtworkBitmapReplay? = nil,
         @ViewBuilder content: @escaping (UIImage?, String?) -> ResolvedContent
     ) -> some View {
-        ArtworkPolicyReader(policy: artworkPolicy) { policy in
-            FilteredArtworkImage(
-                references: references,
-                prefersPrimaryReference: prefersPrimaryReference,
-                prefersLandscape: prefersLandscape,
-                maxAspectRatio: maxAspectRatio,
-                variant: variant,
-                previewVariant: previewVariant,
-                asyncFallbackURL: asyncFallbackURL,
-                prefersOnlineArtwork: policy.prefersOnlineArtwork,
-                providerPolicyIdentity: policy.identity,
-                onResolveReference: onResolveReference,
-                pinIdentity: pinIdentity,
-                sharedResolutionIdentity: sharedResolutionIdentity,
-                showsPlaceholderWhileLoading: showsPlaceholderWhileLoading,
-                content: .bitmap(content),
-                placeholder: { EmptyView() }
-            )
-            .id(policy.identity)
+        ArtworkPolicyReader(policy: artworkPolicy) { policy, sourceReady in
+            let identity = displayIdentity(policy)
+            let previous = replay?.image(for: identity)
+            if sourceReady {
+                FilteredArtworkImage(
+                    references: references,
+                    prefersPrimaryReference: prefersPrimaryReference,
+                    prefersLandscape: prefersLandscape,
+                    maxAspectRatio: maxAspectRatio,
+                    variant: variant,
+                    previewVariant: previewVariant,
+                    asyncFallbackURL: asyncFallbackURL,
+                    prefersOnlineArtwork: policy.prefersOnlineArtwork,
+                    providerPolicyIdentity: policy.identity,
+                    onResolveReference: onResolveReference,
+                    pinIdentity: pinIdentity,
+                    sharedResolutionIdentity: sharedResolutionIdentity,
+                    lookupIdentity: lookupIdentity,
+                    reportedHeroID: id,
+                    showsPlaceholderWhileLoading: showsPlaceholderWhileLoading,
+                    content: .bitmap { image, key in
+                        content(image ?? previous, key)
+                            .onChange(of: image.map(ObjectIdentifier.init), initial: true) { _, _ in
+                                if let image { replay?.remember(image, for: identity) }
+                            }
+                    },
+                    placeholder: { EmptyView() }
+                )
+                .id(replay.map(ObjectIdentifier.init))
+            } else {
+                content(previous, nil)
+            }
         }
+    }
+
+    private func displayIdentity(_ policy: ArtworkPresentationPolicy) -> ArtworkDisplayIdentity {
+        ArtworkDisplayIdentity(
+            subject: pinIdentity, policy: policy.identity, references: references,
+            variant: variant, maxAspectRatio: maxAspectRatio,
+            prefersPrimaryReference: prefersPrimaryReference, prefersLandscape: prefersLandscape
+        )
     }
     #endif
 }
@@ -220,6 +264,7 @@ extension FallbackAsyncImage where Content == ArtworkFillImage {
         asyncFallbackURL: (@Sendable () async -> URL?)? = nil,
         pinIdentity: String? = nil,
         sharedResolutionIdentity: String? = nil,
+        lookupIdentity: String? = nil,
         @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
         self.init(
@@ -233,6 +278,7 @@ extension FallbackAsyncImage where Content == ArtworkFillImage {
             onResolveReference: nil,
             pinIdentity: pinIdentity,
             sharedResolutionIdentity: sharedResolutionIdentity,
+            lookupIdentity: lookupIdentity,
             content: ArtworkFillImage.init,
             placeholder: placeholder
         )
@@ -248,6 +294,7 @@ extension FallbackAsyncImage where Content == ArtworkFillImage {
         asyncFallbackURL: (@Sendable () async -> URL?)? = nil,
         pinIdentity: String? = nil,
         sharedResolutionIdentity: String? = nil,
+        lookupIdentity: String? = nil,
         @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
         self.init(
@@ -261,6 +308,7 @@ extension FallbackAsyncImage where Content == ArtworkFillImage {
             onResolveReference: nil,
             pinIdentity: pinIdentity,
             sharedResolutionIdentity: sharedResolutionIdentity,
+            lookupIdentity: lookupIdentity,
             content: ArtworkFillImage.init,
             placeholder: placeholder
         )
@@ -329,10 +377,6 @@ private struct SequentialAsyncImage<Content: View, Placeholder: View>: View {
 /// poster. The provider, alias and presentation layers all had distinct identities
 /// and correct URLs; the collision existed only here, at the final image state.
 enum ArtworkResolveKey {
-    static func policyIdentity(_ settings: MetadataProviderSettings) -> String {
-        settings.artworkPolicyIdentity
-    }
-
     static func make(
         references: [ArtworkReference],
         variant: ArtworkImageVariant,
@@ -340,7 +384,8 @@ enum ArtworkResolveKey {
         pinIdentity: String?,
         providerPolicyIdentity: String = "default",
         prefersPrimaryReference: Bool = false,
-        prefersLandscape: Bool = false
+        prefersLandscape: Bool = false,
+        lookupIdentity: String? = nil
     ) -> String {
         (
             [
@@ -351,6 +396,7 @@ enum ArtworkResolveKey {
             ]
             + (prefersPrimaryReference ? ["primary-reference-first"] : [])
             + (prefersLandscape ? ["landscape-first"] : [])
+            + (lookupIdentity.map { ["lookup:\($0)"] } ?? [])
             + references.map(\.privacySafeIdentity)
         )
         .joined(separator: "\n")
@@ -426,6 +472,49 @@ enum ArtworkSeedMemo {
     }
 }
 
+/// Remembers what a destination actually displayed, not what a card prefetched.
+/// The decoded cache owns the pixels; a replay entry cannot extend their lifetime.
+@MainActor
+public final class ArtworkBitmapReplay {
+    private struct Entry { weak var image: UIImage? }
+    private var entries: [ArtworkDisplayIdentity: Entry] = [:]
+    private var order: [ArtworkDisplayIdentity] = []
+
+    public init() {}
+
+    /// Restore the detail preview under the same identity the source gate reads.
+    /// A visible page that finishes first always keeps its own selection.
+    public func preparePreview(
+        pinIdentity: String, references: [ArtworkReference], policy: ArtworkPresentationPolicy,
+        prefersLandscape: Bool, maxAspectRatio: CGFloat, asyncFallbackURL: @escaping @Sendable () async -> URL?
+    ) async {
+        let identity = ArtworkDisplayIdentity(
+            subject: pinIdentity, policy: policy.identity, references: references,
+            variant: .heroBackdrop, maxAspectRatio: maxAspectRatio, prefersLandscape: prefersLandscape
+        )
+        guard image(for: identity) == nil,
+              let preview = await ArtworkFirstPaintResolver.resolve(
+                references: references, variant: .heroPreview, maxAspectRatio: maxAspectRatio,
+                prefersLandscape: prefersLandscape, asyncOnlineURL: asyncFallbackURL,
+                prefersOnlineArtwork: policy.prefersOnlineArtwork, background: true
+              ), !Task.isCancelled, !prefersLandscape || preview.isLandscape,
+              image(for: identity) == nil else { return }
+        remember(preview.image, for: identity)
+    }
+
+    fileprivate func image(for identity: ArtworkDisplayIdentity) -> UIImage? {
+        entries[identity]?.image
+    }
+
+    fileprivate func remember(_ image: UIImage, for identity: ArtworkDisplayIdentity) {
+        if entries[identity] == nil {
+            if order.count == 120 { entries.removeValue(forKey: order.removeFirst()) }
+            order.append(identity)
+        }
+        entries[identity] = Entry(image: image)
+    }
+}
+
 private enum ResolvedArtworkContent<Content: View> {
     case image((Image) -> Content)
     case bitmap((UIImage?, String?) -> Content)
@@ -459,18 +548,20 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
     let onResolveReference: ((ArtworkReference?) -> Void)?
     /// Identity this view's picture belongs to (a show, a track).
     ///
-    /// Used to tell "better art for what is already up" apart from "a different
-    /// subject entirely". The first keeps its current picture on screen while the
-    /// replacement loads; the second must blank, or a recycled view would leave
-    /// the previous show's art showing under the new one's title.
+    /// Compatible enrichment retains the selected asset. A different subject or
+    /// policy receives a fresh display identity before its first frame.
     let pinIdentity: String?
     let sharedResolutionIdentity: String?
+    let lookupIdentity: String?
     let reportedHeroID: String?
     let showsPlaceholderWhileLoading: Bool
     let content: ResolvedArtworkContent<Content>
     let placeholder: () -> Placeholder
 
     @State private var image: UIImage?
+    @State private var posterAnchor: PendingPosterAnchor.Reference?
+    @State private var posterRevealFinished = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(tvOS)
     @Environment(\.artworkResolutionState) private var artworkResolution
     @Environment(\.detailEntranceSession) private var detailEntrance
@@ -490,6 +581,12 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
     @State private var loadedKey: String?
     @State private var displayedReference: ArtworkReference?
     @State private var selectedPrimaryPriority: Bool
+    @State private var selectedDisplayIdentity: ArtworkDisplayIdentity
+    /// Whether the painted image came from the async fallback lookup rather than
+    /// the item's own candidates. A hydrated candidate set supersedes a fallback
+    /// poster, but never a painted candidate: library cells keep the artwork the
+    /// viewer is already looking at while new candidates settle.
+    @State private var paintedFromFallback = false
     @Environment(\.heroArtworkDisplayReporter) private var heroArtworkReporter
 
     private struct ReportIdentity: Equatable {
@@ -513,8 +610,10 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
         onResolveReference: ((ArtworkReference?) -> Void)? = nil,
         pinIdentity: String? = nil,
         sharedResolutionIdentity: String? = nil,
+        lookupIdentity: String? = nil,
         reportedHeroID: String? = nil,
         showsPlaceholderWhileLoading: Bool = false,
+        revealsColdPoster: Bool = false,
         content: ResolvedArtworkContent<Content>,
         @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
@@ -530,11 +629,17 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
         self.onResolveReference = onResolveReference
         self.pinIdentity = pinIdentity
         self.sharedResolutionIdentity = sharedResolutionIdentity
+        self.lookupIdentity = lookupIdentity
         self.reportedHeroID = reportedHeroID
         self.showsPlaceholderWhileLoading = showsPlaceholderWhileLoading
         self.content = content
         self.placeholder = placeholder
         _selectedPrimaryPriority = State(initialValue: prefersPrimaryReference)
+        _selectedDisplayIdentity = State(initialValue: ArtworkDisplayIdentity(
+            subject: pinIdentity, policy: providerPolicyIdentity, references: references,
+            variant: variant, maxAspectRatio: maxAspectRatio,
+            prefersPrimaryReference: prefersPrimaryReference, prefersLandscape: prefersLandscape
+        ))
         // Seed synchronously from the decoded-image cache so an already-warmed card
         // renders its art on the very first frame — no async hop, no gray flash.
         //
@@ -552,7 +657,8 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
             pinIdentity: pinIdentity,
             providerPolicyIdentity: providerPolicyIdentity,
             prefersPrimaryReference: prefersPrimaryReference,
-            prefersLandscape: prefersLandscape
+            prefersLandscape: prefersLandscape,
+            lookupIdentity: lookupIdentity
         )
         let prepared = ArtworkSeedMemo.prepared(for: memoKey, variant: variant)
         let preparedPreview = previewVariant.flatMap { preview in
@@ -561,7 +667,8 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                     references: references, variant: preview, maxAspectRatio: maxAspectRatio,
                     pinIdentity: pinIdentity, providerPolicyIdentity: providerPolicyIdentity,
                     prefersPrimaryReference: prefersPrimaryReference,
-                    prefersLandscape: prefersLandscape
+                    prefersLandscape: prefersLandscape,
+                    lookupIdentity: lookupIdentity
                 ),
                 variant: preview
             )
@@ -590,7 +697,9 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                 prefersLandscape: prefersLandscape
             )
         } : nil
-        _image = State(initialValue: prepared?.image ?? seeded?.image ?? preparedPreview?.image ?? seededPreview?.image)
+        let firstImage = prepared?.image ?? seeded?.image ?? preparedPreview?.image ?? seededPreview?.image
+        _image = State(initialValue: firstImage)
+        _posterAnchor = State(initialValue: revealsColdPoster && firstImage == nil ? .init() : nil)
         _resolved = State(initialValue: prepared != nil || seeded != nil || preparedPreview != nil || seededPreview != nil)
         _isPreviewQuality = State(initialValue: prepared == nil && seeded == nil
             && (preparedPreview != nil || seededPreview != nil))
@@ -615,7 +724,16 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
             pinIdentity: pinIdentity,
             providerPolicyIdentity: providerPolicyIdentity,
             prefersPrimaryReference: prefersPrimaryReference,
-            prefersLandscape: prefersLandscape
+            prefersLandscape: prefersLandscape,
+            lookupIdentity: lookupIdentity
+        )
+    }
+
+    private var displayIdentity: ArtworkDisplayIdentity {
+        ArtworkDisplayIdentity(
+            subject: pinIdentity, policy: providerPolicyIdentity, references: references,
+            variant: variant, maxAspectRatio: maxAspectRatio,
+            prefersPrimaryReference: prefersPrimaryReference, prefersLandscape: prefersLandscape
         )
     }
 
@@ -623,14 +741,36 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
         Group {
             switch content {
             case .bitmap(let render):
-                render(image, loadedKey)
+                render(
+                    selectedDisplayIdentity == displayIdentity ? image : nil,
+                    selectedDisplayIdentity == displayIdentity ? loadedKey : nil
+                )
             case .image(let render):
-                if let image {
+                if let posterAnchor {
+                    let shouldFade = !reduceMotion && image != nil && posterAnchor.view.map {
+                        PosterArtworkReveal.isVisible($0, withinScrollViewports: true)
+                    } == true
+                    ZStack {
+                        if image == nil || !posterRevealFinished {
+                            pendingArtwork
+                                .accessibilityHidden(image != nil)
+                                .background { if !resolved { PendingPosterAnchor(reference: posterAnchor) } }
+                                .transition(.identity)
+                        }
+                        if let image {
+                            render(Image(uiImage: image))
+                                .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                        }
+                    }
+                    .transaction(value: image != nil) { transaction in
+                        transaction.animation = shouldFade ? .easeInOut(duration: PosterArtworkReveal.duration) : nil
+                        guard image != nil else { return }
+                        transaction.addAnimationCompletion(criteria: .removed) { posterRevealFinished = true }
+                    }
+                } else if let image {
                     render(Image(uiImage: image))
-                } else if resolved || showsPlaceholderWhileLoading {
-                    placeholder()
                 } else {
-                    palette.fill
+                    pendingArtwork
                 }
             }
         }
@@ -667,8 +807,26 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
         }
     }
 
+    @ViewBuilder private var pendingArtwork: some View {
+        if showsPlaceholderWhileLoading || (resolved && image == nil) {
+            placeholder()
+        } else {
+            palette.fill
+        }
+    }
+
     private func resolve() async {
         guard !Task.isCancelled else { return }
+        if selectedDisplayIdentity != displayIdentity {
+            image = nil
+            resolved = false
+            isPreviewQuality = false
+            loadedKey = nil
+            pinnedIdentity = nil
+            displayedReference = nil
+            paintedFromFallback = false
+            selectedDisplayIdentity = displayIdentity
+        }
         let key = taskKey
         let hasSamePriority = selectedPrimaryPriority == prefersPrimaryReference
         selectedPrimaryPriority = prefersPrimaryReference
@@ -678,19 +836,21 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
             onResolveReference?(displayedReference)
             return
         }
-        if let prepared = ArtworkSeedMemo.prepared(for: key, variant: variant) {
-            image = prepared.image
-            resolved = true
-            isPreviewQuality = false
-            loadedKey = key
-            pinnedIdentity = pinIdentity
-            displayedReference = prepared.reference
-            onResolveReference?(prepared.reference)
+        // Retain the pinned asset only for the inputs it was resolved for. A new
+        // candidate set (detail hydration replacing a poster fallback) must run
+        // the selection below, or the poster pins forever.
+        let isSameSubject = pinIdentity != nil && pinnedIdentity == pinIdentity && hasSamePriority
+        // Keep a painted candidate while it is still one of the candidates (a
+        // late arrival must not replace it), but re-resolve when it is no longer
+        // offered or when it was only the async fallback standing in for the
+        // page's own artwork.
+        if isSameSubject, image != nil, !isPreviewQuality, !paintedFromFallback,
+           let displayedReference, references.contains(displayedReference) {
+            onResolveReference?(displayedReference)
             return
         }
-        let isSameSubject = pinIdentity != nil && pinnedIdentity == pinIdentity && hasSamePriority
-        if loadedKey == key, isSameSubject, image != nil, isPreviewQuality,
-           let displayedReference {
+        if loadedKey == key, isSameSubject, image != nil, isPreviewQuality, let displayedReference {
+            onResolveReference?(displayedReference)
             let loaded = await ArtworkImageCache.shared.image(for: displayedReference, variant: variant)
             guard !Task.isCancelled else { return }
             if let loaded, Self.usableSize(loaded, maxAspectRatio: maxAspectRatio) != nil {
@@ -698,26 +858,21 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                 isPreviewQuality = false
                 ArtworkSeedMemo.store(loaded, reference: displayedReference, for: key)
             }
-            loadedKey = key
             return
         }
-        // Same show, different candidates: a better picture has been found for
-        // what is already on screen. Take it.
-        //
-        // This deliberately does NOT bail out. It used to, on the reasoning that
-        // replacing a painted card is the "art changes as I scroll past" fault —
-        // but that reasoning had the cost backwards. A card only reaches here when
-        // something better exists, and a show first seen this session has no cached
-        // answer, so it paints the server's titled art and would then be forbidden
-        // from ever correcting. The result was a visibly doubled title that sat
-        // there until the viewer happened to scroll far enough to destroy and
-        // rebuild the card. "Wrong until you scroll" is far worse than a swap.
-        //
-        // The swap costs nothing visually because the replacement is only ever
-        // published after it has been fetched and decoded, so it is already in
-        // cache: it lands in a single frame, with no loading state in between.
-        // The urls changed (or this is the first run). Prefer a synchronous cache
-        // hit for the *new* urls so a warmed image shows with no flash.
+        if let prepared = ArtworkSeedMemo.prepared(for: key, variant: variant) {
+            image = prepared.image
+            resolved = true
+            isPreviewQuality = false
+            loadedKey = key
+            pinnedIdentity = pinIdentity
+            paintedFromFallback = false
+            displayedReference = prepared.reference
+            onResolveReference?(prepared.reference)
+            return
+        }
+        // No selection has painted for this display identity. Cache hits remain
+        // subordinate to the configured source order.
         let seeded = prefersOnlineArtwork && asyncFallbackURL != nil && !prefersPrimaryReference
             ? nil
             : Self.cachedUsableImage(
@@ -732,6 +887,7 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
             resolved = true
             isPreviewQuality = false
             pinnedIdentity = pinIdentity
+            paintedFromFallback = false
             displayedReference = references.indices.contains(seeded.index)
                 ? references[seeded.index]
                 : nil
@@ -741,14 +897,6 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                 return
             }
         }
-        // No cached image for the new inputs: drop any stale art so we never leave
-        // a previous track's cover on screen, and show the loading state instead.
-        //
-        // Unless it is the same subject, in which case what is on screen is not
-        // stale, just second-best: keep it up and swap only once the replacement
-        // has actually loaded. This is what makes correcting a painted card free —
-        // the card is never blanked to fetch something it is already showing an
-        // acceptable version of.
         if seeded == nil, !isPreviewQuality, !isSameSubject {
             // This is the visible flash: whatever was painted is dropped and the
             // layer goes flat until a reload lands. Trace the clear itself — the
@@ -782,7 +930,7 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                     prefersLandscape: true,
                     asyncOnlineURL: asyncFallbackURL,
                     prefersOnlineArtwork: prefersOnlineArtwork,
-                    sharedKey: sharedResolutionIdentity.map { "\($0)|\(providerPolicyIdentity)" }
+                    sharedKey: sharedResolutionIdentity.map { "\($0)|\(key)" }
                 ) {
                     await adoptFirstPaint(firstPaint, for: key)
                     return
@@ -806,7 +954,7 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                 maxAspectRatio: maxAspectRatio,
                 asyncOnlineURL: asyncFallbackURL,
                 prefersOnlineArtwork: true,
-                sharedKey: sharedResolutionIdentity.map { "\($0)|\(providerPolicyIdentity)" }
+                sharedKey: sharedResolutionIdentity.map { "\($0)|\(key)" }
             ) {
                 await adoptFirstPaint(firstPaint, for: key)
                 return
@@ -830,6 +978,7 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
             isPreviewQuality = true
             loadedKey = key
             pinnedIdentity = pinIdentity
+            paintedFromFallback = false
             displayedReference = first
             rememberPreview(loaded, reference: first)
         }
@@ -853,6 +1002,7 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                 loadedKey = key
                 ArtworkSeedMemo.store(loaded, reference: reference, for: key)
                 pinnedIdentity = pinIdentity
+                paintedFromFallback = false
                 displayedReference = reference
                 onResolveReference?(reference)
                 return
@@ -876,6 +1026,7 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                     isPreviewQuality = true
                     loadedKey = key
                     pinnedIdentity = pinIdentity
+                    paintedFromFallback = true
                     displayedReference = .remote(url)
                     rememberPreview(preview, reference: .remote(url))
                 }
@@ -890,6 +1041,7 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
                     loadedKey = key
                     ArtworkSeedMemo.store(loaded, reference: .remote(url), for: key)
                     pinnedIdentity = pinIdentity
+                    paintedFromFallback = true
                     displayedReference = .remote(url)
                     onResolveReference?(.remote(url))
                     return
@@ -916,6 +1068,7 @@ private struct FilteredArtworkImage<Content: View, Placeholder: View>: View {
         isPreviewQuality = firstPaint.variant != variant
         loadedKey = key
         pinnedIdentity = pinIdentity
+        paintedFromFallback = !references.contains(firstPaint.reference)
         displayedReference = firstPaint.reference
         if isPreviewQuality {
             rememberPreview(firstPaint.image, reference: firstPaint.reference)

@@ -248,6 +248,7 @@ struct HomeTab: View {
     private var discoverRoot: some View {
         if heroSettings.allowsDiscovery, isProfileAuthorized() {
             let profileID = profilesModel?.activeProfileID
+            let scope = upcomingScopeKey
             let visibility = homeVisibility.visibility
             DiscoverBrowseView(model: DiscoverRuntime.makeModel(
                 namespace: libraryPreferencesNamespace,
@@ -260,6 +261,7 @@ struct HomeTab: View {
                 isCurrent: {
                     heroSettings.allowsDiscovery && isProfileAuthorized()
                         && profilesModel?.activeProfileID == profileID
+                        && upcomingScopeKey == scope
                         && homeVisibility.visibility == visibility
                 }
             ), isActive: isActiveTab && path.isEmpty) { feed, items, loading, loadMore in
@@ -272,7 +274,7 @@ struct HomeTab: View {
                 )
                 .loadingMore(loadMore)
             }
-            .id("\(seer.connectionRevision)|\(locale.identifier)|\(visibility.disabledKeys.sorted())")
+            .id("\(scope)|\(visibility.disabledKeys.sorted())")
         }
     }
 
@@ -328,7 +330,7 @@ struct HomeTab: View {
                 contentStore: homeContentStore,
                 identitySources: identitySources,
                 currentVisibility: { homeVisibility.visibility },
-                prepareVisibility: { await homeVisibility.prepareServerDefaults(accounts: accounts) },
+                prepareHomeVisibility: { await homeVisibility.prepareServerDefaults(accounts: accounts, homeLoad: $0) },
                 sectionDiagnostics: homeVisibility.sectionDiagnostics,
                 pendingWatchMutations: pendingWatchMutations,
                 recentlyAppliedRecency: appliedWatchRecency,
@@ -337,9 +339,11 @@ struct HomeTab: View {
                     let policy = ArtworkPresentationPolicy(
                         area: .topShelf,
                         settings: ArtworkSettingsStore(namespace: libraryPreferencesNamespace).load(),
-                        providers: MetadataProviderSettingsStore().load()
+                        providers: MetadataProviderSettingsStore().load(),
+                        logoLanguage: locale.identifier
                     )
                     await TopShelfPublisher.publish(
+                        for: runtime.scopeKey, publication: runtime.topShelf,
                         continueWatching: continueWatching,
                         latest: latest,
                         locale: locale,
@@ -872,6 +876,9 @@ struct HomeTab: View {
                 director: runtime.screenshotDirector,
                 accounts: accounts,
                 isActive: isActiveTab,
+                findSeerrMovie: { [seer] title in
+                    try? await seer.search(title).first { $0.kind == .movie }
+                },
                 onHome: {
                     // The player is presented over the stack, not pushed onto
                     // it, so emptying the path leaves it up — and every request
@@ -927,6 +934,7 @@ struct HomeTab: View {
         let director: ScreenshotDirector
         let accounts: [ResolvedAccount]
         let isActive: Bool
+        let findSeerrMovie: (String) async -> MediaItem?
         let onHome: () -> Void
         let onPush: (any Hashable) -> Void
         let onPlay: (MediaItem, Double) -> Void
@@ -969,6 +977,11 @@ struct HomeTab: View {
 
             case let .detail(title):
                 guard let item = await find(title) else { return notFound }
+                await popToRoot()
+                onPush(route(for: item))
+
+            case let .seerr(title):
+                guard let item = await findSeerrMovie(title) else { return notFound }
                 await popToRoot()
                 onPush(route(for: item))
 
@@ -1284,14 +1297,21 @@ struct HomeTab: View {
     private var detailEnvironment: DetailOpenEnvironment {
         let accounts = self.accounts
         let identitySources = self.identitySources
+        let accountIDs = Set(accounts.map(\.account.id))
+        let profileID = profilesModel?.activeProfileID
+        let scope = LibraryMatchScope(accountIDs: accountIDs, disabledKeys: homeVisibility.visibility.disabledKeys)
+        let libraryScope: @MainActor @Sendable () -> LibraryMatchScope? = { [profilesModel, isProfileAuthorized, homeVisibility] in
+            guard isProfileAuthorized(), profilesModel?.activeProfileID == profileID else { return nil }
+            return LibraryMatchScope(accountIDs: accountIDs, disabledKeys: homeVisibility.visibility.disabledKeys)
+        }
         let seer = self.seer
         let runtime = self.runtime
         let metadataLanguage = locale.identifier
         return DetailOpenEnvironment(
             resolveProvider: { try resolveProvider($0, in: accounts) },
             resolveOptionalProvider: { resolveOptionalProvider($0, in: accounts) },
-            identitySources: identitySources,
-            crossServerSourceResolver: crossServerSourceResolver(in: accounts, identitySources: identitySources),
+            identitySources: scope.scopedIndex(identitySources),
+            crossServerSourceResolver: crossServerSourceResolver(in: accounts, identitySources: identitySources, libraryScope: libraryScope),
             continueWatchingSnapshot: { runtime.continueWatchingForDetail },
             ratingsProvider: ratingsProvider,
             metadataLanguage: metadataLanguage,
@@ -1306,6 +1326,7 @@ struct HomeTab: View {
                 makeRelatedTitlesLoader(
                     in: accounts,
                     identitySources: identitySources,
+                    libraryScope: libraryScope,
                     displayMode: $0
                 )
             },

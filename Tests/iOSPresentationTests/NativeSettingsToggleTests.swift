@@ -2,6 +2,7 @@
 import CoreModels
 @testable import CoreUI
 import FeatureProfiles
+import FeatureHomeCore
 @testable import FeaturePlayback
 @testable import FeatureSettings
 import Observation
@@ -12,6 +13,146 @@ import XCTest
 
 @MainActor
 final class NativeSettingsToggleTests: XCTestCase {
+    func testHomeTrailersAndMusicUsesActiveProfilesThemeMusicModel() throws {
+        let suite = "HomeThemeMusic-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = ThemeMusicSettingsModel(store: ThemeMusicSettingsStore(defaults: defaults))
+        let background = HeroBackgroundSettingsModel(store: InMemoryHeroBackgroundSettingsStore())
+        background.settings.detailMode = .themeMusic
+        let page = HeroSettingsScreen(page: .trailers, libraries: [], accounts: [])
+            .environment(HeroSettingsModel(store: InMemoryHeroSettingsStore()))
+            .environment(background)
+            .themeMusicScope(
+                controller: ThemeMusicController(), model: model, background: background.settings,
+                isBlocked: true, authorization: .denied, authenticatedHTTPResolver: UnusedThemeResolver()
+            )
+        let host = UIHostingController(rootView: page)
+        XCTAssertGreaterThan(host.sizeThatFits(in: CGSize(width: 390, height: 900)).height, 0)
+    }
+
+    private struct UnusedThemeResolver: AuthenticatedHTTPResourceResolving {
+        func resolve(_ locator: AuthenticatedHTTPPlaybackLocator) async throws -> URL { throw AppError.notFound }
+    }
+
+    func testDetailHeroArtworkFillsTheInsetPreviewAndLeavesRoomBelowTheLastSlider() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 900)
+        var cardBounds = CGRect.zero
+        let card = SettingsPageList {
+            SettingsSectionGroup {
+                HeroLogoSizeControl(size: .constant(.default), textSize: .constant(.default), surface: .detail)
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { cardBounds = $0 }
+        }
+        .frame(width: 390)
+        .environment(\.themePalette, .dark)
+        .environment(\.colorScheme, .dark)
+        .environment(\.locale, Locale(identifier: "en_US"))
+        .background(.black)
+        window.rootViewController = UIHostingController(rootView: card)
+        window.makeKeyAndVisible()
+        try await settle(window)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        add(XCTAttachment(image: image))
+        let text = try XCTUnwrap(HeroTextInk.frames(in: image, terms: ["Text size"])["Text size"])
+        XCTAssertGreaterThanOrEqual(cardBounds.maxY - text.maxY, MobileSettingsMetrics.rowInset)
+        let inset = MobileSettingsMetrics.rowInset
+        func isSky(_ x: CGFloat, _ y: CGFloat) throws -> Bool {
+            let rgb = try pixel(image, CGPoint(x: x, y: y))
+            return rgb[2] - rgb[0] > 25
+        }
+        XCTAssertFalse(try isSky(cardBounds.midX, cardBounds.minY + inset - 2))
+        XCTAssertTrue(try isSky(cardBounds.midX, cardBounds.minY + inset + 2))
+        for edge in [cardBounds.minX + inset, cardBounds.maxX - inset] {
+            let inward: CGFloat = edge < cardBounds.midX ? 2 : -2
+            XCTAssertTrue(try isSky(edge + inward, cardBounds.minY + inset + 24))
+            XCTAssertFalse(try isSky(edge - inward, cardBounds.minY + inset + 24))
+        }
+    }
+
+    func testRegularHeroPreviewAlignsVisibleWordmarkWithActionsAsLogoSizeChanges() throws {
+        for size in [HeroLogoSize.default, try XCTUnwrap(HeroLogoSize.allSizes.last)] {
+            let preview = HeroLogoSizePreview(size: size, surface: .detail, layout: .regular)
+                .frame(width: 820, height: 360)
+            let image = try XCTUnwrap(ImageRenderer(content: preview).cgImage)
+            // Only the leading strip is needed; exclude the sun from the artwork.
+            let strip = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0, width: 80, height: image.height)))
+            var bytes = [UInt8](repeating: 0, count: strip.width * strip.height * 4)
+            try bytes.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(
+                    data: buffer.baseAddress, width: strip.width, height: strip.height, bitsPerComponent: 8,
+                    bytesPerRow: strip.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                ))
+                context.draw(strip, in: CGRect(x: 0, y: 0, width: strip.width, height: strip.height))
+            }
+            func leadingInk(in rows: Range<Int>) throws -> Int {
+                try XCTUnwrap((0..<strip.width).first { x in
+                    rows.contains { y in bytes[(y * strip.width + x) * 4] > 208 }
+                })
+            }
+            let divide = strip.height * 2 / 3
+            let logo = try leadingInk(in: 0..<divide)
+            let action = try leadingInk(in: divide..<strip.height)
+            XCTAssertLessThanOrEqual(abs(logo - action), 2, "Logo: \(logo), action: \(action), size: \(size)")
+        }
+    }
+
+    func testVideoUpscalingShowsProfileSelectionOnPhoneAndTablet() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let suite = "VideoUpscalingMobile-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = PlaybackSettingsModel(store: PlaybackSettingsStore(defaults: defaults))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        for width: CGFloat in [390, 834] {
+            window.frame = CGRect(x: 0, y: 0, width: width, height: 1000)
+            window.rootViewController = UIHostingController(rootView:
+                List {
+                    SettingsSectionGroup("Video") {
+                        VideoUpscalingControl(selection: Binding(
+                            get: { model.settings.videoUpscaling },
+                            set: { model.settings.videoUpscaling = $0 }
+                        ))
+                    }
+                    .connectedCard(first: true, last: false)
+                }
+                .settingsPageSurface()
+                .environment(\.themePalette, .dark)
+                .environment(\.locale, Locale(identifier: "en_US"))
+                .environment(\.colorScheme, .dark)
+                .background(.black)
+            )
+            window.makeKeyAndVisible()
+            for mode in [VideoUpscaling.automatic, .off, .standard, .animation] {
+                model.settings.videoUpscaling = mode
+                try await settle(window)
+                let text = try captureText(window, name: "Video-upscaling-\(width)-\(mode.rawValue)")
+                XCTAssertTrue(text.contains("Video upscaling"), text)
+                XCTAssertTrue(text.contains(String(localized: mode.title)), text)
+                XCTAssertEqual(text.contains("Uses Animation"), mode == .automatic, text)
+            }
+        }
+    }
+
     func testDescribedControlsKeepPlainRowClearanceAndOneTrailingDivider() async throws {
         final class Frames {
             var plain = CGRect.zero
@@ -327,10 +468,7 @@ final class NativeSettingsToggleTests: XCTestCase {
             window.frame = CGRect(x: 0, y: 0, width: width, height: 844)
             window.rootViewController = UIHostingController(rootView:
                 NavigationStack {
-                    SettingsPageList {
-                        PlayerTabSettingsControls(model: model)
-                    }
-                    .navigationTitle("Playback")
+                    PlayerTabSettingsView(model: model)
                 }
                 .environment(\.themePalette, .dark)
                 .environment(\.colorScheme, .dark)
@@ -626,6 +764,19 @@ final class NativeSettingsToggleTests: XCTestCase {
         XCTAssertLessThan(later[1].strength, first[1].strength)
     }
 
+    private func pixel(_ image: UIImage, _ point: CGPoint) throws -> [Int] {
+        let crop = try XCTUnwrap(image.cgImage?.cropping(to:
+            CGRect(x: point.x.rounded(.down), y: point.y.rounded(.down), width: 1, height: 1)))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return bytes.prefix(3).map(Int.init)
+    }
+
     func testSearchGlowMovesNeutrallyAndRespectsReducedEffects() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -643,19 +794,6 @@ final class NativeSettingsToggleTests: XCTestCase {
             return UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
                 XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
             }
-        }
-
-        func pixel(_ image: UIImage, _ point: CGPoint) throws -> [Int] {
-            let crop = try XCTUnwrap(image.cgImage?.cropping(to:
-                CGRect(x: point.x.rounded(.down), y: point.y.rounded(.down), width: 1, height: 1)))
-            var bytes = [UInt8](repeating: 0, count: 4)
-            let context = try XCTUnwrap(CGContext(
-                data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ))
-            context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            return bytes.prefix(3).map(Int.init)
         }
 
         for (light, reducedMotion, reducedEffects, active) in [
@@ -854,7 +992,7 @@ final class NativeSettingsToggleTests: XCTestCase {
                 ("group-scroll", "menu"), ("group-scroll", "stepper"),
                 ("group-scroll", "slider"), ("group-scroll", "button"),
                 ("nested-group-scroll", "toggle"), ("nested-anchor-scroll", "menu"),
-                ("native-list", "toggle"), ("native-form", "menu"),
+                ("native-list", "toggle"), ("native-clear-row", "toggle"), ("native-form", "menu"),
                 ("native-nested-anchor", "toggle"), ("hero-scroll", "toggle"),
                 ("standalone-scroll", "button"), ("accessibility-scroll", "menu"),
                 ("disabled-scroll", "toggle")
@@ -873,7 +1011,7 @@ final class NativeSettingsToggleTests: XCTestCase {
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                         model.controlBounds = $0
                     }
-                let target = rawTarget.settingsSearchAnchor("target")
+                let target = rawTarget.settingsSearchAnchor("target", clearListRowBackground: layout == "native-clear-row")
                 let anchoredTarget = Group {
                     if layout.contains("nested-anchor") {
                         target.settingsSearchAnchor("another-target")
@@ -1460,8 +1598,11 @@ final class NativeSettingsToggleTests: XCTestCase {
             window.frame = CGRect(x: 0, y: 0, width: width, height: 900)
             window.rootViewController = UIHostingController(rootView:
                 List {
-                    PlaybackReadAheadControl(defaults: defaults)
-                    LivePlaybackBufferControl(defaults: defaults)
+                    SettingsSectionGroup("Video") {
+                        PlaybackReadAheadControl(defaults: defaults)
+                        LivePlaybackBufferControl(defaults: defaults)
+                    }
+                    .connectedCard(first: false, last: true)
                 }
                 .environment(\.themePalette, .dark)
                 .environment(\.locale, Locale(identifier: "en_US"))
@@ -1679,6 +1820,10 @@ final class NativeSettingsToggleTests: XCTestCase {
     func testHeroRootUsesInlineControlsAndShowsPageStatesAtPhoneAndTabletWidths() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
+        let suite = "HeroPageStates-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let music = ThemeMusicSettingsModel(store: ThemeMusicSettingsStore(defaults: defaults))
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         defer {
@@ -1692,6 +1837,7 @@ final class NativeSettingsToggleTests: XCTestCase {
             hero.settings.autoAdvance = false
             hero.settings.showsRatings = false
             background.settings.homeTrailerEnabled = false
+            background.settings.detailMode = .off
             window.frame = CGRect(x: 0, y: 0, width: width, height: 1200)
             window.rootViewController = UIHostingController(rootView: NavigationStack {
                 SettingsPageList {
@@ -1701,6 +1847,7 @@ final class NativeSettingsToggleTests: XCTestCase {
             }
             .environment(hero)
             .environment(background)
+            .environment(music)
             .environment(\.locale, Locale(identifier: "en_US"))
             .environment(\.colorScheme, .dark))
             window.makeKeyAndVisible()
@@ -1714,13 +1861,30 @@ final class NativeSettingsToggleTests: XCTestCase {
                           "Play trailer behind the hero", "Start muted"] {
                 XCTAssertFalse(root.contains(label), root)
             }
-            let controls = listedSwitches(in: window).sorted {
-                $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
+            let list = try XCTUnwrap(settingsList(in: window))
+            let originalOffset = list.contentOffset
+            // The wider preview can put the two switches in different List viewports.
+            var switchRows = [IndexPath: [Bool]]()
+            let bottom = max(originalOffset.y, list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom)
+            for offset in [originalOffset.y, bottom] {
+                list.setContentOffset(CGPoint(x: originalOffset.x, y: offset), animated: false)
+                try await settle(window)
+                for cell in list.visibleCells {
+                    if let path = list.indexPath(for: cell) {
+                        switchRows[path] = switches(in: cell).map(\.isOn)
+                    }
+                }
             }
-            XCTAssertEqual(controls.count, 2, "Only enable and automatic changes are switches on the root.")
-            let automatic = try XCTUnwrap(controls.indices.contains(1) ? controls[1] : nil)
+            XCTAssertEqual(switchRows.values.flatMap { $0 }.sorted { !$0 && $1 }, [false, true],
+                           "Only enable and automatic changes are switches on the root.")
+            let automaticPath = try XCTUnwrap(switchRows.first { $0.value.contains(false) }?.key)
+            list.scrollToItem(at: automaticPath, at: .centeredVertically, animated: false)
+            try await settle(window)
+            let automaticCell = try XCTUnwrap(list.cellForItem(at: automaticPath))
+            let automatic = try XCTUnwrap(switches(in: automaticCell).first { !$0.isOn })
             automatic.setOn(true, animated: false)
             automatic.sendActions(for: .valueChanged)
+            list.setContentOffset(originalOffset, animated: false)
             try await settle(window)
             XCTAssertTrue(hero.settings.autoAdvance)
             let advanced = try await captureScrollableText(window, name: "hero-automatic-mobile-\(Int(width))")
@@ -1753,6 +1917,7 @@ final class NativeSettingsToggleTests: XCTestCase {
             }
             .environment(hero)
             .environment(background)
+            .environment(music)
             .environment(\.locale, Locale(identifier: "en_US"))
             .environment(\.colorScheme, .dark))
             try await settle(window)
@@ -1761,7 +1926,7 @@ final class NativeSettingsToggleTests: XCTestCase {
             XCTAssertTrue(ratings.contains("Show ratings"), ratings)
             XCTAssertTrue(ratings.contains("Show Common Sense age"), ratings)
             XCTAssertTrue(ratings.contains("Maximum ratings shown"), ratings)
-            XCTAssertTrue(ratings.contains("Shows fewer when fewer ratings are available"), ratings)
+            XCTAssertFalse(ratings.contains("Shows fewer when fewer ratings are available"), ratings)
             let showRatings = try XCTUnwrap(listedSwitches(in: window).min {
                 $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
             })
@@ -1776,12 +1941,13 @@ final class NativeSettingsToggleTests: XCTestCase {
             }
             .environment(hero)
             .environment(background)
+            .environment(music)
             .environment(\.locale, Locale(identifier: "en_US"))
             .environment(\.colorScheme, .dark))
             try await settle(window)
             XCTAssertEqual(listedSwitches(in: window).count, 2)
             let trailers = try captureText(window, name: "hero-trailers-mobile-\(Int(width))")
-            XCTAssertTrue(trailers.contains("Play trailer behind the hero"), trailers)
+            XCTAssertTrue(trailers.contains("Home autoplay"), trailers)
             XCTAssertTrue(trailers.contains("Start muted"), trailers)
             let playTrailer = try XCTUnwrap(listedSwitches(in: window).min {
                 $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
@@ -1801,6 +1967,48 @@ final class NativeSettingsToggleTests: XCTestCase {
         var body: some View {
             Color.clear.onAppear { model.searchRequest = request }
         }
+    }
+
+    func testSearchScrollsThePageForARowInANonScrollingList() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        let model = Model()
+        var target = CGRect.zero
+        let page = SettingsPageScroll {
+            List {
+                ForEach(0..<16) { index in
+                    Text(verbatim: "Source \(index)")
+                }
+                Text(verbatim: "Final source")
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { target = $0 }
+                    .settingsSearchAnchor("final-source", clearListRowBackground: true)
+            }
+            .environment(\.defaultMinListRowHeight, 52)
+            .listRowSpacing(0)
+            .scrollDisabled(true)
+            .frame(height: 17 * 52)
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 480)
+        window.rootViewController = UIHostingController(rootView: page)
+        window.makeKeyAndVisible()
+        try await settle(window)
+        XCTAssertGreaterThan(target.minY, window.bounds.maxY)
+        window.rootViewController = UIHostingController(rootView: SettingsSearchLanding(targetID: "final-source") {
+            page.background { SearchLandingProbe(model: model) }
+        })
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.searchRequest?.revealed != true, ContinuousClock.now < deadline {
+            try await settle(window)
+        }
+        XCTAssertEqual(model.searchRequest?.revealed, true)
+        XCTAssertFalse(target.isEmpty)
+        XCTAssertTrue(window.bounds.contains(target), "Offscreen search landing: \(target)")
     }
 
     func testSubtitleSearchRevealsOffscreenNativeFormRowsWithoutEditing() async throws {
@@ -2265,12 +2473,13 @@ final class NativeSettingsToggleTests: XCTestCase {
         return lines.joined(separator: " ")
     }
 
+    private func settingsList(in view: UIView) -> UICollectionView? {
+        if let list = view as? UICollectionView { return list }
+        return view.subviews.lazy.compactMap { self.settingsList(in: $0) }.first
+    }
+
     private func captureScrollableText(_ window: UIWindow, name: String) async throws -> String {
-        func list(in view: UIView) -> UICollectionView? {
-            if let list = view as? UICollectionView { return list }
-            return view.subviews.lazy.compactMap { list(in: $0) }.first
-        }
-        let scroll = try XCTUnwrap(list(in: window))
+        let scroll = try XCTUnwrap(settingsList(in: window))
         let original = scroll.contentOffset
         let top = try captureText(window, name: "\(name)-top")
         scroll.setContentOffset(CGPoint(

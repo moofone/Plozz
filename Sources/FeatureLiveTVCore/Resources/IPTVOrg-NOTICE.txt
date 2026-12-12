@@ -1,0 +1,5 @@
+The iptv-org station snapshots in this directory are derived from the
+iptv-org database (https://github.com/iptv-org/database) and API
+(https://iptv-org.github.io/api/), released under The Unlicense (public domain).
+Logo and Wikidata fields come from Wikidata (CC0). Regenerate them with the
+tools/iptv-org-*.py scripts; do not edit the JSON by hand.

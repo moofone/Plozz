@@ -1,5 +1,7 @@
 import CoreModels
+import CoreSecureStore
 import CoreUI
+import FeatureAuth
 import AVFoundation
 import notify
 @testable import FeatureHome
@@ -29,7 +31,119 @@ private actor HeldHomeArtworkLoader: ArtworkNetworkFileLoading {
     }
 }
 
+/// #472: keep the first shelf's SwiftUI focus report pending across both remote
+/// presses. The real row controller still receives UIKit's focus commit.
+struct StaleShowcaseEntryFixture: View {
+    @Namespace private var heroFocusScope
+    @State private var trailer = HeroTrailerController()
+    @State private var recede = HomeHeroRecedeModel()
+    @State private var lastDown = ""
+    @State private var startupRequest: UInt64? = 1
+
+    private let featured = MediaItem(
+        id: "featured", title: "Harbor Signal", kind: .movie, runtime: 7200, resumePosition: 1800,
+        allowsTitleBasedMetadataMatching: false
+    )
+    private let rows: [FocusHeroRow] = (1...5).map { number in
+        let item = MediaItem(id: "movie-\(number)", title: "Shelf \(number) movie", kind: .movie,
+                             allowsTitleBasedMetadataMatching: false)
+        return FocusHeroRow(id: "shelf-\(number)", itemIDs: [item.stablePresentationID], leadItem: item, items: [item])
+    }
+
+    var body: some View {
+        NavigationRailFocusHost { _ in
+            showcase.background {
+                NavigationContentFocusRequester(request: startupRequest, onCompleted: { _, _ in
+                    startupRequest = nil
+                }, isStartupRequest: true)
+            }
+        }
+    }
+
+    private var showcase: some View {
+        var settings = HeroSettings.default
+        settings.style = .heroShowcase
+        settings.autoAdvance = false
+        settings.trailersEnabled = false
+        return FocusHeroHomeView(
+            rows: rows, settings: settings, spoilerSettings: .default, navigationStyle: .rail, isFrontmost: true,
+            featuredHero: { suspended, onActionFocused in
+                AnyView(HomeHeroView(
+                    items: [featured], settings: settings, backgroundSettings: .default,
+                    trailerController: trailer, trailerResolver: { _ in nil },
+                    isFrontmost: true, spoilerSettings: .default, navigationStyle: .rail,
+                    focusScope: heroFocusScope, onSelect: { _ in }, onPlay: { _ in },
+                    onFocusGained: onActionFocused, recedeModel: recede, showcaseSuspended: suspended
+                ).focusScope(heroFocusScope))
+            }
+        ) { row, reporter in
+            let reportsEntry = row.id != rows[0].id
+            MediaRowView(
+                title: Text(verbatim: row.id), items: row.items,
+                onFocusEntered: { if reportsEntry { reporter.entered() } },
+                onFocusChange: { if reportsEntry, let item = $0 { reporter.focusedItem(item) } },
+                onCardFocused: { if reportsEntry { reporter.cardFocused($0) } },
+                onSelect: { _ in }
+            )
+        }
+        .environment(\.plozzCardFocusStyle, .system)
+        .preferredColorScheme(.dark)
+        .background(.black)
+        .overlay(alignment: .topTrailing) {
+            Text(verbatim: lastDown).accessibilityIdentifier("showcase-native-down")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) { event in
+            guard let update = event.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext,
+                  update.focusHeading.contains(.down),
+                  let from = (update.previouslyFocusedItem as? NSObject)?.accessibilityLabel,
+                  let to = (update.nextFocusedItem as? NSObject)?.accessibilityLabel else { return }
+            lastDown = "\(from) → \(to)"
+        }
+    }
+}
+
+/// Only the account and its catalog are fixtures. RootView owns the title push,
+/// native sidebar, destination handoff and Settings navigation.
+struct NativeSidebarDetailFixture: View {
+    @State private var app: AppState?
+
+    var body: some View {
+        Group {
+            if let app { RootView(appState: app) } else { ProgressView() }
+        }
+        .task {
+            guard app == nil else { return }
+            let art = await ProductionHomeState.artwork(name: "sidebar-detail", size: CGSize(width: 240, height: 360), color: .systemIndigo)
+            let provider = ProductionHomeProvider(poster: art, backdrop: art, logo: art)
+            let registry = ProviderRegistry()
+            registry.register(.jellyfin) { _ in provider }
+            let accounts = AccountStore(secureStore: InMemorySecureStore())
+            let account = Account(id: "home-fixture", from: provider.session)
+            try! accounts.add(account, token: "fixture")
+            let suite = "NativeSidebarDetailFixture"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            let profiles = ProfilesModel(store: ProfileStore(defaults: defaults))
+            profiles.setActiveAccountIDs([account.id], for: profiles.activeProfileID)
+            profiles.markFirstRunProfileSetupComplete()
+            let state = AppState(accountStore: accounts, registry: registry, profilesModel: profiles)
+            state.profileFlow.setAutomaticallySignIn(true)
+            state.crashReportingModel.isEnabled = false
+            FeatureIntroductionStore().markCompleted(.navigationStyles)
+            FeatureIntroductionStore().markCompleted(.homeLayout)
+            let settings = state.profileSettings
+            settings.navigationStyleModel.style = .sidebar
+            settings.heroSettingsModel.settings.isEnabled = false
+            settings.heroBackgroundModel.settings.detailMode = .off
+            settings.homeLibraryVisibilityModel.setGlobalRowEnabled(true, for: .continueWatching)
+            settings.homeLibraryVisibilityModel.setContinueWatchingAction(.openDetails)
+            app = state
+        }
+    }
+}
+
 struct ProductionHomeFixture: View {
+    @Environment(\.dynamicTypeSize) private var systemTypeSize
     @State private var fixture: ProductionHomeState?
     @State private var path = NavigationPath()
     @State private var libraryPath = NavigationPath()
@@ -246,6 +360,12 @@ struct ProductionHomeFixture: View {
                 .overlay(alignment: .topTrailing) {
                     VStack {
                         Text("Production Home ready")
+                        if let ids = ProcessInfo.processInfo.environment["PLOZZ_FIXTURE_POSTER_PROBE"] {
+                            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                                Text(verbatim: fixture.decodedPosters(ids))
+                                    .accessibilityIdentifier("home-decoded-posters")
+                            }
+                        }
                         if ProcessInfo.processInfo.arguments.contains("--home-browse-fixture") {
                             Text(verbatim: "\(path.count)")
                                 .accessibilityIdentifier("home-detail-depth-probe")
@@ -299,6 +419,11 @@ struct ProductionHomeFixture: View {
         .environment(\.gradientBackgroundsEnabled, !ProcessInfo.processInfo.arguments.contains("--gradient-off"))
         .environment(\.themePalette, ProcessInfo.processInfo.arguments.contains("--gradient-black") ? .pureBlack : .dark)
         .environment(\.plozzCardStyle, ProcessInfo.processInfo.arguments.contains("--framed-cards") ? .framed : .borderless)
+        .environment(\.plozzMetrics, PlozzMetrics(density: fixture?.density.density ?? .standard, dynamicTypeSize: systemTypeSize))
+        .environment(\.plozzContinueWatchingPlaybackDetails, fixture?.visibility.continueWatchingPlaybackDetails ?? .default)
+        .environment(\.plozzContinueWatchingPresentation, ContinueWatchingPresentation(
+            visibility: fixture?.visibility.visibility ?? .default, isShowcase: false
+        ))
         .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) { notification in
             if ProcessInfo.processInfo.arguments.contains("--return-focus-trace"),
                let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey]
@@ -1227,12 +1352,15 @@ private actor ProductionHomeReadCounter {
 
 @MainActor
 private final class ProductionHomeState {
+    let density = UIDensitySettingsModel(store: UIDensitySettingsStore(namespace: "ProductionHomeFixture"))
     let model: HomeViewModel
     let search: SearchViewModel
     let library: LibraryBrowseViewModel
     let detailDepth = DetailStackDepth()
     let trailerURL: URL?
-    let visibility = HomeLibraryVisibilityModel()
+    let visibility = HomeLibraryVisibilityModel(store: HomeLibraryVisibilityStore(
+        namespace: ProcessInfo.processInfo.arguments.contains("--showcase-series-hubs") ? "ShowcaseSeriesHubs" : nil
+    ))
     let heroSettings = HeroSettingsModel()
     let background = HeroBackgroundSettingsModel()
     let trailer = HeroTrailerController()
@@ -1244,7 +1372,18 @@ private final class ProductionHomeState {
     private let provider: ProductionHomeProvider
     private var details: [String: ItemDetailViewModel] = [:]
 
+    /// Read-only decoded-memory witness; never starts an artwork request.
+    func decodedPosters(_ ids: String) -> String {
+        let resident = ids.split(separator: ",").compactMap { Int($0) }.filter { index in
+            let url = ProductionHomeProvider.artworkURL(provider.poster, index: index)
+            return ArtworkImageCache.shared.cachedImage(for: url, variant: .posterCard) != nil
+        }
+        return resident.map(String.init).joined(separator: ",")
+    }
     private init(poster: URL, backdrop: URL, logo: URL, trailerURL: URL?) {
+        let requestedDensity = ProcessInfo.processInfo.arguments.first { $0.hasPrefix("--cw-density=") }
+            .flatMap { UIDensity(rawValue: String($0.dropFirst("--cw-density=".count))) }
+        density.density = requestedDensity ?? .standard
         self.trailerURL = trailerURL
         let provider = ProductionHomeProvider(poster: poster, backdrop: backdrop, logo: logo)
         self.provider = provider
@@ -1257,6 +1396,9 @@ private final class ProductionHomeState {
             userID: "fixture", userName: "Fixture", deviceID: "fixture"
         )
         let visibility = self.visibility
+        visibility.setContinueWatchingPlaybackDetails(
+            ProcessInfo.processInfo.arguments.contains("--five-continue-watching") ? .progressOnly : .default
+        )
         visibility.setContinueWatchingShowsSeriesArtwork(
             !ProcessInfo.processInfo.arguments.contains("--episode-home-artwork")
         )
@@ -1290,6 +1432,13 @@ private final class ProductionHomeState {
                     true, libraryKey: "home-fixture:fixture-library-\(index)", kind: .recentlyAdded
                 )
             }
+        }
+        if provider.showsSeriesHubs {
+            visibility.useRowDefaults(.legacy)
+            visibility.setMergeLibrariesOnHome(false)
+            for row in HomeGlobalRow.allCases { visibility.setGlobalRowEnabled(false, for: row) }
+            visibility.setLibraryRowEnabled(true, libraryKey: "home-fixture:shows", kind: .hubs)
+            visibility.setLibraryRowEnabled(false, libraryKey: "home-fixture:shows", kind: .recentlyAdded)
         }
         let partialFailure = ProcessInfo.processInfo.arguments.contains("--partial-home-failure")
         var accounts = [ResolvedAccount(account: account, provider: provider)]
@@ -1340,6 +1489,7 @@ private final class ProductionHomeState {
             ? .heroShowcase
             : ProcessInfo.processInfo.arguments.contains("--immersive-home") ? .followsFocus : .carousel
         settings.showsDiscoverRow = ProcessInfo.processInfo.arguments.contains("--showcase-discover-fixture")
+        settings.showsRatings = ProcessInfo.processInfo.arguments.contains("--showcase-rated-discover")
         heroSettings.settings = settings
         background.settings.homeTrailerEnabled = ProcessInfo.processInfo.arguments.contains("--hero-trailer-controls")
         if trailerURL != nil { background.settings.detailMode = .trailer }
@@ -1381,8 +1531,10 @@ private final class ProductionHomeState {
         let poster = await artwork(name: "poster", size: CGSize(width: 240, height: 360), color: .systemIndigo)
         let backdrop = await artwork(name: "backdrop", size: CGSize(width: 960, height: 540), color: .systemBlue)
         let scheduleFixture = ProcessInfo.processInfo.arguments.contains("--showcase-schedule-fixture")
+        let seriesHubs = ProcessInfo.processInfo.arguments.contains("--showcase-series-hubs")
         let logo = await artwork(
-            name: "logo", size: scheduleFixture ? CGSize(width: 180, height: 320) : CGSize(width: 320, height: 100),
+            name: seriesHubs ? "series-hub-logo" : "logo",
+            size: scheduleFixture ? CGSize(width: 180, height: 320) : CGSize(width: 320, height: 100),
             color: .white
         )
         let trailerURL: URL?
@@ -1458,7 +1610,7 @@ private final class ProductionHomeState {
         return url
     }
 
-    private static func artwork(name: String, size: CGSize, color: UIColor) async -> URL {
+    fileprivate static func artwork(name: String, size: CGSize, color: UIColor) async -> URL {
         let url = URL(string: "https://production-home.example.test/\(name).png")!
         let complex = ProcessInfo.processInfo.arguments.contains("--complex-home-artwork")
         let image = UIGraphicsImageRenderer(size: size).image { context in
@@ -1467,6 +1619,10 @@ private final class ProductionHomeState {
                 context.fill(CGRect(x: 20, y: 10, width: 40, height: 300))
                 context.fill(CGRect(x: 50, y: 10, width: 110, height: 40))
                 context.fill(CGRect(x: 50, y: 140, width: 70, height: 40))
+            } else if name == "series-hub-logo" {
+                ("SHOW" as NSString).draw(at: CGPoint(x: 8, y: 8), withAttributes: [
+                    .font: UIFont.boldSystemFont(ofSize: 64), .foregroundColor: UIColor.white
+                ])
             } else if complex, name == "logo" {
                 for index in 0..<8 {
                     UIColor(hue: CGFloat(index) / 8, saturation: 0.85, brightness: 0.95, alpha: 1).setFill()
@@ -1573,10 +1729,11 @@ private struct ProductionHomeProvider: MediaProvider, WatchlistProviding {
         ProcessInfo.processInfo.arguments.contains("--distinct-home-artwork")
             ? Self.artworkURL(base, index: index) : base
     }
-    var kind: ProviderKind { .jellyfin }
+    var showsSeriesHubs: Bool { ProcessInfo.processInfo.arguments.contains("--showcase-series-hubs") }
+    var kind: ProviderKind { showsSeriesHubs ? .plex : .jellyfin }
     var session: UserSession {
         UserSession(
-            server: MediaServer(id: "home-fixture", name: "Fixture", baseURL: backdrop, provider: .jellyfin),
+            server: MediaServer(id: "home-fixture", name: "Fixture", baseURL: backdrop, provider: kind),
             userID: "fixture", userName: "Fixture", deviceID: "fixture", accessToken: ""
         )
     }
@@ -1598,6 +1755,15 @@ private struct ProductionHomeProvider: MediaProvider, WatchlistProviding {
         item.runtime = 7200
         item.resumePosition = index < rowCount ? 1800 : nil
         item.overview = "A locally supplied movie for measuring the production Home view."
+        if showsSeriesHubs {
+            item.kind = .series
+            item.officialRating = "TV-MA"
+            item.genres = index < rowCount ? ["Drama", "Comedy"] : ["Thriller", "Crime"]
+            item.overview = nil
+        }
+        if ProcessInfo.processInfo.arguments.contains("--showcase-rated-discover") {
+            item.ratings = [.init(source: .imdb, value: 8, scale: .outOfTen)]
+        }
         if ProcessInfo.processInfo.arguments.contains("--continue-watching-episode"), index < rowCount {
             item.kind = .episode
             item.title = "Fixture episode \(index)"
@@ -1635,6 +1801,10 @@ private struct ProductionHomeProvider: MediaProvider, WatchlistProviding {
     }
 
     func libraries() async throws -> [MediaLibrary] {
+        if showsSeriesHubs { return [.init(id: "shows", title: "TV Shows", kind: .series)] }
+        if ProcessInfo.processInfo.arguments.contains("--native-sidebar-detail-fixture") {
+            return [MediaLibrary(id: "detail-sequence-library", title: "Fixture movies", kind: .movie)]
+        }
         let shortRows = ProcessInfo.processInfo.arguments.contains("--short-showcase-rows")
         guard shortRows || ProcessInfo.processInfo.arguments.contains("--progressive-library-rows") else { return [] }
         let count = shortRows ? 7 : ProcessInfo.processInfo.arguments.contains("--populated-home-return") ? 8 : 20
@@ -1642,6 +1812,15 @@ private struct ProductionHomeProvider: MediaProvider, WatchlistProviding {
             MediaLibrary(id: "fixture-library-\($0)", title: "Fixture library \($0)", kind: .movie)
         }
     }
+    func libraryHubs(libraryID: String, kind: MediaItemKind, limit: Int) async throws -> [LibrarySection] {
+        guard showsSeriesHubs, libraryID == "shows" else { return [] }
+        return ["Start Watching", "Rediscover"].enumerated().map { index, title in
+            let start = index * rowCount
+            return LibrarySection(id: "shows-\(index)", title: title, style: .poster,
+                                  items: (start..<(start + rowCount)).prefix(limit).map(movie))
+        }
+    }
+
     func continueWatching(limit: Int) async throws -> [MediaItem] {
         if ProcessInfo.processInfo.arguments.contains("--progressive-home-load") {
             await progressiveGate.wait()
@@ -1649,7 +1828,10 @@ private struct ProductionHomeProvider: MediaProvider, WatchlistProviding {
         if isOffline { throw AppError.serverUnreachable }
         if ProcessInfo.processInfo.arguments.contains("--empty-home-resume") { return [] }
         try await holdForSlowLoad()
-        let items = Array((0..<rowCount).prefix(limit).map(movie))
+        let count = ProcessInfo.processInfo.arguments.first { $0.hasPrefix("--continue-watching-count=") }
+            .flatMap { Int($0.dropFirst("--continue-watching-count=".count)) }
+            ?? (ProcessInfo.processInfo.arguments.contains("--five-continue-watching") ? 5 : rowCount)
+        let items = Array((0..<count).prefix(limit).map(movie))
         if ProcessInfo.processInfo.arguments.contains("--showcase-schedule-fixture") {
             let now = Date()
             for item in items {

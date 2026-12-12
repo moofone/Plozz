@@ -34,7 +34,9 @@ registry.
   - per-profile Trakt namespace swap (`updateTraktForActiveProfile`).
 - `RootView` + `MainTabView` — the root SwiftUI hierarchy
   (Auth → ProfileSelection → MainTab). Lives here because it must depend
-  on every feature module.
+  on every feature module. Keep the tvOS routing, environment and lifecycle
+  modifier chains separated by stable type-erasure boundaries: a single
+  concrete view type can overflow the main thread during the first layout.
 - `ProfileSelectionView` — hosts `FeatureProfiles.ProfilePickerView` and
   the create/edit sheet for both the launch picker and Settings.
 - `SystemProfileBridge` — narrow seam onto the tvOS `TVUserManager` API
@@ -146,10 +148,13 @@ registry.
   retryable errors rather than silently switching services.
   Rails fetch the next page automatically near the visible trailing edge; there
   is no manual pagination button. Loading appends skeleton cards inside the
-  rail, never a spinner below it. Empty filtered pages continue while visible,
-  and failures retain an explicit retry action. Seerr's Popular endpoints use
+  rail, never a spinner below it. A visible empty rail keeps loading filtered
+  pages even when its footer is below the screen; failures retain an explicit
+  retry action. Seerr's Popular endpoints use
   its configured locale: their `language` query is an original-language filter,
-  so Plozz must not send its display locale through that parameter.
+  so Plozz must not send its display locale through that parameter. Trending and
+  both Upcoming feeds send the selected display language (for example `pt-BR`)
+  without the device's date and number formatting overrides.
 
 - **Mobile Settings does not require an inherited language model.** The mobile
   app model owns the existing app-wide language preference and passes that same
@@ -274,12 +279,11 @@ registry.
   recommendations, related titles, extras, episodes, and cast derive widths from
   their actual content viewport. `DesktopMediaRailLayout` chooses a whole-card
   count below density-scaled width limits, then distributes the width while
-  preserving a gap-sized trailing peek. Featured rows use the same inset and
+  preserving a quarter of the next picture at the trailing edge. Featured rows use the same inset and
   heading style, with 4:5 cards; they do not inherit the fixed mobile width.
   Loading and loaded rows share this geometry. Profile density and Dynamic Type
   still apply. Hero actions keep their original native large control size and
   48-point minimum in both glass and reduced-effects presentations.
-  iPhone/iPad and TV retain their existing sizes.
 
 - **Mac hero paging controls** sit at the left/right midpoint only when the
   carousel has multiple titles. Native buttons use explicit hover recognition
@@ -480,6 +484,10 @@ its prior content focus.
 
 Settings is a normal destination in all three navigation shells. Its root keeps
 app navigation visible and available; categories and nested pages hide it.
+Selecting Settings from the native sidebar must show its root immediately,
+even when the previous tab has a title detail open. Back is not part of entry.
+Once Settings is visible, the sidebar requests focus on the selected Settings
+row, just as it requests content focus on Home.
 In the custom pinned and top-bar shells, programmatic destination changes
 use the same rendered-presentation focus handoff as navigation selections.
 Home's See all pages, including Watchlist, instead push onto Home's existing

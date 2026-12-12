@@ -48,13 +48,42 @@ public enum LiveTVEventSlotClassifier {
         name: String, groups: [String], timeZone: TimeZone = .current, reference: Date = Date()
     ) -> LiveTVEventSlot? {
         let text = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let placeholder = text.range(of: "NO EVENT STREAMING", options: .caseInsensitive) != nil
         guard isEventSlot(name: name, groups: groups) else { return nil }
-        if placeholder { return LiveTVEventSlot(state: .idle) }
+        if idlePhrase.matches(text) || hasEndedStatusPrefix(text) { return LiveTVEventSlot(state: .idle) }
         let parsed = title(in: text, timeZone: timeZone, reference: reference)
-        guard let title = parsed.title, !title.isEmpty else { return LiveTVEventSlot(state: .idle) }
+        guard let title = parsed.title, !title.isEmpty, !bareSlotTitle.matches(title) else { return LiveTVEventSlot(state: .idle) }
         return LiveTVEventSlot(state: .active(title: title, start: parsed.start))
     }
+
+    private static let endedStatusPrefixes: Set<String> = [
+        "end", "ended", "finished", "fin", "terminé", "termine", "terminado", "finalizado", "beendet", "finito", "offline", "off air"
+    ]
+
+    private static func hasEndedStatusPrefix(_ text: String) -> Bool {
+        let segments = text.split(separator: "|")
+        guard segments.count >= 2 else { return false }
+        let first = segments[0].trimmingCharacters(in: .whitespaces).lowercased()
+        if endedStatusPrefixes.contains(first) { return true }
+        // `| PRÓXIMO | Ended 06/12 15:00` — status word after a later pipe
+        for seg in segments.dropFirst() {
+            let trimmed = seg.trimmingCharacters(in: .whitespaces).lowercased()
+            if let word = trimmed.split(whereSeparator: \.isWhitespace).first.map(String.init),
+               word == "ended" || word == "finished" || word == "finalizado" || word == "terminé" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static let idlePhrase = LiveTVNameRegex(
+        #"\bNO\s+(?:LIVE\s+|SCHEDULED\s+)?EVENTS?(?:\s+(?:STREAMING|SCHEDULED))?\b|\bSIN\s+EVENTO\b|\bAUCUN\s+[EÉ]V[EÉ]NEMENT\b|\bKEIN\s+EVENT\b|\bOFF[\s-]?AIR\b"#,
+        caseInsensitive: true
+    )
+
+    private static let bareSlotTitle = LiveTVNameRegex(
+        #"^(?:(?:psc\s+)?(?:event|match|ppv|game|stream|slot|live)\s*#?\d+|(?:4k|uhd|fhd|hd|sd|\d{1,3})\s*[-–]?|(?:teams\s+tbd|tbd\s+vs\.?\s+tbd)(?:\s*\([^)]*\))?)$"#,
+        caseInsensitive: true
+    )
 
     /// Whether the entry is an event slot at all: the one rule for the Events filter and for logo matching (an event is not a channel,
     /// so no logo is matched for it). A provider group that names events, or a name that is `NO EVENT STREAMING`, a `PPV EVENT`,
@@ -102,7 +131,7 @@ public enum LiveTVEventSlotClassifier {
         return eventPackPhrases.contains { phrase.contains($0) }
     }
 
-    private static let eventPackPhrases = ["SUPER SPORTS PACK", "LIVE EVENTS"]
+    private static let eventPackPhrases = ["SUPER SPORTS PACK", "LIVE EVENTS", "MARCH MADNESS"]
 
     private static let stampPattern = #"\s*\((\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\)\s*$"#
     private static let trailingSlotPattern = #"\s+:[^:|]*?\s+\d{1,3}\s*$"#
@@ -124,16 +153,39 @@ public enum LiveTVEventSlotClassifier {
         var title: String
         if let bar = text.firstIndex(of: "|") {
             title = String(text[text.index(after: bar)...]).trimmingCharacters(in: .whitespaces)
+            if start == nil {
+                if let range = title.range(of: isoAtStartPattern, options: .regularExpression),
+                   let parsed = isoStart(String(title[range]), timeZone: timeZone) {
+                    start = parsed
+                    title.removeSubrange(range)
+                    title = title.trimmingCharacters(in: .whitespaces)
+                } else if let range = title.range(of: atStartPattern, options: .regularExpression),
+                          let parsed = atStart(String(title[range]), timeZone: timeZone, reference: reference) {
+                    start = parsed
+                    title.removeSubrange(range)
+                    title = title.trimmingCharacters(in: .whitespaces)
+                } else {
+                    start = embeddedStart(in: text, timeZone: timeZone, reference: reference)
+                }
+            }
         } else if text.hasPrefix(":") {
             return (nil, start) // ":TSN+  109": a bare slot
         } else {
             if let range = text.range(of: trailingSlotPattern, options: .regularExpression) { text.removeSubrange(range) }
             var hasAtStart = false
-            if let range = text.range(of: atStartPattern, options: .regularExpression),
+            if let range = text.range(of: isoAtStartPattern, options: .regularExpression),
+               let parsed = isoStart(String(text[range]), timeZone: timeZone) {
+                hasAtStart = true
+                start = parsed
+                text.removeSubrange(range)
+            } else if let range = text.range(of: atStartPattern, options: .regularExpression),
                let parsed = atStart(String(text[range]), timeZone: timeZone, reference: reference) {
                 hasAtStart = true
                 start = parsed
                 text.removeSubrange(range)
+            } else if start == nil, let parsed = embeddedStart(in: text, timeZone: timeZone, reference: reference) {
+                hasAtStart = true
+                start = parsed
             }
             if let colon = text.range(of: " : ") {
                 title = String(text[colon.upperBound...]).trimmingCharacters(in: .whitespaces)
@@ -158,8 +210,10 @@ public enum LiveTVEventSlotClassifier {
             let service = text[range].trimmingCharacters(in: CharacterSet(charactersIn: ": "))
             return service.isEmpty ? nil : service
         }
-        if let range = text.range(of: #"^(?:[A-Z]{2} )?\(([^)]+? \d{1,3})\) \|"#, options: .regularExpression) {
-            let inner = text[range].drop(while: { $0 != "(" }).dropFirst().prefix(while: { $0 != ")" })
+        if let range = text.range(of: #"^(?:(?:\([A-Z]{2}\)|[A-Z]{2}) )?\(([^)]+? \d{1,3})\) \|"#, options: .regularExpression) {
+            let match = text[range]
+            guard let open = match.lastIndex(of: "(") else { return nil }
+            let inner = match[match.index(after: open)...].prefix(while: { $0 != ")" })
             return inner.isEmpty ? nil : String(inner)
         }
         return nil
@@ -173,8 +227,13 @@ public enum LiveTVEventSlotClassifier {
               let day = Int(parts[1]), var hour = Int(parts[2]), let minute = Int(parts[3]),
               (1...31).contains(day), (0...23).contains(hour), (0...59).contains(minute) else { return nil }
         if parts.count >= 5 {
-            guard (1...12).contains(hour) else { return nil }
-            hour = hour % 12 + (parts[4].lowercased() == "pm" ? 12 : 0)
+            if (1...12).contains(hour) {
+                hour = hour % 12 + (parts[4].lowercased() == "pm" ? 12 : 0)
+            } else if (13...23).contains(hour) {
+                // Provider wrote 24-hour clock with redundant AM/PM (`@ Sep 6 14:30 PM`); keep 24h hour.
+            } else {
+                return nil
+            }
         }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -191,6 +250,194 @@ public enum LiveTVEventSlotClassifier {
         let head = title[..<open].trimmingCharacters(in: .whitespaces)
         let inner = title[title.index(after: open)..<title.index(before: title.endIndex)]
         return head == inner ? head : title
+    }
+
+    private static let isoAtStartPattern = #"\s+@\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\b"#
+    private static let pipeNumericDateRegex = try! NSRegularExpression(
+        pattern: #"\|\s*(\d{2}-\d{2}-\d{4}|\d{4}-\d{2}-\d{2})\s*\|\s*(\d{1,2}):(\d{2})\s*\(([A-Z]{2,5})\)"#
+    )
+    private static let pipeWeekdayDateRegex = try! NSRegularExpression(
+        pattern: #"\|\s*(?:[^|]*-\s*)?(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3})\s+(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*([AaPp][Mm]))?(?:\s+([A-Z]{2,5}|[+-]\d{2}))?\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let pipeWeekdayMonthFirstRegex = try! NSRegularExpression(
+        pattern: #"\|\s*(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+([A-Za-z]{3})\s+(\d{1,2})(?:st|nd|rd|th)?\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?"#,
+        options: [.caseInsensitive]
+    )
+    private static let pipeUSDateRegex = try! NSRegularExpression(
+        pattern: #"\|\s*(\d{2})-(\d{2})-(\d{4})\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])?"#,
+        options: [.caseInsensitive]
+    )
+    private static let pipeParenISORegex = try! NSRegularExpression(
+        pattern: #"\|\s*(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2}):(\d{2})\s*([AaPp][Mm])?\)"#,
+        options: [.caseInsensitive]
+    )
+    private static let startStopISORegex = try! NSRegularExpression(
+        pattern: #"\bstart:(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let parenDotMDRegex = try! NSRegularExpression(
+        pattern: #"\((\d{1,2})\.(\d{1,2})\s+(\d{1,2}):(\d{2})(?:\s*([AaPp][Mm]))?(?:\s+([A-Z]{2,5}))?\)"#,
+        options: [.caseInsensitive]
+    )
+    private static let slashUKDateRegex = try! NSRegularExpression(
+        pattern: #"//\s*(?:UK|ET|US|GMT|UTC)?\s*(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])?"#,
+        options: [.caseInsensitive]
+    )
+    private static let trailingDayMonthTimeRegex = try! NSRegularExpression(
+        pattern: #"(?:-\s*|\s)(\d{2})/(\d{2})\s+(\d{2}):(\d{2})\s*$"#
+    )
+    private static let titleYearRegex = try! NSRegularExpression(pattern: #"\b(202\d)\b"#)
+
+    private static let tzOffsets: [String: Int] = [
+        "UTC": 0, "GMT": 0, "WET": 0, "BST": 3_600, "WEST": 3_600, "CET": 3_600, "CEST": 7_200, "EET": 7_200, "EEST": 10_800,
+        "EST": -18_000, "EDT": -14_400, "ET": -18_000, "CST": -21_600, "CDT": -18_000, "CT": -21_600,
+        "MST": -25_200, "MDT": -21_600, "MT": -25_200, "PST": -28_800, "PDT": -25_200, "PT": -28_800,
+        "AST": -14_400, "ADT": -10_800, "NST": -12_600, "NDT": -9_000, "AEST": 36_000, "AEDT": 39_600,
+        "UK": 0
+    ]
+
+    private static func isoStart(_ raw: String, timeZone: TimeZone) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))
+        if trimmed.contains("T") {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = f.date(from: trimmed) { return d }
+            f.formatOptions = [.withInternetDateTime]
+            return f.date(from: trimmed)
+        }
+        return date(from: trimmed, timeZone: timeZone)
+    }
+
+    private static func resolveHour(_ rawHour: Int, ampm: String?) -> Int? {
+        guard (0...23).contains(rawHour) else { return nil }
+        guard let ampm, !ampm.isEmpty else { return rawHour }
+        if (1...12).contains(rawHour) {
+            return rawHour % 12 + (ampm.lowercased() == "pm" ? 12 : 0)
+        }
+        return (13...23).contains(rawHour) ? rawHour : nil
+    }
+
+    private static func resolveTimeZone(_ token: String?, fallback: TimeZone) -> TimeZone {
+        guard let token, !token.isEmpty else { return fallback }
+        let upper = token.uppercased()
+        if let offset = tzOffsets[upper], let tz = TimeZone(secondsFromGMT: offset) { return tz }
+        if (upper.hasPrefix("+") || upper.hasPrefix("-")), let hours = Int(upper),
+           let tz = TimeZone(secondsFromGMT: hours * 3_600) { return tz }
+        return fallback
+    }
+
+    private static func nearestDate(month: Int, day: Int, hour: Int, minute: Int, preferredYear: Int?, timeZone: TimeZone, reference: Date) -> Date? {
+        guard (1...12).contains(month), (1...31).contains(day), (0...23).contains(hour), (0...59).contains(minute) else { return nil }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        if let preferredYear, preferredYear < 2090 {
+            return cal.date(from: DateComponents(year: preferredYear, month: month, day: day, hour: hour, minute: minute))
+        }
+        let year = cal.component(.year, from: reference)
+        let candidates = [year - 1, year, year + 1].compactMap {
+            cal.date(from: DateComponents(year: $0, month: month, day: day, hour: hour, minute: minute))
+        }
+        return candidates.min { abs($0.timeIntervalSince(reference)) < abs($1.timeIntervalSince(reference)) }
+    }
+
+    private static func embeddedStart(in text: String, timeZone: TimeZone, reference: Date) -> Date? {
+        let ns = text as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        func group(_ m: NSTextCheckingResult, _ idx: Int) -> String? {
+            guard idx < m.numberOfRanges, m.range(at: idx).location != NSNotFound else { return nil }
+            return ns.substring(with: m.range(at: idx))
+        }
+        if let m = pipeNumericDateRegex.firstMatch(in: text, range: full) {
+            let dateStr = ns.substring(with: m.range(at: 1))
+            guard let hour = Int(ns.substring(with: m.range(at: 2))),
+                  let minute = Int(ns.substring(with: m.range(at: 3))),
+                  let offset = tzOffsets[ns.substring(with: m.range(at: 4)).uppercased()],
+                  let tz = TimeZone(secondsFromGMT: offset) else { return nil }
+            let parts = dateStr.split(separator: "-").compactMap { Int($0) }
+            guard parts.count == 3 else { return nil }
+            let (year, month, day) = parts[0] > 31 ? (parts[0], parts[1], parts[2]) : (parts[2], parts[1], parts[0])
+            guard year < 2090, (1...12).contains(month), (1...31).contains(day) else { return nil }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = tz
+            return cal.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+        }
+        if let m = pipeParenISORegex.firstMatch(in: text, range: full),
+           let year = Int(ns.substring(with: m.range(at: 1))), year < 2090,
+           let month = Int(ns.substring(with: m.range(at: 2))),
+           let day = Int(ns.substring(with: m.range(at: 3))),
+           let rawHour = Int(ns.substring(with: m.range(at: 4))),
+           let minute = Int(ns.substring(with: m.range(at: 5))),
+           let hour = resolveHour(rawHour, ampm: group(m, 7)) {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = timeZone
+            return cal.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+        }
+        if let m = startStopISORegex.firstMatch(in: text, range: full),
+           let year = Int(ns.substring(with: m.range(at: 1))), year < 2090,
+           let month = Int(ns.substring(with: m.range(at: 2))),
+           let day = Int(ns.substring(with: m.range(at: 3))),
+           let hour = Int(ns.substring(with: m.range(at: 4))),
+           let minute = Int(ns.substring(with: m.range(at: 5))) {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = timeZone
+            return cal.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+        }
+        if let m = pipeUSDateRegex.firstMatch(in: text, range: full),
+           let a = Int(ns.substring(with: m.range(at: 1))),
+           let b = Int(ns.substring(with: m.range(at: 2))),
+           let year = Int(ns.substring(with: m.range(at: 3))), year < 2090,
+           let rawHour = Int(ns.substring(with: m.range(at: 4))),
+           let minute = Int(ns.substring(with: m.range(at: 5))),
+           let hour = resolveHour(rawHour, ampm: group(m, 6)) {
+            let (month, day) = a > 12 ? (b, a) : (a, b)
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = timeZone
+            return cal.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+        }
+        let preferredYear = titleYearRegex.firstMatch(in: text, range: full).flatMap { Int(ns.substring(with: $0.range(at: 1))) }
+        if let m = pipeWeekdayDateRegex.firstMatch(in: text, range: full),
+           let day = Int(ns.substring(with: m.range(at: 1))),
+           let month = months.firstIndex(of: ns.substring(with: m.range(at: 2)).lowercased()),
+           let rawHour = Int(ns.substring(with: m.range(at: 3))),
+           let minute = Int(ns.substring(with: m.range(at: 4))),
+           let hour = resolveHour(rawHour, ampm: group(m, 5)) {
+            let tz = resolveTimeZone(group(m, 6), fallback: timeZone)
+            return nearestDate(month: month + 1, day: day, hour: hour, minute: minute, preferredYear: preferredYear, timeZone: tz, reference: reference)
+        }
+        if let m = pipeWeekdayMonthFirstRegex.firstMatch(in: text, range: full),
+           let month = months.firstIndex(of: ns.substring(with: m.range(at: 1)).lowercased()),
+           let day = Int(ns.substring(with: m.range(at: 2))),
+           let rawHour = Int(ns.substring(with: m.range(at: 3))),
+           let minute = Int(ns.substring(with: m.range(at: 4))),
+           let hour = resolveHour(rawHour, ampm: group(m, 5)) {
+            return nearestDate(month: month + 1, day: day, hour: hour, minute: minute, preferredYear: preferredYear, timeZone: timeZone, reference: reference)
+        }
+        if let m = parenDotMDRegex.firstMatch(in: text, range: full),
+           let month = Int(ns.substring(with: m.range(at: 1))),
+           let day = Int(ns.substring(with: m.range(at: 2))),
+           let rawHour = Int(ns.substring(with: m.range(at: 3))),
+           let minute = Int(ns.substring(with: m.range(at: 4))),
+           let hour = resolveHour(rawHour, ampm: group(m, 5)) {
+            let tz = resolveTimeZone(group(m, 6), fallback: timeZone)
+            return nearestDate(month: month, day: day, hour: hour, minute: minute, preferredYear: preferredYear, timeZone: tz, reference: reference)
+        }
+        if let m = slashUKDateRegex.firstMatch(in: text, range: full),
+           let day = Int(ns.substring(with: m.range(at: 1))),
+           let month = months.firstIndex(of: ns.substring(with: m.range(at: 2)).lowercased()),
+           let rawHour = Int(ns.substring(with: m.range(at: 3))),
+           let minute = Int(ns.substring(with: m.range(at: 4))),
+           let hour = resolveHour(rawHour, ampm: group(m, 5)) {
+            return nearestDate(month: month + 1, day: day, hour: hour, minute: minute, preferredYear: preferredYear, timeZone: TimeZone(secondsFromGMT: 0) ?? timeZone, reference: reference)
+        }
+        if let m = trailingDayMonthTimeRegex.firstMatch(in: text, range: full),
+           let day = Int(ns.substring(with: m.range(at: 1))),
+           let month = Int(ns.substring(with: m.range(at: 2))),
+           let hour = Int(ns.substring(with: m.range(at: 3))),
+           let minute = Int(ns.substring(with: m.range(at: 4))) {
+            return nearestDate(month: month, day: day, hour: hour, minute: minute, preferredYear: preferredYear, timeZone: timeZone, reference: reference)
+        }
+        return nil
     }
 
     private static func date(from stamp: String, timeZone: TimeZone) -> Date? {

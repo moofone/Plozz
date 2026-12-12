@@ -26,8 +26,9 @@ import MetadataKit
 /// change here (`index` + `lastPageForward`); the backdrop reacts to the fronted
 /// slide's id/URLs and entering direction on its own.
 struct HomeHeroView: View {
-    @Environment(\.plozzAppTextScale) private var appTextScale
+    @Environment(\.plozzHeroBaseTextScale) private var appTextScale
     private var textScale: CGFloat { PlozzTypography.scale(local: settings.textSize.scale, app: appTextScale) }
+    private var metadataScale: CGFloat { PlozzTypography.heroMetadataScale(local: settings.textSize.scale, app: appTextScale) }
     let items: [MediaItem]
     let settings: HeroSettings
     let backgroundSettings: HeroBackgroundSettings
@@ -202,9 +203,7 @@ struct HomeHeroView: View {
     /// restarts it to sleep for the remaining dwell. Slide changes / manual pages
     /// go through `advanceToken`; this is purely the pause/resume lifecycle.
     @State private var runEpoch = 0
-    /// Resolved fast trailer for the fronted item. `nil` keeps today's static
-    /// image/timer behavior.
-    @State private var activeTrailerSource: HeroTrailerSource?
+    @State private var hasActiveTrailerSource = false
     @State private var activeTrailerDuration: TimeInterval = 0
     /// Trailer reached its end while interaction/recede blocked automatic paging.
     /// The video and gauge are allowed to finish; paging occurs once interaction
@@ -213,8 +212,7 @@ struct HomeHeroView: View {
     /// Separate from interaction `pausedAt`: only transport-level pauses (recede
     /// or full-screen playback) freeze trailer/static progress.
     @State private var trailerPausedAt: Date?
-    /// Per-carousel memo so wrapping back to a slide never re-runs provider
-    /// trailer/playback resolution. Bounded by the curated item set (max 20).
+    /// Only reusable URLs survive a trip around the carousel (max 20 items).
     @State private var trailerSourceCache: [String: HeroTrailerSource] = [:]
     @State private var noFastTrailerIDs: Set<String> = []
     /// Drives the first-appearance fade-in, matching the detail hero's polish.
@@ -756,7 +754,7 @@ struct HomeHeroView: View {
                 source = await trailerResolver(item)
                 guard !Task.isCancelled, current?.id == item.id else { return }
                 if let source {
-                    trailerSourceCache[item.id] = source
+                    if source.isCacheable { trailerSourceCache[item.id] = source }
                 } else {
                     noFastTrailerIDs.insert(item.id)
                 }
@@ -764,12 +762,12 @@ struct HomeHeroView: View {
             guard let source,
                   !Task.isCancelled,
                   current?.id == item.id else { return }
-            activeTrailerSource = source
-            trailerController.prepare(
+            guard trailerController.prepare(
                 itemID: item.id,
-                resolvedURL: source.url,
+                source: source,
                 muted: backgroundSettings.homeTrailerMuted
-            )
+            ) else { return }
+            hasActiveTrailerSource = true
             trailerController.claimSurface(.home, itemID: item.id)
             // Loading and failed trailers keep the normal artwork dwell. Only a
             // playable item earns the longer trailer timeline.
@@ -777,7 +775,7 @@ struct HomeHeroView: View {
                 guard try await trailerController.waitUntilReady(itemID: item.id) else {
                     guard !Task.isCancelled, current?.id == item.id else { return }
                     trailerSourceCache[item.id] = nil
-                    noFastTrailerIDs.insert(item.id)
+                    if source.isCacheable { noFastTrailerIDs.insert(item.id) }
                     resetTrailer(stopPlayer: false)
                     return
                 }
@@ -808,7 +806,7 @@ struct HomeHeroView: View {
             trailerController.startPrepared()
         }
         .onChange(of: trailerController.currentItemID) { _, itemID in
-            guard itemID == nil, isFrontmost, activeTrailerSource != nil else { return }
+            guard itemID == nil, isFrontmost, hasActiveTrailerSource, !pendingTrailerAdvance else { return }
             resetTrailer(stopPlayer: false)
         }
         .onChange(of: trailerController.isPaused) { _, paused in
@@ -1069,7 +1067,7 @@ struct HomeHeroView: View {
                 .padding(.bottom, 14)
 
                 metadataLine(for: item)
-                    .frame(maxWidth: textWidth, alignment: .leading)
+                    .frame(maxWidth: textWidth * max(1, metadataScale), alignment: .leading)
                     .modifier(HeroTextLegibilityShadow(colorScheme: colorScheme))
 
                 if let heroText = HeroContentPolicy.homeDescription(
@@ -1105,7 +1103,7 @@ struct HomeHeroView: View {
                         .contentTransition(.opacity)
                 }
             }
-            .environment(\.metadataTextScale, textScale)
+            .environment(\.metadataTextScale, metadataScale)
             .opacity(metadataVisible ? 1 : 0)
             // Snap the metadata *hide* instantly (so the outgoing text vanishes as
             // the wipe starts instead of fading out over the incoming art) while
@@ -2035,13 +2033,13 @@ struct HomeHeroView: View {
                 Text("\(Int((progress * 100).rounded()))%")
                     .lineLimit(1)
             }
-            .font(.system(size: 28, weight: .semibold))
+            .font(.body)
         default:
             Label(
                 heroCTA(for: item).requestStatusTitle,
                 systemImage: heroCTA(for: item).requestStatusSystemImage
             )
-                .font(.system(size: 28, weight: .semibold))
+                .font(.body)
         }
     }
 
@@ -2100,12 +2098,12 @@ struct HomeHeroView: View {
                     separatesEpisodeText: item.startsWatching,
                     systemImage: item.opensExternalSource ? "arrow.up.forward.app" : "play.fill"
                 )
-                .font(.system(size: 28, weight: .semibold))
+                .font(.body)
             }
         case .request:
             heroPill(selected: selected, prominent: isProminentPrimary(.request, for: item)) {
                 Label(requestTitle(for: item), systemImage: requestSystemImage(for: item))
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.body)
             }
         case .downloadStatus:
             heroPill(selected: selected, prominent: isProminentPrimary(.downloadStatus, for: item)) {
@@ -2116,7 +2114,7 @@ struct HomeHeroView: View {
             heroPill(selected: selected, prominent: prominent) {
                 if prominent {
                     Label("More Info", systemImage: "info.circle")
-                        .font(.system(size: 28, weight: .semibold))
+                        .font(.body)
                 } else {
                     Image(systemName: "info.circle")
                         .font(.system(size: 28, weight: .semibold))
@@ -2176,7 +2174,8 @@ struct HomeHeroView: View {
             .foregroundStyle(bright ? Color.black : idleTint)
             .transaction { $0.animation = nil }
             .padding(.horizontal, 30)
-            .padding(.vertical, 18)
+            .padding(.vertical, HeroForegroundPillView.labelVerticalInset)
+            .frame(minHeight: HeroForegroundPillView.minimumHeight)
             .background {
                 ZStack {
                     heroPillIdleBackground(shape: shape)
@@ -2277,7 +2276,7 @@ struct HomeHeroView: View {
 
     private func resetTrailer(stopPlayer: Bool) {
         activeTrailerDuration = 0
-        activeTrailerSource = nil
+        hasActiveTrailerSource = false
         pendingTrailerAdvance = false
         trailerPausedAt = nil
         trailerController.clearEndHandler(ownerID: "home-hero")
@@ -2580,7 +2579,8 @@ struct HeroMetadataLine: View {
                     Text(metadata.joined(separator: "  ·  "))
                         .font(.system(size: PlozzTypography.heroMetadata.scaled(by: textScale).pointSize, weight: .medium))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(textScale > 1 ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .contentTransition(.opacity)
                 }
             }

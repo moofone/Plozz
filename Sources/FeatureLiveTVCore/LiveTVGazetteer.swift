@@ -20,10 +20,31 @@ enum LiveTVGazetteer {
         set.formUnion(usStates)
         set.formUnion(usStateCodes)
         set.formUnion(usMarkets)
+        set.formUnion(ukRegions)
+        set.formUnion(frenchRegions)
         set.formUnion(feedWords)
         set.formUnion(misspellings)
         return set
     }()
+
+    static let ukRegions: Set<String> = [
+        "london", "scotland", "wales", "northern ireland", "ni", "england", "channel islands", "channel island",
+        "east midlands", "west midlands", "midlands", "north east", "north west", "south east", "south west",
+        "cumbria", "lincolnshire", "yorkshire", "yorks", "oxford", "granada", "meridian", "anglia",
+        "tyne tees", "border", "ulster", "westcountry", "west country"
+    ]
+
+    static let frenchRegions: Set<String> = [
+        "bretagne", "alsace", "aquitaine", "nouvelle aquitaine", "auvergne", "bourgogne", "centre", "corse",
+        "corseviastella", "normandie", "basse normandie", "haute normandie", "bnormandie", "hnormandie",
+        "lorraine", "occitanie", "provence", "provence alpes", "prov alpes", "alpes", "alpes du sud",
+        "haute provence", "picardie", "poitou", "poitou charentes", "poitouchar", "limousin", "languedoc",
+        "languedoc roussillon", "languedocrou", "midi pyrenees", "pays de la loire", "paris", "paris idf",
+        "paris ile de france", "ile de france", "nord pdc", "nord pas de calais", "rhone alpes",
+        "cote dazur", "cote d azur", "nice cote dazur", "franche comte", "champagne ardenne", "champ ardenne",
+        "lyon", "marseille", "marseille provence", "lille", "grand lille", "grand littoral", "toulon",
+        "toulon var", "guadeloupe", "martinique", "guyane", "reunion", "mayotte"
+    ]
 
     /// Single-word cities and regions (not feed words) by first letter, for matching a provider's typo to a unique place.
     static let singleWordPlaces: [Character: [String]] = {
@@ -108,7 +129,7 @@ enum LiveTVGazetteer {
     /// Words a provider misspells inside a brand name, whose spelling is not in doubt. A longer word one edit from exactly one of these
     /// is corrected (`LiveTVTMDbLogoMatcher.correctingSpelling`). Evidence: "CRIME + INVERSTIGATION" in the export.
     static let brandVocabulary: Set<String> = [
-        "investigation", "television", "discovery", "network", "channel", "classics", "entertainment", "documentary", "programming"
+        "investigation", "television", "discovery", "network", "channel", "entertainment", "documentary", "programming"
     ]
 
     static let misspellings: Set<String> = ["calary", "calagry", "atlentic", "winnepeg", "vancover", "edmonten"]

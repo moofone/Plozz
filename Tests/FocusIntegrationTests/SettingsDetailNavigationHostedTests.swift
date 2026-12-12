@@ -11,6 +11,69 @@ import XCTest
 
 @MainActor
 final class SettingsDetailNavigationHostedTests: XCTestCase {
+    func testHomeShortcutReturnRestoresAnAvailableRootCategoryWithoutChangingProfiles() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let navigation = SettingsNavigationModel()
+        let chrome = NavigationChromeModel()
+        let probes = PageMotionProbes()
+        let root = SettingsWorkspace(navigation: navigation) {
+            SettingsSearchTelevisionView(wetrakrConfigured: false) {
+                SettingsSectionGroup {
+                    SettingsSectionButton(title: Text("Playback"), icon: "play", route: .playback)
+                    SettingsSectionButton(
+                        title: Text("Screens & Navigation"), icon: "rectangle.3.group", route: .screensNavigation
+                    )
+                    .background { PageMotionProbe(id: "screens-category", probes: probes) }
+                }
+            }
+        } detail: { _ in
+            Button("Customize Home") {}
+                .settingsWorkspaceEntry()
+        }
+        window.rootViewController = UIHostingController(rootView:
+            NavigationRailShell(
+                profile: Profile(name: "Viewer"), entries: [], destinations: [.home, .settings],
+                selection: .constant(.settings), onOpenProfileSwitcher: {}, chrome: chrome,
+                content: root, contentDestination: .settings
+            )
+            .environment(chrome)
+            .environment(\.plozzNavigationStyle, .rail)
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        for _ in 0..<2 {
+            navigation.openHomeCustomization()
+            let entered = ContinuousClock.now + .seconds(5)
+            while !navigation.focusInDetail, ContinuousClock.now < entered {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(navigation.focusInDetail)
+            navigation.pages.pop()
+            let returned = ContinuousClock.now + .seconds(5)
+            while (navigation.pages.isTransitioning || navigation.restoringSidebar || navigation.focusInDetail),
+                  ContinuousClock.now < returned {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(navigation.path.isEmpty)
+            XCTAssertEqual(navigation.section, .screensNavigation)
+            let category = try XCTUnwrap(probes.frame("screens-category", in: window))
+            let item = try XCTUnwrap(UIFocusSystem.focusSystem(for: window)?.focusedItem)
+            let focused = try XCTUnwrap(NavigationRowFocusRequester.frame(
+                of: item, relativeTo: window
+            ))
+            XCTAssertTrue(category.contains(CGPoint(x: focused.midX, y: focused.midY)),
+                          "Returning from the shortcut must leave an enabled, natively focused root category.")
+        }
+    }
+
     func testBackEntryGatePreservesAppearanceAndReleasesNativeFocus() async throws {
         for usesGlass in [false, true] {
             let state = SettingsBackEntryTestState()
@@ -615,6 +678,16 @@ final class SettingsDetailNavigationHostedTests: XCTestCase {
                         )
                     }
                 } inspect: { window in
+                    // Each loop iteration builds a new window for the opposite
+                    // layout direction. Focus can otherwise stay in the previous
+                    // window's keypad, so ask the new root to re-run its focus
+                    // update before measuring.
+                    window.rootViewController?.setNeedsFocusUpdate()
+                    window.rootViewController?.updateFocusIfNeeded()
+                    // The keypad enters with a transform; measuring during that
+                    // animation yields a frame from the pre-settled composition.
+                    try await Task.sleep(for: .milliseconds(600))
+                    window.layoutIfNeeded()
                     let labels = try self.captureLabels(window, name: "profile-pin-\(parental)-\(direction)")
                     let heading = try self.label(parental ? "Create a Parental PIN" : "Add a Profile PIN?", in: labels)
                     XCTAssertLessThan(heading.height, 80)
@@ -632,13 +705,26 @@ final class SettingsDetailNavigationHostedTests: XCTestCase {
                     }
                     XCTAssertEqual(keys.count, 11, "All ten digits and Delete must remain focusable.")
                     let pad = keys.reduce(CGRect.null) { $0.union($1) }
-                    let focusedFrame = try XCTUnwrap(
+                    var focusedFrame = try XCTUnwrap(
                         NavigationRowFocusRequester.frame(of: focused, relativeTo: window)
                     )
+                    // Entry focus can still be settling from the previous
+                    // destination when this window appears; wait for it to land on
+                    // the top row instead of comparing a stale frame.
+                    for _ in 0..<40 where abs(focusedFrame.minY - pad.minY) > 1
+                        || !pad.insetBy(dx: -1, dy: -1).contains(focusedFrame) {
+                        try await Task.sleep(for: .milliseconds(50))
+                        let current = try XCTUnwrap(UIFocusSystem.focusSystem(for: window)?.focusedItem)
+                        focusedFrame = try XCTUnwrap(
+                            NavigationRowFocusRequester.frame(of: current, relativeTo: window)
+                        )
+                    }
                     XCTAssertEqual(focusedFrame.minY, pad.minY, accuracy: 1)
+                    // The dial pad keeps 1-2-3 left-to-right in RTL too (the
+                    // digits are text, not a mirrored row), so entry focus is
+                    // always the leading key of the top row.
                     XCTAssertEqual(
-                        direction == .leftToRight ? focusedFrame.minX : focusedFrame.maxX,
-                        direction == .leftToRight ? pad.minX : pad.maxX,
+                        focusedFrame.minX, pad.minX,
                         accuracy: 1, "Digit 1 must receive entry focus in both layout directions."
                     )
                     let padOffset: CGFloat = 420 // Half the shared 720pt prose column plus 120pt gap.

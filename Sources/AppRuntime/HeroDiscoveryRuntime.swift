@@ -51,10 +51,27 @@ public struct HeroDiscoveryRuntime: Sendable {
         guard !Task.isCancelled, request.limit > 0, !enabled.isEmpty,
               await allowsDiscovery() else { return [] }
         let fetched = await discovery(request, enabled)
+        // Simplify toward upstream (testing step): the fork's library-copy
+        // resolution runs as an extra hop BEFORE resolveLibrarySources, which
+        // rewrites hero candidate identity after first paint — the hero + row
+        // artwork leaves and the page resizes again (the observed flicker).
+        // `resolveLibraryCopies` stays for its other callers; the Home/hero
+        // feed composes exactly as upstream main here. Re-introduce the fork
+        // improvement incrementally once the settled flicker is gone.
         guard !Task.isCancelled, await allowsDiscovery() else { return [] }
         let external = Array(fetched.lazy
             .filter { $0.kind == .movie || $0.kind == .series }
             .prefix(request.limit)
+            .map(Self.publicCandidate))
+        return await resolveLibrarySources(in: external, hideWatched: hideWatched, visibility: visibility)
+    }
+
+    public func resolveLibraryCopies(
+        of items: [MediaItem], hideWatched: Bool, visibility: HomeLibraryVisibility = .default
+    ) async -> [MediaItem] {
+        guard !Task.isCancelled, await allowsDiscovery() else { return [] }
+        let external = Array(items.lazy
+            .filter { $0.kind == .movie || $0.kind == .series }
             .map(Self.publicCandidate))
         return await resolveLibrarySources(in: external, hideWatched: hideWatched, visibility: visibility)
     }
@@ -77,10 +94,24 @@ public struct HeroDiscoveryRuntime: Sendable {
         var jobs: [LookupKey] = []
         var scheduled = Set<LookupKey>()
         var indexedLibraries: [LookupKey: Set<String>] = [:]
-        let references = external.map { item -> [LookupKey] in
+        let canVerifyPremiere = accountsByID.values.contains { $0.provider is any SeriesPremiereProviding }
+        var requiresPremiereProof = Set<Int>()
+        let references = external.enumerated().map { index, item -> [LookupKey] in
             guard MediaItemIdentity.hasStrongRetargetIdentity(item) else { return [] }
+            var sources = identitySources(item)
+            if sources.isEmpty, canVerifyPremiere, item.kind == .series,
+               item.productionYear != nil, item.releaseDate != nil {
+                // A bad series year can hide a correct ID. A yearless lookup is
+                // only a lead: the live series AND its first episode must agree.
+                var probe = item
+                probe.productionYear = nil
+                sources = identitySources(probe).filter {
+                    accountsByID[$0.accountID]?.provider is any SeriesPremiereProviding
+                }
+                requiresPremiereProof.insert(index)
+            }
             var seen = Set<LookupKey>()
-            return identitySources(item).compactMap { source in
+            return sources.compactMap { source in
                 guard accountsByID[source.accountID] != nil,
                       source.kind == nil || source.kind == item.kind,
                       !source.itemID.isEmpty else { return nil }
@@ -119,6 +150,20 @@ public struct HeroDiscoveryRuntime: Sendable {
                     visibility: visibility
                 )
                 guard library.isEligible else { continue }
+                if requiresPremiereProof.contains(index) {
+                    let title = MediaItemIdentity.normalizedTitle(item.title)
+                    guard !title.isEmpty, title == MediaItemIdentity.normalizedTitle(record.title),
+                          let premiere = item.releaseDate,
+                          let provider = account.provider as? any SeriesPremiereProviding,
+                          await allowsDiscovery(), !Task.isCancelled else { continue }
+                    do {
+                        guard try await provider.firstEpisodeAirDate(inSeries: record.id) == premiere else { continue }
+                    } catch {
+                        guard !Task.isCancelled else { return [] }
+                        PlozzLog.app.error("Discovery could not verify the series premiere; ignoring the unverified copy.")
+                        continue
+                    }
+                }
                 owned.append(Self.verifiedCopy(record, account: account, libraryID: library.id))
             }
             guard !owned.isEmpty else {

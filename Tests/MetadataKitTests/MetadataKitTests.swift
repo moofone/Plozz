@@ -46,6 +46,40 @@ final class MetadataKitTests: XCTestCase {
         XCTAssertEqual(ContentClassifier.classify(item(kind: .episode)), .tvShow)
     }
 
+    func testAutomaticUpscalingUsesAnimationMetadataAndHonorsExplicitChoices() {
+        var tagged = item()
+        tagged.tags = [" Animation "]
+        for animated in [
+            item(genres: ["Animation"]), item(genres: ["Anime"]),
+            item(providerIDs: ["AniList": "21"]), item(providerIDs: ["SeriesMal": "1"]), tagged
+        ] {
+            XCTAssertEqual(ContentClassifier.videoUpscaling(.automatic, for: animated), .animation)
+            XCTAssertEqual(ContentClassifier.videoUpscaling(.standard, for: animated), .standard)
+            XCTAssertEqual(ContentClassifier.videoUpscaling(.off, for: animated), .off)
+        }
+        let unknown = item(title: "Anime in the title is not metadata")
+        XCTAssertEqual(ContentClassifier.videoUpscaling(.automatic, for: unknown), .standard)
+        XCTAssertEqual(ContentClassifier.videoUpscaling(.automatic, for: item(genres: ["Reanimation"])), .standard)
+        XCTAssertEqual(ContentClassifier.videoUpscaling(.animation, for: unknown), .animation)
+    }
+
+    func testAutomaticUpscalingUsesOnlyTheEpisodesSourceScopedParent() {
+        var episode = item(kind: .episode)
+        episode.seriesID = "series"
+        episode.sourceAccountID = "account"
+        var series = MediaItem(id: "series", title: "Series", kind: .series, genres: ["Animation"])
+        series.sourceAccountID = "account"
+        XCTAssertEqual(ContentClassifier.videoUpscaling(.automatic, for: episode, series: series), .animation)
+        series.sourceAccountID = "other-account"
+        XCTAssertEqual(ContentClassifier.videoUpscaling(.automatic, for: episode, series: series), .standard)
+        series.sourceAccountID = "account"
+        episode.seriesID = "other-series"
+        XCTAssertEqual(ContentClassifier.videoUpscaling(.automatic, for: episode, series: series), .standard)
+        episode.seriesID = "series"
+        series.kind = .season
+        XCTAssertEqual(ContentClassifier.videoUpscaling(.automatic, for: episode, series: series), .standard)
+    }
+
     func testOriginalAudioLanguageHeuristic() {
         // Anime → Japanese original; everything else is unknown (nil) so the
         // prefer-original policy defers to the container default.
@@ -273,6 +307,19 @@ final class MetadataKitTests: XCTestCase {
         XCTAssertEqual(TMDbMetadataProvider.bestImagePath(images, preferNeutral: true), "/neutral.jpg")
     }
 
+    func testBothHeroPlacementsPreferHDNeutralOriginalsWithoutChangingPosterRanking() throws {
+        let payload = #"""
+        [{"file_path":"/small.jpg","width":1280,"vote_average":9},
+         {"file_path":"/hd.jpg","width":1920,"vote_average":7},
+         {"file_path":"/uhd.jpg","width":3840,"vote_average":6},
+         {"file_path":"/title.jpg","width":3840,"vote_average":10,"iso_639_1":"en"}]
+        """#
+        let images = try JSONDecoder().decode([TMDbMetadataProvider.Image].self, from: Data(payload.utf8))
+        XCTAssertEqual(TMDbMetadataProvider.rankedImagePaths(images, preferNeutral: true, limit: 2, fullWidthBackdrop: true),
+                       ["/uhd.jpg", "/hd.jpg"])
+        XCTAssertEqual(TMDbMetadataProvider.bestImagePath(images, preferNeutral: false), "/title.jpg")
+    }
+
     func testBestLogoIncludesSVGAsPNGAndPrefersEnglish() {
         let logos = [
             TMDbMetadataProvider.Image(file_path: "/foreign.png", iso_639_1: "fr", vote_average: 20),
@@ -305,9 +352,10 @@ final class MetadataKitTests: XCTestCase {
         let french = query.forArtworkLanguage("fr-CA")
         let english = query.forArtworkLanguage("en-US")
         XCTAssertNotEqual(french, english)
-        XCTAssertEqual(french, query.forArtworkLanguage("fr-FR"))
+        XCTAssertEqual(french.cacheKey(for: .logo), query.forArtworkLanguage("fr-FR").cacheKey(for: .logo))
         XCTAssertEqual(french.seriesScoped.artworkLanguage, "fr")
-        XCTAssertEqual(french.offering(episodeHints: [], titleAlternates: []).artworkLanguage, "fr")
+        XCTAssertEqual(french.seriesScoped.artworkLocale, "fr-CA")
+        XCTAssertEqual(french.offering(episodeHints: [], titleAlternates: []).artworkLocale, "fr-CA")
         XCTAssertNotEqual(french.cacheKey(for: .logo), english.cacheKey(for: .logo))
         XCTAssertNotEqual(
             ArtworkRouter.providerCacheKey(query: french, kind: .logo, source: .tmdb),

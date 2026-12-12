@@ -1,7 +1,8 @@
 # ProviderPlex
 
-Plex implementation of `CoreModels.MediaProvider`. One of Plozz's two
-first-class backends; co-equal with `ProviderJellyfin`.
+Plex implementation of `CoreModels.MediaProvider`, co-equal with Jellyfin.
+It participates alongside the other
+[supported sources](../../.github/CONTRIBUTING.md#supported-sources).
 
 ## Responsibility
 
@@ -25,6 +26,25 @@ first-class backends; co-equal with `ProviderJellyfin`.
 
 ## Invariants
 
+- Discover checks missing index entries against the active Plex viewer's
+  library in batches of titles. A title hit only identifies a candidate rating
+  key: the live local record must still match the catalog ID, media kind and
+  library visibility before the card loses its Add mark or enters Available Now.
+
+- On-demand episode subtitle search keeps Plex's item-specific ranking, excluding
+  release names that identify another series or episode. When that leaves no
+  results, it retries with the series title and accepts only releases identifying
+  the requested series, season, and episode. A release can omit a series title's
+  apostrophe without counting as a different show. Manual and automatic search share
+  this path; the download key still belongs to the original episode.
+
+- HTTP sharing defaults off. Library sections and the
+  stream-enriched browse helper explicitly opt in at their request definitions.
+  Item/batch metadata, watched, rating, progress/timeline and transcode-session
+  GET operations remain independent. An older response still in flight cannot
+  stand in for a later write or session action, even when their URLs match. Metadata also authorizes
+  queued resets and must observe newer playback independently of pending reads.
+  Address retry is unchanged.
 - Manually verified alternate addresses supplement, rather than replace, Plex's
   advertised local/remote/relay candidates. Discovery refresh retains the manual
   set, and removed aliases cannot be resurrected by a last-reachable seed.
@@ -38,6 +58,9 @@ first-class backends; co-equal with `ProviderJellyfin`.
 - **No UI imports.** Pure logic + DTOs.
 - **Tokens never logged.** `X-Plex-Token` flows through `CoreNetworking`
   redaction; PIN values are never persisted (see `PlexPinFlow`).
+- Resized library artwork preserves the source path's query (including
+  composite dimensions) and replaces any old token before nesting the source
+  URL in the photo transcoder request. Absolute artwork URLs remain untouched.
 - **All errors become `AppError`.**
 - Lenient scalar decoders check key presence before trying alternate types.
   Sparse stream records must not construct decoding errors for absent optional
@@ -125,6 +148,17 @@ item-level chapter starts, titles, and optional images in `PlaybackRequest`.
 Millisecond offsets become seconds; missing and invalid starts are omitted.
 Ordinary browsing requests do not add this chapter query.
 
+## Playback completion
+
+Plex timeline reporting records completed plays. A subsequent watched-state
+convergence write first reads the same user's current item metadata: an already
+watched movie or episode with no resume point needs no additional scrobble.
+This prevents one playback from becoming two server plays. An unfinished
+rewatch still permits an explicit watched action, and container actions retain
+Plex's season/series cascade. Failed or unrelated metadata reads fail the write
+rather than guessing. This is state convergence, not a distributed exactly-once
+guarantee against independent clients changing the same item concurrently.
+
 ## Episode identity and order
 
 Full item metadata requests include GUIDs and preferences. The series'
@@ -150,6 +184,9 @@ when the suggested movie or person changes; ordinary genre/collection IDs remain
 server-authored. The shared library key scopes both forms to their account.
 Explicit row choices can include person or sparse shelves that legacy Home
 excluded. The library Recommended view retains `libraryHubs` behavior.
+An explicitly added library Recently Added row follows the library's native
+Recently Added hub, including its paging key. In TV libraries this preserves
+Plex's choice of episode, season or show rather than sorting shows by `addedAt`.
 Home continues to use the canonical Continue Watching feed rather than
 duplicating a resume/on-deck hub inside each library.
 
@@ -191,6 +228,13 @@ behavior and never export item identities or response bodies.
 
 ## Hero artwork
 
+Library cards use the item's `thumb` first. If absent, `Image.coverPoster` supplies
+the poster and `Image.snapshot` supplies an episode's still before the show poster fallback.
+In Plex “Other Videos,” Browse and Recommended use landscape cards with the video's
+own thumbnail (or typed `snapshot`). Recently Added also gives these videos wide
+slots, without changing movie posters beside them or making selection start playback.
+These videos are not matched to catalog posters by title. A section can report
+`movie` for both personal videos and catalog movies; its display name is not used.
 Plex's selected `Image` entry with type `backgroundSquare` is retained as
 `.squareHero`, separately from posters, logos, and landscape backgrounds.
 Compact iPhone Home and detail heroes prefer it under Recommended or Library

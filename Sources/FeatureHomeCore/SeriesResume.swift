@@ -1,5 +1,6 @@
 import Foundation
 import CoreModels
+import MetadataKit
 
 /// Pure, UI-independent helpers for the "series resume" experience: choosing the
 /// episode (or season) the user should jump back into, and formatting resume
@@ -218,6 +219,9 @@ public enum SeriesEpisodeEntry {
             sourceAccountID: sourceAccountID
         )
         if child.kind == .season { series.seasonID = child.id }
+        if child.seriesID == seriesID, child.sourceAccountID == sourceAccountID {
+            series.providerIDs = MetadataQuery.parentSeriesIDs(in: child.providerIDs)
+        }
         if let synopsis = child.seriesSynopsis,
            synopsis.matches(child), synopsis.seriesID == seriesID,
            synopsis.sourceAccountID == sourceAccountID {
@@ -268,7 +272,11 @@ public enum SeriesEpisodeEntry {
     ) -> MediaItem? {
         let requested = initialEpisode ?? (initialSeasonID == nil ? resumeEpisode : nil)
         guard let loaded = episode(matching: requested, in: episodes) else { return nil }
-        return DetailPlaybackSelection.applyingResumeItem(resumeEpisode, to: loaded)
+        let resolved = DetailPlaybackSelection.applyingResumeItem(resumeEpisode, to: loaded)
+        // A completion can reach the open page before the server replaces its
+        // resume pointer. Only an explicit episode entry should keep that target.
+        if initialEpisode == nil, resolved.isPlayed { return nil }
+        return resolved
     }
 
     /// Only a real episode on the currently selected source can seed Play before

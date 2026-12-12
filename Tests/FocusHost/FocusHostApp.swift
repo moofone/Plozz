@@ -2,12 +2,55 @@ import SwiftUI
 import UIKit
 import CoreUI
 import CoreModels
-import FeaturePlayback
+@testable import FeaturePlayback
+import EnginePlozzigen
 @testable import AppShell
 import AppRuntime
 import CoreSecureStore
 import FeatureAuth
 @testable import FeatureSettings
+
+private struct ASSSyncCapture: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        do {
+            let engine = try PlozzigenVideoEngine()
+            let model = LiveSubtitleModel()
+            model.beginLiveFeed()
+            engine.configureLiveOutput(.init(isAudible: false, sharesAudioSession: true, suppressesDisplayMatching: true))
+            let player = PlayerInputViewController(engine: engine, model: PlayerControlsModel(), actions: PlayerActions())
+            player.loadViewIfNeeded()
+            player.attachVideoSurface()
+            player.attachSubtitleOverlay(model)
+            engine.onSubtitleCues = { [weak engine] cues in
+                guard let engine else { return }
+                model.tick(engine.subtitlePresentationTime)
+                model.updateLiveCues(cues)
+            }
+            Task {
+                let url = URL.cachesDirectory.appendingPathComponent("ass-sync.mkv")
+                await engine.load(request: PlaybackRequest(
+                    item: MediaItem(id: "sync", title: "ASS timing marker", kind: .movie),
+                    streamURL: url
+                ), startPosition: 0)
+                let deadline = ContinuousClock.now + .seconds(15)
+                while engine.subtitleTracks.isEmpty && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                guard let track = engine.subtitleTracks.first(where: { $0.codec == "ass" }) else {
+                    print("ASS capture failed: no ASS track")
+                    return
+                }
+                engine.selectSubtitleTrack(track)
+                engine.play()
+            }
+            return player
+        } catch {
+            return UIHostingController(rootView: Text(verbatim: String(describing: error)))
+        }
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {}
+}
 
 private struct LiveJellyfinOnboardingFixture: View {
     @State private var app: AppState
@@ -29,7 +72,10 @@ private struct LiveJellyfinOnboardingFixture: View {
 
 @main
 struct FocusHostApp: App {
+    private let firstFrame: SignInFirstFrameRun?
+
     init() {
+        firstFrame = SignInFirstFrameRun.requested()
         if ProcessInfo.processInfo.arguments.contains("--live-root-fixture") {
             URLProtocol.registerClass(SourceSmokeNetworkBlocker.self)
         }
@@ -37,7 +83,15 @@ struct FocusHostApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--upcoming-capture-fixture") {
+            if let firstFrame {
+                SignInFirstFrameFixture(run: firstFrame)
+            } else if ProcessInfo.processInfo.arguments.contains("--tracker-history-import-fixture") {
+                TrackerHistoryImportFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--publicmetadb-pairing-fixture") {
+                PublicMetaDBPairingFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--ass-sync-capture") {
+                ASSSyncCapture().ignoresSafeArea()
+            } else if ProcessInfo.processInfo.arguments.contains("--upcoming-capture-fixture") {
                 UpcomingCaptureFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--live-jellyfin-onboarding") {
                 LiveJellyfinOnboardingFixture()
@@ -139,6 +193,8 @@ struct FocusHostApp: App {
                 PosterCaptionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--cast-focus-fixture") {
                 CastFocusFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--live-tv-remote-nav") {
+                LiveTVRemoteNavigationShellFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--guide-navigation-fixture") {
                 if ProcessInfo.processInfo.arguments.contains("--guide-horizontal-route") {
                     GuideHorizontalRouteFixture()
@@ -164,6 +220,10 @@ struct FocusHostApp: App {
                 }
             } else if ProcessInfo.processInfo.arguments.contains("--live-jellyfin-home") {
                 LiveJellyfinHomeFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--stale-showcase-entry") {
+                StaleShowcaseEntryFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--native-sidebar-detail-fixture") {
+                NativeSidebarDetailFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--production-home-fixture") {
                 ProductionHomeFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--native-artwork-focus-comparison") {

@@ -104,7 +104,8 @@ struct PlozziOSSearchView: View {
         case .loading:
             ProgressView("Searching…")
         case .empty:
-            ContentUnavailableView.search(text: viewModel.query)
+            PlozzEmptyStateView("No results. Try a different search.", imageSize: 96)
+                .padding(.horizontal, PlozziOSPageHeaderLayout.horizontalInset)
         case let .failed(error):
             ContentUnavailableView {
                 Label("Search unavailable", systemImage: "exclamationmark.triangle")
@@ -297,7 +298,7 @@ private struct PlozziOSSearchResultCard: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 6) {
             PlozziOSPosterCard(
-                item: item, captionHorizontalInset: 0
+                item: item, spoilerSettings: appModel.settings.spoilers.settings, captionHorizontalInset: 0
             )
             if let cue = SearchSection.availabilityCue(for: item) {
                 Label(cue, systemImage: "rectangle.stack.badge.plus")

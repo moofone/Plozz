@@ -1,9 +1,11 @@
 import SwiftUI
+import UIKit
 import AppShell
 import AppRuntime
 import CoreModels
 import CoreUI
 import FeatureSettings
+import TopShelfKit
 #if DEBUG
 import FeaturePlayback
 #endif
@@ -17,15 +19,29 @@ struct PlozzApp: App {
     #endif
 
     init() {
+        // First, so the launch is timed from the earliest point Plozz runs (see `LaunchDiagnostics`).
+        LaunchDiagnostics.shared.begin(
+            build: AppInfo.build, prewarmed: ProcessInfo.processInfo.environment["ActivePrewarm"] == "1"
+        )
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { _ in LaunchDiagnostics.shared.noteBackground() }
+        TopShelfPublisher.revoke()
         _ = AppInstallation.current
-        _launchPrepared = State(initialValue: SyncSetupLaunchPreparation.prepare())
+        let prepared = SyncSetupLaunchPreparation.prepare()
+        _launchPrepared = State(initialValue: prepared)
+        LaunchDiagnostics.shared.mark(.launchPrepared)
+        if !prepared { LaunchDiagnostics.shared.finish(screen: .setupUnavailable) }
         ProcessSignalPolicy.ignoreBrokenPipe()
         URLCache.shared = URLCache(
             memoryCapacity: 64 * 1024 * 1024,   // 64 MB in memory
             diskCapacity: 512 * 1024 * 1024,    // 512 MB on disk
             directory: nil
         )
-        MainActor.assumeIsolated { MainThreadStallProbe.startIfRequested() }
+        MainActor.assumeIsolated {
+            MainThreadStallProbe.startIfRequested()
+            LiveTVSiriPhrases.install()
+        }
         // At process start, not behind any view. The hero-artwork trace latches so
         // it survives a relaunch, and the switch that turns it back off therefore
         // has to run somewhere that always runs — a tab-change hook does not, when
@@ -39,7 +55,9 @@ struct PlozzApp: App {
             // only way a household can run Plozz in a language other than the
             // device's. See CoreUI.AppLanguageScope.
             AppLanguageScope {
-                if !launchPrepared {
+                if !ReleaseChannelLaunch.shared.isReady {
+                    ProgressView()
+                } else if !launchPrepared {
                     ICloudSetupUnavailableView {
                         launchPrepared = SyncSetupLaunchPreparation.prepare()
                     }
@@ -60,7 +78,9 @@ struct PlozzApp: App {
             // Back must never quit the app just because focus hasn't settled —
             // see `TVBackButtonGuard`.
             .tvBackButtonGuard()
+            .plozzBrandScope()
             .diagnosticRecordingStatus()
+            .sonosVolumeOverlay()
         }
     }
 }

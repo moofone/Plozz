@@ -36,6 +36,78 @@ enum LiveChannelCardTab: Hashable, CaseIterable {
     }
 }
 
+/// Pure focus-recovery routing for the Live TV transport badges (`Go Live | Audio | Subtitles | More`)
+/// and card tab strip (`Info | On Now | Guide`). Used when UIKit reports a failed directional focus
+/// move on tvOS, and tested directly without UIKit focus timing.
+enum LiveChannelTransportNavigation {
+    enum Direction: Equatable {
+        case left, right, up, down
+
+        #if os(tvOS)
+        init?(_ direction: MoveCommandDirection) {
+            switch direction {
+            case .left: self = .left
+            case .right: self = .right
+            case .up: self = .up
+            case .down: self = .down
+            @unknown default: return nil
+            }
+        }
+        #endif
+    }
+
+    static func horizontalNeighbor<Item: Equatable>(
+        from current: Item, in items: [Item], direction: Direction, isRightToLeft: Bool = false
+    ) -> Item? {
+        guard let index = items.firstIndex(of: current) else { return nil }
+        let step: Int
+        switch direction {
+        case .left: step = isRightToLeft ? 1 : -1
+        case .right: step = isRightToLeft ? -1 : 1
+        case .up, .down: return nil
+        }
+        let target = index + step
+        guard items.indices.contains(target) else { return nil }
+        return items[target]
+    }
+
+    static func recoverBadgeMove(
+        from current: LiveChannelControl,
+        availableBadges: [LiveChannelControl],
+        direction: Direction,
+        isRightToLeft: Bool = false
+    ) -> LiveChannelControl? {
+        switch direction {
+        case .left, .right:
+            return horizontalNeighbor(
+                from: current, in: availableBadges, direction: direction, isRightToLeft: isRightToLeft
+            )
+        case .down:
+            return .timeline
+        case .up:
+            return nil
+        }
+    }
+
+    static func recoverTabMove(
+        from current: LiveChannelCardTab,
+        availableTabs: [LiveChannelCardTab],
+        direction: Direction,
+        isRightToLeft: Bool = false
+    ) -> LiveChannelCardTab? {
+        horizontalNeighbor(
+            from: current, in: availableTabs, direction: direction, isRightToLeft: isRightToLeft
+        )
+    }
+
+    static func menuReturnLocksOut(
+        _ control: LiveChannelControl, returningMenu: LiveChannelTrackMenuKind?
+    ) -> Bool {
+        guard let returningMenu else { return false }
+        return returningMenu.control != control
+    }
+}
+
 /// The expanded live channel's transport, built from the VOD player's parts.
 ///
 /// Same stack as `PlayerControls`, bottom-up: the card, the tab row
@@ -50,6 +122,8 @@ enum LiveChannelCardTab: Hashable, CaseIterable {
 /// card. Channels change on the remote's Channel Up / Down buttons, handled by
 /// the player rather than here.
 struct LiveChannelOverlay: View {
+    /// The Sonos speaker session, when one is running; adds the Night moon and the Audio menu's Sonos section.
+    var sonos: SonosPlaybackSession?
     let title: String // l10n:content — provider-supplied channel name
     let logoURL: URL?
     let plozzChannelID: String?
@@ -112,11 +186,17 @@ struct LiveChannelOverlay: View {
     @Environment(\.themePalette) private var palette
     @Environment(\.locale) private var locale
     @State private var openMenu: LiveChannelTrackMenuKind?
+    #if os(tvOS)
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var returningMenu: LiveChannelTrackMenuKind?
+    @State private var returningMenuGeneration = 0
+    #else
     @State private var menuReturnFocus: LiveChannelControl?
+    #endif
     /// The VOD player's options panel, fed the channel's tracks: its model, the
     /// Subtitles screen it shows, its remembered heights, the Menu press that
     /// steps it back, and the focus inside it.
-    @State private var trackOptions = PlayerControlsModel()
+    @State private var trackOptions = PlayerControlsModel(audioDelayRange: PlayerAudioSyncAdjustment.liveRange)
     @State private var subtitleScreen: PlayerControls.SubtitleScreen = .tracks
     @State private var playbackScreen: PlayerControls.PlaybackScreen = .options
     @State private var audioScreen: PlayerControls.AudioScreen = .options
@@ -236,10 +316,12 @@ struct LiveChannelOverlay: View {
             }
         }
         .onChange(of: channelID) { _, _ in
+            trackOptions.audioSyncAdjustment.cancel()
             resetScrub()
             invalidateMobileMenu()
         }
         .onChange(of: input) { _, _ in
+            trackOptions.audioSyncAdjustment.cancel()
             resetScrub()
             invalidateMobileMenu()
         }
@@ -247,6 +329,7 @@ struct LiveChannelOverlay: View {
             if unavailable { resetScrub() }
         }
         .onDisappear {
+            trackOptions.audioSyncAdjustment.cancel()
             invalidateMobileMenu()
             resetScrub()
             onTracksPresentationChange(false)
@@ -266,12 +349,20 @@ struct LiveChannelOverlay: View {
             switch sheet {
             case .zoom: PlayerZoomSettingsSheet(model: tracks.videoZoom)
             case .subtitles: LiveSubtitleSettingsSheet(tracks: tracks, controls: trackOptions)
-            case .audioSync: LiveAudioSyncSheet(tracks: tracks, controls: trackOptions)
+            case .audioSync:
+                LiveAudioSyncSheet(tracks: tracks, controls: trackOptions, apply: trackActions.setAudioDelay)
             }
         }
         #endif
         #if os(tvOS)
+        .defaultFocus($focus, .timeline)
         .observingSystemPlaybackAudio(trackOptions.systemAudio, isVisible: true)
+        .onChange(of: openMenu.map(hasTVMenu) ?? true) { _, available in
+            if !available { closeMenu() }
+        }
+        .onChange(of: returningMenu.map(hasTVMenu) ?? true) { _, available in
+            if !available { returningMenu = nil; focus = .timeline }
+        }
         .onExitCommand(perform: handleExit)
         .background(TVFocusActivityObserver(onActivity: onControlActivity))
         #endif
@@ -509,7 +600,7 @@ struct LiveChannelOverlay: View {
                 LibraryChannelNavigationButton(item: libraryItem, action: openLibraryItem)
                     .focused($focus, equals: .openLibraryTitle)
             )
-            .disabled(openMenu != nil || cardOpen)
+            .disabled(openMenu != nil || cardOpen || menuReturnLocksOut(.openLibraryTitle))
         }
     }
 
@@ -545,6 +636,7 @@ struct LiveChannelOverlay: View {
 
     /// Everything the options panel shows, as one value to follow.
     private struct TrackOptionsSource: Equatable {
+        var volumeBoost: PlayerVolumeBoost
         var audio: [MediaTrack]
         var subtitles: [MediaTrack]
         var selectedAudio: Int?
@@ -556,16 +648,25 @@ struct LiveChannelOverlay: View {
 
     private var trackOptionsSource: TrackOptionsSource {
         TrackOptionsSource(
+            volumeBoost: tracks.volumeBoost,
             audio: tracks.audioTracks, subtitles: tracks.subtitleTracks,
             selectedAudio: tracks.selectedAudioID, selectedSubtitle: tracks.selectedSubtitleID,
             style: tracks.subtitles.style, isHDR: tracks.subtitles.isHDR,
-            capabilities: tracks.engine.capabilities
+            capabilities: menuCapabilities
         )
+    }
+
+    private var menuCapabilities: PlayerEngineCapabilities {
+        #if os(tvOS)
+        if tracks.continuesExternally { return tracks.engine.capabilities.subtracting(.videoZoom) }
+        #endif
+        return tracks.engine.capabilities
     }
 
     /// The channel's tracks as the VOD menus list them (`TrackMenuBuilder`: the
     /// same labels, and an Off row for subtitles), with the live style.
     private func syncTrackOptions(_ source: TrackOptionsSource) {
+        guard !tracks.engine.isSessionReloading else { return }
         trackOptions.audioOptions = TrackMenuBuilder.audioOptions(
             tracks: source.audio, selectedID: source.selectedAudio, preferred: [], locale: locale
         )
@@ -575,6 +676,8 @@ struct LiveChannelOverlay: View {
         trackOptions.subtitleStyle = source.style
         trackOptions.subtitlesRenderHDR = source.isHDR
         trackOptions.engineCapabilities = source.capabilities
+        trackOptions.audioDelaySeconds = tracks.engine.audioDelaySeconds
+        trackOptions.volumeBoost = source.volumeBoost
         trackOptions.secondarySubtitleImagePrimaryFormat = TrackMenuBuilder.imagePrimaryFormat(
             selectedPrimaryID: source.selectedSubtitle, engineTracks: source.subtitles, providerTracks: []
         )
@@ -598,6 +701,19 @@ struct LiveChannelOverlay: View {
             )
         }
         actions.setSubtitleStyle = { tracks.setSubtitleStyle($0) }
+        actions.setVolumeBoost = { boost in
+            guard tracks.matchesSource(channelID: channelID, input: input),
+                  tracks.engine.capabilities.contains(.volumeBoost) else { return }
+            tracks.setVolumeBoost(boost)
+            trackOptions.volumeBoost = tracks.volumeBoost
+        }
+        actions.setAudioDelay = { value in
+            guard tracks.matchesSource(channelID: channelID, input: input),
+                  tracks.engine.capabilities.contains(.audioDelay), value.isFinite else { return }
+            let range = trackOptions.audioSyncAdjustment.range
+            tracks.engine.setAudioDelay(min(range.upperBound, max(range.lowerBound, value)))
+            trackOptions.audioDelaySeconds = tracks.engine.audioDelaySeconds
+        }
         actions.togglePlayPause = onPlayPause
         return actions
     }
@@ -623,27 +739,55 @@ struct LiveChannelOverlay: View {
             // A live channel draws one subtitle line.
             offersDualSubtitles: false,
             playbackScreen: $playbackScreen, videoZoom: tracks.videoZoom,
-            offersPlaybackSpeed: false, audioScreen: $audioScreen
+            audioScreen: $audioScreen, additionalPlaybackRows: multiviewRows
         )
         .reportSubtitleControlsFrame(in: tracks.subtitles.controlsLayout, region: .menu, isVisible: !styleEditing)
+        .environment(sonos)
         .id(kind)
         .plozzFocusSection()
     }
     #endif
 
+    // Let tvOS recover directly to the opener when the focused menu row disappears.
+    // Otherwise the much wider timeline wins the native recovery before the badge.
+    private func menuReturnLocksOut(_ control: LiveChannelControl) -> Bool {
+        #if os(tvOS)
+        return LiveChannelTransportNavigation.menuReturnLocksOut(control, returningMenu: returningMenu)
+        #else
+        return false
+        #endif
+    }
+
     // MARK: Badges
 
     private var showsAudio: Bool {
+        if !trackOptions.engineCapabilities.intersection([.audioDelay, .volumeBoost]).isEmpty { return true }
         #if os(tvOS)
-        Self.showsAudio(trackCount: tracks.audioTracks.count, systemAudio: trackOptions.systemAudio)
+        return Self.showsAudio(trackCount: tracks.audioTracks.count, systemAudio: trackOptions.systemAudio)
         #else
-        !tracks.audioTracks.isEmpty
+        return !tracks.audioTracks.isEmpty
         #endif
     }
 
     #if os(tvOS)
     static func showsAudio(trackCount: Int, systemAudio: SystemPlaybackAudio) -> Bool {
         trackCount > 1 || !systemAudio.availableSettings.isEmpty
+    }
+
+    private func hasTVMenu(_ kind: LiveChannelTrackMenuKind) -> Bool {
+        switch kind {
+        case .audio: showsAudio
+        case .subtitles: showsSubtitles
+        case .playback: showsZoom || onMultiview != nil
+        }
+    }
+
+    private var multiviewRows: [PlayerOptionsRowSpec] {
+        guard let onMultiview else { return [] }
+        return [.init(slot: PlaybackOptionsPane.multiviewSlot, title: "Multiview", kind: .action {
+            closeMenu()
+            onMultiview()
+        })]
     }
     #endif
 
@@ -657,19 +801,28 @@ struct LiveChannelOverlay: View {
     private var badges: some View {
         HStack(spacing: 20) {
             if canGoLive {
-                badge(
-                    LibraryChannelPlaybackCopy.returnToCurrentTitle(isScheduledChannel: plozzChannelID != nil),
-                    systemImage: plozzChannelID != nil ? "clock.arrow.circlepath" : "dot.radiowaves.left.and.right",
-                    control: .goLive, prominent: true, action: onGoLive
-                )
+                Button(action: onGoLive) {
+                    Label(LibraryChannelPlaybackCopy.returnToCurrentTitle(isScheduledChannel: plozzChannelID != nil),
+                          systemImage: "forward.end.fill").labelStyle(.titleAndIcon)
+                }
+                .playerGlassButton(prominent: true)
+                .focused($focus, equals: .goLive)
+                .disabled(openMenu != nil || cardOpen || menuReturnLocksOut(.goLive))
+                .padding(.trailing, 16)
                 .accessibilityIdentifier("live-channel-go-live")
+                #if os(tvOS)
+                .background {
+                    if openMenu == nil, !cardOpen {
+                        TVFocusActivityObserver(
+                            onActivity: {}, observesDirectionalPresses: false,
+                            onFailedMove: { recoverMove(from: .goLive, direction: $0) }
+                        )
+                    }
+                }
+                #endif
             }
-            if showsZoom {
-                badge(
-                    LiveChannelTrackMenuKind.playback.title, systemImage: LiveChannelTrackMenuKind.playback.icon,
-                    control: .playback, prominent: openMenu == .playback
-                ) { toggleMenu(.playback) }
-                    .accessibilityIdentifier("live-channel-playback")
+            if let sonos {
+                sonosNightBadge(sonos)
             }
             if showsAudio {
                 badge(
@@ -685,9 +838,11 @@ struct LiveChannelOverlay: View {
                 ) { toggleMenu(.subtitles) }
                     .accessibilityIdentifier("live-channel-subtitles")
             }
-            if let onMultiview {
-                badge("Multiview", systemImage: "rectangle.split.2x2", control: .multiview, action: onMultiview)
-                    .accessibilityIdentifier("live-channel-multiview")
+            if showsZoom || onMultiview != nil {
+                badge("More", systemImage: "ellipsis", control: .playback, prominent: openMenu == .playback) {
+                    toggleMenu(.playback)
+                }
+                .accessibilityIdentifier("live-channel-playback")
             }
         }
         .reportSubtitleControlsFrame(
@@ -703,13 +858,109 @@ struct LiveChannelOverlay: View {
         }
     }
 
+    #if os(tvOS)
+    private var availableBadges: [LiveChannelControl] {
+        var controls: [LiveChannelControl] = []
+        if canGoLive { controls.append(.goLive) }
+        if sonos != nil { controls.append(.sonosNight) }
+        if showsAudio { controls.append(.audio) }
+        if showsSubtitles { controls.append(.subtitles) }
+        if showsZoom || onMultiview != nil { controls.append(.playback) }
+        return controls
+    }
+
+    // Called only when UIKit couldn't move *from this badge*. A successful
+    // move (including a swipe) and navigation inside menus stay native.
+    private func recoverMove(from control: LiveChannelControl, direction: MoveCommandDirection) {
+        guard openMenu == nil, !cardOpen,
+              let navDirection = LiveChannelTransportNavigation.Direction(direction),
+              let destination = LiveChannelTransportNavigation.recoverBadgeMove(
+                  from: control, availableBadges: availableBadges,
+                  direction: navDirection, isRightToLeft: layoutDirection == .rightToLeft
+              ) else { return }
+        let wasLocked = returningMenu != nil
+        returningMenu = nil
+        focus = destination
+        if wasLocked {
+            DispatchQueue.main.async { focus = destination }
+        }
+    }
+
+    // Called only when UIKit couldn't move *from this tab pill*. Handles both
+    // horizontal tab switches and Up out of the tab row without `.onMoveCommand`,
+    // which otherwise intercepts Left/Right on tvOS.
+    private func recoverMove(from tab: LiveChannelCardTab, direction: MoveCommandDirection) {
+        guard openMenu == nil,
+              let navDirection = LiveChannelTransportNavigation.Direction(direction) else { return }
+        if navDirection == .up {
+            guard cardOpen, let tabFocusedAt,
+                  Date.now.timeIntervalSince(tabFocusedAt) > 0.3 else { return }
+            exitCard()
+            return
+        }
+        guard let destination = LiveChannelTransportNavigation.recoverTabMove(
+            from: tab, availableTabs: availableTabs,
+            direction: navDirection, isRightToLeft: layoutDirection == .rightToLeft
+        ) else { return }
+        let wasLocked = returningMenu != nil || !cardOpen
+        returningMenu = nil
+        tabFocused(destination)
+        focus = .cardTab(destination)
+        if wasLocked {
+            DispatchQueue.main.async { focus = .cardTab(destination) }
+        }
+    }
+    #endif
+
+    /// The Sonos Night moon, beside Audio. Lit while Night is on; the tip names what Select does.
+    private func sonosNightBadge(_ sonos: SonosPlaybackSession) -> some View {
+        SonosNightButton(isOn: sonos.isNightOn, identifier: "live-channel-sonos-night") {
+            Task { await sonos.toggleNight() }
+        }
+        .focused($focus, equals: .sonosNight)
+        .disabled(openMenu != nil || cardOpen || menuReturnLocksOut(.sonosNight))
+        .overlay(alignment: .top) {
+            if focus == .sonosNight {
+                SonosNightTip(isOn: sonos.isNightOn, until: sonos.nightEnds)
+                    .fixedSize()
+                    .alignmentGuide(.top) { $0[.bottom] + 14 }
+            }
+        }
+        #if os(tvOS)
+        .background {
+            if returningMenu?.control == .sonosNight {
+                NativeFocusRegionObserver { returningMenu = nil }
+            }
+            if openMenu == nil, !cardOpen {
+                TVFocusActivityObserver(
+                    onActivity: {}, observesDirectionalPresses: false,
+                    onFailedMove: { recoverMove(from: .sonosNight, direction: $0) }
+                )
+            }
+        }
+        #endif
+    }
+
     private func badge(
         _ title: LocalizedStringResource, systemImage: String, control: LiveChannelControl,
         prominent: Bool = false, action: @escaping () -> Void
     ) -> some View {
         PlayerControlButton(title, systemImage: systemImage, prominent: prominent, action: action)
         .focused($focus, equals: control)
-        .disabled(openMenu != nil || cardOpen)
+        .disabled(openMenu != nil || cardOpen || menuReturnLocksOut(control))
+        #if os(tvOS)
+        .background {
+            if returningMenu?.control == control {
+                NativeFocusRegionObserver { returningMenu = nil }
+            }
+            if openMenu == nil, !cardOpen {
+                TVFocusActivityObserver(
+                    onActivity: {}, observesDirectionalPresses: false,
+                    onFailedMove: { recoverMove(from: control, direction: $0) }
+                )
+            }
+        }
+        #endif
     }
 
     /// The open track menu, resting just above the badges that opened it.
@@ -766,6 +1017,12 @@ struct LiveChannelOverlay: View {
             .background(timelineScrubPan)
             // VOD's left/right skip, through the stream's own rewind window.
             .onMoveCommand { direction in
+                // tvOS's own search finds no tab below the lifted cluster, so Down would do nothing:
+                // land on the tab the card would open, VOD's `entryFocusTarget`.
+                if direction == .down {
+                    if openMenu == nil, isFocusable(.cardTab(cardTab)) { focus = .cardTab(cardTab) }
+                    return
+                }
                 guard let window = seekWindowSeconds, !scrubPanActive,
                       scrubEndedAt.map({ Date().timeIntervalSince($0) > 0.5 }) ?? true else { return }
                 // A click while a scrub waits moves the pending position, as VOD's skip does mid-scrub.
@@ -785,7 +1042,7 @@ struct LiveChannelOverlay: View {
             }
             .focusEffectDisabled()
             .focused($focus, equals: .timeline)
-            .disabled(openMenu != nil)
+            .disabled(openMenu != nil || menuReturnLocksOut(.timeline))
             .accessibilityIdentifier("live-channel-timeline")
             .accessibilityLabel(Text(status))
         #else
@@ -1011,6 +1268,16 @@ struct LiveChannelOverlay: View {
                     .reportSubtitleControlsFrame(
                         in: tracks.subtitles.controlsLayout, region: .tab(tab.identifier), isVisible: !styleEditing
                     )
+                    #if os(tvOS)
+                    .background {
+                        if openMenu == nil {
+                            TVFocusActivityObserver(
+                                onActivity: {}, observesDirectionalPresses: false,
+                                onFailedMove: { recoverMove(from: tab, direction: $0) }
+                            )
+                        }
+                    }
+                    #endif
             }
             Spacer(minLength: 20)
         }
@@ -1018,14 +1285,6 @@ struct LiveChannelOverlay: View {
         // Rides as an overlay so it adds no layout of its own.
         .overlay(alignment: .top) { cardExitGuide }
         .plozzFocusSection()
-        // Only presses made ON the row reach here — the card is a sibling —
-        // but the press that moved focus onto a pill can arrive after that
-        // focus, so the pill must have settled before Up counts.
-        .plozzMoveCommand { direction in
-            guard direction == .up, cardOpen, let tabFocusedAt,
-                  Date.now.timeIntervalSince(tabFocusedAt) > 0.3 else { return }
-            exitCard()
-        }
     }
 
     /// Something for Up to land on above the open card's tab row.
@@ -1070,7 +1329,7 @@ struct LiveChannelOverlay: View {
     private func isFocusable(_ control: LiveChannelControl) -> Bool {
         guard openMenu == nil else { return false }
         #if os(tvOS)
-        return cardOpen || control == .cardTab(cardTab)
+        return !menuReturnLocksOut(control) && (cardOpen || control == .cardTab(cardTab))
         #else
         return true
         #endif
@@ -1153,10 +1412,13 @@ struct LiveChannelOverlay: View {
     // MARK: Behaviour
 
     private func focusChanged(_ control: LiveChannelControl?) {
+        #if os(tvOS)
+        if returningMenu != nil, control != nil { returningMenu = nil }
+        #endif
         switch control {
         case .cardTab(let tab):
             tabFocused(tab)
-        case .timeline, .audio, .subtitles, .goLive, .multiview, .openLibraryTitle:
+        case .timeline, .audio, .sonosNight, .subtitles, .goLive, .playback, .openLibraryTitle:
             // Leaving the tab row upward is leaving the card, as in VOD.
             if cardOpen { closeCard() }
         case .cardExit:
@@ -1176,6 +1438,9 @@ struct LiveChannelOverlay: View {
     /// view, and arriving here through it alone left the card closed until
     /// Select was pressed.
     private func tabFocused(_ tab: LiveChannelCardTab) {
+        #if os(tvOS)
+        if returningMenu != nil { returningMenu = nil }
+        #endif
         if !cardOpen {
             openCard(tab)
         } else if tab != cardTab {
@@ -1239,11 +1504,16 @@ struct LiveChannelOverlay: View {
     }
 
     private func toggleMenu(_ kind: LiveChannelTrackMenuKind) {
+        #if os(tvOS)
+        guard hasTVMenu(kind) else { return }
+        #endif
         if openMenu == kind {
             closeMenu()
             return
         }
+        #if !os(tvOS)
         menuReturnFocus = focus ?? kind.control
+        #endif
         subtitleScreen = .tracks
         playbackScreen = .options
         audioScreen = .options
@@ -1252,7 +1522,7 @@ struct LiveChannelOverlay: View {
         // `PlayerControls.restoreFocus`.
         #if os(tvOS)
         let target = PlayerOptionsPanel.preferredFocus(
-            for: kind.category, subtitleScreen: .tracks, model: trackOptions
+            for: kind.category, subtitleScreen: .tracks, model: trackOptions, additionalPlaybackRows: multiviewRows
         )
         DispatchQueue.main.async { panelFocus = target }
         #else
@@ -1263,16 +1533,26 @@ struct LiveChannelOverlay: View {
 
     private func closeMenu() {
         #if os(tvOS)
-        let returnFocus: LiveChannelControl? = menuReturnFocus == .audio && !showsAudio ? .timeline : menuReturnFocus
+        returningMenu = openMenu.flatMap { hasTVMenu($0) ? $0 : nil }
+        returningMenuGeneration &+= 1
+        let generation = returningMenuGeneration
+        let returnFocus = returningMenu?.control ?? .timeline
         #else
         let returnFocus = menuReturnFocus
+        menuReturnFocus = nil
         #endif
         openMenu = nil
-        menuReturnFocus = nil
         subtitleScreen = .tracks
         playbackScreen = .options
         audioScreen = .options
         DispatchQueue.main.async { focus = returnFocus }
+        #if os(tvOS)
+        if returningMenu != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                if returningMenuGeneration == generation { returningMenu = nil }
+            }
+        }
+        #endif
     }
 
     private func handleExit() {
@@ -1351,13 +1631,14 @@ extension LiveChannelOverlay {
                     .allowsHitTesting(false)
                 VStack(spacing: 0) {
                     topBar
+                        .playerCameraSafeRow()
                         .playerTouchChromeHidden(touchChromeHidden)
                     Spacer(minLength: 0)
                     touchBottomCluster
                 }
                 menuLayer
             }
-            .modifier(PlayerTouchChromePadding())
+            .modifier(PlayerTouchChromePadding(clearsCameraByRow: true))
             if !cardOpen, openMenu == nil {
                 centerTransport
                     .reportSubtitleControlsFrame(
@@ -1523,7 +1804,7 @@ extension LiveChannelOverlay {
                                 touchGoLiveBadge
                                 libraryButton
                             }
-                            touchTrackBadges()
+                            touchTrackBadges
                                 .reportSubtitleControlsFrame(
                                     in: tracks.subtitles.controlsLayout, region: .trackControls,
                                     isVisible: !touchChromeHidden
@@ -1538,6 +1819,7 @@ extension LiveChannelOverlay {
                         }
                     }
                 }
+                .playerCameraSafeRow()
                 .playerTouchChromeHidden(touchChromeHidden)
                 .transition(.opacity)
                 timeline
@@ -1545,6 +1827,7 @@ extension LiveChannelOverlay {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("live-channel-timeline")
                     .reportSubtitleControlsFrame(in: tracks.subtitles.controlsLayout, region: .timeline)
+                    .playerCameraSafeTimeline()
                     .transition(.opacity)
             }
             HStack(spacing: 12) {
@@ -1558,10 +1841,12 @@ extension LiveChannelOverlay {
                     .accessibilityIdentifier("live-channel-exit-fullscreen")
                 }
             }
-                .playerTouchChromeHidden(touchChromeHidden)
+            .playerCameraSafeRow()
+            .playerTouchChromeHidden(touchChromeHidden)
             if cardOpen {
                 card
                     .reportSubtitleControlsFrame(in: tracks.subtitles.controlsLayout, region: .card)
+                    .playerCameraSafeRow()
                     .padding(.top, PlayerTouchLayout.cardSpacing)
                     // Grows upward out of the tabs, as VOD's touch card does.
                     .transition(.scale(scale: 0.94, anchor: .bottom).combined(with: .opacity))
@@ -1633,7 +1918,10 @@ extension LiveChannelOverlay {
 
     /// The same actions as the tvOS badges, as VOD's touch glass circles.
     private var touchBadges: some View {
-        touchTrackBadges(includesGoLive: true)
+        HStack(spacing: 8) {
+            touchGoLiveBadge
+            touchTrackBadges
+        }
         .reportSubtitleControlsFrame(
             in: tracks.subtitles.controlsLayout, region: .trackControls, isVisible: !touchChromeHidden
         )
@@ -1642,11 +1930,15 @@ extension LiveChannelOverlay {
     @ViewBuilder
     private var touchGoLiveBadge: some View {
         if canGoLive {
-            touchBadge(
-                LibraryChannelPlaybackCopy.returnToCurrentTitle(isScheduledChannel: plozzChannelID != nil),
-                systemImage: plozzChannelID != nil ? "clock.arrow.circlepath" : "dot.radiowaves.left.and.right",
-                action: onGoLive
-            )
+            Button(action: onGoLive) {
+                Label {
+                    Text(LibraryChannelPlaybackCopy.returnToCurrentTitle(isScheduledChannel: plozzChannelID != nil))
+                } icon: {
+                    Image(systemName: "forward.end.fill")
+                }
+                .labelStyle(.titleAndIcon)
+            }
+            .playerTouchTab(selected: false)
             .accessibilityIdentifier("live-channel-go-live")
             .reportSubtitleControlsFrame(
                 in: tracks.subtitles.controlsLayout, region: .trackControls, isVisible: !touchChromeHidden
@@ -1655,15 +1947,12 @@ extension LiveChannelOverlay {
     }
 
     /// Track actions stay above the timeline, below the title in portrait.
-    private func touchTrackBadges(includesGoLive: Bool = false) -> some View {
-        PlayerGlassControlGroup {
-            if includesGoLive { touchGoLiveBadge }
-            PlayerMoreMenuButton(
-                model: trackOptions, availability: mobileMenuAvailability, presentation: mobileMenu,
-                layout: .init(size: touchViewportSize),
-                accessibilityIdentifier: "live-channel-playback-options", actions: mobileMenuActions
-            )
-        }
+    private var touchTrackBadges: some View {
+        PlayerMoreMenuButton(
+            model: trackOptions, availability: mobileMenuAvailability, presentation: mobileMenu,
+            layout: .init(size: touchViewportSize),
+            accessibilityIdentifier: "live-channel-playback-options", actions: mobileMenuActions
+        )
         // GLOBAL, so the menu layer can rest the open menu just above them.
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
             badgesTop = top
@@ -1704,6 +1993,10 @@ extension LiveChannelOverlay {
             trackOptions.dialogEnhanceEnabled = enabled
             onControlActivity()
         }
+        actions.setVolumeBoost = { boost in
+            trackActions.setVolumeBoost(boost)
+            onControlActivity()
+        }
         return actions
     }
 
@@ -1720,7 +2013,7 @@ extension LiveChannelOverlay {
         case .multiview:
             if let onMultiview { onMultiview() }
             else { PlozzLog.playback.debug("Ignoring unavailable live multiview menu selection.") }
-        case .subtitleSearch, .speed, .quality, .versions:
+        case .subtitleSearch, .speed, .quality, .versions, .discMenu, .discVideos, .playVideo, .discRegion:
             PlozzLog.playback.error("Live menu requested an unavailable destination.")
         }
     }
@@ -1780,6 +2073,8 @@ struct WindowSafeAreaPadding: ViewModifier {
     var isEnabled = true
     var minimumInset: CGFloat = 0
     var minimumHorizontalInset: CGFloat = 0
+    var balancesLandscapeMargins = false
+    var clearsCameraByRow = false
 
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var window = WindowSafeArea()
@@ -1789,10 +2084,18 @@ struct WindowSafeAreaPadding: ViewModifier {
         let minimum = isEnabled ? minimumInset : 0
         let horizontal = isEnabled ? minimumHorizontalInset : 0
         let rtl = layoutDirection == .rightToLeft
+        let balance = isEnabled && balancesLandscapeMargins && window.size.width > window.size.height
+        let corners = balance && clearsCameraByRow ? window.cameraCorners : []
+        // Only relax a one-sided inset when UIKit identifies what occupies it.
+        // Older SDKs, ordinary sensor housings and unadapted overlays stay safe.
+        let common = corners.isEmpty ? max(insets.left, insets.right) : min(insets.left, insets.right)
+        let leading = balance ? common : (rtl ? insets.right : insets.left)
+        let trailing = balance ? common : (rtl ? insets.left : insets.right)
         content
+            .environment(\.playerCameraCorners, corners)
             .padding(EdgeInsets(
-                top: max(minimum, insets.top), leading: max(horizontal, rtl ? insets.right : insets.left),
-                bottom: max(minimum, insets.bottom), trailing: max(horizontal, rtl ? insets.left : insets.right)
+                top: max(minimum, insets.top), leading: max(horizontal, leading),
+                bottom: max(minimum, insets.bottom), trailing: max(horizontal, trailing)
             ))
             .ignoresSafeArea()
             // Zero-sized: a full-size UIKit view here sat above the controls in
@@ -1804,6 +2107,7 @@ struct WindowSafeAreaPadding: ViewModifier {
 struct WindowSafeArea: Equatable {
     var insets: UIEdgeInsets = .zero
     var size: CGSize = .zero
+    var cameraCorners: [CGRect] = []
 }
 
 private struct WindowSafeAreaReader: UIViewRepresentable {
@@ -1840,7 +2144,17 @@ private struct WindowSafeAreaReader: UIViewRepresentable {
 
         private func report() {
             guard let window else { return }
-            let value = WindowSafeArea(insets: window.safeAreaInsets, size: window.bounds.size)
+            let insets = window.safeAreaInsets
+            let bounds = window.bounds
+            var value = WindowSafeArea(insets: insets, size: bounds.size)
+            #if canImport(SwiftUI, _version: 8.0.85)
+            if #available(iOS 27.1, *), bounds.width > bounds.height, insets.left != insets.right {
+                value.cameraCorners = window.reservedRegions(kind: .occlusion).map(\.frame).filter { rect in
+                    (rect.minY <= bounds.minY || rect.maxY >= bounds.maxY) && rect.height < bounds.height
+                        && (insets.left > insets.right ? rect.minX <= bounds.minX : rect.maxX >= bounds.maxX)
+                }
+            }
+            #endif
             guard value != reported else { return }
             reported = value
             // Never during SwiftUI's own update pass.
@@ -2756,12 +3070,15 @@ struct LiveChannelOnNowPanel: View {
                     .accessibilityIdentifier("live-channel-on-now-\(item.channelID)")
                 }
             }
+            .scrollTargetLayout()
             // As the Cast row: flush with the panel's leading edge, and no
             // vertical inset, so each card is the full height of the Info card
             // it stands in for.
             .padding(.trailing, metrics.contentPadding)
         }
-        .scrollClipDisabled()
+        .fittingSpecialtyMediaRail(spacing: metrics.columnSpacing)
+        .scrollTargetBehavior(.viewAligned)
+        .playerMediaRailClip(clearance: metrics.contentPadding)
     }
 }
 
@@ -2797,6 +3114,7 @@ struct LiveChannelOnNowCard: View {
     @Environment(\.playerCardMetrics) private var metrics
     @Environment(\.playerControlForeground) private var foreground
     @Environment(\.isFocused) private var focused
+    @Environment(\.specialtyMediaRailViewport) private var viewport
 
     private static let spacing: CGFloat = 10
     #if os(tvOS)
@@ -2815,13 +3133,17 @@ struct LiveChannelOnNowCard: View {
     }
 
     /// Player insets and corners stay independent of browsing-card density.
-    private var artHeight: CGFloat {
+    private var maximumArtHeight: CGFloat {
         max(40, (metrics.cardHeight - inset * 2 - textHeight - Self.spacing).rounded())
     }
 
     private var artCornerRadius: CGFloat { max(8, metrics.panelCornerRadius - inset) }
 
-    private var artWidth: CGFloat { (artHeight * 16 / 9).rounded() }
+    private var artWidth: CGFloat {
+        let preferred = (maximumArtHeight * 16 / 9).rounded() + 2 * inset
+        return max(1, viewport.slot(preferred: preferred, sideMargin: inset, rounding: .up) - 2 * inset)
+    }
+    private var artHeight: CGFloat { artWidth * 9 / 16 }
 
     /// The programme leads and the channel it's on follows, as the guide lists
     /// them. A channel with no guide data, or whose guide only repeats its own

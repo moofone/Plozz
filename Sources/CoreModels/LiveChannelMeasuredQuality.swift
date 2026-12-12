@@ -60,26 +60,32 @@ public struct LiveChannelResolutionRecorder: Sendable {
     }
 }
 
-/// The measured resolution of each channel: the most common steady-state height over its last five plays. Not profile data and holds
-/// no personal information, only a source ID, a channel ID and heights.
+/// The measured resolution of each channel: the most common steady-state height over its last five plays,
+/// plus instant 4K certification once real `>= 2000p` video has been observed during playback or scanning.
+/// Not profile data and holds no personal information, only a source ID, a channel ID, heights, and timestamps.
 public final class LiveChannelMeasuredQualityStore: @unchecked Sendable {
     public static let playsKept = 5
     private static let version = 1
 
-    public static let shared = LiveChannelMeasuredQualityStore(fileURL: defaultFileURL())
+    public static let shared = LiveChannelMeasuredQualityStore(fileURL: defaultFileURL(), asyncPersistence: true)
 
     private struct Document: Codable {
         var version = LiveChannelMeasuredQualityStore.version
         /// `sourceID|channelID` → heights of the last plays, oldest first.
         var plays: [String: [Int]] = [:]
+        /// `sourceID|channelID` → timestamp when true 4K (`>= 2000p`) was first observed.
+        var certified4KAt: [String: Date]?
     }
 
     private let fileURL: URL
+    private let asyncPersistence: Bool
+    private let persistQueue = DispatchQueue(label: "com.plozz.liveTV.measuredQuality.persist", qos: .utility)
     private let lock = NSLock()
     private var document = Document()
 
-    public init(fileURL: URL) {
+    public init(fileURL: URL, asyncPersistence: Bool = false) {
         self.fileURL = fileURL
+        self.asyncPersistence = asyncPersistence
         if let data = try? Data(contentsOf: fileURL), let stored = try? JSONDecoder().decode(Document.self, from: data),
            stored.version == Self.version { document = stored }
     }
@@ -93,18 +99,49 @@ public final class LiveChannelMeasuredQualityStore: @unchecked Sendable {
 
     private static func key(_ sourceID: String, _ channelID: String) -> String { "\(sourceID)|\(channelID)" }
 
-    /// Adds one play's steady-state height and keeps the last five.
-    public func record(height: Int, sourceID: String, channelID: String) {
+    /// Adds one play's steady-state height (keeping the last five) and immediately certifies 4K when `height >= 2000`.
+    public func record(height: Int, sourceID: String, channelID: String, at date: Date = Date()) {
         guard height > 0 else { return }
-        lock.withLock {
-            var plays = document.plays[Self.key(sourceID, channelID), default: []]
+        let snapshot: Document = lock.withLock {
+            let k = Self.key(sourceID, channelID)
+            var plays = document.plays[k, default: []]
             plays.append(height)
-            document.plays[Self.key(sourceID, channelID)] = Array(plays.suffix(Self.playsKept))
-            if let data = try? JSONEncoder().encode(document) {
-                try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: fileURL, options: .atomic)
+            document.plays[k] = Array(plays.suffix(Self.playsKept))
+            if LiveChannelResolutionLabel(height: height).isUltraHD {
+                var certified = document.certified4KAt ?? [:]
+                if certified[k] == nil {
+                    certified[k] = date
+                    document.certified4KAt = certified
+                }
             }
+            return document
         }
+        if asyncPersistence {
+            let url = fileURL
+            persistQueue.async {
+                Self.write(snapshot, to: url)
+            }
+        } else {
+            Self.write(snapshot, to: fileURL)
+        }
+    }
+
+    private static func write(_ document: Document, to url: URL) {
+        if let data = try? JSONEncoder().encode(document) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// True if real 4K (`>= 2000p`) video has ever been observed for this channel (via playback or scanning).
+    public func isCertified4K(sourceID: String, channelID: String) -> Bool {
+        certified4KDate(sourceID: sourceID, channelID: channelID) != nil
+    }
+
+    /// The date real 4K (`>= 2000p`) video was first verified for this channel, if any.
+    public func certified4KDate(sourceID: String, channelID: String) -> Date? {
+        let k = Self.key(sourceID, channelID)
+        return lock.withLock { document.certified4KAt?[k] }
     }
 
     /// The channel's measured height: the most common height among its last five plays (a tie goes to the most recent), or `nil`.
@@ -144,8 +181,13 @@ extension IPTVChannelTag {
         return texts
     }
 
-    /// The guide plate's 4K badge: the name's claim, unless the channel was measured below 2000 lines, which removes it.
-    public static func guideBadge(in tags: [IPTVChannelTag], measured: LiveChannelResolutionLabel?) -> IPTVChannelTag? {
+    /// The guide plate's 4K badge: kept when certified 4K or unmeasured, removed when measured below 2000 lines and uncertified.
+    public static func guideBadge(
+        in tags: [IPTVChannelTag],
+        measured: LiveChannelResolutionLabel?,
+        isCertified4K: Bool = false
+    ) -> IPTVChannelTag? {
+        if isCertified4K { return ultraHighDefinitionBadge(in: tags) }
         if let measured, !measured.isUltraHD { return nil }
         return ultraHighDefinitionBadge(in: tags)
     }

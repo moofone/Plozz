@@ -100,6 +100,15 @@ final class ResumeRewindSettingsTests: XCTestCase {
         )
     }
 
+    func testTitleFormatsEveryPresetAsSecondsInCurrentLocale() {
+        for interval in ResumeRewindInterval.allCases {
+            let expected = Duration.seconds(interval.rawValue).formatted(
+                .units(allowed: [.seconds], width: .abbreviated).locale(.current)
+            )
+            XCTAssertEqual(interval.title, expected)
+        }
+    }
+
     func testTitleReadsAsSeconds() {
         XCTAssertEqual(ResumeRewindInterval.off.title(locale: Self.english), "0 sec")
         XCTAssertEqual(ResumeRewindInterval.one.title(locale: Self.english), "1 sec")

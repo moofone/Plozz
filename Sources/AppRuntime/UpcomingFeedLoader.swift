@@ -30,9 +30,24 @@ public enum UpcomingFeedLoader {
             ].map { "\($0.utf8.count):\($0)" }.joined()
         }.sorted().joined(separator: "|")
         return [
-            "interested-titles-v2", profileID, sources, String(describing: requestIdentity),
+            "interested-titles-v2", profileID, sources, scopeDescription(requestIdentity),
             connectionRevision?.uuidString ?? "", language, regionCode ?? "", requestServerURL ?? "",
         ].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    /// The identity's `String(describing:)` text, spelled out: reflection made
+    /// building the key cost milliseconds on the main thread. The text is part
+    /// of persisted cache keys, so it must not change.
+    static func scopeDescription(_ identity: SeerRequestIdentity) -> String {
+        switch identity {
+        case .admin:
+            return "admin"
+        case let .user(id, server):
+            let server = server.map {
+                "Optional(CoreModels.SeerServerIdentity(canonicalURL: \(String(reflecting: $0.canonicalURL))))"
+            } ?? "nil"
+            return "user(id: \(id), server: \(server))"
+        }
     }
 
     public static func window(now: Date = Date(), calendar: Calendar = .current) -> DateInterval {
@@ -193,10 +208,11 @@ public enum UpcomingFeedLoader {
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> (items: [MediaItem], failed: Bool) {
         try await checkScope(isCurrent)
-        let libraries = try await account.provider.libraries()
+        let libraries = try await account.provider.libraries().filter(\.supportsUpcomingReleases)
+        guard !libraries.isEmpty else { return ([], false) }
         var series: [MediaItem] = []
         var failed = false
-        for library in libraries where library.kind == .series || library.kind == .folder || library.kind == .unknown {
+        for library in libraries where [.series, .mixedLibrary, .folder, .unknown].contains(library.kind) {
             do {
                 var offset = 0
                 var seen = Set<String>()

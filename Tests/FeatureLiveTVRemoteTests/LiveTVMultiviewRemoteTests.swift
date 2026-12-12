@@ -60,7 +60,8 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         XCTAssertTrue(app.buttons["live-tv-search"].waitForExistence(timeout: 5))
         capture("instant-guide-after-exit", in: app)
         assertNativeFocus(programme, in: app)
-        assertMetrics("Engines 1 loads 1 stops 1 audible 0", in: app)
+        // Back never stops the video: the channel keeps playing behind the guide.
+        assertMetrics("Engines 1 loads 1 stops 0 audible 1", in: app)
     }
 
     @MainActor
@@ -647,14 +648,14 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
             openMultiviewPicker(in: app)
             if cancelWithBack { XCUIRemote.shared.press(.menu) }
             else { select(app.buttons["live-multiview-cancel-selection"], in: app) }
-            XCTAssertTrue(app.buttons["live-channel-multiview"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["live-channel-playback"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.buttons["live-multiview-add"].exists)
             XCTAssertFalse(app.sheets["Close Multiview?"].exists)
             assertMetrics("Engines 1 loads 1 stops 0 audible 1", in: app)
         }
         openMultiviewPicker(in: app)
         chooseGuideChannel(1, in: app)
-        XCTAssertTrue(app.buttons["live-channel-multiview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["live-channel-playback"].waitForExistence(timeout: 5))
         assertMetrics("Engines 1 loads 1 stops 0 audible 1", in: app)
     }
 
@@ -679,7 +680,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         focusAudio("Sports \(channel)", in: app)
         XCUIRemote.shared.press(.select, forDuration: 1)
         selectMenuItem("Remove", in: app)
-        XCTAssertTrue(app.buttons["live-channel-multiview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["live-channel-playback"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["live-multiview-add"].exists)
         XCTAssertFalse(app.sheets["Close Multiview?"].exists)
         let survivor = channel == 1 ? 2 : 1
@@ -862,8 +863,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         XCTAssertTrue(app.buttons["live-tv-channel-channels-1"].waitForExistence(timeout: 10))
         startProductionChannel(in: app)
         select(app.buttons["live-channel-timeline"], in: app)
-        select(app.buttons["live-channel-multiview"], in: app)
-        XCTAssertTrue(app.staticTexts["live-multiview-guide-selection"].waitForExistence(timeout: 5))
+        openMultiviewPicker(in: app)
         XCTAssertEqual(app.staticTexts["multiview-fixture-navigation"].label, "Navigation hidden")
         let first = app.buttons["live-tv-channel-channels-1"]
         select(first, in: app, activate: false)
@@ -1157,7 +1157,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         selectMenuItem("Remove", in: app)
         assertMetrics("Engines 2 loads 2 stops 1 audible 1", in: app)
         // The last removal now opens normal native playback, not a one-pane grid resize.
-        XCTAssertTrue(app.buttons["live-channel-multiview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["live-channel-playback"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["live-multiview-add"].exists)
         assertVideoFrame(1, equals: app.frame, in: app)
     }
@@ -1203,8 +1203,8 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         let app = launchVisualFixture(reduceGlass: reduceGlass)
         defer { app.terminate() }
         select(app.buttons["live-channel-timeline"], in: app)
-        let reference = app.buttons["live-channel-multiview"].frame.size
-        for name in ["playback", "audio", "subtitles", "multiview"] {
+        let reference = app.buttons["live-channel-playback"].frame.size
+        for name in ["audio", "subtitles", "playback"] {
             let button = app.buttons["live-channel-\(name)"]
             select(button, in: app, activate: false)
             try assertFocusedControl(button, name: "transport-\(name)-\(reduceGlass)", in: app)
@@ -1277,7 +1277,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         let controls: [(String, XCUIElement)] = [
             ("audio", app.buttons["live-channel-audio"]),
             ("subtitles", app.buttons["live-channel-subtitles"]),
-            ("multiview", app.buttons["live-channel-multiview"]),
+            ("more", app.buttons["live-channel-playback"]),
             ("info", app.buttons["live-channel-info"])
         ]
         for (name, target) in controls {
@@ -1953,7 +1953,8 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
 
     @MainActor
     private func openMultiviewPicker(in app: XCUIApplication) {
-        select(app.buttons["live-channel-multiview"], in: app)
+        select(app.buttons["live-channel-playback"], in: app)
+        select(app.buttons["Multiview"], in: app)
         XCTAssertTrue(app.staticTexts["live-multiview-guide-selection"].waitForExistence(timeout: 5))
     }
 
@@ -2008,7 +2009,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(app.staticTexts["live-multiview-guide-selection"].waitForExistence(timeout: 5))
         select(app.buttons["live-multiview-cancel-selection"], in: app)
-        XCTAssertTrue(app.buttons["live-channel-multiview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["live-channel-playback"].waitForExistence(timeout: 5))
         assertMetrics("Engines 1 loads 1 stops 0 audible 1", in: app)
         openMultiviewPicker(in: app)
         chooseGuideChannel(2, in: app)
@@ -2333,7 +2334,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         if reduceGlass { app.launchArguments.append("--reduce-panel-glass") }
         app.launch()
         XCTAssertTrue(app.staticTexts["multiview-fixture-player-1"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["live-channel-multiview"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["live-channel-playback"].waitForExistence(timeout: 10))
         return app
     }
 
@@ -2602,5 +2603,67 @@ extension LiveTVMultiviewRemoteTests {
         try single(.right, "sidebar-return", "row-1:")
         issue(.down, "held-repeat", "observe", hold: 0.8)
         _ = try checkpoint()
+    }
+}
+
+extension LiveTVMultiviewRemoteTests {
+    /// The production `LiveTVPrototypeView` wiring (not the fixture's) for the Phase A remote map rows G4, R1, R2, R3, R4, R5, R6, R7,
+    /// G8 and G10: Up from the guide's first row enters the heading, Right crosses from the heading to Watch and on to Info, Back and Down return to the
+    /// guide, Left opens the sidebar, and Play/Pause is the Watch action.
+    @MainActor
+    func testLiveRootMenuRowEntryWalkBackAndPlayPauseUseTheProductionWiring() {
+        continueAfterFailure = false
+        let app = fixtureApplication()
+        app.launchArguments = ["--live-root-fixture", "--visual-focus-fixture", "--live-root-pinned-guide"]
+        app.launch()
+        defer { app.terminate() }
+
+        let heading = app.buttons["live-tv-heading"]
+        let first = app.buttons["live-tv-channel-channels-1"]
+        let watch = app.buttons["live-tv-info-watch"]
+        let sidebar = app.buttons["navigation-rail-liveTV"]
+        XCTAssertTrue(first.waitForExistence(timeout: 15), app.debugDescription)
+        select(first, in: app, activate: false)
+        assertNativeFocus(first, in: app)
+
+        func press(_ button: XCUIRemote.Button, expecting target: XCUIElement, _ note: String) {
+            XCUIRemote.shared.press(button)
+            assertNativeFocus(target, in: app)
+            print("LIVE_TV_PRODUCTION_NAV \(note) -> \(target.identifier)")
+        }
+        press(.up, expecting: heading, "G4 Up from the first row enters the heading")
+        press(.up, expecting: heading, "R5 Up on the heading stays")
+        // R3/R2: Right crosses to Watch, then walks the hero buttons (Multiview, Favourite, Info) to Info, where it stays.
+        let info = app.buttons["live-tv-menu-info"]
+        press(.right, expecting: watch, "R3 Right from the heading crosses to Watch")
+        press(.up, expecting: watch, "R5 Up on Watch stays")
+        var steps = 0
+        while !info.hasFocus, steps < 4 {
+            XCUIRemote.shared.press(.right)
+            steps += 1
+            Thread.sleep(forTimeInterval: 0.65)
+            XCTAssertTrue(focusedElement(in: app).identifier.hasPrefix("live-tv-menu-"), "R2 \(nativeFocus(in: app))")
+        }
+        assertNativeFocus(info, in: app)
+        press(.right, expecting: info, "R2 Right on Info stays")
+        press(.up, expecting: info, "R5 Up on Info stays")
+        press(.left, expecting: app.buttons["live-tv-menu-favourite"], "R2 Left from Info")
+        while !watch.hasFocus, steps < 8 {
+            XCUIRemote.shared.press(.left)
+            steps += 1
+            Thread.sleep(forTimeInterval: 0.65)
+        }
+        assertNativeFocus(watch, in: app)
+        press(.left, expecting: heading, "R3 Left from Watch is the heading")
+        press(.right, expecting: watch, "R3")
+        press(.menu, expecting: first, "R6 Back from Watch returns to the guide, not the sidebar")
+        press(.up, expecting: heading, "G4")
+        press(.down, expecting: first, "R4 Down returns to the plate focus came from")
+        press(.left, expecting: heading, "G2 Left from a plate goes to the heading")
+        press(.left, expecting: sidebar, "R1 Left from the heading opens the sidebar")
+        press(.right, expecting: heading, "Right from the sidebar returns to the heading")
+        XCUIRemote.shared.press(.playPause)
+        assertMetrics("Engines 1 loads 1 stops 0 audible 1", in: app)
+        print("LIVE_TV_PRODUCTION_NAV R7 Play/Pause on the heading watched the channel")
     }
 }

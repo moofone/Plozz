@@ -4,6 +4,12 @@ Aether-primary playback coordination, engine-agnostic playback surface, resume
 reporting back to the server, caption style rules, trickplay scrubbing,
 and the diagnostics overlay.
 
+The optional tracker-playback callback carries actual engine-clock evidence at
+bounded checkpoints and final stop, independently of server progress reports.
+It retains one viewing identity across engine/request recovery, ignores metadata
+runtime as evidence, and honors ordinary-watch suppression. App composition
+captures profile, server viewer and opt-in tracker consent before playback.
+
 Original HDMV disc navigation shares the existing player through
 `VideoEngine.discMenu`; this module does not import the native runtime.
 Java (BD-J) menus are excluded from distribution builds and retained only as an
@@ -33,11 +39,78 @@ for the initial compatibility and track-selection limits.
 
 ## Responsibility
 
+Automatic video upscaling uses the shared metadata classifier before engine
+load. An episode without animation hints may query its exact series through
+the current provider, with a two-second cooperative timeout and source-account validation.
+Unavailable or unrelated metadata is logged and selects Standard; cancellation
+does not continue loading. Explicit Standard/Animation/Off skip this lookup.
+Native playback is unchanged. The engine still owns decoded-format, resolution,
+display and route eligibility; metadata never enables HDR or 4K enhancement.
+
+The player also offers a session-only upscaling override on seekable, reloadable,
+URL-backed AetherEngine video. TV uses Playback > Upscaling; mobile uses
+Video > Upscaling. Switching reuses the engine's session-preserving reload,
+not a fresh provider load, retaining the playhead, pause intent, track choices,
+subtitle timing and audio offset. This is not a seamless A/B switch.
+Automatic uses the same source-scoped metadata classification as initial load.
+Only one change runs at a time; stop/new-load cancellation fences stale results,
+and failures leave the selected control unchanged with visible feedback.
+Custom-reader shares, interactive disc menus, separate audio and Live TV do
+not offer this switch. The saved profile default is never changed.
+Transient empty track lists during session reloads do not clear secondary
+subtitle selection or styling; readiness triggers reconciliation with the
+replacement tracks.
+
+Audio Sync is available on AetherEngine routes that can retime audio and
+re-anchor playback. TV's Audio header opens the shared single-focus settings
+control; mobile exposes Audio Sync in the Audio menu. Both use 10 ms steps
+and Reset. On-demand playback allows ten seconds in each direction, matching
+Kodi's default range. Live TV retains its two-second limit because the wider
+read-ahead and restart preroll apply only to on-demand sources.
+Positive means audio later,
+negative earlier. TV Left/Right holds repeat and accelerate to 50 ms steps.
+Buffered direct-rendering PCM changes the audio queue without seeking or moving
+the video clock. When live correction is unavailable, the shared audio editor
+previews immediately and waits 600 ms after input settles before committing.
+Rapid taps, successive swipes and holds accumulate one pending value; no commit is
+scheduled during an active swipe or hold, including at the bounds. This is independent of play/
+pause state. Reset supersedes pending work; cancellation, dismissal, backgrounding
+and a new playback session discard unapplied previews. Native
+loopback and other unsupported formats still seek/reload on that final commit.
+Audio may briefly skip/repeat during a correction; output latency still applies.
+Large offsets can require a reload and temporary silence when the required
+samples are not buffered; the wider range does not imply live coverage of every value.
+No format or route is downgraded to enable the feature. Offsets reset with a new stream. Native AVPlayer, remote bypass,
+audio-only sources and live streams without an engine rewind window do not
+advertise this control. Live controls use the same engine capability and offset;
+their editor, TV stepper, mobile stepper and final setter share the narrower range.
+
+TV Subtitle Sync uses the same single-focus settings stepper and Reset. Its
+existing 50 ms steps and +/-10 second range are unchanged; held Left/Right repeats
+without losing focus at the limits. Subtitle offsets apply immediately to the
+overlay timeline, with no audio-style reload debounce.
+Both sync controls opt into distance-based remote swipes: a short swipe keeps
+the fine step, and continued travel adds a step per 20 points without requiring
+another gesture. Longer swipes move farther, with no momentum after lift.
+Taps, held-arrow timing, value limits and compact styling remain unchanged.
+Both sync panels give the compact stepper a full-width native focus section so
+Back, the control and Reset remain vertically reachable. On submenu entry,
+Back and Reset become eligible only after the stepper reports actual native
+focus; writing the panel's row FocusState does not focus a separately hosted
+stepper. This entry gate resets on reopening, not on ordinary Up/Down movement.
+Reset clears the offset and explicitly returns focus to the stepper's own
+button. Disabling Reset at zero does not itself move tvOS focus; the next Up
+from the stepper must reach Back.
+
 Automatic on-demand subtitle selection applies the profile's **SDH subtitles**
 preference to embedded tracks and external files, including network shares and
 offline playback. Prefer SDH falls back to regular subtitles in the chosen
 language; Only SDH is strict, including remote search/download. Full dialogue
 still outranks forced-only passages unless the subtitle mode is Forced Only.
+Forced Only leaves subtitles off when no forced track matches the preferred language.
+Remembering a forced track keeps that choice on resume and later episodes, even
+when the track number changes. An older language-only choice still respects
+the current title's Forced Only mode, including on server-transcoded playback.
 Manual choices and remembered Off take precedence. Server conversion, native
 rendition matching, and bitmap-engine routing preserve the selected SDH class.
 Provider flags and explicit SDH/CC track titles identify accessibility tracks;
@@ -78,6 +151,8 @@ bounded language-match/accessibility flags without track titles or URLs.
     Plex trailers and special features additionally retain a device-local,
     profile/account/server-viewer-scoped resume fallback; ordinary movies and
     episodes remain server-managed. See ProviderPlex's extra resume contract.
+    Tracker playback samples honor the same original-item and resolved-extra
+    exclusions as scrobbling, without suppressing provider progress reports.
   - `PlayerView` + `CustomPlayerContainer` host the engine's vended
     bare video surface and overlay the shared transport chrome.
   - `PlayerCardMetrics` scales touch-player typography to a wide-tablet maximum
@@ -198,17 +273,22 @@ bounded language-match/accessibility flags without track titles or URLs.
   `SubtitleHLSComposer` / `SubtitleInjectingResourceLoader` for remote non-HLS
   sources; real provider HLS, trailer audio composition, and Plozzigen are unchanged.
   Saved sidecars use the in-app overlay, not native PiP/AirPlay caption injection.
-  When a local asset has no provider audio inventory, the native engine discovers
-  its audible selection group asynchronously and updates the existing track menu.
-  Selection uses the exact local option index, including unnamed and same-language
-  tracks; preferred-language startup selection and teardown remain item-scoped.
+  For original playback, each native audio row selects its exact audible option.
+  Unambiguous provider matches keep their IDs and labels; otherwise the menu
+  uses the asset’s own choices without assuming provider order. A manual choice
+  takes precedence over startup language preferences. Multi-track diagnostics
+  follow AVFoundation’s confirmed selection, including while paused. A field
+  that cannot be attributed to that option stays unknown. Managed server
+  rendition changes and live-stream sampling retain their separate paths.
 - **Trickplay scrubbing** — `ScrubGeometry`, `ScrubThumbnailProviding`,
   `TrickplayThumbnailLoader`, `PlexBIFThumbnailLoader`: focus-driven
   scrub bar with per-provider thumbnail loaders (Jellyfin "trickplay"
   PNG/JPG tiles + Plex BIF). When the server has neither,
   `GeneratedScrubThumbnailLoader` decodes keyframe stills on the device from
   the original file through `ScrubStillExtracting`, which Plozzigen supplies
-  via `EngineFactory.makeScrubStillExtractor`. Pending requests in the same
+  via `EngineFactory.makeScrubStillExtractor`. On-demand playback disables the
+  engine's separate background preview reader so it does not fetch distant
+  parts of the file for thumbnails nobody requested. Pending requests in the same
   two-second cell share one decode. The shared preview coordinator completes
   one request at a time and retains only the latest pending position, so
   continuous scanning cannot starve the decoder. Cache hits remain immediate;
@@ -268,8 +348,9 @@ On iPhone and iPad, the Live TV guide's inline preview uses the shared
 previous/play-pause/next controls and an in-place fullscreen action.
 Fullscreen also exposes a bottom-trailing inward-arrow action to return to the
 preview, matching the expand control's placement; the top-left Close remains.
-Mobile fullscreen video fits the full player bounds, independently of the safe
-area used by controls and subtitles. Showing or hiding controls does not resize
+Mobile fullscreen video uses the full player bounds, with Normal and the cutout-safe
+Auto-crop level respecting horizontal cutout insets independently of controls and subtitles.
+Showing or hiding controls does not resize
 the picture. The status bar and persistent system overlays hide with the
 fullscreen controls and return when controls are revealed or fullscreen ends.
 The mobile fullscreen playback cover opts out of iOS 27.1's vertical system bar,
@@ -502,15 +583,24 @@ the output/content; availability and preference acknowledgement are not proof of
 processing for every engine route. Undocumented integration carries OS
 compatibility and App Review risk. This system-preference bridge is tvOS-only.
 
+**Volume Boost** is a separate player adjustment, off for each new playback
+session. On Apple TV, focus its Audio row and press left or right; on iPhone
+and iPad, choose a percentage in Audio. Percentages are added signal amplitude
+(100% doubles it), not device volume. Plozzigen applies gain before its peak
+limiter, and turns shaping off at Off. Rapid presses settle into one adjustment.
+Boost is offered only where the engine can rebuild at the playhead. It is
+hidden for player-managed audio and on remuxed titles with any E-AC-3 track:
+the track can carry spatial audio even when its metadata doesn't say so.
+If the boosted pipeline drops audio, the player restores unboosted playback.
+Opening a new disc playlist or clip resets Boost to Off.
+
 On iPhone and iPad, VOD and Live TV share adaptive native `PlayerMoreMenuButton`
-controls. Portrait uses one ellipsis; landscape exposes the available menus as
-separate controls, with Version and Multiview opening their existing destinations
-directly. Audio, Subtitles and Video reuse the existing player-category icons
-(waveform, captions and adjustment sliders) in both VOD and Live TV. Video combines
-zoom choices with Quality in both layouts; Quality opens its existing editor and
-never acts as a selectable zoom mode. The standalone Video popup omits its redundant
-category heading; portrait retains the named Video entry. Quality remains
-available in Video even when zoom is unsupported. Layout follows the actual player
+controls. Portrait uses one ellipsis. Landscape shows Audio, Subtitles, the
+current speed (on demand), and an ellipsis, omitting unavailable controls.
+Quality lists the server-supported presets and marks the current limit. Selecting
+a preset keeps the codec and other stream settings; Advanced opens the full editor
+for custom limits, transcoding and stream details. Version (on demand) or Multiview (live) also lives
+in overflow when available. Layout follows the actual player
 viewport, including iPad split windows, not the device's global orientation.
 Subtitles and Audio offer their existing tracks directly with real active-track
 checkmarks. Audio has no redundant track-section heading. Subtitles lists all
@@ -518,13 +608,13 @@ tracks first, then Search & Download, then Advanced. Native menu configurations
 preserve this top-to-bottom order even when opening upward. Advanced opens a touch sheet for supported
 appearance, timing and dual-track controls. Live TV
 does not offer search/download or dual subtitles. Native speed presets and Video
-modes apply immediately; Custom, Quality, Version and supported sync controls
+modes apply immediately; Custom Speed, Advanced Quality, Version and supported sync controls
 open their existing editors. Live multiview is another menu action; Go Live
 remains a transport action. A sole audio track stays visible as disabled metadata.
 Opening a menu pins transport controls; playback-clock updates do not rebuild
 its snapshot. `PlayerMenuPresentation` releases editor requests only after native
 menu dismissal completes. Context changes invalidate pending requests and old
-audio/subtitle/speed/zoom actions, and programme transitions release live controls.
+audio/subtitle/speed/quality/zoom actions, and programme transitions release live controls.
 Each native popup has its own presentation owner, so overlapping dismissal and
 teardown callbacks cannot unpin a newer popup or release a sheet too early.
 Popup rows are text-only: checkmarks belong to real track/mode/rate choices.
@@ -540,6 +630,62 @@ Native and tvOS track menus share `TrackLabeling` and `TrackMenuBuilder`.
 Bare language titles no longer suppress known codec/channel facts, for example
 `English (Opus 5.1)`. Custom names and commentary are retained, existing format
 facts are not duplicated, and unknown formats are not invented.
+Plex and Jellyfin/Emby keep original container track names separately from
+generated display titles. Audio, primary-subtitle, and secondary-subtitle menus
+retain names such as `Director Commentary`, `Full subs`, and `Signs & Songs`
+alongside the existing language/format label. Names are content, not translated
+app copy; empty/generic names keep the previous fallback. Matching provider
+names fill engine metadata gaps without replacing an explicit engine name.
+Plozzigen also retains names read directly from the container when the server
+omits them. Its generated language/codec and numbered fallback labels are not
+treated as authored names. Real-world metadata regression cases cover release
+groups, translation credits, regional/script variants, colored SDH and commentary;
+names never change automatic selection or forced-subtitle disposition.
+`Full` is displayed only when authored. A regional subtitle name does not repeat
+the language or an already-displayed SDH/Forced flag. Compact `DDP5.1` audio
+names do not repeat a confirmed Dolby Digital+ layout or its `BTM` prefix in
+the picker, even alongside a named mix. The original track metadata is unchanged.
+For original-file Silo playback, an embedded subtitle's extraction URL and its
+demuxed stream share one row, keyed by the absolute stream index, not the
+inventory position or language. Standalone sidecars remain separate.
+After a quality change that renews sidecar URLs, both subtitle picks restore
+their named track rather than the first track in the same language.
+Silo's inventory track ID keeps the selection even when changing quality moves
+the same subtitle between a server sidecar and an embedded stream.
+Colliding subtitle labels first expose known format differences, such as SRT,
+ASS or WebVTT. Codec aliases normalize to the same format, and missing/unknown
+formats are not invented. Labels still identical after that gain a localized
+track-number suffix. This applies to primary and secondary subtitles, including
+the native mobile menu; unique names,
+selection IDs, preferred-language ordering and external-subtitle markers are unchanged.
+This keeps the useful title/language/format distinction found in
+[Kodi](https://github.com/xbmc/xbmc/blob/master/xbmc/video/dialogs/GUIDialogSubtitleSettings.cpp)
+and [mpv](https://github.com/mpv-player/mpv/blob/master/player/lua/select.lua)
+without adding format noise to every subtitle row.
+Native subtitle renditions also reserve original names before numbering duplicates,
+so a title such as `English 2` cannot collide with a generated suffix.
+Source version tags are deduplicated only when actually shown in the label; conflicting
+source/display metadata is preserved, not interpreted as a correction or a language.
+Explicit audio-description flags from Plex, Plozzigen and native local audio
+selection appear as `Audio Description`, independently of commentary. Jellyfin/Emby
+titles remain intact; their current stream DTOs do not expose a separate equivalent
+flag, but direct Plozzigen demuxing retains the container disposition.
+MP4 stream `title`, `name` and custom `handler_name` values are resolved in the
+engine, not guessed in the app. Muxer defaults such as `SoundHandler` and
+`SubtitleHandler` retain generated fallback labels.
+
+`TrackMenuBuilderTests.testSampledServerMetadataHasDistinctLabelsAndStableSelections`
+accepts a private normalized corpus through `PLOZZ_TRACK_METADATA_CORPUS`; it
+checks audio and both subtitle menus in four locales without changing selection.
+The corpus must contain track metadata only, never tokens, server URLs, media paths
+or item identifiers. Do not commit personal-library samples or rendered output.
+The small `track-names.mp4`, `track-metadata-name.mp4`, `track-defaults.mp4`
+and `track-names.mkv` fixtures
+contain 0.2 seconds of generated silent AAC and the original cue
+`Track metadata fixture.` They verify actual demuxed names, default handlers and
+accessibility flags without downloading copyrighted media.
+`track-name-collisions.mp4` repeats the same original cue on three subtitle tracks
+to cover native rendition names that collide with numeric suffixes.
 Explicit French audio/subtitle version tags (`VFQ`, `VFF`, `VFI`, `VFB`, `VQ`, `VOF`,
 `VOQ`) survive generated server titles, matching-track provider enrichment, and
 app-locale changes. These are source-authored community conventions, rendered
@@ -645,9 +791,12 @@ without tint or a colored backing. Like AVKit video chrome, their symbols and
 progress remain white in both appearances. Mobile Live TV's top presentation
 group contains only available Picture in Picture and AirPlay controls, with no
 separate Stop button. Pause/resume, player dismissal, and session cleanup retain
-their existing behavior. Playback options, track selection, and multiview sit
+their existing behavior. When playback is behind live, a separate **Jump to live**
+button returns to the live edge and disappears. Scheduled channels use **Jump to
+now**. In landscape the button sits immediately before the playback menus.
+Playback options, track selection, and multiview sit
 at the bottom trailing edge above the timeline. Portrait keeps the title on its
-own row above those actions; track menus open upward without covering the seek
+own row above a single options menu; track menus open upward without covering the seek
 bar. The controls scrim dims the video
 beneath the transport as well as the edge chrome, so white scenes remain legible
 without coloring the glass itself. Mobile Info, Cast, and Live TV Info/On Now/Guide
@@ -702,7 +851,13 @@ badge during transient phases and while paused at the edge, retaining its
 localized layout space so the header and timeline do not shift.
 VOD and Live chrome use the larger of the
 window safe area and native edge margins (21 horizontal, 24 vertical), rather
-than adding the two. Adjacent
+than adding the two. When UIKit identifies a landscape corner occlusion on a
+phone with a one-sided safe inset, main and Live use the ordinary margin on
+unobstructed rows. Close moves inward when its corner is occupied. The timeline
+keeps both time labels aligned with the title and options; if its 44-point hit
+area meets a lower camera corner, it rises just enough to clear it. Video is not inset.
+Compact Live TV controls do not reserve fullscreen camera clearance.
+Without that geometry, the controls keep the conservative safe margins. Adjacent
 routing and playback-option controls share one untinted glass capsule while
 retaining independent actions. Grouped children have no individual glass
 backgrounds or circular clipping, including UIKit menu buttons; Close and the
@@ -741,7 +896,10 @@ cancelling a scrub restores the controls. TV's remote scrub presentation is unch
 Double-tap skip, speed, and unavailable-level feedback are Plozz components
 using native media glass and SF Symbols, not stock AVKit HUDs. They share the
 transport's foreground pairing: light ink on native media glass in either theme,
-theme-aware ink on the reduced-glass fallback.
+theme-aware ink on the reduced-glass fallback. A press that lands on the Skip
+button belongs to it, never to the shortcut surface, so it cannot become a
+±interval skip or pair into a double-tap; shortcuts stay live everywhere else
+while that button is visible.
 
 ## Skip-marker timeline
 
@@ -759,14 +917,43 @@ delay, including the credits-based Up Next countdown when autoplay is enabled.
 Countdown deadlines and rings share that duration and remain tied to playback
 time, preserving pause, seek-entry, dismissal and focus behavior.
 
+Server markers are authoritative per kind; community markers only fill kinds the
+server does not report (IntroDB first, then TheIntroDB for gaps). A server window
+is never extended or replaced by a community report, and overlapping reports are
+not unioned into a new one.
+
+Every marker passes one coverage policy before it can drive the player
+(`SegmentPlausibility`, shared by server and community lists): a segment may
+cover at most half the known runtime, only an opening (`intro`, `recap`) may sit
+inside the opening, and an opening may not reach the final frame. A marker that
+fails is absent entirely — no button, no automatic skip and no Up Next window —
+so a server outro running from an intro's end to EOF cannot turn Skip into a jump
+through the episode. Contiguous same-kind pieces are coalesced (a server can split
+an intro at a chapter boundary), while exact duplicates collapse and windows with
+a real gap — a scene between credits — stay separate.
+
+One press, or one automatic skip, moves to that window's end and retires it for
+the rest of the load. Consumption is per window, not per report id, so markers
+re-published under another id cannot bring the button back, and re-entering the
+window by seeking never offers it again. A skip's own landing offers nothing until
+playback has moved the opening grace window into whatever begins there, so a
+marker starting where the skipped one ended cannot appear as a second press of the
+same gesture.
+
+On tvOS, Down on any focused segment-skip button dismisses that window and
+opens the last-used player tab (initially Info) without seeking. Up or Menu
+dismisses to the video instead. None of these dismissals pause playback or
+leave a pending automatic skip.
+
 Separate credits windows remain separate: a mid-credits scene is not a duplicate
 marker. Up Next owns only a credits window that reaches the known playback
 duration. A finite earlier window retains its normal Skip Credits behavior and
 lands at its own end; neither a short unmarked tail nor a missing scene marker
 justifies skipping to the next item. Natural EOF still follows episode/playlist
 autoplay preferences. Unknown duration defers the credits-based handoff.
-Exact duplicate ranges and invalid markers are removed without coalescing
-different windows or overriding a kind's Off/manual/automatic setting.
+Exact duplicate ranges collapse, and only directly abutting same-kind pieces
+coalesce; windows with a real gap stay separate, and none of this overrides a
+kind's Off/manual/automatic setting.
 
 The on-demand and Live touch timelines keep the native glass surface continuous wherever
 segment cuts would strand tiny pieces. Each uses its measured track width, not
@@ -775,6 +962,13 @@ orientation or device type: a cut needs enough room on both sides for the
 marker or short unmarked interval are omitted, including near the track ends.
 The same threshold applies at rest and while dragging, so touching does not
 change which cuts appear. Wider layouts retain cuts wherever they fit.
+
+Segment marks are guaranteed independently of that cut threshold: a dedicated
+overlay draws one gap per segment, floored to a legible minimum width, so a short
+intro (~1% of a long episode) is still visible even though the cut mask omits it.
+The overlay only floors subpixel widths; wider segments keep their proportional
+width. The player's secondary line uses the app's separator (`S2 · E2 · Title`),
+never a comma.
 
 The timeline does not enlarge or retime normalized marker ranges; linear seeking
 and existing touch targets remain unchanged. On iPhone and iPad, progress is shown
@@ -1078,15 +1272,17 @@ style together, keeping symbols proportional to their labels as text size change
 They do not intercept touches. Live TV supports skips only inside an available
 rewind window, not speed boosting.
 
-Pinch inward for Normal fitting clear of the display cutout. Landscape video
-uses the full display height behind the home indicator instead of reserving a
-bottom strip; portrait keeps the full safe-area inset. Controls and ordinary
-captions retain their safe-area placement. Pinch outward for edge-to-edge Crop. This
-uses the existing session-only zoom state without reloading video or revealing
-the timeline. Authored subtitle geometry follows the displayed picture; ordinary
-captions retain their screen-relative placement. Inline, tvOS, and external
-playback keep their existing geometry. Horizontal seeking on the video surface
-is not implemented.
+In Auto-crop, pinch inward for cutout-safe active-picture fitting and outward for
+screen-edge active-picture fitting. Neither deliberately trims detected picture
+content, though the screen-edge level can extend behind the notch. Outside Auto-crop,
+pinch outward for explicit Crop and inward for Normal's whole-frame safe-area fit.
+Landscape safe fitting uses the full height behind the home indicator; portrait
+keeps the full safe-area inset. Controls and ordinary captions retain their safe-area
+placement. These choices use the existing zoom preference path without reloading video
+or revealing the timeline. Authored subtitle geometry follows the displayed picture;
+ordinary captions retain their screen-relative placement. Inline, tvOS, and external
+playback keep their existing geometry. Horizontal seeking on the video surface is
+not implemented.
 
 Vertical, one-finger swipes in the outer 30% of the video adjust screen brightness
 on the left and **system** volume on the right. The center, horizontal movement,
@@ -1395,6 +1591,10 @@ sessions are not rewound. Paused/recovering heartbeat callbacks cannot report
 false playback at zero, and a stop retains the saved position even after load
 generation invalidation.
 
+After a committed seek, a software output that is playing or refilling is
+allowed to prime its queues without a pause/play kick. The resume check has a
+bounded lifetime, but its timeout is not a viewer pause.
+
 On iPhone/iPad, `PlayerSceneLifecycleReader` forwards UIKit lifecycle notifications
 from the player's own window scene, including when a full-screen UIKit host has
 retained an active SwiftUI environment. It detaches with the player and ignores
@@ -1471,8 +1671,12 @@ which can retain duplicate highlights. Mobile adds Zoom Mode to its existing
 native playback menu. Live TV offers the same zoom controls without playback-speed
 changes.
 
-The picker labels Normal as the default; concise names follow Infuse's Zoom Mode
-terminology. Crop enlarges proportionally, Stretch fills both axes without
+Normal fits the entire encoded frame inside the cutout-safe viewport without
+cropping picture content. It uses the largest proportional fit, so height-limited
+videos can leave space before the cutout. Safe bounds come from current view/window
+insets rather than device-model or notch-size constants. TV, inline and external
+surfaces retain their whole-frame fitting; Normal is not every player's default.
+Crop enlarges proportionally, Stretch fills both axes without
 preserving proportions, and Custom scales relative to Normal. For these manual
 modes, `VideoPresentationView` transforms and clips only the stable video surface,
 without restarting playback, changing the engine layer's gravity, or processing frames.
@@ -1484,16 +1688,28 @@ back to coded dimensions.
 Authored bitmap clearance maps the image, lower-region envelope, and protected
 artwork boundary through that same zoom/stretch geometry before moving a region.
 
-Movies and episodes default to Auto Crop when the engine supports analysis.
+The profile's **Default player zoom** is stored separately for iPhone, iPad and Apple TV.
+It applies to movies, episodes, extras, trailers and Live TV; each platform starts
+with Normal. Older saved Auto-crop defaults and title choices reset to Normal once;
+other modes, Custom percentages and cutout-safe preferences remain intact.
+New explicit Auto-crop choices survive reloads and profile transfer.
+Unsupported engines fall back to Normal without changing
+the saved choice. Unidentified disc-menu timelines retain Normal framing.
 An explicit zoom-mode choice, including Normal or a Custom percentage, is remembered
-per profile and movie/series using the existing title preference store. Only the
-mode and percentage are saved, never detected rectangles. Defaults and temporary
+per profile and movie/series using the existing title preference store. Auto-crop's
+screen-edge/cutout-safe pinch level instead updates the profile's shared framing
+preference for the current device type. It carries across movies, shows and live
+channels, including titles with an older saved Auto-crop level. It does not change
+the default zoom mode or another device type's framing. Player composition binds
+the profile's existing `PlaybackSettingsModel` to `PlayerVideoZoomModel`; Live TV
+receives that same model through the shell environment. Only presentation choices
+are saved, never detected rectangles. Until the first shared pinch choice, Auto-crop
+defaults to screen-edge fitting. Defaults and temporary
 unsupported-engine fallbacks do not write preferences. Series choices follow later
 episodes and shared external IDs across servers; movie keys use strong external
 IDs with an account-scoped fallback, never title matching. Existing series keys
-and profile-transfer storage remain compatible. Trailers, extras, unidentified
-disc timelines and Live TV retain their existing defaults; a different live
-channel still starts at Normal. PiP and AirPlay retain
+and profile-transfer storage remain compatible. Changing a live channel restores
+the platform default rather than the previous channel's manual choice. PiP and AirPlay retain
 their system-owned presentation rather than inheriting this local viewport crop.
 Both production playback engines offer **Auto-crop black bars**, with no
 menu subtext. A shared, cancellable
@@ -1501,11 +1717,20 @@ AetherEngine analysis measures encoded borders in SDR, HDR10/HDR10+, HLG, and
 Dolby Vision output, using existing frames
 and no additional decoder or stream. It scales and translates the original surface
 uniformly, including asymmetric borders, and caps automatic magnification at 2x.
-The detected picture fits the full player bounds, not the safe area, preserving
-its aspect ratio without deliberately trimming picture content. Video may extend
-behind the Dynamic Island or other display cutouts; controls retain their safe-area
-placement. Aspect-ratio differences can still leave bars.
-Before the first confirmed measurement, Auto Crop uses Normal. Once confirmed,
+The detected picture maximizes the screen-edge viewport by default, preserving its
+aspect ratio without deliberately trimming picture content; the notch/Dynamic Island
+can obscure part of that larger picture. In Auto-crop, pinching inward fits the same
+active picture inside the cutout-safe viewport; pinching outward restores screen-edge
+fitting without switching to Crop. Both levels preserve the entire detected picture,
+including on videos without encoded bars. Height-limited videos can have the same size
+at both levels. In landscape, the home-indicator strip does not reduce video height.
+Encoded black borders do not consume usable width. Outside Auto-crop, pinching outward
+selects explicit Crop and pinching inward restores Normal, never Auto-crop.
+Controls and subtitles keep their existing placement.
+On TV and inline surfaces without safe-area fitting, the picture uses the full viewport.
+Aspect-ratio differences can still leave bars.
+Before the first confirmed measurement, Auto-crop fits the whole frame to its selected
+viewport. Once confirmed,
 framing survives seeks, buffering and unavailable/expired detector evidence for
 the same source and display aspect ratio. Fresh confirmed measurements, including
 full-frame evidence, replace it without an intermediate Normal zoom. A separate
@@ -1653,7 +1878,9 @@ This lives in the existing profile-scoped subtitle style, including the separate
 Live TV style. Bottom of video uses measured active bounds when available and otherwise
 the displayed video, intersected with the visible viewport. It does not change
 source aspect ratio or resize authored subtitle canvases. Ordinary dialogue and
-dual lanes use that reference; eligible lower bitmap regions move together
+dual lanes use that reference vertically; their horizontal center, offset, and
+wrapping width use the displayed video, not the detected side bars, so a held
+line doesn't slide as a scene changes. Eligible lower bitmap regions move together
 without scaling, while fixed artwork and independently source-positioned text
 retain their authored placement. Font/color controls do not apply to bitmap
 subtitles; their player editor exposes picture positioning instead.
@@ -1675,7 +1902,7 @@ Turning matching back on resumes the current device settings. New/default styles
 start with matching enabled, while persisted choices and legacy custom migration
 retain their existing behavior.
 `Reset to App Default` restores Plozz's own Atkinson/outline appearance and turns
-matching off; it is intentionally different from the new-profile default.
+matching off; it leaves the profile's ASS/SSA override unchanged.
 Enabling matching over a custom style requires confirmation in both editors;
 Cancel leaves the style untouched. Disabling matching and the first custom edit
 remain immediate.
@@ -1707,8 +1934,8 @@ data. Apple does not expose native padding, base point-size/layout rules, line
 spacing, or edge color/thickness; those controls remain explicitly Plozz values.
 The low-level per-field source policies are retained as compatibility data, not
 exposed as a long list of switches. The separate **Subtitle file formatting**
-page offers only supported controls: authored positions, colors, and bold/italic
-emphasis. The primary appearance page contains the viewer's own style controls.
+page controls file positions, colors, and bold/italic emphasis for text captions.
+Library subtitle settings also offer the profile-wide ASS/SSA override.
 
 `Font > System Fonts` puts all eight Apple subtitle families first, separated from the
 device's installed font families by a divider on TV and native sections on mobile.
@@ -1736,9 +1963,12 @@ rendering supports fewer effects than the overlay.
 ### Caption timing and control avoidance
 
 Plozzigen's primary embedded ASS/SSA tracks preserve their packet text, script
-header and embedded font attachments for libass. With source position, colour and
-emphasis enabled (and system-style matching off), the adapter composites authored layers, vector drawings, transforms and
+header and embedded font attachments for libass. By default, even with device style matching on,
+the adapter composites authored layers, vector drawings, transforms and
 karaoke into bitmap cues; it does not flatten animation fragments into dialogue.
+**Override ASS/SSA styling** in the profile's Settings → Subtitle file formatting
+uses the viewer's device or Plozz appearance instead. It is not a player control
+and does not change ordinary text captions or the saved system-matching choice.
 The main-thread cue bridge passes raw packet strings through without scanning or
 rebuilding their contents. Only newly admitted events are split on the rasterizer
 actor; replayed read-ahead snapshots must not reparse thousands of old packets
@@ -1760,7 +1990,7 @@ When a frame exceeds its budget, subtitle rendering yields more time to audio
 and video instead of running continuously. Authored cue starts and ends bypass
 that animation backoff so short-lived glyphs appear and expired artwork clears
 at the next available display tick; seeking still draws immediately.
-Recent render latency leads the sampling clock by at most 200 ms while playback
+On the immediate overlay path, recent render latency leads the sampling clock by at most 200 ms while playback
 is advancing, compensating for slow frames without pushing paused subtitles
 ahead of the video. Costly, heavily layered ASS animations can still drop
 subtitle frames on older hardware; the renderer reserves video/audio headroom
@@ -1769,10 +1999,108 @@ Animated ASS reads the software presentation timebase directly; native
 playback converts the item's continuous clock through Aether's presentation-axis
 map. Seek/wait states retain the engine's held picture time. The published status
 clock is too coarse for animation and must not throttle it to roughly five fps.
+On the native player, the fullscreen host can present authored ASS images on
+an `AVSynchronizedLayer` tied to the current player item. The renderer seats
+the current frame, then prepares up to 350 ms of upcoming artwork. Each image
+replacement or clear is scheduled on the item timeline, including the user's
+subtitle offset; the preparation window is not a subtitle timing adjustment.
+The native scheduler drains cue starts and ends inside that window before
+pacing intermediate animation samples. It skips expired backlog rather than
+letting dense, frame-by-frame typesetting fall further behind the picture.
+Each bitmap region keeps its layer across replacements. Its contents and geometry
+step together at item timestamps rather than fading layers in and out per frame.
+The same fullscreen controller owns this surface on Apple TV, iPhone and iPad.
+It uses the overlay's bitmap placement, control avoidance and master opacity.
+HDR with custom luminance stays on the ordinary overlay, as do secondary cues
+and live auxiliary players.
+
+Local tvOS builds can also compose the primary ASS directly into the decoded
+picture before it is enqueued. Run `tools/prepare-frame-ass-engine.sh` before
+generating/building; it accepts an optional local Git clone as its source.
+The tvOS app build rechecks the prepared checkout against the pinned revision
+and patch; a mismatch stops the build rather than packaging a different engine. Unprepared
+builds keep the remote dependency and existing rendering paths.
+
+On the ordinary ASS overlay, a rewind can leave later packets cached while the
+reader is still filling the opening lyrics. New overlapping packets behind the
+decode cursor reopen that part of the window without another seek. Reading
+the same packet again does not restart decoding.
+
+When resuming inside dense karaoke, the decoder can have several batches of
+lyrics already due. It starts the next batch without waiting for the half-second
+timer until it has caught up. Decoding stays serial and off the main thread;
+future lyrics keep their normal pacing and authored timestamps.
+
+Admission uses the same embedded tracks, registered sidecars and profile
+preferences as playback. An unselected server rendition does not veto an
+embedded ASS track; if the sidecar wins, it stays on the overlay.
+The current envelope is seekable SDR
+Matroska H.264 through 1080p30 with mono/stereo AAC, FLAC, Opus, Vorbis or MP3
+on all audio tracks. With exact 2× line-art upscaling, authored regions are
+composited onto the upscaler's output at the original frame timestamp. The
+upscaler and its quality policy are unchanged. If it disables itself, a session
+that still needs software output for ASS continues without reloading. Other upscale plans, external
+output, disc/live/rendition playback and spatial audio do not opt in.
+The fullscreen controller yields to the normal overlay for
+custom placement or opacity, secondary tracks, controls avoidance, zoom and
+nonzero timing offsets. Uncertified packet coverage is not a blank subtitle:
+the overlay remains responsible for that sample. Other platforms are unchanged.
+On an admitted cold resume in the first 90 seconds, the existing subtitle
+read-ahead reader starts from the origin to certify overlapping events and
+their clears. The adapter waits up to four seconds for coverage while completing
+the load. The engine can already be playing: registration alone does not mean
+that a presented frame owns the subtitle. This does not move the video playhead
+or advance subtitles.
+
+Far landings can also use a complete mkvmerge cue index for the embedded track
+chosen at admission, even before the player publishes its active track. If the
+track metadata extends beyond the first HTTP range, the reader fetches the
+missing bytes within the same transfer budget. It checks the track header,
+declared frame count, distinct block locations and cue durations; it reads the
+referenced block when a duration is omitted.
+Index reads use spare request slots only and skip serial or rate-limited
+origins. Once the file version is known, the reader may retry one range per
+index if the response headers time out. Both attempts count toward the same
+byte budget and deadline. A frame is eligible only when every indexed overlap
+is present in the packet store, including multiple layers with identical
+timestamps. An incomplete index or
+missing packet leaves the existing fallback intact.
+
+`FrameASSArtworkTests` can exercise ordinary route and track selection on local
+media by passing `PLOZZ_ASS_PLAYBACK_FILES` as a JSON array of paths accessible
+to the test process. It checks that playback advances while the submitted
+frames own the subtitle; it does not measure displayed subtitle timing.
+
 Rendering uses source time minus the subtitle offset. Paused frames redraw only for changed
 cue data; backward seeks rebuild the retained event set. Track changes, Off,
 native presentation and teardown fence late output. The existing overlay retains
 video-rect mapping, HDR brightness and control avoidance.
+
+For oversized Matroska ASS headers, non-rendering `Comment:` entries in the
+`[Events]` section are discarded before applying the 4 MiB renderer budget.
+Styles, dialogue and font sections still count toward that budget.
+
+`ASSSubtitleRendererTests` checks authored sign starts and ends at millisecond
+boundaries. A deterministic test feeds the real pacer, render-lead estimator
+and libass a virtual clock with 50 or 100 ms per render at 23.976 and 60 Hz.
+Each completed bitmap must match the cue at its delivery time; a previous
+bitmap may remain visible between completions. This models steady render
+cost, not a particular device, async driver scheduling or screen composition.
+Its opt-in `testLocalASSDriverBoundaryTiming` probe
+(`PLOZZ_ASS_TIMING_PROBE=1`) warms the rasterizer, then measures callback delivery
+for short original vector cues at simulated 23.976, 24 and 60 Hz tick cadences.
+It reports every boundary and rejects missing transitions; it is not a
+wall-clock latency gate. These measurements exclude video decoding, SwiftUI
+overlay composition, physical display latency and cold font initialization.
+Passing parser/rasterizer tests alone does not establish frame-accurate A/V sync;
+small reported offsets require the affected media and a rendered comparison.
+The app-hosted `NativeSubtitlePresentationTests.testLocalASSVideoBoundaryTiming`
+probe (`PLOZZ_ASS_VIDEO_TIMING_PROBE=1`) uses `Fixtures/ass-sync.mkv`: an original
+640x360, 24 fps black video with a green reference square and a separate white
+ASS vector square, both active for the first half of seconds 2 through 9.
+It logs overlay delivery against the engine clock. A screen recording must
+compare the two squares' actual painted transitions separately; the callback
+log is not proof of compositor timing or physical Apple TV/iPhone behavior.
 
 Authored ASS frames keep clearly separated upper and lower artwork in separate
 bitmap regions. The upper region stays fixed; only a lower region that intersects
@@ -1787,7 +2115,10 @@ rules or pixel scanning. Ordinary PGS/DVD bitmap avoidance is unchanged.
 The pinned libass 0.17.5 source target enables ARM NEON acceleration and uses
 checksum-pinned font dependencies without adding another FFmpeg or MPV. Glyph
 masks blend directly into premultiplied RGBA, avoiding one CoreGraphics mask
-allocation and clip per layer. Raster output is capped at 1080p;
+allocation and clip per layer. On ARM64 the compositor blends eight mask pixels
+at a time and skips transparent groups without touching the destination. The
+scalar tail uses the same rounding; cue timestamps and pacing are unchanged.
+Raster output is capped at 1080p;
 render caches and retained events are bounded. Turning off source position or
 colour uses the ordinary styled-text fallback, which discards vector drawing
 commands rather than displaying coordinates. System-style matching also retains
@@ -1876,6 +2207,12 @@ Hiding the controls restores normal placement; style
 editing, previews, and saved position values are unchanged. The normal dialogue
 percentage remains screen-relative. Captions already encoded into video pixels
 cannot be repositioned.
+
+During letterboxed HDR playback on Apple TV, ordinary bottom-of-screen dialogue
+uses a fixed transparent drawing surface when the line fits below the picture.
+It requests a redraw of the old and new text bounds; UIKit can expand that area.
+A gap clears the old text without shaping or drawing glyphs. The renderer does
+not paint black bars or redraw a held line on clock ticks.
 
 Mobile on-demand subtitle settings include the existing subtitle-delay control
 directly, rather than a separate Playback Sync menu entry. Engines that support
@@ -2248,13 +2585,12 @@ collection owns directional focus and realizes cells throughout held Left/Right
 input. Stable episode IDs and layout offset adjustments preserve the focused cell
 and its exact viewport position when earlier seasons or retry rows arrive,
 including during native focus transitions and in RTL. Native scroll targets use
-complete card slots constrained to fully reveal the focused cell, with an initial 24pt
-peek of preceding artwork when available. The first episode retains its normal
-gutter. Entry targets the current/last-focused episode, not the partial previous
-card. Loading uses the same artwork dimensions, spacing, and peek offset, including
+complete card slots constrained to fully reveal the focused cell. A scrollable row
+opens on whole cards plus a quarter of the next still; the end reveals the final
+card fully. Entry targets the current/last-focused episode. Loading uses the same
+artwork dimensions and spacing, including
 right-to-left layout. Episode spacing uses the standard column gap without adding
 panel padding between cards (28pt between tvOS slots, 52pt between resting stills).
-Native focus can reveal more of the preceding card when making room for its lift.
 Mobile SwiftUI
 rows defer leading insertions until scrolling settles.
 tvOS resets artwork content when the row changes enabled state and when focus
@@ -2491,11 +2827,14 @@ the menus, keep measuring from a view in the same layout box — and verify the
 rendered frame rather than reasoning about it, because these boxes do not differ in
 any way you can see.
 
-**2. The bottom cluster is a fixed stage moved by ONE transform.** The Info card is a
-permanent stack member; "closed" is the whole cluster translated down so the card
-clears the screen (`infoCardLift`). Nothing is inserted and nothing reflows, which is
-what makes the reveal read as one object instead of parts arriving separately. The
-consequence: **any change to the cluster's height or margins moves the card**, and
+**2. The bottom cluster is a fixed stage moved by ONE transform.** The card's
+layout slot is permanent; its contents mount on the first opening and stay mounted
+when parked. "Closed" is the whole cluster translated down so the card clears the
+screen (`infoCardLift`). The first card must follow the slot's *in-flight* position,
+not appear immediately at its final position while the tab row passes through it.
+Verify the first Down from hidden controls after opening a video, a second Down
+in the same session, and the first Down after closing and reopening the player.
+The consequence: **any change to the cluster's height or margins moves the card**, and
 because it parks flush against the screen edge, a stray few points shows up as the
 card peeking into view. If the card peeks, something changed the cluster's layout —
 don't look at the card.
@@ -2521,8 +2860,9 @@ the single control the pressed direction targets.
 
 `LiveChannelTransport.swift` is the expanded live player's chrome, assembled from
 the VOD transport's parts rather than drawn separately: the title block and
-`playerGlassButton` badges (Audio · Subtitles · Multiview, plus Go Live when
-time-shifted), `PlayerScrubTrackSurface` for the timeline, `PlayerTabButtonStyle`
+track controls (Audio · Subtitles · More, with Zoom and Multiview under More).
+The separate Jump to live action precedes them when time-shifted. The player uses
+`PlayerScrubTrackSurface` for the timeline, `PlayerTabButtonStyle`
 tabs, the shared `PlayerOptionsPanel` for track/style menus, and
 `PlayerOverVideoCardStyle` cards. The card parks by one cluster offset exactly as
 rules 2–3 above describe, with the same constants on tvOS. Track menus live in
@@ -2547,6 +2887,11 @@ including its embedded guide; standalone guide and library styling is unchanged.
 
 Channels change only on the remote's Channel Up / Down buttons (`.pageUp` /
 `.pageDown`, see `LiveChannelRemotePresses`), never on Left/Right.
+
+The tvOS transport declares the timeline as its default focus. If native
+navigation stalls on More, pressing toward the other toolbar buttons requests
+the nearest one, or the timeline if there are no others. Down requests the
+timeline. This recovery does not run inside the More menu.
 
 Guide opens `LiveChannelGuideOverlay`, the player's own lineup over the playing
 picture. It is modelled on the Multiview picker but is not the browse guide:

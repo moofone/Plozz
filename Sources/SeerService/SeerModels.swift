@@ -150,15 +150,23 @@ struct SeerMediaRequest: Decodable {
     var status: Int?
     var is4k: Bool?
     var seasons: [SeerRequestedSeason]
+    /// The Radarr/Sonarr server and quality profile the request was sent with.
+    var serverId: Int?
+    var profileId: Int?
 
-    init(id: Int? = nil, status: Int? = nil, is4k: Bool? = nil, seasons: [SeerRequestedSeason] = []) {
+    init(
+        id: Int? = nil, status: Int? = nil, is4k: Bool? = nil, seasons: [SeerRequestedSeason] = [],
+        serverId: Int? = nil, profileId: Int? = nil
+    ) {
         self.id = id
         self.status = status
         self.is4k = is4k
         self.seasons = seasons
+        self.serverId = serverId
+        self.profileId = profileId
     }
 
-    enum CodingKeys: String, CodingKey { case id, status, is4k, seasons }
+    enum CodingKeys: String, CodingKey { case id, status, is4k, seasons, serverId, profileId }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -166,6 +174,8 @@ struct SeerMediaRequest: Decodable {
         status = try c.decodeIfPresent(Int.self, forKey: .status)
         is4k = try c.decodeIfPresent(Bool.self, forKey: .is4k)
         seasons = try c.decodeIfPresent([SeerRequestedSeason].self, forKey: .seasons) ?? []
+        serverId = try? c.decodeIfPresent(Int.self, forKey: .serverId)
+        profileId = try? c.decodeIfPresent(Int.self, forKey: .profileId)
     }
 }
 
@@ -240,6 +250,7 @@ struct SeerSeasonSummary: Decodable {
     var name: String?
     var seasonNumber: Int
     var airDate: String?
+    var posterPath: String?
 
     init(name: String? = nil, seasonNumber: Int, airDate: String? = nil) {
         self.name = name
@@ -332,6 +343,15 @@ struct SeerRequestBody: Encodable {
     var profileId: Int?
     var rootFolder: String?
     var languageProfileId: Int?
+}
+
+/// Body for `PUT /api/v1/request/{id}`: moves an open movie request to another
+/// Radarr server, quality profile and folder.
+struct SeerRequestUpdateBody: Encodable {
+    var mediaType: String
+    var serverId: Int
+    var profileId: Int
+    var rootFolder: String?
 }
 
 /// Minimal decode of the `POST /api/v1/request` result — enough to reflect the

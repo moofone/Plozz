@@ -46,18 +46,20 @@ public final class LiveTVPreviewController {
     }
 
     public func suppressesNavigation(isActive: Bool, isSearching: Bool = false) -> Bool {
-        isActive && (isSearching || isExpanded || isRestoringGuideFocus)
+        isActive && (isSearching || isExpanded || (isRestoringGuideFocus && restoresPlaybackFocus))
     }
 
-    /// `preferred` is where the guide was left; it is used only while that row is still in the guide.
+    public func resetDestinationEntryFocus() {
+        hasRequestedInitialGuideFocus = false
+    }
+
     public func requestInitialGuideFocus(
-        isActive: Bool, hasOverlay: Bool, preferring preferred: LiveTVGuideRowID? = nil
+        isActive: Bool, hasOverlay: Bool, preferredRow: LiveTVGuideRowID? = nil
     ) -> LiveTVGuideRowID? {
         guard isActive, !hasOverlay, !isExpanded, !hasRequestedInitialGuideFocus,
               let first = model.guideChannels.first?.id else { return nil }
         requestBrowsingFocus(mayScroll: false)
-        if let preferred, model.guideEntry(for: preferred) != nil { return preferred }
-        return first
+        return preferredRow.flatMap { model.guideRow(for: $0.channelID, preferring: $0.section) } ?? first
     }
 
     public func requestInitialCategoryFocus(isActive: Bool, hasOverlay: Bool) -> Bool {

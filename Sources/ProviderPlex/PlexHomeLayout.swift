@@ -3,7 +3,28 @@ import CryptoKit
 import CoreModels
 import CoreNetworking
 
-extension PlexProvider {
+extension PlexProvider: HomeLayoutInventoryProviding {
+    public func libraryRecentlyAddedPage(
+        in libraryID: String, kind: MediaItemKind, startIndex: Int, limit: Int
+    ) async throws -> HomeRowPage {
+        guard kind == .movie || kind == .series else {
+            return try await catalogRecentlyAddedPage(in: libraryID, kind: kind, startIndex: startIndex, limit: limit)
+        }
+        guard startIndex >= 0, limit > 0, startIndex < Int.max - limit else { throw AppError.invalidResponse }
+        // An explicitly added library row is available even when it isn't promoted to Home.
+        let hubs = try await client.sectionHubs(sectionID: libraryID, count: min(100, startIndex + limit + 1))
+        guard let (_, hub) = Self.serverHomeSections(hubs, libraryID: libraryID).first(where: {
+            $0.0.kind == .recentlyAdded
+        }) else { return .init(items: [], nextOffset: nil) }
+        if let key = PlexClient.homeShelfKey(hub.key) {
+            return try await homeShelfPage(key: key, libraryID: libraryID, startIndex: startIndex, limit: min(limit, 100))
+        }
+        guard Self.hasCompleteHomePayload(hub) else { throw AppError.invalidResponse }
+        let items = mappedServerHomeItems(hub, libraryID: libraryID, limit: 100)
+        guard hub.more != true || items.count > startIndex + limit else { throw AppError.invalidResponse }
+        return .prefix(items, startIndex: startIndex, limit: limit)
+    }
+
     public func homeRowPage(_ feed: HomeRowFeed, startIndex: Int, limit: Int) async throws -> HomeRowPage {
         guard startIndex >= 0, limit > 0, limit <= PageRequest.defaultLimit,
               startIndex < Int.max - limit else { throw AppError.invalidResponse }
@@ -77,18 +98,35 @@ extension PlexProvider {
         guard let key else {
             return try await homeRowPrefixPage(feed, startIndex: startIndex, limit: limit)
         }
+        return try await homeShelfPage(key: key, libraryID: libraryID, startIndex: startIndex, limit: limit)
+    }
+
+    private func homeShelfPage(key: String, libraryID: String?, startIndex: Int, limit: Int) async throws -> HomeRowPage {
         let page = try await client.homeShelfPage(key: key, startIndex: startIndex, limit: limit)
         return HomeRowPage(
             items: page.items.filter {
                 Self.isServerHomeVideo($0)
                     && (libraryID == nil || ($0.librarySectionID.map { String($0) == libraryID } ?? true))
-            }.map { map(metadata: $0).taggingLibrary(libraryID) },
+            }.map { map(metadata: $0, libraryID: libraryID) },
             nextOffset: page.nextOffset
         )
     }
 
     public func serverHomeLayout() async throws -> ServerHomeLayout? {
-        let libraries = try await client.sections()
+        try await serverHomeLayout(from: client.sections())
+    }
+
+    package func serverHomeLayoutWithInventory(for source: ResolvedAccount) async throws
+        -> (layout: ServerHomeLayout, inventory: LibraryInventoryStore.Publication?) {
+        let read = try await LibraryInventoryStore.shared.refresh(for: source, inventory: { mediaLibraries($0) }) {
+            try await client.sections()
+        }
+        // Even a cloud-confirmed no-grant clears an older publication. Don't hand that
+        // empty answer on: aggregation must perform its own authorization check.
+        return (try await serverHomeLayout(from: read.value), read.value.isEmpty ? nil : read.publication)
+    }
+
+    private func serverHomeLayout(from libraries: [PlexDirectory]) async throws -> ServerHomeLayout {
         var layout = ServerHomeLayout(
             sections: [], source: .promotedHubs,
             omitsMusic: libraries.contains { $0.type == "artist" }
@@ -213,7 +251,7 @@ extension PlexProvider {
                             results[section.id] = .success(ServerHomeRowContent(items: page.items.filter {
                                 Self.isServerHomeVideo($0)
                                     && ($0.librarySectionID.map { String($0) == libraryID } ?? true)
-                            }.map { map(metadata: $0).taggingLibrary(libraryID) }, browseID: key))
+                            }.map { map(metadata: $0, libraryID: libraryID) }, browseID: key))
                         }
                     } catch {
                         results[section.id] = .failure(Self.homeRequestError(error))
@@ -235,7 +273,7 @@ extension PlexProvider {
         Array((hub?.Metadata ?? []).filter {
             Self.isServerHomeVideo($0)
                 && ($0.librarySectionID.map { String($0) == libraryID } ?? true)
-        }.prefix(limit)).map { map(metadata: $0).taggingLibrary(libraryID) }
+        }.prefix(limit)).map { map(metadata: $0, libraryID: libraryID) }
     }
 
     private static func homeRequestError(_ error: Error) -> AppError {
@@ -343,6 +381,6 @@ extension PlexProvider {
     }
 
     private static func isServerHomeVideo(_ item: PlexMetadata) -> Bool {
-        ["movie", "show", "season", "episode", "clip"].contains(item.type ?? "")
+        ["movie", "show", "season", "episode", "clip", "video"].contains(item.type ?? "")
     }
 }

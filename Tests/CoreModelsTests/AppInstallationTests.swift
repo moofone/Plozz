@@ -13,6 +13,17 @@ final class AppInstallationTests: XCTestCase {
         }
     }
 
+    func testALocalBuildCanNameItsOwnCloudContainer() {
+        XCTAssertEqual(AppInstallation.standard.cloudContainerIdentifier(override: "iCloud.com.moofone.Plozz"),
+                       "iCloud.com.moofone.Plozz")
+        for unset in [nil, "", "  ", "$(PLOZZ_CLOUD_CONTAINER)"] {
+            XCTAssertEqual(AppInstallation.standard.cloudContainerIdentifier(override: unset), "iCloud.com.thatcube.Plozz")
+        }
+        // First-run cases stay isolated whatever the build names.
+        XCTAssertEqual(AppInstallation.firstRun(UUID()).cloudContainerIdentifier(override: "iCloud.com.moofone.Plozz"),
+                       "iCloud.com.thatcube.Plozz.FirstRun")
+    }
+
     func testCasesHaveDistinctStorageAndPairingRoutes() throws {
         let firstID = UUID()
         let secondID = UUID()

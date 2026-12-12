@@ -97,28 +97,66 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         }
     }
 
-    func testLayoutIncludesSectionHeadersAndOnlyReturnsIntersectingRows() throws {
+    /// A timeline shift only moves the hosts and the clip; it must not render every visible row's SwiftUI content inside
+    /// the shift's own layout pass (that was a 100-160 ms main-thread block at the start of each shift).
+    func testATimelineShiftMovesHostsWithoutRenderingThemAgain() throws {
+        let rows = (0..<200).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+        let scroll = PrototypeGuideScrollController()
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_920, height: 720))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        controller.update(list(rows: rows, scroll: scroll, initialOffset: 240) { Text($0.channelID) },
+                          environment: EnvironmentValues())
+        controller.view.layoutIfNeeded()
+        let collection = try XCTUnwrap(controller.collectionView)
+        let visible = collection.visibleCells.compactMap { $0 as? Guide.Cell }
+        XCTAssertFalse(visible.isEmpty)
+        XCTAssertTrue(visible.allSatisfy { $0.hostRenderCount >= 1 }, "a new row renders in its first layout pass")
+        let rendered = visible.map(\.hostRenderCount)
+        let geometry = try XCTUnwrap(collection.collectionViewLayout as? PrototypeGuideCollectionLayout).horizontal
+        for offset: CGFloat in [500, 1_900, 700] {
+            scroll.jump(toTimelineOffset: offset)
+            controller.view.layoutIfNeeded()
+            XCTAssertEqual(collection.contentOffset.x, geometry.physical(offset), accuracy: 1)
+            for (cell, count) in zip(visible, rendered) {
+                XCTAssertEqual(cell.hostRenderCount, count, "a shift to \(offset) must not re-render a hosted row")
+                let station = try XCTUnwrap(cell.stationaryHost?.view)
+                XCTAssertEqual(station.convert(station.bounds, to: collection).minX, collection.contentOffset.x, accuracy: 1)
+            }
+        }
+    }
+
+    func testLayoutIncludesSectionHeadersAndReturnsVisibleRowsPlusOneBufferRow() throws {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(
             frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
         layout.update(rowCount: 100_000, rowHeight: 144, sectionHeight: 68, sectionStarts: [2, 5])
         let expectedHeights: [CGFloat] = [144, 144, 212, 144, 144, 212, 144]
-        var y = PrototypeLayout.smallGap
+        var y = PrototypeLayout.guideLead
         for (index, height) in expectedHeights.enumerated() {
             let attributes = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: index, section: 0)))
             XCTAssertEqual(attributes.frame, CGRect(x: 0, y: y, width: 1_400, height: height))
+            // One row is kept built beyond each edge, so a move never builds the row it reveals.
             XCTAssertEqual(
-                layout.layoutAttributesForElements(in: attributes.frame)?.map(\.indexPath.item), [index])
+                layout.layoutAttributesForElements(in: attributes.frame)?.map(\.indexPath.item),
+                Array(max(0, index - 1)...(index + 1)))
             y += height
         }
         let target = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: 99_900, section: 0)))
         let visible = try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(
             x: 0, y: target.frame.minY, width: 1_400, height: 720)))
-        XCTAssertEqual(visible.map(\.indexPath.item), Array(99_900..<99_905))
-        XCTAssertEqual(layout.collectionViewContentSize.height, PrototypeLayout.smallGap + 100_000 * 144 + 2 * 68)
+        XCTAssertEqual(visible.map(\.indexPath.item), Array(99_899...99_905))
+        // The content ends at the last row's bottom edge (no gap under it), so the end is a whole number of rows.
+        XCTAssertEqual(layout.collectionViewContentSize.height, PrototypeLayout.guideLead + 100_000 * 144 + 2 * 68 - PrototypeLayout.rowGap)
         XCTAssertEqual(layout.collectionViewContentSize.width, collection.bounds.width)
         XCTAssertNil(layout.layoutAttributesForItem(at: IndexPath(item: 100_000, section: 0)))
-        XCTAssertTrue(try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(x: 0, y: -100, width: 100, height: 10))).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(layout.layoutAttributesForElements(in: CGRect(x: 0, y: -1_000, width: 100, height: 10))).isEmpty)
     }
 
     func testLayoutAdaptsToScaledHeightsWidthAndCatalogRemoval() throws {
@@ -128,7 +166,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         layout.update(rowCount: 30, rowHeight: 288, sectionHeight: 100, sectionStarts: [2, 5])
         let section = try XCTUnwrap(layout.layoutAttributesForItem(at: IndexPath(item: 5, section: 0)))
         XCTAssertEqual(section.frame.height, 388)
-        XCTAssertEqual(section.frame.minY, PrototypeLayout.smallGap + 5 * 288 + 100)
+        XCTAssertEqual(section.frame.minY, PrototypeLayout.guideLead + 5 * 288 + 100)
         XCTAssertTrue(layout.shouldInvalidateLayout(forBoundsChange: CGRect(x: 0, y: 0, width: 600, height: 720)))
         XCTAssertFalse(layout.shouldInvalidateLayout(forBoundsChange: collection.bounds.offsetBy(dx: 0, dy: 288)))
         collection.bounds.size.width = 600
@@ -136,7 +174,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         layout.update(rowCount: 0, rowHeight: 288, sectionHeight: 100, sectionStarts: [])
         XCTAssertNil(layout.layoutAttributesForItem(at: section.indexPath))
         XCTAssertTrue(try XCTUnwrap(layout.layoutAttributesForElements(in: collection.bounds)).isEmpty)
-        XCTAssertEqual(layout.collectionViewContentSize.height, PrototypeLayout.smallGap)
+        XCTAssertEqual(layout.collectionViewContentSize.height, PrototypeLayout.guideLead)
     }
 
     func testColdRestorationIntoHundredThousandRowsRemainsBounded() {
@@ -195,7 +233,10 @@ final class PrototypeNativeGuideListTests: XCTestCase {
             scroll.scrollTo(rows[index], anchor: anchor)
             controller.view.layoutIfNeeded()
             let frame = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame)
-            let asked = anchor == .top ? frame.minY : frame.midY - collection.bounds.height / 2
+            // UIKit rests the offset on a display pixel, so a request that falls between two (an odd-height window's centre)
+            // lands on the nearer one.
+            let pixel = max(1, collection.traitCollection.displayScale)
+            let asked = ((anchor == .top ? frame.minY : frame.midY - collection.bounds.height / 2) * pixel).rounded() / pixel
             XCTAssertEqual(collection.contentOffset.y, asked, accuracy: 0.01, "row \(index) must land where it was asked")
             RunLoop.main.run(until: Date().addingTimeInterval(0.6))
             XCTAssertEqual(collection.contentOffset.y, asked, accuracy: 0.01,
@@ -204,18 +245,66 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         // Resting on a row edge, the first visible row (Down from the heading goes there) is that row, not the one
         // above it whose trailing gap the offset falls in.
         let edge = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: 1_500, section: 0))?.frame)
-        collection.contentOffset.y = edge.minY - PrototypeLayout.smallGap
+        collection.contentOffset.y = edge.minY - PrototypeLayout.guideLead
         controller.view.layoutIfNeeded()
         XCTAssertEqual(scroll.firstVisibleRow?(), rows[1_500])
+    }
+
+    /// tvOS hands a focus move's scroll to `scrollViewWillEndDragging`. The guide replaces the focus engine's long settle
+    /// (and the row-edge correction after it) with one animated move that lands on the destination and then stays.
+    func testFocusScrollIsOneAnimatedMoveThatStaysWhereItLands() throws {
+        let rows = (0..<500).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+        let scroll = PrototypeGuideScrollController()
+        let list = list(rows: rows, scroll: scroll) { Text($0.channelID) }
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 723))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        controller.update(list, environment: EnvironmentValues())
+        controller.view.layoutIfNeeded()
+        let collection: UICollectionView = try XCTUnwrap(controller.collectionView)
+        let start = collection.contentOffset.y
+        let destination = start + 88
+
+        var target = CGPoint(x: collection.contentOffset.x, y: destination)
+        controller.scrollViewWillEndDragging(collection, withVelocity: CGPoint(x: 0, y: 0.55), targetContentOffset: &target)
+        XCTAssertEqual(target.y, start, "The focus engine's own deceleration is cancelled")
+
+        var offsets: [CGFloat] = []
+        let deadline = Date().addingTimeInterval(1)
+        while Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            let y = collection.layer.presentation()?.bounds.minY ?? collection.contentOffset.y
+            if offsets.last != y { offsets.append(y) }
+        }
+        XCTAssertEqual(collection.contentOffset.y, destination, accuracy: 0.01)
+        XCTAssertEqual(offsets.last ?? .nan, destination, accuracy: 0.01)
+        XCTAssertEqual(offsets, offsets.sorted(), "One move in one direction: \(offsets)")
+        XCTAssertTrue(offsets.contains { $0 > start + 1 && $0 < destination - 1 }, "The move is animated: \(offsets)")
+
+        // Once landed, nothing moves the guide again (no second settle).
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        XCTAssertEqual(collection.contentOffset.y, destination, accuracy: 0.01)
+
+        // A move the focus engine does not scroll for is left alone.
+        target = collection.contentOffset
+        controller.scrollViewWillEndDragging(collection, withVelocity: .zero, targetContentOffset: &target)
+        XCTAssertEqual(target.y, destination)
     }
 
     /// Settled vertical scrolling rests on a row edge that keeps the focused row whole, and the list holds whole rows.
     func testRowEdgeStopKeepsTheFocusedRowWholeAndTheListHoldsWholeRows() {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
-        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [])
+        // The gap is given, not the screen's (7.5 at 4K), so the arithmetic below holds on any test device.
+        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [], trailingGap: 10)
         XCTAssertEqual(layout.collectionViewContentSize.width, collection.bounds.width)
-        let lead = PrototypeLayout.smallGap
+        let lead = layout.lead
         let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 100, gap: 10)
         XCTAssertEqual(height, lead + 7 * 100 - 10)
         XCTAssertEqual(PrototypeGuideCollectionLayout.wholeRowsHeight(available: 50, pitch: 100, gap: 10), 50)
@@ -238,7 +327,7 @@ final class PrototypeNativeGuideListTests: XCTestCase {
     func testFocusScrollTargetGoesOnToTheNextRowEdgeInItsDirection() {
         let layout = PrototypeGuideCollectionLayout()
         let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
-        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [])
+        layout.update(rowCount: 200, rowHeight: 100, sectionHeight: 0, sectionStarts: [], trailingGap: 10)
         XCTAssertIdentical(collection.collectionViewLayout, layout)
         let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 100, gap: 10)
         // Down reveals the next row at the bottom: go on to the following edge, never back to a cut row.
@@ -253,6 +342,27 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         let maxY = layout.collectionViewContentSize.height - height
         XCTAssertEqual(layout.verticalStop(for: maxY - 5, height: height, movingDown: true), maxY)
         XCTAssertEqual(layout.verticalStop(for: 1_000_000, height: height, movingDown: true), maxY)
+    }
+
+    /// Up/Down rest with the top row exactly a lead-in below the list's top, so no pixel of the row above shows under the
+    /// ruler, also where the row gap (7.5 at 4K) is smaller than the usual lead-in.
+    func testUpDownStopsShowNoSliverOfTheRowAboveWhereTheGapIsSmall() {
+        let layout = PrototypeGuideCollectionLayout()
+        let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
+        layout.update(rowCount: 200, rowHeight: 69, sectionHeight: 0, sectionStarts: [], trailingGap: 7.5)
+        XCTAssertIdentical(collection.collectionViewLayout, layout)
+        XCTAssertEqual(layout.lead, 7.5)
+        let height = PrototypeGuideCollectionLayout.wholeRowsHeight(available: 720, pitch: 69, gap: 7.5)
+        for movingDown in [true, false] {
+            guard let stop = layout.verticalStop(for: 69 * 12 + 30, height: height, movingDown: movingDown) else {
+                return XCTFail("no stop")
+            }
+            // A cell's frame is its row plus the gap under it; the drawn row ends a gap short of the frame.
+            let cut = layout.layoutAttributesForElements(in: CGRect(x: 0, y: stop - 69, width: 1_400, height: 69))?
+                .filter { $0.frame.minY < stop && $0.frame.maxY - 7.5 > stop } ?? []
+            XCTAssertEqual(cut, [], "a row is cut at the list's top (moving \(movingDown ? "down" : "up"))")
+            XCTAssertEqual((stop + layout.lead).truncatingRemainder(dividingBy: 69), 7.5)
+        }
     }
 
     /// A ruler time the timeline scrolled past slides to the visible edge, and is hidden rather than drawn cut.
@@ -300,6 +410,92 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         XCTAssertLessThan(controller.children.count, 100, "Offscreen hosts must leave the controller hierarchy")
     }
 
+    /// A row's content declares its focus targets (the plate, the programmes). When a new lineup reloads the list, a row can be
+    /// dequeued into a different cell while the cell that hosted it waits, hidden, in the reuse pool. If that cell still hosted
+    /// the row, a focus request for the row could resolve to the hidden copy and be lost: Down from the heading after a filter.
+    func testEachRowIsHostedLiveByOneCellWhateverTheLineupDoes() {
+        let rows = (0..<24).map { LiveTVGuideRowID(channelID: "row-\($0)") }
+        let scroll = PrototypeGuideScrollController()
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 720))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        let collection = controller.collectionView!
+        var moves = 0
+        func check(_ lineup: [LiveTVGuideRowID], _ step: String) {
+            let live = controller.hostedRows.filter(\.isLive)
+            for (row, count) in Dictionary(live.map { ($0.row, 1) }, uniquingKeysWith: +) where count > 1 {
+                XCTFail("\(step): \(row.channelID) is hosted live by \(count) cells")
+            }
+            for (row, count) in controller.liveHostCounts.scrolling where count > 1 {
+                XCTFail("\(step): \(row.channelID)'s programmes are hosted live by \(count) cells")
+            }
+            for (index, row) in lineup.enumerated() {
+                guard let cell = collection.cellForItem(at: IndexPath(item: index, section: 0)) else { continue }
+                XCTAssertEqual(live.filter { $0.row == row }.map(\.cell), [ObjectIdentifier(cell)],
+                               "\(step): \(row.channelID) on screen is hosted live by its own cell only")
+            }
+        }
+        func show(_ lineup: [LiveTVGuideRowID], _ step: String) {
+            let before = Dictionary(controller.hostedRows.map { ($0.row, $0.cell) }, uniquingKeysWith: { first, _ in first })
+            controller.update(list(rows: lineup, scroll: scroll) { Text($0.channelID) }, environment: EnvironmentValues())
+            controller.view.layoutIfNeeded()
+            let cells = Set(controller.hostedRows.map(\.cell))
+            for (index, row) in lineup.enumerated() {
+                guard let cell = collection.cellForItem(at: IndexPath(item: index, section: 0)),
+                      let old = before[row], old != ObjectIdentifier(cell), cells.contains(old) else { continue }
+                moves += 1
+            }
+            check(lineup, step)
+        }
+        show(rows, "the full lineup")
+        show([rows[0]], "a filter that keeps only the first row")
+        show(rows, "the filter cleared")
+        show([rows[3]], "a filter that keeps only the fourth row")
+        show(rows, "the filter cleared again")
+        show([rows[5], rows[0]], "a filter that keeps two rows in a new order")
+        show(Array(rows.reversed()), "the lineup reversed")
+        show(rows, "the full lineup again")
+        for row in [rows[23], rows[0], rows[12], rows[0]] {
+            scroll.scrollTo(row, anchor: .top)
+            controller.view.layoutIfNeeded()
+            check(rows, "scrolled to \(row.channelID)")
+        }
+        XCTAssertGreaterThan(moves, 0, "harness: some row was dequeued into a different cell while its old cell survived")
+    }
+
+    /// How often a row returns in a cell other than the one still hosting it, over a 100-row scroll down and back one row at a
+    /// time (a held Down, then a held Up). Each such return releases the old host.
+    func testAHundredRowScrollReleasesFewHosts() {
+        let rows = (0..<5_000).map { LiveTVGuideRowID(channelID: "channel-\($0)") }
+        let scroll = PrototypeGuideScrollController()
+        let controller = Guide.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 720))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            Guide.dismantleUIViewController(controller, coordinator: ())
+        }
+        controller.view.frame = window.bounds
+        controller.update(list(rows: rows, scroll: scroll) { Text($0.channelID) }, environment: EnvironmentValues())
+        controller.view.layoutIfNeeded()
+        let path = Array(0...100) + Array((0..<100).reversed())
+        for index in path {
+            scroll.scrollTo(rows[index], anchor: .top)
+            controller.view.layoutIfNeeded()
+            let live = controller.hostedRows.filter(\.isLive)
+            XCTAssertEqual(Set(live.map(\.row)).count, live.count, "row \(index): every row is hosted live once")
+        }
+        // Recorded where the result bundle keeps it (the activity name), for the performance report.
+        XCTContext.runActivity(named: "100-row scroll down and back: \(path.count) steps, released \(controller.releasedHostCount) hosts") { _ in }
+    }
+
     func testPresentationEnvironmentIgnoresPrivateFocusChangesButTracksVisiblePreferences() {
         var environment = EnvironmentValues()
         let baseline = Guide.RowEnvironment(environment)
@@ -308,6 +504,9 @@ final class PrototypeNativeGuideListTests: XCTestCase {
         XCTAssertNotEqual(baseline, Guide.RowEnvironment(environment))
         environment.isEnabled = true
         environment.layoutDirection = .rightToLeft
+        XCTAssertNotEqual(baseline, Guide.RowEnvironment(environment))
+        environment.layoutDirection = .leftToRight
+        environment.plozzCardFocusStyle = .outlined
         XCTAssertNotEqual(baseline, Guide.RowEnvironment(environment))
     }
 
@@ -496,6 +695,59 @@ final class PrototypeNativeGuideListTests: XCTestCase {
             host.view.layoutIfNeeded()
         }
         XCTAssertEqual(state.made, 1, "moving on or off the sheet rebuilt the guide list")
+    }
+
+    /// Regression: holding Up/Down in large lineups (e.g. 11.6k channels) accelerates progressively,
+    /// caps gently on small filters so they do not overshoot, and clamps cleanly at both ends.
+    func testVerticalHoldAcceleratorRampsForLargeLineupsAndStaysGentleForSmallLists() {
+        typealias Accel = PrototypeGuideVerticalScrollAccelerator
+
+        // Large lineup (11,600 rows) accelerates smoothly through all tiers
+        XCTAssertEqual(Accel.step(heldDuration: 0.4, rowCount: 11_600).rows, 1)
+        XCTAssertEqual(Accel.step(heldDuration: 1.2, rowCount: 11_600).rows, 2)
+        XCTAssertEqual(Accel.step(heldDuration: 2.0, rowCount: 11_600).rows, 5)
+        XCTAssertEqual(Accel.step(heldDuration: 3.0, rowCount: 11_600).rows, 15)
+        XCTAssertEqual(Accel.step(heldDuration: 4.5, rowCount: 11_600).rows, 40)
+
+        // Small filter (22 rows) never jumps multiple rows at a time
+        XCTAssertEqual(Accel.step(heldDuration: 0.4, rowCount: 22).rows, 1)
+        XCTAssertEqual(Accel.step(heldDuration: 5.0, rowCount: 22).rows, 1)
+
+        // Medium filter (200 rows) caps at 5 rows/step
+        XCTAssertEqual(Accel.step(heldDuration: 5.0, rowCount: 200).rows, 5)
+
+        // Clamping at boundaries
+        XCTAssertEqual(Accel.nextIndex(from: 10, rowCount: 100, step: 15, movingDown: true), 25)
+        XCTAssertEqual(Accel.nextIndex(from: 95, rowCount: 100, step: 15, movingDown: true), 99)
+        XCTAssertNil(Accel.nextIndex(from: 99, rowCount: 100, step: 1, movingDown: true))
+        XCTAssertEqual(Accel.nextIndex(from: 20, rowCount: 100, step: 15, movingDown: false), 5)
+        XCTAssertEqual(Accel.nextIndex(from: 5, rowCount: 100, step: 15, movingDown: false), 0)
+        XCTAssertNil(Accel.nextIndex(from: 0, rowCount: 100, step: 1, movingDown: false))
+    }
+
+    /// Regression: pinning the press-originating row in the layout keeps its cell in the responder chain
+    /// even after scrolling thousands of points past it, without duplicating attributes when still visible.
+    func testLayoutPinsOriginatingPressCellWhileHeldAndReleasesItAfterward() {
+        let layout = PrototypeGuideCollectionLayout()
+        let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1_400, height: 720), collectionViewLayout: layout)
+        layout.update(rowCount: 10_000, rowHeight: 100, sectionHeight: 0, sectionStarts: [])
+        XCTAssertIdentical(collection.collectionViewLayout, layout)
+
+        layout.pinnedPressIndex = 3
+        // While row 3 is inside the visible rect, it appears exactly once
+        let topRect = CGRect(x: 0, y: 0, width: 1_400, height: 720)
+        let topItems = (layout.layoutAttributesForElements(in: topRect) ?? []).map(\.indexPath.item)
+        XCTAssertEqual(topItems.filter { $0 == 3 }.count, 1)
+
+        // Far down the list (row 500+), row 3 stays pinned so UIKit never cancels the held press
+        let farRect = CGRect(x: 0, y: 50_000, width: 1_400, height: 720)
+        let farItems = (layout.layoutAttributesForElements(in: farRect) ?? []).map(\.indexPath.item)
+        XCTAssertTrue(farItems.contains(3), "Originating press cell must stay mounted while arrow is held")
+
+        // Clearing the pin on release lets UICollectionView recycle row 3 immediately
+        layout.pinnedPressIndex = nil
+        let releasedItems = (layout.layoutAttributesForElements(in: farRect) ?? []).map(\.indexPath.item)
+        XCTAssertFalse(releasedItems.contains(3))
     }
 }
 

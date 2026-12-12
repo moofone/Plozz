@@ -29,9 +29,8 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
     /// visible aspect of about 2.6:1 and draw near 97 × 37 pt, so the mockup's width left about 60 pt empty either side;
     /// the logo zone still fits the 164 pt logo box.
     public var plateWidth: CGFloat
-    /// The plate's own parts are drawn in a 82 pt reference cell and scaled by `rowHeight / 82`, so these three are in reference units:
-    /// scaled by the row they give the mockup's `numW`, `pPad` and `logoPad`.
-    public var plateNumberWidth: CGFloat
+    /// The plate's own parts are drawn in a 82 pt reference cell and scaled by `rowHeight / 82`, so these two are in reference units:
+    /// scaled by the row they give the mockup's `pPad` and `logoPad`.
     public var plateLeadingInset: CGFloat
     public var plateLogoTrailingInset: CGFloat
     public var cellFontSize: CGFloat
@@ -39,7 +38,9 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
     public var windowMinutes: Int
 
     // MARK: Screen frame (mockup `LX`, `PX`, `hb`, `gy`)
-    /// Screen x of the guide's channel plates (`AL.LX`).
+    /// Screen x of the guide's channel plates. Live TV hides the collapsed navigation rail, so this mirrors the trailing
+    /// side: the plates start as far from the leading screen edge as the programmes end from the trailing one
+    /// (`trailingInset + cellGap`; see `sideMargin`).
     public var leadingInset: CGFloat
     /// Gap from the guide's trailing edge to the screen edge (`PX`).
     public var trailingInset: CGFloat
@@ -78,28 +79,39 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
         return sheet
     }
 
+    /// The guide's equal leading/trailing screen margin: the trailing gap plus the cell gap the last programme keeps.
+    static func sideMargin(trailingInset: CGFloat, cellGap: CGFloat) -> CGFloat { trailingInset + cellGap }
+
     /// The app's 1080p guide (the mockup's 1080 column as tuned in POLISH-1).
     public static let hd1080 = LiveTVGlassLayout(
         rowHeight: 82, rowGap: 10, cellGap: 12, cellRadius: 24, rulerHeight: 52, rulerRowGap: 14, rulerFontSize: 22, plateWidth: 204,
-        plateNumberWidth: 64, plateLeadingInset: 8, plateLogoTrailingInset: 30, cellFontSize: 27, windowMinutes: 120,
-        leadingInset: 144, trailingInset: 80, heroBlockBottom: 330, heroBottomGap: 28, headingLeadingX: 130,
+        plateLeadingInset: 8, plateLogoTrailingInset: 30, cellFontSize: 28, windowMinutes: 120,
+        leadingInset: sideMargin(trailingInset: 80, cellGap: 12), trailingInset: 80, heroBlockBottom: 330, heroBottomGap: 28,
+        headingLeadingX: sideMargin(trailingInset: 80, cellGap: 12) - 14,
         uiScale: 1, panelWidth: 600, panelMargin: 40, pixelScale: 1)
 
-    /// The mockup's `LAYOUT["4k"]` × 0.75 and `AL(true)` (every `z(n)` = round(n × 1.2) in the 2560 space, then × 0.75):
-    /// rowH 74, rowGap 10, cg 10, cellR 22, rulerH 50, plateW 202 + 8 (the mockup's 250 + 8, 48 narrower), numW 49, pPad 8, logoPad 22, fsCell 25, fsRuler 22, win 180,
-    /// LX z(144), PX 96, hb z(330), gy − hb z(28), the heading at LX + pPad − z(22), the panel 760 wide and 40 from the edges.
+    /// How far the 4K hero, heading and guide sit below the mockup's `hb` (owner: the nine rows left too much empty screen under them).
+    /// The whole block moves, so the hero-to-guide spacing is unchanged.
+    public static let uhdBlockDrop: CGFloat = 32
+
+    /// The 4K guide layout in 1920×1080 pt (every 2560-space value × 0.75, and `z(n)` = round(n × 1.2) × 0.75):
+    /// rowH 82 (tuned up from the mockup's 74 for one fewer visible row: 10 browsing / 9 on the playing sheet), rowGap 10, cg 10,
+    /// cellR 24, rulerH 50, plateW 202 + 8 (the mockup's 250 + 8, 48 narrower), numW 49, pPad 8, logoPad 22, fsCell 27, fsRuler 24, win 180,
+    /// LX = PX + cg (the rail is hidden, so both sides match), PX 96, hb z(330), gy − hb z(28), the heading at LX + pPad − z(22),
+    /// the panel 760 wide and 40 from the edges.
     public static let uhd4K: LiveTVGlassLayout = {
         let u = uhdScale
         func z(_ n: CGFloat) -> CGFloat { (n * uhdUIFactor).rounded() }
-        let row = 74 * u
+        let row = 82 * u
         let referenceScale = row / 82
+        let leading = sideMargin(trailingInset: 96 * u, cellGap: 10 * u)
         return LiveTVGlassLayout(
-            rowHeight: row, rowGap: 10 * u, cellGap: 10 * u, cellRadius: 22 * u,
-            rulerHeight: 50 * u, rulerRowGap: 14 * u, rulerFontSize: 22 * u, plateWidth: (202 + 8) * u,
-            plateNumberWidth: 49 * u / referenceScale, plateLeadingInset: 8 * u / referenceScale,
-            plateLogoTrailingInset: 22 * u / referenceScale, cellFontSize: 25 * u, windowMinutes: 180,
-            leadingInset: z(144) * u, trailingInset: 96 * u, heroBlockBottom: z(330) * u, heroBottomGap: z(28) * u,
-            headingLeadingX: (z(144) + 8 - z(22)) * u,
+            rowHeight: row, rowGap: 10 * u, cellGap: 10 * u, cellRadius: 24 * u,
+            rulerHeight: 50 * u, rulerRowGap: 14 * u, rulerFontSize: 24 * u, plateWidth: (202 + 8) * u,
+            plateLeadingInset: 8 * u / referenceScale,
+            plateLogoTrailingInset: 22 * u / referenceScale, cellFontSize: 28 * u, windowMinutes: 180,
+            leadingInset: leading, trailingInset: 96 * u, heroBlockBottom: z(330) * u + uhdBlockDrop, heroBottomGap: z(28) * u,
+            headingLeadingX: leading + (8 - z(22)) * u,
             uiScale: uhdUIFactor * u, panelWidth: 760 * u, panelMargin: 40 * u, pixelScale: u)
     }()
 

@@ -38,6 +38,34 @@ private struct DetailRecommendations: RelatedTitlesProviding {
 
 @MainActor
 final class ItemDetailViewModelTests: XCTestCase {
+    func testArtworkWaitsForAuthoritativeItemButNotChildren() async {
+        let itemStarted = expectation(description: "Native detail started")
+        let childrenStarted = expectation(description: "Children started")
+        let itemGate = AsyncGate()
+        let childrenGate = AsyncGate()
+        let seed = MediaItem(id: "artwork-series", title: "Series", kind: .series)
+        var authoritative = seed
+        authoritative.backdropURL = URL(string: "https://example.test/curated.jpg")
+        let provider = FakeMediaProvider(allItems: [authoritative])
+        provider.itemGate = [seed.id: { itemStarted.fulfill(); await itemGate.wait() }]
+        provider.childrenGate = [seed.id: { _ in childrenStarted.fulfill(); await childrenGate.wait() }]
+        let vm = ItemDetailViewModel(
+            provider: provider, itemID: seed.id, initialItem: seed, onlineTrailerResolver: { _ in [] }
+        )
+        defer { vm.suspendEnrichment() }
+        let task = Task { await vm.load() }
+        await fulfillment(of: [itemStarted], timeout: 2)
+        XCTAssertFalse(vm.artworkSourceIsReady)
+        XCTAssertNotNil(vm.state.value, "The page remains usable while only artwork waits.")
+        itemGate.open()
+        await fulfillment(of: [childrenStarted], timeout: 2)
+        XCTAssertTrue(vm.artworkSourceIsReady)
+        XCTAssertEqual(vm.state.value?.item.backdropURL, authoritative.backdropURL)
+        XCTAssertEqual(vm.state.value?.childrenLoaded, false)
+        childrenGate.open()
+        await task.value
+    }
+
     func testRecommendationsOverlapPrimaryDetailWithoutStartingLibrarySearches() async {
         let primaryStarted = expectation(description: "Primary request started")
         let recommendationsStarted = expectation(description: "Recommendations started before primary completes")
@@ -216,7 +244,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         provider.serverRatingsHandler = { _ in await release.wait(); return nil }
         let external = CapturingDiscoveryRatingsProvider()
         let vm = ItemDetailViewModel(
-            provider: provider, itemID: item.id, ratingsProvider: external,
+            provider: provider, itemID: item.id, ratingsProvider: external, sourceAccountID: "ratings-account",
             onlineTrailerResolver: { _ in [] }, playableVideoIDResolver: { _ in nil },
             trailerCache: TrailerResolutionCache()
         )
@@ -229,6 +257,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         await load.value
         await vm.waitForServerRatings()
         XCTAssertEqual(external.seenItem?.id, item.id)
+        XCTAssertEqual(external.seenItem?.sourceAccountID, "ratings-account")
         XCTAssertFalse(vm.state.value?.item.ratings.isEmpty ?? true)
         vm.suspendEnrichment()
     }
@@ -821,9 +850,12 @@ final class ItemDetailViewModelTests: XCTestCase {
             openingResolver: { await release.wait(); throw AppError.serverUnreachable }
         )
         defer { model.suspendEnrichment() }
+        XCTAssertFalse(model.metadataIsReady, "A navigation seed is not hydrated detail.")
         let loading = Task { await model.load() }
         await waitUntil { model.state.value?.item.overview == native.overview }
         XCTAssertEqual(model.state.value?.children.map(\.id), [season.id])
+        XCTAssertTrue(model.metadataIsReady, "Cached metadata must not wait for live resolution.")
+        XCTAssertFalse(model.artworkSourceIsReady, "Metadata readiness must not choose an artwork source.")
         release.open()
         await loading.value
         XCTAssertEqual(model.state.value?.item.overview, native.overview)
@@ -1078,6 +1110,36 @@ final class ItemDetailViewModelTests: XCTestCase {
         release.open()
         await load.value
         XCTAssertEqual(model.state.value?.item.overview, french.overview)
+    }
+
+    func testMissingFrenchSnapshotCannotFallBackToEnglishNavigationSnapshot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = DetailSnapshotCache(directory: directory)
+        let seed = MediaItem(id: "movie", title: "Movie", kind: .movie, locallyValidatedPlayableSource: false)
+        var english = seed
+        english.overview = "English cached description"
+        await cache.store(.init(item: english, children: []), for: "_|movie")
+        let gate = AsyncGate()
+        let started = AsyncGate()
+        let model = ItemDetailViewModel(
+            provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
+            externalMetadataResolver: { _, region in
+                started.open()
+                await gate.wait()
+                return .init(enrichment: MetadataEnrichment(), availability: .init(regionCode: region))
+            },
+            metadataLanguage: "fr", onlineTrailerResolver: { _ in [] }, playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(), snapshotCache: cache
+        )
+        defer { model.suspendEnrichment() }
+        let load = Task { await model.load() }
+        await started.wait()
+        await waitUntil { !model.isRestoringSnapshot }
+        XCTAssertNil(model.state.value?.item.overview)
+        gate.open()
+        await load.value
+        XCTAssertNil(model.state.value?.item.overview)
     }
 
     func testCancelledDetailEnrichmentCannotPublishLateCrew() async {
@@ -1551,7 +1613,6 @@ final class ItemDetailViewModelTests: XCTestCase {
                     initialItem: seed,
                     isDiscoveryItem: true,
                     externalMetadataResolver: { _, region in
-                        XCTFail("An owned title must load its real library metadata")
                         return ExternalTitleMetadata(
                             enrichment: MetadataEnrichment(),
                             availability: ExternalTitleAvailability(regionCode: region)
@@ -1773,7 +1834,6 @@ final class ItemDetailViewModelTests: XCTestCase {
         let vm = ItemDetailViewModel(
             provider: provider, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
             externalMetadataResolver: { _, region in
-                XCTFail("Compatible indexed ownership must reach the library detail")
                 return ExternalTitleMetadata(
                     enrichment: MetadataEnrichment(),
                     availability: ExternalTitleAvailability(regionCode: region)
@@ -1801,6 +1861,8 @@ final class ItemDetailViewModelTests: XCTestCase {
     }
 
     func testDiscoveryRechecksLibraryAfterExternalMetadataSuppliesMissingIDs() async {
+        let nativeStarted = expectation(description: "Resolved library item started")
+        let nativeGate = AsyncGate()
         let seed = MediaItem(
             id: "orphan-alias", title: "Star Wars: Skeleton Crew", kind: .series,
             productionYear: 2024, availability: .unknown, locallyValidatedPlayableSource: false
@@ -1810,6 +1872,7 @@ final class ItemDetailViewModelTests: XCTestCase {
             productionYear: 2024, providerIDs: ["Tmdb": "202879", "Tvdb": "420600"]
         )
         let provider = FakeMediaProvider(allItems: [owned], kind: .silo)
+        provider.itemGate = [owned.id: { nativeStarted.fulfill(); await nativeGate.wait() }]
         provider.childrenByParent = [owned.id: [season("s1", "Season 1")]]
         let vm = ItemDetailViewModel(
             provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
@@ -1829,7 +1892,12 @@ final class ItemDetailViewModelTests: XCTestCase {
                 return .init(sources: [MediaSourceRef(accountID: "silo", itemID: owned.id, kind: .series, providerKind: .silo)])
             }
         )
-        await vm.load()
+        let load = Task { await vm.load() }
+        await fulfillment(of: [nativeStarted], timeout: 2)
+        XCTAssertFalse(vm.artworkSourceIsReady, "Discovery art must not paint before the matching library source settles.")
+        nativeGate.open()
+        await load.value
+        XCTAssertTrue(vm.artworkSourceIsReady)
         XCTAssertFalse(vm.isDiscoveryItem)
         XCTAssertEqual(vm.state.value?.item.id, owned.id)
         XCTAssertEqual(vm.state.value?.children.map(\.id), ["s1"])
@@ -1837,6 +1905,191 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertGreaterThan(provider.itemCallCount(for: owned.id), 0)
         XCTAssertEqual(vm.currentSourceForDisplay?.accountID, "silo")
         vm.suspendEnrichment()
+    }
+
+    func testDiscoveryMetadataStartsWhileOwnershipSearchIsPending() async {
+        let ownershipGate = AsyncGate()
+        let metadataStarted = expectation(description: "Metadata overlaps ownership")
+        let seed = MediaItem(
+            id: "discovery-overlap", title: "Discovery", kind: .movie,
+            locallyValidatedPlayableSource: false
+        )
+        let vm = ItemDetailViewModel(
+            provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
+            externalMetadataResolver: { _, region in
+                metadataStarted.fulfill()
+                return .init(
+                    enrichment: MetadataEnrichment(overview: .init(value: "Resolved", source: .tmdb)),
+                    availability: ExternalTitleAvailability(regionCode: region)
+                )
+            },
+            onlineTrailerResolver: { _ in [] }, playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(),
+            crossServerSourceResolver: { _ in
+                await ownershipGate.wait()
+                return .init()
+            }
+        )
+        defer { vm.suspendEnrichment() }
+        let load = Task { await vm.load() }
+        await fulfillment(of: [metadataStarted], timeout: 1)
+        XCTAssertFalse(vm.artworkSourceIsReady, "Overlapping requests must not bypass ownership.")
+        ownershipGate.open()
+        await load.value
+        XCTAssertEqual(vm.state.value?.item.overview, "Resolved")
+        XCTAssertTrue(vm.artworkSourceIsReady)
+    }
+
+    func testOwnedDiscoveryDoesNotWaitForOrPublishSpeculativeExternalMetadata() async {
+        let gate = AsyncGate()
+        let completed = expectation(description: "Native detail completes without external metadata")
+        let seed = MediaItem(
+            id: "discovery-native", title: "Movie", kind: .movie,
+            providerIDs: ["Tmdb": "123"], locallyValidatedPlayableSource: false
+        )
+        let owned = MediaItem(
+            id: "owned", title: "Movie", kind: .movie, overview: "Library overview",
+            providerIDs: ["Tmdb": "123"]
+        )
+        let provider = FakeMediaProvider(allItems: [owned], kind: .plex, accountID: "account")
+        let vm = ItemDetailViewModel(
+            provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
+            externalMetadataResolver: { _, region in
+                await gate.wait()
+                return .init(
+                    enrichment: MetadataEnrichment(overview: .init(value: "External overview", source: .tmdb)),
+                    availability: .init(regionCode: region)
+                )
+            },
+            onlineTrailerResolver: { _ in [] }, playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(),
+            alternateProviderResolver: { $0 == "account" ? provider : nil },
+            crossServerSourceResolver: { _ in .init(sources: [
+                MediaSourceRef(accountID: "account", itemID: owned.id, kind: .movie, providerKind: .plex)
+            ]) }
+        )
+        defer { vm.suspendEnrichment() }
+        let load = Task { await vm.load(); completed.fulfill() }
+        await fulfillment(of: [completed], timeout: 2)
+        gate.open()
+        await load.value
+        XCTAssertFalse(vm.isDiscoveryItem)
+        XCTAssertEqual(vm.state.value?.item.id, owned.id)
+        XCTAssertEqual(vm.state.value?.item.overview, owned.overview)
+    }
+
+    func testDiscoveryRestoresSnapshotWhileOwnershipAndMetadataArePending() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = DetailSnapshotCache(directory: directory)
+        let seed = MediaItem(
+            id: "cached-discovery", title: "Discovery", kind: .movie,
+            locallyValidatedPlayableSource: false
+        )
+        var cached = seed
+        cached.overview = "Previously resolved overview"
+        await cache.store(.init(item: cached, children: []), for: "_|\(seed.id)")
+        let gate = AsyncGate()
+        let vm = ItemDetailViewModel(
+            provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
+            externalMetadataResolver: { _, region in
+                await gate.wait()
+                return .init(enrichment: MetadataEnrichment(), availability: .init(regionCode: region))
+            },
+            onlineTrailerResolver: { _ in [] }, playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(),
+            crossServerSourceResolver: { _ in await gate.wait(); return .init() },
+            snapshotCache: cache
+        )
+        defer { vm.suspendEnrichment() }
+        let load = Task { await vm.load() }
+        await waitUntil { vm.state.value?.item.overview == cached.overview }
+        XCTAssertEqual(vm.state.value?.item.overview, cached.overview)
+        XCTAssertFalse(vm.artworkSourceIsReady)
+        gate.open()
+        await load.value
+    }
+
+    func testDiscoveryPagePersistsItsSnapshotForTheNextOpen() async throws {
+        // Anime and other discovery titles have no library item, so they take
+        // `loadDiscoveryDetail` rather than `load()`. That path never wrote a
+        // snapshot, so reopening one always repainted placeholders while TV and
+        // film pages restored instantly. Pin the write down.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("plozz-discovery-snapshot-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = DetailSnapshotCache(directory: directory)
+        let seed = MediaItem(
+            id: "external-anime", title: "External anime", kind: .series,
+            overview: "Cached by the discovery path", locallyValidatedPlayableSource: false
+        )
+        let vm = ItemDetailViewModel(
+            provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
+            externalMetadataResolver: { _, region in
+                ExternalTitleMetadata(
+                    enrichment: MetadataEnrichment(),
+                    availability: ExternalTitleAvailability(regionCode: region)
+                )
+            },
+            onlineTrailerResolver: { _ in [] }, playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache(),
+            snapshotCache: cache
+        )
+        await vm.load()
+        XCTAssertEqual(vm.state.value?.item.overview, "Cached by the discovery path")
+
+        // `persistSnapshot` coalesces behind a short debounce, so poll the cache
+        // rather than assuming the first write already landed.
+        let key = "_|\(seed.id)"
+        var stored: DetailSnapshotCache.Snapshot?
+        for _ in 0..<50 {
+            stored = await cache.snapshot(for: key)
+            if stored != nil { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(stored?.item.id, seed.id, "Discovery pages must cache like library pages")
+        XCTAssertEqual(stored?.item.overview, "Cached by the discovery path")
+        vm.suspendEnrichment()
+    }
+
+    func testDiscoveryArtworkDoesNotWaitForRequestStatus() async {
+        let gate = AsyncGate()
+        let calls = LockedCounter()
+        let seed = MediaItem(
+            id: "external", title: "External movie", kind: .movie,
+            locallyValidatedPlayableSource: false
+        )
+        let backdrop = URL(string: "https://art.example.test/discovery.jpg")!
+        let vm = ItemDetailViewModel(
+            provider: nil, itemID: seed.id, initialItem: seed, isDiscoveryItem: true,
+            discoveryStatusRefresh: { _ in
+                _ = calls.increment()
+                await gate.wait()
+                return .init(status: .pending)
+            },
+            externalMetadataResolver: { _, region in
+                .init(
+                    enrichment: MetadataEnrichment(
+                        backdropCandidates: [SourcedValue(value: backdrop, source: .tmdb)]
+                    ),
+                    availability: ExternalTitleAvailability(regionCode: region)
+                )
+            },
+            onlineTrailerResolver: { _ in [] }, playableVideoIDResolver: { _ in nil },
+            trailerCache: TrailerResolutionCache()
+        )
+        defer { vm.suspendEnrichment() }
+        let load = Task { await vm.load() }
+        await waitUntil { calls.value == 1 }
+        XCTAssertTrue(vm.artworkSourceIsReady)
+        XCTAssertEqual(vm.state.value?.item.heroBackdropURL, backdrop)
+        XCTAssertNil(vm.state.value?.item.availability)
+        gate.open()
+        await load.value
+        XCTAssertTrue(vm.artworkSourceIsReady)
+        XCTAssertEqual(vm.state.value?.item.availability, .pending)
+        XCTAssertEqual(vm.state.value?.item.heroBackdropURL, backdrop)
     }
 
     func testProviderFreeDiscoveryLoadsMetadataAndRequestStatus() async {
@@ -1971,11 +2224,23 @@ final class ItemDetailViewModelTests: XCTestCase {
         let provider = FakeMediaProvider(allItems: [])
         let entered = AsyncGate()
         let release = AsyncGate()
+        let metadataEntered = AsyncGate()
+        let metadataCancelled = expectation(description: "Speculative metadata is cancelled with the page")
         let vm = ItemDetailViewModel(
             provider: provider,
             itemID: seed.id,
             initialItem: seed,
             isDiscoveryItem: true,
+            externalMetadataResolver: { _, region in
+                await withTaskCancellationHandler {
+                    metadataEntered.open()
+                    await release.wait()
+                    return .init(
+                        enrichment: MetadataEnrichment(overview: .init(value: "Late metadata", source: .tmdb)),
+                        availability: .init(regionCode: region)
+                    )
+                } onCancel: { metadataCancelled.fulfill() }
+            },
             alternateProviderResolver: { _ in provider },
             crossServerSourceResolver: { _ in
                 entered.open()
@@ -1985,12 +2250,15 @@ final class ItemDetailViewModelTests: XCTestCase {
         )
         let load = Task { await vm.load() }
         await entered.wait()
+        await metadataEntered.wait()
         load.cancel()
+        await fulfillment(of: [metadataCancelled], timeout: 1)
         release.open()
         await load.value
 
         XCTAssertTrue(vm.isDiscoveryItem)
         XCTAssertEqual(vm.state.value?.item.id, seed.id)
+        XCTAssertNil(vm.state.value?.item.overview)
         XCTAssertTrue(provider.itemCallCounts.isEmpty)
     }
 
@@ -3683,7 +3951,9 @@ final class ItemDetailViewModelTests: XCTestCase {
             "show": [season("s1", "Book One: Water")],
             "s1": [episode("e1", number: 1), episode("e2", number: 2)]
         ]
-        let vm = ItemDetailViewModel(provider: provider, itemID: "show")
+        let vm = ItemDetailViewModel(
+            provider: provider, itemID: "show", prefetchesOpeningSeason: false
+        )
         await vm.load()
 
         XCTAssertNil(vm.episodes(for: "s1"))
@@ -4125,7 +4395,8 @@ final class ItemDetailViewModelTests: XCTestCase {
             sourceAccountID: "acct-9",
             onlineTrailerResolver: { _ in [] },
             playableVideoIDResolver: { _ in nil },
-            trailerCache: TrailerResolutionCache()
+            trailerCache: TrailerResolutionCache(),
+            prefetchesOpeningSeason: false
         )
 
         await vm.load()
@@ -4663,7 +4934,7 @@ final class ItemDetailViewModelTests: XCTestCase {
                        "Enabled cross-server source must remain in the restored picker")
     }
 
-    func testSnapshotEpisodesStayHiddenUntilLiveSeasonLoadCompletes() async {
+    func testSnapshotEpisodesPaintImmediatelyAndLiveLoadReplacesThem() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("plozz-watch-refresh-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -4676,41 +4947,55 @@ final class ItemDetailViewModelTests: XCTestCase {
         staleEpisode.isPlayed = false
         var liveEpisode = staleEpisode
         liveEpisode.isPlayed = true
+        var missingEpisode = episode("virtual", number: 6)
+        missingEpisode.locallyValidatedPlayableSource = false
         let snapshot = DetailSnapshotCache.Snapshot(
             item: show.taggingSource("share"),
-            children: [seasonItem.taggingSource("share")],
+            children: [seasonItem.taggingSource("share"), missingEpisode.taggingSource("share")],
             seasonEpisodes: [
-                seasonItem.id: [staleEpisode.taggingSource("share")]
+                seasonItem.id: [missingEpisode.taggingSource("share"), staleEpisode.taggingSource("share")]
             ]
         )
         await cache.store(snapshot, for: "share|show")
 
-        let provider = FakeMediaProvider(allItems: [show, seasonItem, liveEpisode])
+        let provider = FakeMediaProvider(allItems: [show, seasonItem, liveEpisode], kind: .jellyfin)
         provider.childrenByParent = [
             show.id: [seasonItem],
-            seasonItem.id: [liveEpisode]
+            seasonItem.id: [liveEpisode, missingEpisode]
         ]
+        provider.seasonEpisodeHandler = { [liveEpisode] seasonID, seriesID in
+            XCTAssertEqual(seriesID, show.id)
+            XCTAssertEqual(seasonID, seasonItem.id)
+            return [liveEpisode]
+        }
         let vm = ItemDetailViewModel(
             provider: provider,
             itemID: show.id,
             sourceAccountID: "share",
-            snapshotCache: cache
+            snapshotCache: cache,
+            prefetchesOpeningSeason: false
         )
         await vm.load()
-        try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertNil(
-            vm.episodes(for: seasonItem.id),
-            "A stale snapshot must not paint an episode rail that will change after arrival"
+        await waitUntil { vm.episodes(for: seasonItem.id) != nil }
+        // A revisit paints the cached rail immediately: withholding it until the
+        // live season fetch lands is exactly the placeholder pass the viewer
+        // reported on every reopen. The snapshot's played state may be a moment
+        // stale, and the live load below replaces it.
+        XCTAssertEqual(
+            vm.episodes(for: seasonItem.id)?.map(\.id), [staleEpisode.id],
+            "A revisited series must paint its cached rail instead of a placeholder"
         )
+        let scopedShow = show.taggingSource("share")
+        XCTAssertEqual(vm.episodeRailEvidence(for: scopedShow, seasonID: seasonItem.id), .snapshot)
+        XCTAssertNil(vm.episodeRailEvidence(for: show.taggingSource("other"), seasonID: seasonItem.id))
 
         await vm.loadEpisodes(for: seasonItem.id)
 
+        XCTAssertEqual(vm.episodes(for: seasonItem.id)?.map(\.id), [liveEpisode.id])
+        XCTAssertEqual(vm.episodeRailEvidence(for: scopedShow, seasonID: seasonItem.id), .unknown,
+                       "A provider that reports no raw response count must not inherit the snapshot's provenance")
         XCTAssertEqual(vm.episodes(for: seasonItem.id)?.first?.isPlayed, true)
-        XCTAssertGreaterThanOrEqual(
-            provider.childrenCallCount[seasonItem.id, default: 0],
-            1,
-            "The visible rail must be decided by one live load from the selected server"
-        )
+        XCTAssertEqual(provider.childrenCallCount[seasonItem.id, default: 0], 0)
     }
 
     /// The Plex episode-badge bug: a season's `/children` listing can return a
@@ -5006,7 +5291,8 @@ final class ItemDetailViewModelTests: XCTestCase {
         let vm = ItemDetailViewModel(
             provider: provider, itemID: "showA", sourceAccountID: "jelly",
             initialSources: sources,
-            alternateProviderResolver: { _ in provider }
+            alternateProviderResolver: { _ in provider },
+            prefetchesOpeningSeason: false
         )
 
         await vm.load()
@@ -5577,6 +5863,37 @@ final class DetailReturnRefreshTests: XCTestCase {
 
         XCTAssertEqual(vm.serverResumeEpisode?.id, secondResume.id)
         XCTAssertEqual(vm.preselectedSeasonID, season1.id)
+    }
+
+    func testStaleSeasonAndResumeReadsCannotRewindLocalEpisodePlayback() async throws {
+        let series = MediaItem(id: "show", title: "Show", kind: .series)
+        let season = MediaItem(id: "s1", title: "Season", kind: .season, seriesID: series.id)
+        let first = MediaItem(id: "e1", title: "First", kind: .episode,
+                              seasonNumber: 1, episodeNumber: 1, seriesID: series.id, seasonID: season.id)
+        let second = MediaItem(id: "e2", title: "Next", kind: .episode,
+                               seasonNumber: 1, episodeNumber: 2, seriesID: series.id, seasonID: season.id)
+        let provider = SeriesResumeFakeProvider(allItems: [series, season, first, second], accountID: "plex")
+        provider.childrenByParent = [series.id: [season], season.id: [first, second]]
+        provider.resumeHandler = { _ in first }
+        let vm = ItemDetailViewModel(provider: provider, itemID: series.id, sourceAccountID: "plex",
+                                     onlineTrailerResolver: { _ in [] })
+        defer { vm.suspendEnrichment() }
+        await vm.load()
+        await vm.loadEpisodes(for: season.id)
+        for finished in [false, true] {
+            vm.applyWatchedState(.init(itemIDs: [first.id], scopedItemIDs: ["plex:e1"], played: finished,
+                                       resumePosition: finished ? 0 : 600, playedPercentage: finished ? 1 : 0.4))
+            await vm.refreshSeriesContextAfterReturn()
+            let pool = try XCTUnwrap(vm.episodes(for: season.id))
+            XCTAssertEqual(pool.first?.isPlayed, finished)
+            XCTAssertEqual(pool.first?.resumePosition, finished ? nil : 600)
+            XCTAssertEqual(vm.serverResumeEpisode?.isPlayed, finished)
+            let opening = SeriesEpisodeEntry.resolvedOpeningEpisode(
+                initialEpisode: nil, initialSeasonID: nil, resumeEpisode: vm.serverResumeEpisode, in: pool
+            )
+            XCTAssertEqual((opening ?? SeriesResume.nextUp(in: pool))?.id, finished ? second.id : first.id)
+            XCTAssertEqual(opening?.resumePosition, finished ? nil : 600)
+        }
     }
 
     func testFailedSeriesRefreshPreservesContextButSuccessfulEmptyResumeClearsIt() async {

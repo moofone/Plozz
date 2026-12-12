@@ -169,6 +169,25 @@ final class LiveTVLineupTests: XCTestCase {
         XCTAssertEqual(other.applied, .standard)
     }
 
+    /// Settings opens My Channels before anything was applied: it still counts from the list the guide last loaded, instead of
+    /// "0 of 0 channels" and no countries.
+    func testANeverAppliedLineupStillCountsFromTheGuidesInventory() throws {
+        let defaults = UserDefaults(suiteName: "LiveTVLineupTests.\(UUID().uuidString)")!
+        let inventory = LiveTVLineupInventory(total: 41_363, codeCounts: ["CA": 900, "GB": 1_895], groups: [], adultCount: 1)
+        let guide = LiveTVLineupState(store: LiveTVLineupStore(defaults: defaults, namespace: "alice"))
+        guide.record(inventory: inventory, leftOut: [])
+        XCTAssertNil(defaults.object(forKey: "com.plozz.liveTV.lineup.alice"), "nothing applied yet")
+
+        let settings = LiveTVLineupState(store: LiveTVLineupStore(defaults: defaults, namespace: "alice"))
+        XCTAssertFalse(settings.storeFailed)
+        XCTAssertEqual(settings.applied, .standard)
+        XCTAssertEqual(settings.inventory, inventory)
+        XCTAssertEqual(settings.totalCount, 41_363)
+
+        let empty = LiveTVLineupState(store: LiveTVLineupStore(defaults: defaults, namespace: "bob"))
+        XCTAssertEqual(empty.inventory, .empty)
+    }
+
     func testUnreadableStoredLineupKeepsStandardAndIsNotOverwritten() {
         let defaults = UserDefaults(suiteName: "LiveTVLineupTests.\(UUID().uuidString)")!
         defaults.set("not data", forKey: "com.plozz.liveTV.lineup")

@@ -18,6 +18,219 @@ private final class PlayerSupportFocusController<Content: View>: UIHostingContro
 
 @MainActor
 final class PlaybackSettingsHostedTests: XCTestCase {
+    func testDefaultZoomUpdatesItsNativeControlsWithoutChangingOtherPlatforms() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let suite = "DefaultVideoZoomTV-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let playback = PlaybackSettingsModel(store: PlaybackSettingsStore(defaults: defaults))
+        let page = PlaybackDetailView(
+            playback: playback,
+            subtitleBehavior: SubtitleBehaviorModel(store: SubtitleBehaviorStore(defaults: defaults)),
+            subtitleStyle: SubtitleStyleModel(store: SubtitleStyleStore(defaults: defaults)),
+            subtitlePolicy: SubtitlePolicyModel(store: SubtitlePolicyStore(defaults: defaults)),
+            audioPolicy: AudioPolicyModel(store: AudioPolicyStore(defaults: defaults))
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let player = try XCTUnwrap(page.playbackFormRows.first { $0.id == "player" })
+        let navigation = SettingsPageNavigation<Int>()
+        let host = PlayerSupportFocusController(rootView:
+            SettingsPageStack(navigation: navigation, pageWidth: SettingsFormMetrics.pageWidth, onRootBack: {}) {
+                SettingsFormLayout(title: Text("Playback"), rows: [player])
+            } destination: { _ in EmptyView() }
+                .environment(\.themePalette, .dark)
+                .environment(\.locale, Locale(identifier: "en_US"))
+                .frame(width: SettingsFormMetrics.pageWidth)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
+        )
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let initial = try visibleText(in: window, attachment: "Default-player-zoom")
+        XCTAssertTrue(initial.contains("Default player zoom"), initial)
+        XCTAssertEqual(playback.settings.videoZoom.television.mode, .fit)
+        let zoomFrame = try XCTUnwrap(profileFocusFrames(in: window).first)
+        let zoomValue = try visibleText(in: window, attachment: nil, crop: zoomFrame)
+        XCTAssertTrue(zoomValue.localizedCaseInsensitiveContains("Normal"), zoomValue)
+        XCTAssertTrue(initial.contains("Auto-hide controls"), initial)
+        XCTAssertTrue(initial.contains("Player tabs"), initial)
+        XCTAssertFalse(initial.contains("Chapters"), initial)
+        XCTAssertEqual(nativeFocusItems(in: window).count, 3)
+        playback.settings.videoZoom.television = .init(mode: .custom, customPercent: 117)
+        try await Task.sleep(for: .milliseconds(350))
+        let custom = try visibleText(in: window, attachment: nil)
+        XCTAssertTrue(custom.contains("Custom"), custom)
+        XCTAssertTrue(custom.contains("117%"), custom)
+        let targets = nativeFocusItems(in: window).sorted {
+            (nativeFocusFrame($0, in: window)?.minY ?? 0) < (nativeFocusFrame($1, in: window)?.minY ?? 0)
+        }
+        XCTAssertGreaterThan(targets.count, 1)
+        let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: window))
+        let target = try XCTUnwrap(targets.dropFirst().first)
+        host.target = target
+        system.requestFocusUpdate(to: host)
+        system.updateFocusIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(system.focusedItem === target)
+        XCTAssertEqual(playback.settings.videoZoom.phone, .onDemandDefault)
+        XCTAssertEqual(playback.settings.videoZoom.tablet, .onDemandDefault)
+        XCTAssertEqual(playback.settings.videoZoom.television.customPercent, 117, "Focus must not adjust zoom.")
+    }
+
+    func testVideoGroupShowsEachFadeWithItsMatchingGuidance() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let suite = "VideoFadesTV-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let page = PlaybackDetailView(
+            playback: PlaybackSettingsModel(store: PlaybackSettingsStore(defaults: defaults)),
+            subtitleBehavior: SubtitleBehaviorModel(store: SubtitleBehaviorStore(defaults: defaults)),
+            subtitleStyle: SubtitleStyleModel(store: SubtitleStyleStore(defaults: defaults)),
+            subtitlePolicy: SubtitlePolicyModel(store: SubtitlePolicyStore(defaults: defaults)),
+            audioPolicy: AudioPolicyModel(store: AudioPolicyStore(defaults: defaults))
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        window.rootViewController = UIHostingController(rootView:
+            SettingsFormLayout(title: Text("Playback"), rows: [page.videoGroup])
+                .environment(\.themePalette, .dark)
+                .environment(\.locale, Locale(identifier: "en_US"))
+                .frame(width: SettingsFormMetrics.pageWidth)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let scroll = try XCTUnwrap(scrollView(in: window))
+        let bottom = max(-scroll.adjustedContentInset.top,
+                         scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+        scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        try await Task.sleep(for: .milliseconds(150))
+        var text = (try visibleText(in: window, attachment: "Video-display-fades-TV"))[...]
+        for part in ["Fade when switching between SDR, HDR, and Dolby Vision",
+                     "If Match Dynamic Range is off, turn this off for faster transitions.",
+                     "Fade when switching frame rates",
+                     "If Match Frame Rate is off, turn this off for faster transitions."] {
+            let match = try XCTUnwrap(text.range(of: part), "Missing or misplaced: \(part) in \(text)")
+            text = text[match.upperBound...]
+        }
+    }
+
+    func testUpscalingRowShowsAutomaticAndReflectsProfileChoiceWithNativeFocus() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let suite = "VideoUpscalingTV-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = PlaybackSettingsStore(defaults: defaults)
+        let playback = PlaybackSettingsModel(store: store)
+        let page = PlaybackDetailView(
+            playback: playback,
+            subtitleBehavior: SubtitleBehaviorModel(store: SubtitleBehaviorStore(defaults: defaults)),
+            subtitleStyle: SubtitleStyleModel(store: SubtitleStyleStore(defaults: defaults)),
+            subtitlePolicy: SubtitlePolicyModel(store: SubtitlePolicyStore(defaults: defaults)),
+            audioPolicy: AudioPolicyModel(store: AudioPolicyStore(defaults: defaults))
+        )
+        let upscaling = try XCTUnwrap(page.pictureRows.first { $0.id == "video-upscaling" })
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        window.rootViewController = UIHostingController(rootView:
+            SettingsFormLayout(title: Text("Playback"), rows: [upscaling])
+                .environment(\.themePalette, .dark)
+                .environment(\.locale, Locale(identifier: "en_US"))
+                .frame(width: SettingsFormMetrics.pageWidth)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        let initial = try visibleText(in: window, attachment: "Video-upscaling-default-TV")
+        XCTAssertTrue(initial.contains("Video upscaling"), initial)
+        XCTAssertTrue(initial.contains("Automatic"), initial)
+        XCTAssertTrue(initial.contains("Uses Animation"), initial)
+        XCTAssertEqual(profileFocusFrames(in: window).count, 1)
+        XCTAssertNotNil(UIFocusSystem.focusSystem(for: window)?.focusedItem)
+        playback.settings.videoUpscaling = .off
+        try await Task.sleep(for: .milliseconds(250))
+        let disabled = try visibleText(in: window, attachment: "Video-upscaling-off-TV")
+        XCTAssertTrue(disabled.localizedCaseInsensitiveContains("Off"), disabled)
+        XCTAssertFalse(disabled.contains("Uses Animation"), disabled)
+        XCTAssertNotNil(UIFocusSystem.focusSystem(for: window)?.focusedItem)
+        XCTAssertEqual(store.load().videoUpscaling, .off)
+    }
+
+    func testVersionSelectionIsOneLabeledMenuForEverySavedMode() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let suite = "VersionSelectionMenuTV-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let playback = PlaybackSettingsModel(store: PlaybackSettingsStore(defaults: defaults))
+        let page = PlaybackDetailView(
+            playback: playback,
+            subtitleBehavior: SubtitleBehaviorModel(store: SubtitleBehaviorStore(defaults: defaults)),
+            subtitleStyle: SubtitleStyleModel(store: SubtitleStyleStore(defaults: defaults)),
+            subtitlePolicy: SubtitlePolicyModel(store: SubtitlePolicyStore(defaults: defaults)),
+            audioPolicy: AudioPolicyModel(store: AudioPolicyStore(defaults: defaults))
+        )
+        let row = try XCTUnwrap(page.versionSelectionRows.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        window.rootViewController = UIHostingController(rootView:
+            SettingsFormLayout(title: Text("Playback"), rows: [row])
+                .environment(\.themePalette, .dark)
+                .environment(\.locale, Locale(identifier: "en_US"))
+                .frame(width: SettingsFormMetrics.pageWidth)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let modes: [(PlaybackVersionSelectionMode?, String)] = [
+            (nil, "Choose on first play"), (.askEveryTime, "Ask every time"),
+            (.automatic, "Choose automatically"), (.serverOrder, "Use first from server")
+        ]
+        for (mode, value) in modes {
+            playback.settings.versionSelectionMode = mode
+            try await Task.sleep(for: .milliseconds(400))
+            let text = try visibleText(in: window, attachment: "Version-selection-menu-\(mode?.rawValue ?? "unset")")
+            XCTAssertEqual(text.components(separatedBy: "Version selection").count - 1, 1, text)
+            XCTAssertTrue(text.contains(value), text)
+            for (other, otherValue) in modes where other != mode {
+                XCTAssertFalse(text.contains(otherValue), "Unselected choices belong inside the menu: \(text)")
+            }
+            XCTAssertEqual(profileFocusFrames(in: window).count, 2, "Only the menu and existing help button are focusable.")
+            XCTAssertEqual(playback.settings.versionSelectionMode, mode, "Rendering must not select a mode.")
+        }
+    }
+
     func testExternalPlayerFocusPreviewsOnlyLimitationsWithoutChangingSelection() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -106,11 +319,14 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             subtitlePolicy: SubtitlePolicyModel(store: SubtitlePolicyStore(defaults: defaults)),
             audioPolicy: AudioPolicyModel(store: AudioPolicyStore(defaults: defaults))
         )
-        XCTAssertEqual(page.playerTabRows.map(\.id), ["player-tabs"])
+        XCTAssertEqual(page.playbackFormRows.map(\.id), [
+            "autoplay-up-next", "skip-intros-mode", "resuming-playback", "seeking", "player",
+            "audio", "video", "versions", "disc-playback", "playback-advanced"
+        ])
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
         window.rootViewController = UIHostingController(rootView:
-            SettingsFormLayout(title: Text("Playback"), rows: page.playerTabRows)
+            PlayerTabSettingsView(model: playback)
                 .environment(\.themePalette, .dark)
                 .environment(\.locale, Locale(identifier: "en_US"))
                 .frame(width: SettingsFormMetrics.pageWidth)
@@ -130,7 +346,7 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             XCTAssertTrue(text.contains(label), text)
         }
         XCTAssertFalse(text.contains("Info"), text)
-        XCTAssertEqual(profileFocusFrames(in: window).count, 5)
+        XCTAssertEqual(profileFocusFrames(in: window).count, 6, "Five switches and Back")
         XCTAssertNotNil(UIFocusSystem.focusSystem(for: window)?.focusedItem)
     }
 
@@ -214,8 +430,11 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             subtitlePolicy: SubtitlePolicyModel(store: SubtitlePolicyStore(defaults: defaults)),
             audioPolicy: AudioPolicyModel(store: AudioPolicyStore(defaults: defaults))
         )
-        XCTAssertEqual(page.audioRows.map(\.id), ["audio-defaults", "lossless-surround"]
+        XCTAssertEqual(page.audioRows.map(\.id), ["audio-defaults", "lossless-surround"])
+        XCTAssertTrue(page.videoGroup.hasGroupedContent)
+        XCTAssertEqual(page.pictureRows.map(\.id), ["video-upscaling"]
             + (AppReleaseChannel.current.isBeta ? ["dolby-vision-fel"] : []))
+        XCTAssertEqual(page.bufferRows.map(\.id), ["read-ahead", "live-buffer"])
         let outputRow = try XCTUnwrap(page.audioRows.first { $0.id == "lossless-surround" })
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
@@ -529,6 +748,9 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             let top = -scroll.adjustedContentInset.top
             let bottom = max(top, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
             var visible = ""
+            var visibleLabels = Set<String>()
+            var skipLabelX: CGFloat?
+            var customizeLabelX: CGFloat?
             for offset in stride(from: top, through: bottom + 540, by: 540) {
                 scroll.setContentOffset(CGPoint(x: 0, y: min(offset, bottom)), animated: false)
                 try await Task.sleep(for: .milliseconds(100))
@@ -540,7 +762,15 @@ final class PlaybackSettingsHostedTests: XCTestCase {
                 request.recognitionLevel = .accurate
                 request.recognitionLanguages = ["en-US"]
                 try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-                let page = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                let observations = request.results ?? []
+                for observation in observations {
+                    guard let label = observation.topCandidates(1).first?.string else { continue }
+                    visibleLabels.insert(label)
+                    let x = observation.boundingBox.minX * window.bounds.width
+                    if label.hasPrefix("Skip intros, credits") { skipLabelX = x }
+                    if label == "Customize" { customizeLabelX = x }
+                }
+                let page = observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
                 visible += " " + page
                 if page.contains("Skip intros, credits")
                     || page.contains("Version selection") || page.contains("Video buffer")
@@ -554,7 +784,7 @@ final class PlaybackSettingsHostedTests: XCTestCase {
                 if offset >= bottom { break }
             }
             for label in [
-                "Version selection", "Choose on first play", "Ask every time", "Choose automatically",
+                "Version selection", "Choose on first play",
                 "Remember series version choices",
                 "Remember audio language per series",
                 "Autoplay next episode", "Autoplay next playlist item",
@@ -565,8 +795,9 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             ] {
                 XCTAssertTrue(visible.contains(label), "Missing inline control \(label): \(visible)")
             }
-            for option in ["1 minute", "5 minutes", "10 minutes", "Maximum available", "45 seconds"] {
-                XCTAssertFalse(visible.contains(option), "Buffer choices must stay inside their menus: \(visible)")
+            for option in ["Ask every time", "Choose automatically", "Use first from server",
+                           "1 minute", "5 minutes", "10 minutes", "Maximum available", "45 seconds"] {
+                XCTAssertFalse(visible.contains(option), "Choices must stay inside their menus: \(visible)")
             }
             XCTAssertFalse(visible.contains("Turn off if playback stutters"), visible)
             XCTAssertFalse(visible.contains("Applies to new playback sessions"), visible)
@@ -579,18 +810,22 @@ final class PlaybackSettingsHostedTests: XCTestCase {
                 XCTAssertFalse(visible.contains(label), visible)
             }
             XCTAssertEqual(visible.contains("Customize"), enabled, visible)
+            XCTAssertFalse(visible.contains("Remember per series"), visible)
+            XCTAssertFalse(visible.contains("Reuse the version type"), visible)
+            if enabled {
+                XCTAssertEqual(try XCTUnwrap(customizeLabelX), try XCTUnwrap(skipLabelX), accuracy: 5,
+                               "The disclosure label should align with its parent toggle.")
+            }
             XCTAssertFalse(visible.contains("Skip markers"), visible)
             for label in ["Set each marker separately", "Use community markers", "Show skip button",
                           "Skip after", "Intros", "Credits", "Recaps", "Previews", "Commercials"] {
-                XCTAssertFalse(visible.contains(label), "Customization belongs on the child page: \(visible)")
+                XCTAssertFalse(visibleLabels.contains(label), "Customization belongs on the child page: \(label)")
             }
         }
         playback.settings.autoPlayNextEpisode = false
         for showCard in [false, true] {
             playback.settings.showUpNextCard = showCard
-            scroll.setContentOffset(CGPoint(x: 0, y: 540 - scroll.adjustedContentInset.top), animated: false)
-            try await Task.sleep(for: .milliseconds(300))
-            let text = try visibleText(in: window, attachment: "Playback-Up-Next-card-\(showCard)-autoplay-off")
+            let text = try await allPageText(in: window, attachment: "Playback-Up-Next-card-\(showCard)-autoplay-off")
             XCTAssertTrue(text.contains("Autoplay next episode"), text)
             XCTAssertTrue(text.contains("Show Up Next card"), text)
             XCTAssertEqual(text.contains("Time before the end"), showCard, text)
@@ -650,17 +885,19 @@ final class PlaybackSettingsHostedTests: XCTestCase {
         return nil
     }
 
-    private func visibleText(in window: UIWindow, attachment name: String, crop: CGRect? = nil) throws -> String {
+    private func visibleText(in window: UIWindow, attachment name: String?, crop: CGRect? = nil) throws -> String {
         window.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
         let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
             XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
         }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        if let name {
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
         let request = VNRecognizeTextRequest()
         // Character recognition avoids prose-model corrections to numeric layouts.
         request.recognitionLevel = crop == nil ? .accurate : .fast

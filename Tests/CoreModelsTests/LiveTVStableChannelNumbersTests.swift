@@ -120,15 +120,4 @@ final class LiveTVStableChannelNumbersTests: XCTestCase {
         XCTAssertEqual(preferences.migratingChannelIDs([:]).stableChannelNumbers, numbers)
     }
 
-    func testShowChannelNumbersIsOffByDefaultAndPersistsPerProfile() {
-        let defaults = makeDefaults()
-        XCTAssertFalse(LiveTVViewSettings().showsChannelNumbers)
-        XCTAssertFalse(LiveTVViewSettingsStore(defaults: defaults).load().showsChannelNumbers)
-        let guestStore = LiveTVViewSettingsStore(defaults: defaults, namespace: "guest")
-        var settings = guestStore.load()
-        settings.showsChannelNumbers = true
-        guestStore.save(settings)
-        XCTAssertTrue(LiveTVViewSettingsStore(defaults: defaults, namespace: "guest").load().showsChannelNumbers)
-        XCTAssertFalse(LiveTVViewSettingsStore(defaults: defaults).load().showsChannelNumbers)
-    }
 }

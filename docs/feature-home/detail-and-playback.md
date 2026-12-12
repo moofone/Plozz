@@ -31,6 +31,12 @@ cached episode.
 
 ## Consistent navigation
 
+On a person page, **Known for** and the owned-library shelves use the same
+credit. A matching catalog ID connects translated titles without changing the
+library item that opens. Catalog names follow the display language with English
+as fallback; custom library names and server artwork stay intact. Returning to a
+person page resumes an interrupted catalog lookup without reloading owned credits.
+
 Ordinary Search, Home, Continue Watching, library and recommendation navigation
 use the same source-ranking policy. A library origin identifies an otherwise
 untagged seed's account; it is not a source preference. Equivalent sources use
@@ -47,6 +53,13 @@ Opening hydration preserves populated source versions ahead of membership-only
 index refs and applies fresh native stream facts without inventing playable
 versions for series containers. Cold discovery-to-library recovery uses the same
 deterministic policy as native navigation.
+
+Discovery openings restore their language-qualified snapshot immediately and
+overlap external metadata with the library-ownership probe. Native adoption
+cancels speculative metadata without waiting for it, and source-generation
+fences prevent late external results from replacing library details. Cancelling
+the opening also cancels that speculative request. Newly enriched catalog IDs
+still trigger an ownership recheck before external artwork is released.
 
 Explicit episode information, season navigation, edition opens and server/version
 choices remain deliberate exceptions. Provider-local child IDs stay on their
@@ -142,6 +155,12 @@ strong catalog identity; native titles, artwork and watch state remain intact.
 Missing, stale or unavailable index entries fall back to the existing verified
 search. Index membership alone is not enough to display a synthetic library card.
 
+Ownership considers only active accounts and enabled libraries, in both display
+modes. The index retains each copy's library from its scan; fallback searches
+pass the account's own exclusions to its provider. Unknown library provenance
+cannot establish ownership on an account with disabled libraries. A discovery
+recommendation without an eligible copy remains external, rather than disappearing.
+
 Plex, Jellyfin and Emby fetch known copies in exact-ID batches scoped to the
 authenticated account, including when several accounts use the same provider.
 Silo, shares and other providers without the optional `LibraryItemBatchProviding`
@@ -152,12 +171,10 @@ Raw item IDs never identify an account or combine different servers' responses.
 At most six batch/individual lookup or search jobs run concurrently, with a 24-candidate budget and
 twelve distinct displayed results. Known indexed copies reserve display slots,
 so a full indexed row does not initiate searches for unused later recommendations.
-Unknown candidates retain bounded lookahead so a slow early search cannot hold
-back a full set of later matches.
-Provider order and continuation priority remain intact. Fast rows publish as a
-batch immediately on completion; slower fallbacks retain 400-ms coalesced progress.
-A cancellable publication timer exposes ready cards even when another server is
-still pending and no further result arrives to trigger publication.
+Fast rows appear together as soon as matching finishes. When a lookup stalls,
+both shells publish verified matches in recommendation order at 400-ms intervals,
+even if no other server responds. A full row can appear sooner. A late
+higher-ranked match can move ahead of earlier results. Posters load independently.
 The detail model owns cancellation, including native lookups, and resumes an
 interrupted row when returning. Cancelled recommendation responses do not enter
 the public cache. Discovery's external-inclusive mode remains network-free after
@@ -176,6 +193,57 @@ zero network or immediate cold-provider responses. See the controlled
 for timing scope and scrolling limitations.
 
 ## Pending primary action
+
+During an iPhone swipe back, detail follows the finger while the Home hero and
+rows slide back into place together. With horizontal navigation bars, the system
+Back button fades in place; Home’s profile and audio controls still scroll away
+with its content. Only the
+page that owns the trailer displays video. Home does not restart its carousel
+or claim playback until the return finishes. Cancelling leaves the detail
+trailer playing and restores Back.
+
+On iPhone, the detail artwork uses Home's responsive portrait height and mirrored
+continuation, with the title at its lower edge. Metadata and actions grow below
+the artwork; they must not be squeezed into its fixed height. Series seasons
+remain directly below the complete header. Cast & Crew precedes Related. Related
+renders only real results, including short rows, without a speculative skeleton.
+Its request still starts during page entry, not when the row scrolls into view.
+
+The native push is the mobile detail entrance. The title or ready logo, synopsis,
+badges, actions, and rows appear as soon as each is available, without an extra
+fade, slide, or stagger. The plain Play button fits its icon and
+label; a progress bar or episode number takes space only when displayed.
+Cached metadata does not wait for live artwork-source resolution.
+Artwork handed off from Home or ready on the first frame displays immediately.
+Reopening a title from any mobile row can reuse the detail backdrop that actually
+painted on its previous visit, while that bitmap is resident. It does not need
+to wait for live source verification or substitute the row's poster. The replay
+is scoped to the current profile, server access, title, artwork policy and shape;
+ordinary row browsing does not download every title's full-size hero.
+After a relaunch, a visible Home row card that opens detail checks for a
+previous visit in the current profile, server and language. On a match it
+prepares the detail-size preview and wordmark before the tap, using the
+existing artwork caches. An episode card prepares its parent show's hero.
+Navigation never waits for this work; if the card is tapped before the
+artwork is ready, the normal late-artwork reveal still applies.
+If the page opens without a usable bitmap, the first artwork and its reflections
+fade together over 350 ms, starting no earlier than the end of navigation.
+Reduce Motion shows it immediately. Later enrichment and optional sections
+do not replay the entrance. If the logo is still loading, its space stays
+empty; the logo itself fades in when it arrives, without delaying Play.
+Row reopens can also reuse the title logo previously displayed for the same
+profile, source and compatible artwork lookup. Continue Watching also reuses a
+matching logo its landscape card has already displayed or prepared: a movie
+opens with its own logo, an episode with its parent show's. A sparse opening
+record can preview that scoped logo without starting a lookup; a conflicting
+source or provider ID cannot. A known schedule badge appears
+with a ready logo or text title. If the logo is late, the badge reserves its
+space but stays hidden until the fade finishes. Reduce Motion skips that wait.
+On a quick reopen, the series can show its last unexpired premiere or cadence
+without waiting for the saved schedule to reload. A thinner record for the
+same confirmed show does not restart the logo fade or hide the badge.
+A conflicting identity cannot reuse the logo or announcement, and a confirmed
+empty schedule clears the announcement.
 
 tvOS detail entry keeps the real primary action focusable while its play target
 loads. An early press queues one activation, replacing the icon with a spinner
@@ -287,7 +355,9 @@ records on both platforms; error dialogs, playback routing and timeouts are unch
   Explicit episode entries retain that episode as the hero's watched-action
   target. The opening card selects identity, not ongoing watch state: TV and
   mobile resolve the loaded episode with live resume data, never reapplying the
-  original card's watched flag after a toggle.
+  original card's watched flag after a toggle. A returned season keeps the
+  local playback checkpoint if the server still reports the old episode state.
+  Completing an automatically selected episode releases Play to the next one.
   Playback resume reconciliation excludes sources of another media kind. A
   series page's source inventory must not clear its hero episode's saved position
   or contribute the show's watched state; eligible episode sources still use
@@ -319,7 +389,9 @@ records on both platforms; error dialogs, playback routing and timeouts are unch
   deep-link entry retain their episode/season selection without changing that
   subject, including the first paint while parent metadata is loading.
   Episode descriptions stay in the browser; explicit Episode Info pages retain
-  their own synopsis, ratings and spoiler rules. Play/Resume, versions and watched
+  their own synopsis and ratings. On Apple TV, Episode Info uses the same
+  prepared thumbnail as the rail, including series art in spoiler-placeholder
+  mode. Play/Resume, versions and watched
   actions still target the selected episode, while Watchlist and Trailer target
   the series. No series-versus-episode setting is needed.
   Season lists publish independently of the server resume lookup on both
@@ -335,12 +407,14 @@ records on both platforms; error dialogs, playback routing and timeouts are unch
   existing focus-restoration behavior rather than claiming Play again.
   Series with loose episodes but no season tabs retain the same browser-stage
   spacing, so the Episodes heading cannot overlap the resting hero action.
+  Enlarged episode captions grow the rail downward. They do not center taller
+  cards across the upper rail edge or move the browser's focus anchor.
   Episode-rail re-entry measures the remembered card before revealing it.
   An already-visible card keeps its horizontal position instead of snapping to
   the leading edge when focus moves to Seasons, the hero, or lower details.
   Ratings and Details count as leaving the browser, so returning restores its
   full vertical stage without replacing the browsed card with a loading slot.
-  Direct returns from Related to an episode restore that stage during UIKit's
+  Direct returns from a lower row to an episode restore that stage during UIKit's
   focus handoff. A SwiftUI focus-entry scroll alone can be
   overwritten by the native card's reveal, leaving actual focus offscreen.
   The page return starts its own 0.6-second ease-in/ease-out animation immediately,
@@ -351,11 +425,14 @@ records on both platforms; error dialogs, playback routing and timeouts are unch
   with Reduce Motion. Leaving the browser releases its scroll guard during the
   native focus handoff, before UIKit reveals the next row; stale SwiftUI reveal
   state cannot relock the page during rapid Up/Down reversals.
-  A populated Related rail owns a full-width native focus section, so Down from
-  a horizontally distant episode reaches even a single Related card before
-  Cast. Empty and loading Related rows add no focus stop.
+  Cast & Crew precedes Related, as on iOS. Each populated rail owns a full-width
+  native focus section, so Down from a horizontally distant episode reaches
+  even a single cast member. First entry lands on the first listed person;
+  after browsing Cast, re-entry returns to the last focused person. Without
+  credits, focus can go straight to Related.
+  Empty and loading Related rows add no focus stop.
   Leaving for lower details also re-arms the episode entry gate. Returning
-  through a different Related column, even while rapidly passing through to
+  through a different Cast column, even while rapidly passing through to
   the hero, preserves the last browsed episode instead of remembering a
   geometrically closer card encountered in transit.
   The compact logo above Seasons fits wholly inside its 200pt slot, including

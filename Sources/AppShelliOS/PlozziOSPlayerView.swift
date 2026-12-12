@@ -397,10 +397,11 @@ struct PlozziOSPlayerView: View {
                 PlozziOSPlayerCloseButton(action: dismiss)
                 Spacer()
             }
+            .playerCameraSafeRow()
             Spacer()
         }
         .foregroundStyle(.white)
-        .modifier(PlayerTouchChromePadding())
+        .modifier(PlayerTouchChromePadding(clearsCameraByRow: true))
     }
 
     private func dismiss() { orientation.close() }
@@ -613,6 +614,9 @@ struct PlozziOSPlayerView: View {
                     )
                 }
             },
+            onTrackerPlayback: { [weak model] sample in
+                Task { @MainActor in model?.reportTrackerPlayback(sample, session: session) }
+            },
             adoptedResolved: adoptedResolved
         )
         // Capture the settings store itself, NOT `appModel`. Reading `appModel`
@@ -624,6 +628,7 @@ struct PlozziOSPlayerView: View {
         // SwiftUI.StoredLocation<PlayerViewModel> → PlayerViewModel).
         // The other callbacks above already hoist `model` for this reason.
         let settings = appModel.settings
+        viewModel.controls.videoZoom.bindAutoCropFraming(to: settings.playback, platform: .current)
         viewModel.onSubtitleStyleChanged = { style in
             settings.subtitleStyle.style = style
         }

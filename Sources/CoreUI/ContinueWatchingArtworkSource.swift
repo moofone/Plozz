@@ -2,7 +2,12 @@
 import CoreModels
 import Foundation
 import MetadataKit
+import SwiftUI
 import UIKit
+
+public extension EnvironmentValues {
+    @Entry var continueWatchingLogoScope: String? = nil
+}
 
 /// Shared logo/background composition for Continue Watching and opt-in landscape rows.
 public struct ContinueWatchingArtworkSource: Sendable {
@@ -25,7 +30,7 @@ public struct ContinueWatchingArtworkSource: Sendable {
         self.policy = titleLogo == nil ? policy.forArea(.continueWatching) : policy
         self.titleLogo = titleLogo
         self.cardPolicy = cardPolicy
-        self.allowsFallback = enablesAsyncArtworkFallback && cardPolicy.allowsOnlineFallback
+        self.allowsFallback = enablesAsyncArtworkFallback && cardPolicy.allowsOnlineFallback && !item.isPersonalVideo
         self.router = router
     }
 
@@ -33,10 +38,10 @@ public struct ContinueWatchingArtworkSource: Sendable {
         cardPolicy.pinIdentity(for: item) + (titleLogo.map { "|title-logo:\($0.rawValue)" } ?? "")
     }
     var variant: ArtworkImageVariant { style == .poster ? .posterCard : .landscapeCard }
-    var aspectGuard: CGFloat? { style == .poster ? 0.9 : nil }
+    var aspectGuard: CGFloat? { PosterCardPresentation.maximumAspectRatio(for: item, style: style) }
     var logoReferences: [ArtworkReference] { item.artworkReferences(for: .logo) }
     var prefersTextlessBackdrop: Bool {
-        guard style == .landscape else { return false }
+        guard style == .landscape, !item.isPersonalVideo else { return false }
         guard let titleLogo else { return policy.prefersTextlessArtwork }
         return titleLogo == .on && policy.settings.preference(in: policy.area) != .library
     }
@@ -63,7 +68,7 @@ public struct ContinueWatchingArtworkSource: Sendable {
     }
 
     func primaryReference(textlessBackdrop: URL?) -> ArtworkReference? {
-        guard style == .landscape else { return nil }
+        guard style == .landscape, !item.isPersonalVideo else { return nil }
         if titleLogo != nil {
             return prefersTextlessBackdrop ? textlessBackdrop.map(ArtworkReference.remote) : nil
         }
@@ -76,7 +81,7 @@ public struct ContinueWatchingArtworkSource: Sendable {
     func references(textlessBackdrop: URL?) -> [ArtworkReference] {
         var ladder = item.kind == .episode
             ? item.seriesArtworkReferences(prefersPortrait: style == .poster)
-            : cardPolicy.references(for: item, style: style, prefersLandscapeKeyArt: false)
+            : cardPolicy.references(for: item, style: style, prefersLandscapeKeyArt: false, policy: policy)
         if titleLogo != nil {
             let titled = PosterCardPresentation.titleBearingArtwork(for: item)
             let candidates = item.artworkReferences(for: .homeHero, preferringLibrarySelection: true)
@@ -97,10 +102,10 @@ public struct ContinueWatchingArtworkSource: Sendable {
         } else if item.kind == .episode {
             let placements: [ArtworkPlacement] = style == .poster
                 ? [.seriesPoster] : [.detailBackdrop, .seriesPoster]
-            lookup = { await router.artworkURL(for: item, placements: placements) }
+            lookup = { await router.artworkURL(for: item, placements: placements, language: policy.artworkLanguage) }
         } else {
             lookup = cardPolicy.artworkFallback(
-                for: item, style: style, router: router, prefersLandscapeKeyArt: false
+                for: item, style: style, router: router, policy: policy, prefersLandscapeKeyArt: false
             )
         }
         guard let lookup else { return nil }
@@ -117,14 +122,22 @@ public struct ContinueWatchingArtworkSource: Sendable {
         })
     }
 
+    func logoVisit(in scope: String?) -> DetailLogoVisit? {
+        guard let scope, item.kind == .movie || item.kind == .series
+                || (item.kind == .episode && item.seriesID != nil) else { return nil }
+        let subject = item.kind == .episode ? ArtworkRouter.seriesArtworkItem(for: item) : item
+        return DetailLogoVisit(scope: scope, subject: subject.stablePresentationID)
+    }
+
     @MainActor
-    public func prepare(store: TextlessBackdropStore = .shared) async {
+    public func prepare(store: TextlessBackdropStore = .shared, detailLogoScope: String? = nil) async {
         guard style == .landscape else {
             await prepareBackground(store: store)
             return
         }
         async let logo: Void = HeroLogoPreloader.prepare(
-            references: logoReferences, fallback: logoFallback(background: true), policy: policy
+            references: logoReferences, fallback: logoFallback(background: true), policy: policy,
+            visit: logoVisit(in: detailLogoScope)
         )
         await prepareBackground(store: store)
         await logo

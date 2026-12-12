@@ -3,10 +3,15 @@ import Foundation
 public struct LiveTVGuideMatcher: Sendable {
     private let provider: LiveTVGuideProvider?
     private let aliasSet: LiveTVGuideAliasSet?
+    private let stationDirectory: IPTVOrgStationDirectory
 
-    public init(provider: LiveTVGuideProvider? = nil, aliasSet: LiveTVGuideAliasSet? = nil) {
+    public init(
+        provider: LiveTVGuideProvider? = nil, aliasSet: LiveTVGuideAliasSet? = nil,
+        stationDirectory: IPTVOrgStationDirectory = .shared
+    ) {
         self.provider = provider
         self.aliasSet = aliasSet
+        self.stationDirectory = stationDirectory
     }
 
     public func match(
@@ -50,7 +55,7 @@ public struct LiveTVGuideMatcher: Sendable {
             // A row without a station of its own id is read by name and country, the same way for every country.
             var nameIndex = preparedStations
             var classifier = LiveTVLineupClassifier()
-            for channel in channels {
+            for channel in channels where assignments[channel.id] == nil {
                 if let override = overrides[channel.id], guideChannels[override] != nil {
                     result[override, default: []].append(channel)
                     assignments[channel.id] = LiveTVGuideMatch(guideChannelID: override, method: .userConfirmed)
@@ -72,7 +77,8 @@ public struct LiveTVGuideMatcher: Sendable {
                 }
                 let language = channel.languages.first(where: { $0.count == 2 })?.uppercased()
                 func assign(_ found: LiveTVGuideStationIndex.Resolution) {
-                    result[found.id, default: []].append(channel)
+                    let ids = stations(for: found.id)
+                    for id in ids.isEmpty ? [found.id] : ids { result[id, default: []].append(channel) }
                     assignments[channel.id] = LiveTVGuideMatch(guideChannelID: found.id, method: found.method)
                 }
                 // A call sign the row names beats the provider's id unless the id is the same station.
@@ -119,10 +125,22 @@ public struct LiveTVGuideMatcher: Sendable {
                     continue
                 case .refused, .unknown: break
                 }
+                // A call-sign-less US local affiliate naming a single network and unambiguous city (`US: ABC 7 HD [BUFFALO]`).
+                switch names.localMarketAnswer(facts: facts, country: country()) {
+                case .station(let ids):
+                    assign(.init(id: ids[0], method: .displayName))
+                    for other in ids.dropFirst() { result[other, default: []].append(channel) }
+                    continue
+                case .refused: continue
+                case .unknown: break
+                }
                 if LiveTVGuideStationIndex.isLocalWithoutCallSign(facts) { continue }
                 if let found = names.resolution(facts: facts, country: country(), language: language) { assign(found) }
             }
-            return (result, assignments)
+            // The station snapshot only after every provider-id and name/call-sign decision, under the same safeguards.
+            assignStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
+                           identities: [:], spellings: spellings, result: &result, assignments: &assignments)
+            return (result.filter { !$0.value.isEmpty }, assignments)
         }
         let identities = channels.reduce(into: [String: LiveTVStreamIdentity]()) {
             $0[$1.id] = LiveTVStreamIdentity(url: $1.streamURL)
@@ -165,7 +183,6 @@ public struct LiveTVGuideMatcher: Sendable {
                 assignments[channel.id] = LiveTVGuideMatch(guideChannelID: id, method: .nativeID)
             }
         }
-
         for guideID in guideChannels.keys {
             if let exact = playlistIDs[guideID] {
                 guard shareOneIdentity(exact.map(\.1)) else { continue }
@@ -197,7 +214,11 @@ public struct LiveTVGuideMatcher: Sendable {
             return !matchedIDs.contains($0.id) && overrides[$0.id] == nil
                 && identity?.nativeID == nil && identity?.provider == provider
         }
-        guard !unmatched.isEmpty else { return (result.filter { !$0.value.isEmpty }, assignments) }
+        guard !unmatched.isEmpty else {
+            assignStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
+                           identities: identities, result: &result, assignments: &assignments)
+            return (result.filter { !$0.value.isEmpty }, assignments)
+        }
         let playlistNames = Dictionary(
             grouping: unmatched,
             by: { normalizedDisplayName($0.guideName ?? $0.name) }
@@ -239,7 +260,51 @@ public struct LiveTVGuideMatcher: Sendable {
                 )
             }
         }
+        assignStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
+                       identities: identities, result: &result, assignments: &assignments)
         return (result.filter { !$0.value.isEmpty }, assignments)
+    }
+
+    /// The bundled iptv-org identity, after every id, alias and name rule: a row still without a station takes the guide
+    /// station of its own iptv-org id (that feed's id, or the channel id when the row names no feed and the guide has one
+    /// spelling of it), else the station the iptv-org guide mapping names for the row's provider.
+    private func assignStations(
+        channels: [LiveTVPrototypeChannel], guideChannels: [String: [String]], overrides: [String: String],
+        identities: [String: LiveTVStreamIdentity], spellings preparedSpellings: [String: [String]]? = nil,
+        result: inout [String: [LiveTVPrototypeChannel]], assignments: inout [String: LiveTVGuideMatch]
+    ) {
+        let pending = channels.filter { assignments[$0.id] == nil && overrides[$0.id] == nil }
+        guard !pending.isEmpty else { return }
+        let guideSpellings = preparedSpellings ?? Self.spellings(of: guideChannels)
+        let taken = Set(result.filter { !$0.value.isEmpty }.keys)
+        for channel in pending {
+            // A row whose own id the guide carries was already judged by the id safeguards; a refusal stands.
+            if let own = channel.guideID, !(guideSpellings[Self.foldedGuideID(own)] ?? []).isEmpty { continue }
+            guard let station = stationDirectory.stationID(for: channel) else { continue }
+            let exact = guideSpellings[Self.foldedGuideID(station.rawValue)] ?? []
+            let channelOnly = station.feedID == nil ? (guideSpellings[Self.foldedGuideID(station.channelID)] ?? []) : []
+            var guideID = exact.first(where: { $0 == station.rawValue }) ?? exact.first
+                ?? (channelOnly.count == 1 ? channelOnly.first : nil)
+            if guideID == nil,
+               let streamProvider = (identities[channel.id] ?? LiveTVStreamIdentity(url: channel.streamURL)).provider ?? provider,
+               let mapped = stationDirectory.guideID(for: station, provider: streamProvider) {
+                let spellings = guideSpellings[Self.foldedGuideID(mapped)] ?? []
+                guideID = spellings.first(where: { $0 == mapped }) ?? spellings.first
+            }
+            // The snapshot never overrules the matcher's id safeguards: an id the row's name contradicts (a sibling
+            // tail, another number, another call sign) stays untrusted, however iptv-org spells it.
+            let facts = LiveTVGuideStationIndex.RowFacts(name: channel.guideName ?? channel.name, groups: channel.categories)
+            if let guideID, LiveTVGuideStationIndex.idContradictsName(id: guideID, facts: facts)
+                || LiveTVGuideStationIndex.idCallSignDiffers(id: guideID, facts: facts)
+                || LiveTVGuideStationIndex.idIsSiblingOfName(id: guideID, facts: facts)
+                || (facts.shifted && !LiveTVGuideStationIndex.isTimeShiftedStation(guideID)) { continue }
+            // A station another row already reads by its own id or name keeps that row's identity rule.
+            guard let guideID, !taken.contains(guideID) || result[guideID]?.contains(where: {
+                stationDirectory.stationID(for: $0)?.channelID.lowercased() == station.channelID.lowercased()
+            }) == true else { continue }
+            result[guideID, default: []].append(channel)
+            assignments[channel.id] = LiveTVGuideMatch(guideChannelID: guideID, method: .iptvOrg)
+        }
     }
 
     /// Gives each matched channel the icon its guide declares for the matched guide channel.
@@ -248,11 +313,14 @@ public struct LiveTVGuideMatcher: Sendable {
         _ channels: [LiveTVPrototypeChannel],
         withGuideIconsFrom guideFor: (LiveTVPrototypeChannel) -> LiveTVGuideImport?
     ) -> [LiveTVPrototypeChannel] {
-        channels.map { channel in
+        // Copy only when a channel gains an icon: an unchanged lineup keeps its storage, so comparing it later is immediate.
+        var result: [LiveTVPrototypeChannel]?
+        for (index, channel) in channels.enumerated() {
             guard let guide = guideFor(channel), !guide.guideIcons.isEmpty,
                   let guideID = guide.matches[channel.id]?.guideChannelID,
-                  let icon = guide.guideIcons[guideID], icon != channel.guideLogoURL else { return channel }
-            return LiveTVPrototypeChannel(
+                  let icon = guide.guideIcons[guideID], icon != channel.guideLogoURL else { continue }
+            if result == nil { result = channels }
+            result?[index] = LiveTVPrototypeChannel(
                 id: channel.id, number: channel.number, name: channel.name, category: channel.category,
                 symbol: channel.symbol, accent: channel.accent, source: channel.source,
                 tagline: channel.tagline, logoURL: channel.logoURL, streamURL: channel.streamURL,
@@ -264,6 +332,7 @@ public struct LiveTVGuideMatcher: Sendable {
                 guideLogoURL: icon, loopTitle: channel.loopTitle
             )
         }
+        return result ?? channels
     }
 
     private func shareOneIdentity(_ channels: [LiveTVPrototypeChannel]) -> Bool {

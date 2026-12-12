@@ -124,12 +124,38 @@ final class GlassPanelLogicTests: XCTestCase {
         XCTAssertGreaterThan(long.width, 520)
     }
 
-    func testNewFilterIsALargeRowOnlyWithoutFavoriteFilters() {
-        let without = LiveTVGlassQuickMenuLayout(entries: [entry("all", .myChannels), entry("new", .newFilter)], headingWidth: 0)
+    /// New Smart Guide and Search are large rows after the filters, under one hairline; they are there with or without filters.
+    func testNewFilterAndSearchAreLargeRowsAfterTheFilters() {
+        let without = LiveTVGlassQuickMenuLayout(
+            entries: [entry("all", .myChannels), entry("new", .newFilter), entry("search", .search)], headingWidth: 0)
         XCTAssertEqual(without.frames["new"]?.height, 70)
-        XCTAssertEqual(without.frames["new"]?.minY, 84)
-        let with = LiveTVGlassQuickMenuLayout(entries: [entry("f", .favoriteFilter), entry("new", .newFilter)], headingWidth: 0)
-        XCTAssertNil(with.frames["new"], "with favourites the menu offers Edit Favourite Filters instead")
+        XCTAssertEqual(without.frames["search"]?.height, 70)
+        XCTAssertEqual(without.frames["new"]?.minY, 84 + 25, "My Channels, then the hairline's band")
+        XCTAssertEqual(without.frames["search"]?.minY, 84 + 25 + 70)
+        XCTAssertEqual(without.dividerFrame?.height, 1)
+        let with = LiveTVGlassQuickMenuLayout(
+            entries: [entry("f1", .favoriteFilter), entry("f2", .favoriteFilter), entry("new", .newFilter), entry("search", .search)],
+            headingWidth: 0)
+        XCTAssertEqual(with.entries.map(\.id), ["f1", "f2", "new", "search"])
+        XCTAssertEqual(with.frames["new"]?.minY, 14 + 70 + 70 + 25)
+        XCTAssertLessThan(with.frames["f2"]?.maxY ?? .infinity, with.dividerFrame?.minY ?? 0)
+        XCTAssertGreaterThan(with.frames["new"]?.minY ?? 0, with.dividerFrame?.maxY ?? .infinity)
+    }
+
+    func testFiftyFiltersScrollAndKeepTheFocusedRowVisible() {
+        let filters = (0..<50).map { entry("f\($0)", .favoriteFilter) }
+        let layout = LiveTVGlassQuickMenuLayout(
+            entries: [entry("all", .myChannels)] + filters + [entry("new", .newFilter), entry("search", .search)], headingWidth: 0)
+        let height = layout.height(available: 800)
+        XCTAssertEqual(height, 800, "taller than the screen leaves: the sheet stops at the room it has")
+        XCTAssertEqual(layout.scrollOffset(focusedID: "all", height: height), 0)
+        for id in ["f0", "f25", "f49", "new", "search"] {
+            let frame = layout.frames[id]!
+            let offset = layout.scrollOffset(focusedID: id, height: height)
+            XCTAssertGreaterThanOrEqual(frame.minY - offset, 0, id)
+            XCTAssertLessThanOrEqual(frame.maxY - offset, height - LiveTVGlassQuickMenuLayout.padding, "\(id) is clear of the bottom")
+        }
+        XCTAssertEqual(layout.scrollOffset(focusedID: "search", height: height), layout.contentHeight - height, "the last row scrolls to the end")
     }
 
     func testUnsuppliedEntriesAreNotDrawn() {
@@ -189,7 +215,7 @@ final class GlassPanelLogicTests: XCTestCase {
         let left = LiveTVGlassContextMenuGeometry.origin(
             forCellFrame: CGRect(x: 0, y: 100, width: 300, height: 82), canvas: canvas, entryCount: 4
         )
-        XCTAssertEqual(left.x, 144)
+        XCTAssertEqual(left.x, 92)
         let right = LiveTVGlassContextMenuGeometry.origin(
             forCellFrame: CGRect(x: 1700, y: 100, width: 300, height: 82), canvas: canvas, entryCount: 4
         )
@@ -351,5 +377,38 @@ final class GlassPanelLogicTests: XCTestCase {
         let empty = Layout.headlineAndLater(current: String?.none, next: [String]())
         XCTAssertNil(empty.headline)
         XCTAssertTrue(empty.later.isEmpty)
+    }
+
+    // MARK: Channel panel Left press (I1, I3): decided from the focus the press started from
+
+    func testLeftPressClosesThePanelOnlyFromTheFirstControlOrAnUpcomingRow() {
+        XCTAssertTrue(LiveTVGlassPanelLeftPress.closesPanel(startingAt: .firstControl))
+        XCTAssertTrue(LiveTVGlassPanelLeftPress.closesPanel(startingAt: .upcomingRow))
+        // Left between buttons is native focus's: Watch → Remind Me, Favourite → Watch.
+        XCTAssertFalse(LiveTVGlassPanelLeftPress.closesPanel(startingAt: nil))
+    }
+
+    func testTheStartingStopComesFromTheFocusedFramesCentreNotFromWhereFocusLandsAfterward() {
+        let remind = CGRect(x: 0, y: 0, width: 60, height: 60)
+        let watch = CGRect(x: 76, y: 0, width: 180, height: 60)
+        let upcoming = CGRect(x: 0, y: 200, width: 400, height: 80)
+        let stops: [(stop: LiveTVGlassPanelLeftPress.Stop, frame: CGRect)] = [
+            (.firstControl, remind), (.upcomingRow, upcoming)
+        ]
+        // A scaled focus item (the 1.07 focus scale) still has its centre inside its own anchor.
+        XCTAssertEqual(
+            LiveTVGlassPanelLeftPress.stop(forFocusedFrame: remind.insetBy(dx: -2, dy: -2), among: stops), .firstControl)
+        XCTAssertEqual(LiveTVGlassPanelLeftPress.stop(forFocusedFrame: upcoming, among: stops), .upcomingRow)
+        // Watch (to the first control's right) is no stop: Left there walks to Remind Me.
+        XCTAssertNil(LiveTVGlassPanelLeftPress.stop(forFocusedFrame: watch, among: stops))
+        // The same press decided from the same start gives the same answer whatever the order of events.
+        for _ in 0..<3 {
+            XCTAssertFalse(LiveTVGlassPanelLeftPress.closesPanel(
+                startingAt: LiveTVGlassPanelLeftPress.stop(forFocusedFrame: watch, among: stops)))
+            XCTAssertTrue(LiveTVGlassPanelLeftPress.closesPanel(
+                startingAt: LiveTVGlassPanelLeftPress.stop(forFocusedFrame: remind, among: stops)))
+        }
+        XCTAssertNil(LiveTVGlassPanelLeftPress.stop(forFocusedFrame: .zero, among: stops))
+        XCTAssertNil(LiveTVGlassPanelLeftPress.stop(forFocusedFrame: .null, among: stops))
     }
 }

@@ -121,6 +121,13 @@ final class ProfilePickerInteractionTests: XCTestCase {
         let result = app.staticTexts["fixture-selection-result"]
         XCTAssertTrue(result.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
         XCTAssertEqual(result.label, "Selected")
+
+        app.buttons["Open picker"].tap()
+        let current = app.buttons["Protected"]
+        XCTAssertTrue(current.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        current.tap()
+        XCTAssertTrue(result.wait(for: \.isHittable, toEqual: true, timeout: 5),
+                      "Reselecting the unlocked profile should close the picker without either PIN.")
     }
 
     func testDisabledPlexSourceDoesNotAdvertiseOrAskForPIN() {
@@ -189,28 +196,72 @@ final class ProfilePickerInteractionTests: XCTestCase {
         ))
     }
 
+    func testAcceptedPlexPINStaysInPlaceUntilHomeIsRevealed() throws {
+        let standard = try measurePINHandoff(textSize: "UICTContentSizeCategoryL")
+        app.terminate()
+        let larger = try measurePINHandoff(textSize: "UICTContentSizeCategoryAccessibilityM")
+        XCTAssertGreaterThan(larger.diameter, standard.diameter)
+        XCTAssertEqual(larger.diameter / larger.lineHeight, standard.diameter / standard.lineHeight, accuracy: 0.1)
+    }
+
+    private func measurePINHandoff(textSize: String) throws -> (diameter: CGFloat, lineHeight: CGFloat) {
+        app.launchArguments = ["--profile-selection-fixture", "--hold-home-handoff",
+                               "-UIPreferredContentSizeCategoryName", textSize]
+        app.launch()
+        let profile = app.buttons["Protected"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        profile.tap()
+        let heading = app.staticTexts["profile-pin-name"]
+        let key = app.buttons["2"]
+        XCTAssertTrue(key.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let initialHeading = heading.frame
+        let initialKey = key.frame
+        let progress = app.activityIndicators["Loading"]
+        XCTAssertFalse(progress.exists)
+        enterPIN(["2", "4", "6", "8"])
+
+        let reveal = app.buttons["Reveal Home"]
+        XCTAssertTrue(reveal.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(heading.exists, "Keep the entered PIN on screen after authorization.")
+        XCTAssertEqual(heading.frame.midX, initialHeading.midX, accuracy: 1)
+        XCTAssertEqual(heading.frame.midY, initialHeading.midY, accuracy: 1)
+        XCTAssertTrue(progress.waitForExistence(timeout: 3), app.debugDescription)
+        let indicator = progress.frame
+        XCTAssertEqual(indicator.midY, heading.frame.midY, accuracy: 1)
+        XCTAssertGreaterThan(indicator.minX, heading.frame.maxX)
+        XCTAssertLessThan(indicator.minX - heading.frame.maxX, initialHeading.height / 2)
+        XCTAssertLessThan(indicator.height, initialHeading.height * 0.8)
+        XCTAssertEqual(key.frame.midX, initialKey.midX, accuracy: 1)
+        XCTAssertEqual(key.frame.midY, initialKey.midY, accuracy: 1)
+        XCTAssertFalse(key.isEnabled)
+        try assertHomeIsCovered()
+        reveal.tap()
+        XCTAssertTrue(app.staticTexts["fixture-selection-result"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        return (indicator.height, initialHeading.height)
+    }
+
     private func enterPIN(_ digits: [String]) {
         XCTAssertTrue(app.buttons[digits[0]].wait(for: \.isHittable, toEqual: true, timeout: 5))
         for digit in digits { app.buttons[digit].tap() }
     }
 
-    func testPlexVerificationMovesProfileIdentityBeforeRevealingPIN() throws {
+    func testProfileStaysOnPickerUntilPlexConfirmsPIN() throws {
         app.launchArguments = ["--profile-selection-fixture", "--slow-plex-check"]
         app.launch()
         let profile = app.buttons["Protected"]
         XCTAssertTrue(profile.waitForExistence(timeout: 10))
         let originalFrame = profile.frame
         profile.tap()
-        XCTAssertTrue(app.staticTexts["profile-pin-name"].waitForExistence(timeout: 2), app.debugDescription)
-        XCTAssertEqual(app.staticTexts["profile-pin-name"].label, "Protected")
-        XCTAssertFalse(app.progressIndicators["profile-picker-verifying"].exists)
-        XCTAssertFalse(app.otherElements["pin-requirement-check"].exists)
+        XCTAssertTrue(app.activityIndicators["profile-picker-verifying"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["profile-pin-name"].exists)
+        XCTAssertTrue(app.staticTexts["Who’s watching?"].exists)
         XCTAssertFalse(app.buttons["1"].exists)
         XCTAssertFalse(app.staticTexts["Plex PIN"].exists)
-        XCTAssertFalse(app.buttons["Alex"].isHittable)
+        XCTAssertFalse(app.buttons["Alex"].isEnabled)
         XCTAssertFalse(app.buttons["profile-picker-edit"].exists)
         try assertHomeIsCovered()
         XCTAssertTrue(app.staticTexts["Plex PIN"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["profile-pin-name"].label, "Protected")
         XCTAssertFalse(app.buttons["profile-picker-close"].exists)
         XCTAssertEqual(app.buttons.matching(identifier: "Cancel").count, 1)
         app.buttons["Cancel"].tap()
@@ -225,8 +276,9 @@ final class ProfilePickerInteractionTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Protected"].waitForExistence(timeout: 10))
         app.buttons["Protected"].tap()
-        XCTAssertTrue(app.staticTexts["profile-pin-name"].waitForExistence(timeout: 2), app.debugDescription)
-        app.buttons["Cancel"].tap()
+        let cancel = app.buttons["profile-picker-cancel-verification"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 2), app.debugDescription)
+        cancel.tap()
         XCTAssertTrue(app.buttons["Alex"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertFalse(app.staticTexts["Plex PIN"].waitForExistence(timeout: 6))
         try assertHomeIsCovered()
@@ -236,12 +288,19 @@ final class ProfilePickerInteractionTests: XCTestCase {
 
     func testUnprotectedPlexVerificationCompletesWithoutAPINPage() throws {
         app.launchArguments = [
-            "--profile-selection-fixture", "--slow-plex-check", "--unprotected-plex-check"
+            "--profile-selection-fixture", "--launch-selection", "--slow-plex-check", "--unprotected-plex-check"
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Protected"].waitForExistence(timeout: 10))
-        app.buttons["Protected"].tap()
-        XCTAssertTrue(app.staticTexts["profile-pin-name"].waitForExistence(timeout: 2), app.debugDescription)
+        let profile = app.buttons["Family"]
+        XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertEqual(profile.value as? String ?? "", "")
+        let originalFrame = profile.frame
+        profile.tap()
+        XCTAssertTrue(app.activityIndicators["profile-picker-verifying"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Who’s watching?"].exists)
+        XCTAssertEqual(profile.frame.midX, originalFrame.midX, accuracy: 1)
+        XCTAssertEqual(profile.frame.midY, originalFrame.midY, accuracy: 1)
+        XCTAssertFalse(app.staticTexts["profile-pin-name"].exists)
         XCTAssertFalse(app.buttons["1"].exists)
         XCTAssertFalse(app.otherElements["pin-requirement-check"].exists)
         try assertHomeIsCovered()
@@ -351,12 +410,12 @@ final class ProfilePickerInteractionTests: XCTestCase {
         XCTAssertTrue(app.buttons["Protected"].waitForExistence(timeout: 10))
         app.buttons["Protected"].tap()
         XCTAssertTrue(app.buttons["Try Again"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["profile-pin-name"].label, "Protected")
+        XCTAssertTrue(app.staticTexts["Protected"].exists)
         XCTAssertFalse(app.buttons["1"].exists)
         try assertHomeIsCovered()
         app.buttons["Try Again"].tap()
         XCTAssertTrue(app.buttons["Try Again"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["profile-pin-name"].label, "Protected")
+        XCTAssertTrue(app.staticTexts["Protected"].exists)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Protected"].waitForExistence(timeout: 5))
     }

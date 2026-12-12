@@ -14,6 +14,12 @@ load-bearing.
   the resolved URL in `MetadataDiskCache`.
 - `ContentClassification` — turns a `MediaItem` into a routable
   `ContentType` using provider-supplied genre / external-id hints.
+  Its upscaling selector preserves explicit choices and maps Automatic to
+  Animation for anime identities or animation genres/tags, otherwise Standard.
+  An episode may use its exact, same-account series metadata. This is metadata
+  classification, not visual analysis or reliable separation of drawn and CGI
+  animation; Standard remains an explicit override. Format eligibility belongs
+  to the playback engine, not the classifier.
 - Provider conformers — each isolated behind a small `ArtworkProviding`
   surface and individually unit-testable:
   - **AniList** (GraphQL) — anime hero / poster / score.
@@ -27,7 +33,8 @@ load-bearing.
   - **Music artwork** (`MusicArtworkProviders`) — Deezer artist
     `picture_xl` + Cover Art Archive / MusicBrainz album covers.
   - **TMDb** (`TMDbMetadataProvider`) — optional Tier-2 source for backdrops
-    / posters / per-episode stills / logos, used only when configured.
+    / posters / per-episode stills / logos, used only when configured. Within
+    each language tier, wide heroes prefer HD originals before comparing votes.
 - `MetadataDiskCache` — small persistent KV cache for resolved URLs so a
   library is enriched with a one-time burst of calls, then effectively
   none.
@@ -81,6 +88,12 @@ load-bearing.
   still comes from the requested-language endpoint.
   Provider-result keys and detail snapshots separate language variants. Query
   copies retain language when promoting series IDs or threading matched IDs.
+  Online poster selection uses the profile language for tagged TMDb and TheTVDB
+  artwork, including posters newly pinned for iOS downloads. TMDb uses base
+  language tags; TheTVDB keeps its regional and script variants separate in
+  both selection and cache. If no matching poster exists,
+  neutral or provider fallback art remains available. This does not change library
+  artwork preference, provider order, or textless hero selection.
   Providers without requested-language text support cannot fill descriptions,
   genres, titles or taglines for non-English requests; their artwork and other
   capabilities remain available. Once all applicable translated sources have been
@@ -113,6 +126,15 @@ load-bearing.
   library ownership are applied afterward, never stored in the public-feed cache.
 - `MetadataDiscoveryHTTPClient` — identifying User-Agent, explicit HTTP/decode
   failures, bounded request admission, and response-size checks for discovery.
+- `TMDbDiscoveryProvider.title` — exact movie/show hydration using the same
+  authenticated transport and mapping as discovery, without recency filtering.
+  It verifies the returned identity and does not assert library availability.
+- `TMDbMetadataProvider.episodeIdentity` — bounded exact episode and parent
+  external-ID reads for tracker identity verification, using configured metadata
+  access. Validates returned coordinates and parent ID, including season-zero
+  specials. Returns reference-only metadata, never a playable library item.
+  Disabled access and not-found are absence; transport, authorization and decoding
+  failures remain errors. Callers must retain the server's IDs and ordering.
 
 ## Community skip markers
 
@@ -123,6 +145,15 @@ Lookups remain optional and cancellation prevents late publication.
 Both databases use `MetadataHTTP`, which sends the identifying
 `User-Agent: Plozz/1.0 (+https://github.com/thatcube/Plozz)` header.
 Request-level tests cover that header on TheIntroDB movie and episode lookups.
+
+Server markers remain authoritative per kind on every surface: the community
+service only fills kinds the server did not report (IntroDB first, then
+TheIntroDB for gaps). Community reports never extend, replace or union with a
+server window. Both lists pass the same `SegmentPlausibility` coverage rules in
+CoreModels, so a malformed server or community marker is absent before it can
+offer a skip (no runtime share above half, nothing but an opening inside the
+opening, no opening pinned to the final frame). Open ends resolve to the runtime
+only for closing credits; any other open-ended record is dropped.
 
 TheIntroDB prefers TVDB identity, then TMDB/IMDb when ordering is unspecified.
 An episode's own TVDB ID is sent as `tvdb_episode_id`, never as the show's ID.

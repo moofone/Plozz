@@ -3,11 +3,13 @@ import XCTest
 @testable import FeatureLiveTV
 
 final class LiveTVGlassLineupLogicTests: XCTestCase {
-    func testPageGeometryIsTheTagPickersWithASubtitleLine() {
-        typealias Picker = LiveTVGlassTagPickerMetrics
-        XCTAssertEqual(LiveTVGlassLineupMetrics.fixedRowTop, 40 + 52 + 14 + 34 + 22, "the mockup's topY")
-        XCTAssertEqual(LiveTVGlassLineupMetrics.fixedRowTop - Picker.fixedRowTop, 48)
+    func testPageGeometryIsTheTagSheetsWithASubtitleLine() {
+        typealias Sheet = LiveTVGlassTagSheetMetrics
+        XCTAssertEqual(LiveTVGlassLineupMetrics.fixedRowTop, 48 + 52 + 14 + 34 + 22, "the mockup's topY")
+        XCTAssertEqual(LiveTVGlassLineupMetrics.fixedRowTop - Sheet.fixedRowTop, 48, "the tag sheet's, with the subtitle line")
         XCTAssertEqual(LiveTVGlassLineupMetrics.fixedHeight, LiveTVGlassLineupMetrics.fixedRowTop + 56 + 18)
+        XCTAssertEqual(LiveTVGlassLineupMetrics.wordGap, 22, "the mockup's tgx")
+        XCTAssertEqual(LiveTVGlassLineupMetrics.lineGap, 2, "the mockup's tgy")
     }
 
     func testCopyMatchesTheMockup() {
@@ -39,7 +41,7 @@ import SwiftUI
 import UIKit
 
 /// A hosted render of Set Up My Channels (the real sheet, 1080p units) measured against the mockup's `lineupLayout`: title at the panel
-/// padding, the count at its right edge, the search row at 162, Apply after the 520 field, the first chip row below the section label.
+/// padding, the count before Apply at the line's end, the search row at 170, the countries as words in the column after the section names.
 @MainActor
 final class LiveTVGlassLineupScreenHostedTests: XCTestCase {
     func testSheetRendersAtTheMockupsGeometry() throws {
@@ -91,16 +93,20 @@ final class LiveTVGlassLineupScreenHostedTests: XCTestCase {
             }
             return maxX < 0 ? nil : CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
         }
-        let title = try XCTUnwrap(ink(CGRect(x: 20, y: 30, width: 500, height: 70)), "title")
-        XCTAssertEqual(title.minX, 40, accuracy: 6, "title left = the panel padding")
-        XCTAssertEqual(title.midY, 40 + 26, accuracy: 10, "title centre y")
-        let count = try XCTUnwrap(ink(CGRect(x: 700, y: 30, width: 460, height: 70), above: 90), "count")
-        XCTAssertEqual(count.maxX, 1_180 - 40, accuracy: 8, "count right edge = padding from the right")
-        let field = try XCTUnwrap(ink(CGRect(x: 30, y: 150, width: 545, height: 80), above: 15), "search field capsule")
-        XCTAssertEqual(field.minY, 162, accuracy: 6, "search row top")
-        XCTAssertEqual(field.width, 520, accuracy: 8, "the field is 520 wide")
-        let chips = try XCTUnwrap(ink(CGRect(x: 30, y: 270, width: 1_000, height: 120), above: 200), "the selected chips (white)")
-        XCTAssertGreaterThan(chips.minY, 240, "chips start below the section label")
+        let title = try XCTUnwrap(ink(CGRect(x: 20, y: 30, width: 400, height: 80)), "title")
+        XCTAssertEqual(title.minX, 48, accuracy: 6, "title left = the sheet padding")
+        XCTAssertEqual(title.midY, 48 - 2 + 28, accuracy: 10, "title centre y")
+        // Apply's word (a dim capsule is close to the glass, so only its 36% ink is measured), clear of the sheet's edge.
+        let apply = try XCTUnwrap(ink(CGRect(x: 1_000, y: 30, width: 150, height: 80), above: 60), "Apply")
+        XCTAssertEqual(apply.maxX, 1_180 - 48 - 26, accuracy: 8, "Apply's capsule ends at the sheet padding")
+        let count = try XCTUnwrap(ink(CGRect(x: 600, y: 30, width: apply.minX - 600 - 30, height: 80), above: 90), "count")
+        XCTAssertEqual(count.maxX, apply.minX - 26 - 24, accuracy: 8, "the count sits 24 before Apply's capsule")
+        let field = try XCTUnwrap(ink(CGRect(x: 30, y: 160, width: 640, height: 80), above: 15), "search field capsule")
+        XCTAssertEqual(field.minY, 170, accuracy: 6, "search row top")
+        XCTAssertEqual(field.width, 560, accuracy: 8, "the field is the tag sheet's search width")
+        let words = try XCTUnwrap(ink(CGRect(x: 30, y: 250, width: 1_100, height: 120), above: 200), "the picked countries (white words)")
+        XCTAssertGreaterThan(words.minY, 244, "countries start below the fixed rows")
+        XCTAssertGreaterThan(words.minX, 48 + 250 - 6, "countries sit in the column after the section names")
     }
 }
 #endif

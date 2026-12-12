@@ -13,6 +13,21 @@ import FeatureSettings
     var supportedPresentationOrientations: UIInterfaceOrientationMask { get }
 }
 
+private extension View {
+    /// Exercise a conventional iPhone's horizontal bars on the Duo-only 27.1 simulator.
+    @ViewBuilder func fixtureNavigationBarAxis() -> some View {
+        #if canImport(SwiftUI, _version: 8.0.85)
+        if #available(iOS 27.1, *), ProcessInfo.processInfo.arguments.contains("--back-interaction") {
+            toolbarVerticalBehavior(.disabled)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
 @main
 struct PresentationHostApp: App {
     @UIApplicationDelegateAdaptor(PresentationOrientationDelegate.self) private var orientationDelegate
@@ -68,6 +83,11 @@ struct PresentationHostApp: App {
                     ? ParentalPIN.make(pin: "1234", iterations: 1) : nil
             )
             DeveloperModeModel.shared.disable()
+            if ProcessInfo.processInfo.arguments.contains("--all-metadata-providers-enabled") {
+                let deps = model.makeMetadataSettingsDependencies()
+                deps.providers.settings.orderMode = .custom
+                deps.providers.settings.setLists(enabled: deps.baselineOrder, disabled: [])
+            }
         }
         model.settings.density.density = .standard
         model.settings.cardStyle.captions = .default
@@ -79,7 +99,8 @@ struct PresentationHostApp: App {
         } else if ProcessInfo.processInfo.arguments.contains("--search-black-theme") {
             model.settings.theme.theme = .pureBlack
         }
-        model.settings.theme.gradientEnabled = true
+        model.settings.theme.gradientEnabled =
+            !ProcessInfo.processInfo.arguments.contains("--navigation-flat-background")
         model.settings.transparency.preference =
             ProcessInfo.processInfo.arguments.contains("--opaque-navigation") ? .off : .system
         model.settings.playback.settings = .default
@@ -125,7 +146,8 @@ struct PresentationHostApp: App {
                 enabled = [
                     NavigationLibraryLayout.homeKey, NavigationLibraryLayout.liveTVKey,
                     NavigationLibraryLayout.settingsKey, NavigationLibraryLayout.watchlistKey,
-                    NavigationLibraryLayout.searchKey, NavigationLibraryLayout.downloadsKey
+                    NavigationLibraryLayout.searchKey, NavigationLibraryLayout.downloadsKey,
+                    NavigationLibraryLayout.upcomingKey
                 ]
             } else if ProcessInfo.processInfo.arguments.contains("--profile-rail-fixture") {
                 enabled = [
@@ -218,6 +240,11 @@ struct PresentationHostApp: App {
             _ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?
         ) -> UIInterfaceOrientationMask {
             let arguments = ProcessInfo.processInfo.arguments
+            // This fixture renders the controls directly, without the production player's orientation owner.
+            if arguments.contains("--player-layout-fixture") {
+                if arguments.contains("--capture-player-landscape-left") { return .landscapeLeft }
+                return arguments.contains("--capture-player-landscape") ? .landscapeRight : .all
+            }
             if arguments.contains("--continue-watching-player-fixture") { return .all }
             if arguments.contains("--disc-touch-fixture") { return .allButUpsideDown }
             if let index = arguments.firstIndex(of: "--disc-review-fixture"),
@@ -235,7 +262,9 @@ struct PresentationHostApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--upcoming-capture-fixture") {
+            if ProcessInfo.processInfo.arguments.contains("--tracker-history-import-fixture") {
+                TrackerHistoryImportFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--upcoming-capture-fixture") {
                 UpcomingCaptureFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--detail-selection-fixture") {
                 DetailSelectionFixture()
@@ -285,6 +314,7 @@ struct PresentationHostApp: App {
                 DetailInformationFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--continue-watching-details-fixture") {
                 ContinueWatchingDetailsFixture()
+                    .fixtureNavigationBarAxis()
             } else if ProcessInfo.processInfo.arguments.contains("--search-keyboard-fixture") {
                 SearchKeyboardInteractionFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--diagnostics-sharing-fixture") {
@@ -303,8 +333,11 @@ struct PresentationHostApp: App {
                 HeroRequestControlsFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--theme-mute-fixture") {
                 ThemeMusicMuteFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--dense-home-scroll") {
+                DenseHomeScrollFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--home-hero-fixture") {
                 HomeHeroInteractionFixture()
+                    .fixtureNavigationBarAxis()
             } else if ProcessInfo.processInfo.arguments.contains("--player-layout-fixture") {
                 PlayerLayoutFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--device-setup-fixture") {
@@ -768,6 +801,10 @@ private struct SettingsInteractionFixture: View {
                 .task {
                     let arguments = ProcessInfo.processInfo.arguments
                     do {
+                        if arguments.contains("--custom-zoom-fixture") {
+                            appModel.settings.playback.settings.videoZoom[.current] =
+                                .init(mode: .custom, customPercent: 117)
+                        }
                         if let index = arguments.firstIndex(of: "--playback-scroll-offset"),
                            arguments.indices.contains(index + 1),
                            let offset = Double(arguments[index + 1]) {
@@ -844,6 +881,7 @@ private struct SettingsInteractionFixture: View {
         .environment(\.themePalette, ThemePalette.palette(
             for: appModel.settings.theme.theme, systemColorScheme: .dark
         ))
+        .environment(\.gradientBackgroundsEnabled, appModel.settings.theme.gradientEnabled)
         .environment(\.plozzMetrics, .touch(density: .standard))
         .preferredColorScheme(appModel.settings.theme.theme.preferredColorScheme ?? .dark)
         .overlay(alignment: .bottomLeading) {

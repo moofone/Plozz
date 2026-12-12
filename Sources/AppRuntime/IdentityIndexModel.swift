@@ -371,14 +371,16 @@ public final class IdentityIndexModel {
                 let warmOne: @Sendable (ResolvedAccount) async -> Void = { resolvedAccount in
                     let accountID = resolvedAccount.account.id
                     if Task.isCancelled { return }
-                    let outcome = await Self.indexAccount(
-                        resolvedAccount,
-                        into: index,
-                        serverInfo: serverInfo[accountID],
-                        chunkSize: chunkSize,
-                        maxPerLibrary: maxPerLibrary,
-                        listingFingerprint: listingFingerprints[accountID]
-                    )
+                    let outcome = await IdentityEnrichment.$isBackgroundScan.withValue(true) {
+                        await Self.indexAccount(
+                            resolvedAccount,
+                            into: index,
+                            serverInfo: serverInfo[accountID],
+                            chunkSize: chunkSize,
+                            maxPerLibrary: maxPerLibrary,
+                            listingFingerprint: listingFingerprints[accountID]
+                        )
+                    }
                     if Task.isCancelled { return }
                     // Real membership changes remain progressive; an unchanged
                     // verification must not invalidate every observing card.
@@ -560,7 +562,7 @@ public final class IdentityIndexModel {
                 // have been cancelled (account removed). Ingesting here would write
                 // into a bucket a concurrent retain/rebuild already cleared.
                 if Task.isCancelled { return .stopped }
-                await index.ingest(prepared.indexable, accountID: accountID, serverInfo: liveServerInfo)
+                await index.ingest(prepared.indexable, accountID: accountID, serverInfo: liveServerInfo, libraryID: library.id)
                 if let interruption = prepared.interruption {
                     FanoutDiagnostics.emit("index.enrichment stopped reason=\(HandoffDiagnostics.errorCode(interruption))")
                     if case .rateLimited = interruption { return .rateLimited }

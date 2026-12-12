@@ -126,8 +126,21 @@ struct PlozziOSProfileSetupView: View {
     }
 }
 
-/// Asks who a profile watches as on a Plex server it just switched on.
-///
+struct PlozziOSServerIdentityPresenter: ViewModifier {
+    let appModel: PlozziOSAppModel
+    let isEnabled: Bool
+
+    func body(content: Content) -> some View {
+        let question = isEnabled ? appModel.presentableIdentityQuestion : nil
+        return content.plozzSheet(item: .constant(question)) { presented in
+            PlozziOSServerIdentityPromptView(
+                appModel: appModel, account: presented.account,
+                onDecline: { appModel.declineIdentityPrompt(presented) }
+            )
+        }
+    }
+}
+
 /// Reuses the Home-user page from Settings, which is already the screen for this
 /// question on iOS — the difference is only that here it's asked rather than
 /// gone looking for. See `ProfileServerIdentityPrompts` for why enabling a
@@ -135,11 +148,6 @@ struct PlozziOSProfileSetupView: View {
 struct PlozziOSServerIdentityPromptView: View {
     let appModel: PlozziOSAppModel
     let account: Account
-    /// Closes the question. Whether that counts as answered or declined is
-    /// decided by whether a user was actually picked — see
-    /// `PlozziOSAppModel.concludeIdentityPrompt(for:)`. Done and a swipe are the
-    /// same gesture here, and neither is consent on its own.
-    let onFinish: () -> Void
     let onDecline: () -> Void
 
     var body: some View {
@@ -147,12 +155,6 @@ struct PlozziOSServerIdentityPromptView: View {
             PlozziOSPlexHomeUserSettingsView(
                 appModel: appModel, account: account, onDecline: onDecline
             )
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", action: onFinish)
-                            .disabled(appModel.inlinePlexPINRequest != nil)
-                    }
-                }
         }
     }
 }
@@ -164,7 +166,7 @@ struct PlozziOSServerIdentityPromptView: View {
 /// which is exactly how the theme step went missing before.
 ///
 /// A view of its own rather than inline in each presenter: both root and the
-/// Profiles settings page present this (see `ProfileOnboardingOrigin`), and the
+/// Settings shell present this (see `ProfileOnboardingOrigin`), and the
 /// iOS root's body is already at the type-checker's budget.
 struct PlozziOSProfileOnboardingCover: View {
     let appModel: PlozziOSAppModel

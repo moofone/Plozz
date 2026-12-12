@@ -6,20 +6,33 @@ import SwiftUI
 enum LiveTVPrototypeGlassPresentation: Equatable {
     case none
     case rail
+    /// The filter list (remote map LIST): My Channels, the Smart Guides, New Smart Guide, Search.
     case quickMenu
-    /// The Favourite Filters page opened from the tray's "Edit Favourite Filters".
+    /// Hold Select on a list row: that row's options beside it (OPTIONS). `rowID` is the list entry's identifier.
+    case filterOptions(rowID: String)
+    /// Move mode (MOVE): the row at `rowID` wiggles and Up/Down swap it with its neighbour.
+    case filterMove(rowID: String)
+    /// The Smart Guides page opened from the tray's "Edit Smart Guides".
     case favouriteFilters
     /// The tag picker: `editing` is the saved filter's identifier, or `nil` for a new one. Back, Save and Delete return to
-    /// `origin`, the tray or the Favourite Filters page it was opened from.
+    /// `origin`, the tray or the Smart Guides page it was opened from.
     case tagPicker(editing: String?, origin: TagPickerOrigin)
     /// Set Up My Channels,  opened from the tray. Back and Apply return to the tray.
     case lineup
     case rightPanel(channelID: String)
     case context(channelID: String, programID: String?)
+    /// "Turn On Reminders": the first Remind Me of the session (remote map S1–S5). `origin` is where it was asked from, and where Back,
+    /// Not Now and Turn On return to: the guide (focus back on the cell) or the Info panel.
+    case reminderSetup(channelID: String, programID: String, origin: ReminderSetupOrigin)
 
     enum TagPickerOrigin: Equatable {
         case tray
         case filtersPage
+    }
+
+    enum ReminderSetupOrigin: Equatable {
+        case guide
+        case info
     }
 
     /// How the guide behind the presentation is dimmed.
@@ -31,10 +44,10 @@ enum LiveTVPrototypeGlassPresentation: Equatable {
 
     var dimming: Dimming {
         switch self {
-        // The quick menu and the Favourite Filters page leave the guide as it is: the mockup draws no wash behind them, and
+        // The quick menu and the Smart Guides page leave the guide as it is: the mockup draws no wash behind them, and
         // only the menu's own glass blurs what is under it.
-        case .none, .context, .quickMenu, .favouriteFilters: .none
-        case .rail, .rightPanel, .tagPicker, .lineup: .recede
+        case .none, .context, .quickMenu, .filterOptions, .filterMove, .favouriteFilters: .none
+        case .rail, .rightPanel, .tagPicker, .lineup, .reminderSetup: .recede
         }
     }
 
@@ -51,7 +64,10 @@ enum LiveTVPrototypeGlassPresentation: Equatable {
         switch self {
         case .favouriteFilters: .quickMenu
         case let .tagPicker(_, origin): origin == .tray ? .quickMenu : .favouriteFilters
-        case .lineup: .quickMenu
+        // O2 and M2: the options and move mode give back to the list (the host keeps focus on the same row).
+        case .lineup, .filterOptions, .filterMove: .quickMenu
+        // S5: Back from the sheet closes it without a reminder, onto the cell it came from (or back to the Info panel).
+        case let .reminderSetup(channelID, _, origin): origin == .info ? .rightPanel(channelID: channelID) : .none
         case .none, .rail, .quickMenu, .rightPanel, .context: .none
         }
     }
@@ -60,16 +76,25 @@ enum LiveTVPrototypeGlassPresentation: Equatable {
     var handlesBack: Bool {
         switch self {
         case .none, .rail: false
-        case .quickMenu, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: true
+        case .quickMenu, .filterOptions, .filterMove, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context, .reminderSetup: true
+        }
+    }
+
+    /// Whether the filter list is on screen (it stays drawn under its options and move mode).
+    var showsFilterList: Bool {
+        switch self {
+        case .quickMenu, .filterOptions, .filterMove: true
+        default: false
         }
     }
 
     var focusReturn: FocusReturn? {
         switch self {
         case .none, .rail: nil
-        case .quickMenu, .favouriteFilters, .tagPicker, .lineup: .heading
+        case .quickMenu, .filterOptions, .filterMove, .favouriteFilters, .tagPicker, .lineup: .heading
         case let .rightPanel(channelID): .plate(channelID: channelID)
         case let .context(channelID, programID): .cell(channelID: channelID, programID: programID)
+        case let .reminderSetup(channelID, programID, _): .cell(channelID: channelID, programID: programID)
         }
     }
 }
@@ -81,13 +106,20 @@ enum LiveTVPrototypeGlassEvent: Equatable {
     case toggleQuickMenu
     case openRightPanel(channelID: String)
     case openContext(channelID: String, programID: String?)
-    /// The tray's "Edit Favourite Filters": the tray gives way to the Favourite Filters page.
+    /// The tray's "Edit Smart Guides": the tray gives way to the Smart Guides page.
     case openFavouriteFilters
-    /// A new filter (`editing` nil) or a saved one, from the tray or the Favourite Filters page: the tray or page it came from
+    /// A new filter (`editing` nil) or a saved one, from the tray or the Smart Guides page: the tray or page it came from
     /// closes as the picker opens.
     case openTagPicker(editing: String?)
     /// The tray's "Set Up My Channels": the tray gives way to the set-up page.
     case openLineup
+    /// Select on a later programme while reminders are off (G7, I1): the "Turn On Reminders" sheet opens over the guide, or over the
+    /// Info panel it was asked from.
+    case openReminderSetup(channelID: String, programID: String)
+    /// Hold Select on a list row (remote map L6): its options open beside it.
+    case openFilterOptions(rowID: String)
+    /// "Move" in the options (O1): the list's row enters move mode.
+    case beginFilterMove
     /// Back / Menu.
     case back
     /// An entry or button of the presentation closed it.
@@ -126,15 +158,30 @@ extension LiveTVPrototypeGlassPresentation {
             switch self {
             case .none: return canPresent ? .quickMenu : nil
             case .quickMenu: return closed
-            case .rail, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: return nil
+            case .rail, .filterOptions, .filterMove, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context, .reminderSetup: return nil
+            }
+        case let .openReminderSetup(channelID, programID):
+            switch self {
+            case .none: return canPresent ? .reminderSetup(channelID: channelID, programID: programID, origin: .guide) : nil
+            case let .rightPanel(panelChannelID):
+                return panelChannelID == channelID
+                    ? .reminderSetup(channelID: channelID, programID: programID, origin: .info) : nil
+            default: return nil
             }
         case .openLineup:
+            // From the list's own page (the tray) or the options of My Channels (O1 Set Up My Channels).
+            if case .filterOptions = self { return .lineup }
             return self == .quickMenu ? .lineup : nil
+        case let .openFilterOptions(rowID):
+            return self == .quickMenu ? .filterOptions(rowID: rowID) : nil
+        case .beginFilterMove:
+            if case let .filterOptions(rowID) = self { return .filterMove(rowID: rowID) }
+            return nil
         case .openFavouriteFilters:
             return self == .quickMenu ? .favouriteFilters : nil
         case let .openTagPicker(editing):
             switch self {
-            case .quickMenu: return .tagPicker(editing: editing, origin: .tray)
+            case .quickMenu, .filterOptions: return .tagPicker(editing: editing, origin: .tray)
             case .favouriteFilters: return .tagPicker(editing: editing, origin: .filtersPage)
             default: return nil
             }
@@ -160,17 +207,20 @@ extension LiveTVPrototypeGlassPresentation {
         case .openRightPanel, .openContext, .toggleQuickMenu:
             if self != .none { return self == .rail ? "rail-open" : "another-presentation-open" }
             return canPresent ? "invalid-in-state" : "cannot-present"
-        case .back, .openLineup, .openFavouriteFilters, .openTagPicker:
+        case .back, .openLineup, .openFavouriteFilters, .openTagPicker, .openFilterOptions, .beginFilterMove, .openReminderSetup:
             return "invalid-in-state"
         }
     }
 
     /// Whether the guide, hero, heading, rail and playing-state scrims are drawn. While the tray, channel panel or context menu is open over a
-    /// playing picture the screen is the picture and the popup only; idle browsing keeps the guide behind its popups.
+    /// playing picture the screen is the picture and the popup only; idle browsing keeps the guide behind its popups. The guide's own pages
+    /// (Smart Guides, the filter editor and Set Up My Channels) always stand alone: the page and the playing picture, or the page over
+    /// the plain background when nothing plays. The guide stays mounted behind them, so closing one restores it as it was left.
     func showsGuideChrome(isPlaying: Bool) -> Bool {
         switch self {
-        case .quickMenu, .context, .rightPanel: !isPlaying
-        case .none, .rail, .favouriteFilters, .tagPicker, .lineup: true
+        case .quickMenu, .filterOptions, .filterMove, .context, .rightPanel, .reminderSetup: !isPlaying
+        case .favouriteFilters, .tagPicker, .lineup: false
+        case .none, .rail: true
         }
     }
 
@@ -181,31 +231,56 @@ extension LiveTVPrototypeGlassPresentation {
     var trapsFocus: Bool {
         switch self {
         case .none, .rail: false
-        case .quickMenu, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context: true
+        case .quickMenu, .filterOptions, .filterMove, .favouriteFilters, .tagPicker, .lineup, .rightPanel, .context, .reminderSetup: true
         }
     }
 }
 
-/// What Back does on the guide page, in the mockup's order: an open presentation closes first,
-/// then (playing) the picture goes full-screen, and only with nothing playing is Back the app's own
-/// (the rail, then Home). In the full-screen picture Back belongs to the player, which reopens the guide.
+/// What Back does on the guide page (owner, R6): an open search or presentation closes first; then Back
+/// in the guide steps to the Smart Guide heading, and Back on the heading is the app's own (the rail,
+/// then Home). A picture playing under the guide keeps playing either way: Back never stops it or takes it
+/// full-screen. Only a Watch still waiting for its first frame is cancelled. In the full-screen picture
+/// Back belongs to the player, which reopens the guide.
 enum LiveTVPrototypeBackAction: Equatable {
+    case closeSearch
     case closePresentation
-    case showVideoFullScreen
+    case cancelStartingWatch
+    case focusHeading
     case shell
     case player
 
     static func resolve(
-        presentation: LiveTVPrototypeGlassPresentation, isPlaying: Bool, isFullScreen: Bool
+        presentation: LiveTVPrototypeGlassPresentation, isStartingWatch: Bool = false, isFullScreen: Bool,
+        isSearching: Bool = false, headingAvailable: Bool = false, isOnHeading: Bool = false
     ) -> LiveTVPrototypeBackAction {
         if isFullScreen { return .player }
+        if isSearching { return .closeSearch }
         if presentation.handlesBack { return .closePresentation }
-        if presentation == .none, isPlaying { return .showVideoFullScreen }
+        guard presentation == .none else { return .shell }
+        if isStartingWatch { return .cancelStartingWatch }
+        if headingAvailable, !isOnHeading { return .focusHeading }
         return .shell
     }
 
     /// Whether the guide page claims the press; otherwise it passes through to the shell or player.
-    var handledByGuide: Bool { self == .closePresentation || self == .showVideoFullScreen }
+    var handledByGuide: Bool {
+        self == .closeSearch || self == .closePresentation || self == .cancelStartingWatch || self == .focusHeading
+    }
+}
+
+/// Where dismissing Live TV Search lands when the user presses Back without choosing a category.
+/// Opening Search from the Smart Guide list returns to that list with focus on Search, rather
+/// than dropping back to the guide or expanding background playback.
+enum LiveTVSearchCloseDestination: Equatable {
+    case quickMenu(focusEntryID: String)
+    case guide
+
+    static func resolve(openedFromQuickMenu: Bool, canPresentQuickMenu: Bool) -> Self {
+        if openedFromQuickMenu, canPresentQuickMenu {
+            return .quickMenu(focusEntryID: LiveTVFilterListRow.search.entryID)
+        }
+        return .guide
+    }
 }
 
 /// Whether Watch from the guide still shows the guide: the player has been asked for (`isExpanded`) but this channel's

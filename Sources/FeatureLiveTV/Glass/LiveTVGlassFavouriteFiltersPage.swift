@@ -3,7 +3,7 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// "Edit Favourite Filters": New Favourite Filter, then the saved filters with their counts. Select opens the tag picker for
+/// "Edit Smart Guides": New Smart Guide, then the saved filters with their counts. Select opens the tag picker for
 /// that filter; hold Select opens Edit / Move Up / Move Down / Delete beside the row, and Delete asks first. Laid out in 1080p
 /// units; the host draws it scaled by the layout's `uiScale`.
 struct LiveTVGlassFavouriteFiltersPage: View {

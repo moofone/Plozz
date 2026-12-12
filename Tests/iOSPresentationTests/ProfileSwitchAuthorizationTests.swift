@@ -2,6 +2,7 @@
 import CoreModels
 import CoreUI
 import FeatureAuth
+import FeatureProfiles
 import SwiftUI
 import UIKit
 import Vision
@@ -11,6 +12,148 @@ import XCTest
 
 @MainActor
 final class ProfileSwitchAuthorizationTests: XCTestCase {
+    func testHomeFlightWaitsForAnEnabledPlexBindingEvenWithoutALockBadge() throws {
+        let app = try makeApp()
+        try app.accountStore.add(Account(
+            id: "plex", server: .init(id: "fixture", name: "Home",
+                                      baseURL: URL(string: "https://plex.example")!, provider: .plex),
+            userID: "owner", userName: "Owner", deviceID: "fixture"
+        ), token: "FIXTURE-OWNER")
+        app.accountsProviders.reloadAccounts()
+        let viewer = app.profiles.add(name: "Family", isAwaitingSetup: false).settingHomeUserBinding(
+            .init(homeUserID: "family", name: "Family", requiresPIN: false, pinRequirementVerified: true),
+            forPlexAccount: "plex"
+        )
+        app.profiles.update(viewer)
+        app.profiles.setActiveAccountIDs(["plex"], for: viewer.id)
+        XCTAssertFalse(app.accountsProviders.profileShowsPINLock(viewer))
+        XCTAssertFalse(app.canStartHomeFlightOnTap(for: viewer))
+        app.profiles.setActiveAccountIDs([], for: viewer.id)
+        XCTAssertTrue(app.canStartHomeFlightOnTap(for: viewer))
+        XCTAssertFalse(app.canStartHomeFlightOnTap(for: try addLockedProfile(app)))
+    }
+
+    func testPendingHomeEntranceDoesNotMatchAfterSwitchingAwayAndBack() throws {
+        let app = try makeApp()
+        let original = app.profiles.activeProfileID
+        let alternate = app.profiles.add(name: "Other", avatarSymbol: "person.fill", colorIndex: 1)
+        let pending = PlozziOSProfileHomeEntrance(
+            origin: .launch, profileID: original, generation: app.profiles.selectionGeneration
+        )
+        XCTAssertTrue(pending.matches(app))
+        app.profiles.select(alternate.id)
+        app.profiles.select(original)
+        // The old Home report or deadline still has the correct string ID, but
+        // belongs to the previous activation and must not reveal this shell.
+        XCTAssertFalse(pending.matches(app))
+    }
+
+    func testNewProfileWaitsForSettingsDismissalBeforeActivating() throws {
+        let app = try makeApp()
+        let original = app.profiles.activeProfileID
+        let count = app.profiles.profiles.count
+        let draft = ProfileDraft(
+            id: nil, name: "New viewer", avatarSymbol: "person.fill", colorIndex: 1
+        )
+        app.noteSettingsPresented(true)
+
+        app.saveProfile(draft, isKids: true)
+        XCTAssertTrue(app.hasPendingProfileCreation)
+        XCTAssertEqual(app.profiles.profiles.count, count)
+        XCTAssertEqual(app.profiles.activeProfileID, original)
+        XCTAssertNil(app.profileOnboardingID)
+        app.completePendingProfileCreation()
+        XCTAssertEqual(app.profiles.profiles.count, count)
+
+        app.noteSettingsPresented(false)
+        app.completePendingProfileCreation()
+        XCTAssertFalse(app.hasPendingProfileCreation)
+        XCTAssertEqual(app.profiles.profiles.count, count + 1)
+        XCTAssertNotEqual(app.profiles.activeProfileID, original)
+        XCTAssertEqual(app.profiles.activeProfile.name, draft.name)
+        XCTAssertTrue(app.profiles.activeProfile.isKids)
+        XCTAssertTrue(app.profiles.activeProfile.needsSetup)
+        XCTAssertEqual(app.profileOnboardingID, app.profiles.activeProfileID)
+        XCTAssertTrue(app.profileOnboardingOrigin == .launch)
+
+        app.completePendingProfileCreation()
+        XCTAssertEqual(app.profiles.profiles.count, count + 1)
+    }
+
+    func testSettingsDismissalWithoutSavingDoesNotCreateAProfile() throws {
+        let app = try makeApp()
+        let original = app.profiles.activeProfileID
+        let count = app.profiles.profiles.count
+        app.noteSettingsPresented(true)
+        app.noteSettingsPresented(false)
+        app.completePendingProfileCreation()
+        XCTAssertFalse(app.hasPendingProfileCreation)
+        XCTAssertEqual(app.profiles.profiles.count, count)
+        XCTAssertEqual(app.profiles.activeProfileID, original)
+        XCTAssertNil(app.profileOnboardingID)
+    }
+
+    func testEditingAnExistingProfileDoesNotWaitForSettingsDismissal() throws {
+        let app = try makeApp()
+        let original = app.profiles.activeProfileID
+        let count = app.profiles.profiles.count
+        app.noteSettingsPresented(true)
+        app.saveProfile(ProfileDraft(
+            id: original, name: "Renamed viewer", avatarSymbol: "person.fill", colorIndex: 2
+        ))
+        XCTAssertFalse(app.hasPendingProfileCreation)
+        XCTAssertEqual(app.profiles.profiles.count, count)
+        XCTAssertEqual(app.profiles.activeProfileID, original)
+        XCTAssertEqual(app.profiles.activeProfile.name, "Renamed viewer")
+        XCTAssertNil(app.profileOnboardingID)
+    }
+
+    func testCancelledSwitchRetainsOnlyTheOutgoingViewer() throws {
+        let app = try makeApp()
+        let account = Account(
+            id: "fixture", server: .init(id: "fixture", name: "Home",
+                                       baseURL: URL(string: "https://home.invalid")!, provider: .jellyfin),
+            userID: "viewer", userName: "Viewer", deviceID: "fixture"
+        )
+        try app.accountStore.add(account, token: "fixture")
+        app.accountsProviders.reloadAccounts()
+        let outgoing = app.profiles.add(name: "Viewer", isAwaitingSetup: false)
+        app.profiles.setActiveAccountIDs([account.id], for: outgoing.id)
+        app.profiles.markFirstRunProfileSetupComplete()
+        app.selectProfile(outgoing.id)
+        XCTAssertTrue(app.allowsHomeContentAccess)
+        let locked = try addLockedProfile(app)
+        app.selectProfile(locked.id)
+        XCTAssertEqual(app.profiles.activeProfileID, outgoing.id)
+        XCTAssertTrue(app.isAwaitingOtherProfilePIN)
+        XCTAssertFalse(app.allowsHomeContentAccess)
+        app.cancelProfileLockPrompt()
+        XCTAssertEqual(app.profiles.activeProfileID, outgoing.id)
+        XCTAssertFalse(app.isAwaitingOtherProfilePIN)
+        XCTAssertTrue(app.allowsHomeContentAccess)
+
+        var child = outgoing
+        child.isKids = true
+        app.profiles.update(child)
+        app.profiles.setParentalPIN(try XCTUnwrap(ParentalPIN.make(pin: "2468", iterations: 64)))
+        app.selectProfile(locked.id)
+        XCTAssertEqual(app.parentalSwitch?.target.id, locked.id)
+        XCTAssertTrue(app.isAwaitingOtherProfilePIN)
+        XCTAssertFalse(app.allowsHomeContentAccess)
+        app.cancelParentalSwitch()
+        XCTAssertEqual(app.profiles.activeProfileID, child.id)
+        XCTAssertTrue(app.allowsHomeContentAccess)
+
+        // An involuntary change to an unverified profile is not an outgoing
+        // shell to preserve: cancelling its PIN must leave the launch gate up.
+        app.profiles.select(locked.id)
+        XCTAssertTrue(app.enforceActiveProfileLock())
+        XCTAssertFalse(app.isAwaitingOtherProfilePIN)
+        app.cancelProfileLockPrompt()
+        XCTAssertTrue(app.mustChooseProfile)
+        XCTAssertFalse(app.allowsHomeContentAccess)
+    }
+
     func testCancelledVerificationCannotAuthorizeAReplacementRequest() async throws {
         let app = try makeApp()
         let original = app.profiles.activeProfileID
@@ -165,6 +308,7 @@ final class ProfileSwitchAuthorizationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         return PlozziOSAppModel(
+            appAdmissionStore: AppAdmissionStore(defaults: defaults),
             accountStore: AccountStore(secureStore: InMemorySecureStore()),
             profileStore: ProfileStore(defaults: defaults)
         )
@@ -196,18 +340,33 @@ final class ProfileSwitchAuthorizationTests: XCTestCase {
             window.rootViewController = nil
             previous?.makeKeyAndVisible()
         }
-        try await Task.sleep(for: .milliseconds(750))
+        // Establish visible entry before testing what survives authorization.
+        // A fixed delay can capture the first entrance frame on a busy simulator.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var initialText = try recognizedText(window, attaching: false)
+        while (!initialText.contains("Enter your PIN") || !initialText.contains("Cancel")),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            initialText = try recognizedText(window, attaching: false)
+        }
+        guard initialText.contains("Enter your PIN"), initialText.contains("Cancel") else {
+            _ = try recognizedText(window)
+            XCTFail("Expected visible PIN entry before authorization: \(initialText)")
+            return
+        }
         try await operation(window)
     }
 
-    private func recognizedText(_ window: UIWindow) throws -> String {
+    private func recognizedText(_ window: UIWindow, attaching: Bool = true) throws -> String {
         window.layoutIfNeeded()
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
-        let attachment = XCTAttachment(image: image)
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        if attaching {
+            let attachment = XCTAttachment(image: image)
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])

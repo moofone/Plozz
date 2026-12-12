@@ -204,6 +204,10 @@ struct AppearanceDetailView: View {
                 )
             }
             .settingsSearchAnchor("liquid-glass")
+            #if canImport(UIKit)
+            SettingsDetailGroup(title: "Plozz logo", illustrated: true) { PlozzLogoPicker() }
+                .settingsSearchAnchor("plozz-logo")
+            #endif
         }
     }
 
@@ -368,7 +372,7 @@ struct DetailPageDetailView: View {
             }, at: 0)
             rows.append(SettingsSplitRow(
                 id: "detail-page-header-ratings",
-                title: "Review scores"
+                title: "Ratings"
             ) {
                 DetailHeaderRatingsSettingsForm(model: detailHeaderSettings)
             })
@@ -402,7 +406,7 @@ private struct DetailHeaderRatingsSettingsForm: View {
 
     var body: some View {
         SettingsControlRows(nonTVSpacing: SettingsMetrics.sectionSpacing) {
-            Toggle("Show review scores", isOn: $model.settings.showsHeaderRatings)
+            Toggle("Show ratings", isOn: $model.settings.showsHeaderRatings)
                 .settingsSearchAnchor(
                     "detail-ratings", fallbackFor: model.settings.showsHeaderRatings ? [] : ["detail-rating-count"]
                 )
@@ -525,8 +529,8 @@ struct PlaybackDetailView: View {
         _ preference: AudioLanguagePreference
     ) -> Text {
         switch preference {
-        case .original: return Text("Original")
-        case .device: return Text("Device")
+        case .original: return Text("Original language")
+        case .device: return Text("Device language")
         case .language(let code):
             return Text(
                 verbatim: SubtitleLanguageCatalog.displayName(
@@ -593,32 +597,34 @@ struct PlaybackDetailView: View {
 
     // MARK: - Split sections
 
-    private var versionSelectionRows: [SettingsSplitRow] {
+    var versionSelectionRows: [SettingsSplitRow] {
         [
             SettingsSplitRow(
                 id: "version-selection", title: "Version selection",
                 description: "Ask each time, let Plozz choose, or use the server's first version."
             ) {
                 #if os(tvOS)
-                SettingsControlRows {
-                    if playback.settings.versionSelectionMode == nil {
-                        Text("Choose on first play")
-                            .settingsHelperText()
-                    }
-                    ForEach(PlaybackVersionSelectionMode.allCases, id: \.self) { mode in
-                        SettingsCheckableRow(
-                            title: Text(mode.title), titleLineLimit: nil,
-                            isChecked: playback.settings.versionSelectionMode == mode
-                        ) {
-                            playback.settings.versionSelectionMode = mode
+                SettingsMenuRow(
+                    title: "Version selection",
+                    value: Text(playback.settings.versionSelectionMode?.title ?? "Choose on first play")
+                ) {
+                    Picker("Version selection", selection: $playback.settings.versionSelectionMode) {
+                        if playback.settings.versionSelectionMode == nil {
+                            Text("Choose on first play")
+                                .tag(Optional<PlaybackVersionSelectionMode>.none)
+                                .disabled(true)
+                        }
+                        ForEach(PlaybackVersionSelectionMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(Optional(mode))
                         }
                     }
-                    .settingsSearchAnchor("version-selection")
                 }
+                .accessibilityIdentifier("playback-version-selection")
+                .settingsSearchAnchor("version-selection")
                 #else
                 PlaybackVersionPreferencePicker(model: playback)
                 #endif
-            }.descriptionAccessory {
+            }.labeledControl().descriptionAccessory {
                 #if os(tvOS)
                 return AnyView(AutomaticVersionInfoButton())
                 #else
@@ -626,13 +632,12 @@ struct PlaybackDetailView: View {
                 #endif
             },
             SettingsSplitRow(
-                id: "remember-series-version", title: "Remember series version choices",
-                description: "Reuse the version type you pick for later episodes. When choosing automatically, use the best available version if that type is missing."
+                id: "remember-series-version", title: "Remember series version choices"
             ) {
-                Toggle("Remember per series", isOn: $playback.settings.rememberVersionPerSeries)
+                Toggle("Remember series version choices", isOn: $playback.settings.rememberVersionPerSeries)
                     .accessibilityIdentifier("playback-remember-series-version")
                     .settingsSearchAnchor("remember-series-version")
-            }
+            }.labeledControl()
         ]
     }
 
@@ -640,61 +645,127 @@ struct PlaybackDetailView: View {
         #if os(tvOS)
         if inWorkspace {
             if section == .subtitles { return subtitleRows }
-            return [
-                SettingsSplitRow(id: "audio", title: "Audio") {
-                    SettingsConnectedControlGroups {
-                        ForEach(audioRows) { row in
-                            VStack(alignment: .leading, spacing: SettingsFormMetrics.relatedControlSpacing) {
-                                row.detail()
-                                if let description = row.description {
-                                    description.settingsHelperText().fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-                    }
-                }.groupedContent(),
-                SettingsSplitRow(id: "autoplay-up-next", title: "Autoplay & Up Next") {
-                    SettingsConnectedControlGroups {
-                        ForEach(upNextRows) { $0.detail() }
-                    }
-                }.groupedContent()
-            ] + playerTabRows + versionSelectionRows + readAheadRows + skipIntroRows + [
-                SettingsSplitRow(id: "seeking", title: "Seeking") {
-                    SettingsControlRows {
-                        ForEach(skipIntervalRows) { $0.detail() }
-                        ForEach(resumeRows) { $0.detail() }
-                        ForEach(scrubbingRows) { row in
-                            VStack(alignment: .leading, spacing: SettingsFormMetrics.relatedControlSpacing) {
-                                row.detail()
-                                if let description = row.description {
-                                    description.settingsHelperText().fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-                    }
-                }
-            ] + displayFadeRows + discRows + advancedRows
+            return playbackFormRows
         }
         #endif
         return subtitleRows
             + audioRows
             + versionSelectionRows
+            + [zoomRow]
+            + pictureRows
+            + bufferRows
+            + [displayFadeGroup]
             + skipIntroRows
             + skipIntervalRows
             + resumeRows
-            + readAheadRows
             + scrubbingRows
-            + displayFadeRows
+            + controlsAutoHideRows
             + upNextRows
-            + playerTabRows
+            + [SettingsSplitRow(id: "player-tabs", title: "Player tabs") { playerTabsLink }.labeledControl()]
             + discRows
             + advancedRows
     }
 
-    var playerTabRows: [SettingsSplitRow] {
-        [SettingsSplitRow(id: "player-tabs", title: "Player tabs") {
-            PlayerTabSettingsControls(model: playback)
-        }]
+    private var playerTabsLink: some View {
+        SettingsPageLink {
+            PlayerTabSettingsView(model: playback)
+        } label: {
+            SettingsDisclosureLabel { Text("Player tabs") }
+        }
+        .buttonStyle(SettingsFormButtonStyle())
+        .accessibilityIdentifier("playback-player-tabs")
+    }
+
+    private var controlsAutoHideRows: [SettingsSplitRow] {
+        [SettingsSplitRow(id: "auto-hide-controls", title: "Auto-hide controls") {
+            SettingsMenuRow(title: "Auto-hide controls", value: Text(playback.settings.controlsAutoHide.title)) {
+                Picker("Auto-hide controls", selection: $playback.settings.controlsAutoHide) {
+                    ForEach(PlaybackControlsAutoHide.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            }
+            .settingsSearchAnchor("auto-hide-controls")
+        }.labeledControl()]
+    }
+
+    #if os(tvOS)
+    var playbackFormRows: [SettingsSplitRow] {
+        PlaybackFormSection.allCases.flatMap { section -> [SettingsSplitRow] in
+            switch section {
+            case .player:
+                [SettingsSplitRow(id: "player", title: section.title) {
+                    SettingsControlRows {
+                        zoomRow.detail()
+                        ForEach(controlsAutoHideRows) { $0.detail() }
+                        playerTabsLink
+                    }
+                }]
+            case .versions:
+                [SettingsSplitRow(id: "versions", title: section.title) {
+                    SettingsControlRows {
+                        ForEach(versionSelectionRows) { $0.detailWithInlineDescription }
+                    }
+                }]
+            case .resuming:
+                [SettingsSplitRow(id: "resuming-playback", title: section.title) {
+                    SettingsControlRows { ForEach(resumeRows) { $0.detail() } }
+                }]
+            case .seeking:
+                [SettingsSplitRow(id: "seeking", title: section.title) {
+                    SettingsControlRows {
+                        ForEach(skipIntervalRows) { $0.detail() }
+                        ForEach(scrubbingRows) { $0.detail() }
+                    }
+                }]
+            case .skipMarkers:
+                [SettingsSplitRow(id: "skip-intros-mode", title: section.title) {
+                    SkipMarkerSettingsControl(model: playback)
+                }]
+            case .autoplay:
+                [SettingsSplitRow(id: "autoplay-up-next", title: section.title) {
+                    SettingsConnectedControlGroups { ForEach(upNextRows) { $0.detail() } }
+                }.groupedContent()]
+            case .video: [videoGroup]
+            case .streaming: [] // Network-specific quality preferences are mobile-only.
+            case .audio:
+                [SettingsSplitRow(id: "audio", title: section.title) {
+                    SettingsConnectedControlGroups { ForEach(audioRows) { $0.detailWithInlineDescription } }
+                }.groupedContent()]
+            case .discs: discRows
+            case .advanced: advancedRows
+            }
+        }
+    }
+
+    var videoGroup: SettingsSplitRow {
+        SettingsSplitRow(id: "video", title: "Video") {
+            SettingsConnectedControlGroups {
+                SettingsControlRows {
+                    ForEach(pictureRows) { $0.detail() }
+                }
+                SettingsControlRows {
+                    ForEach(bufferRows) { $0.detail() }
+                }
+                displayFadeGroup.detail()
+            }
+        }.groupedContent()
+    }
+    #endif
+
+    var zoomRow: SettingsSplitRow {
+        SettingsSplitRow(id: "default-video-zoom", title: "Default player zoom") {
+            DefaultVideoZoomControl(model: playback)
+        }.labeledControl()
+    }
+
+    var pictureRows: [SettingsSplitRow] {
+        [SettingsSplitRow(id: "video-upscaling", title: "Video upscaling") {
+            VideoUpscalingControl(selection: $playback.settings.videoUpscaling)
+                .settingsSearchAnchor("video-upscaling")
+        }.labeledControl()] + (AppReleaseChannel.current.isBeta ? [
+            SettingsSplitRow(id: "dolby-vision-fel", title: "P7 FEL → P8.1 conversion") {
+                DolbyVisionFELConversionControl(isOn: $playback.settings.dolbyVisionFELConversion)
+            }.labeledControl()
+        ] : [])
     }
 
     private var advancedRows: [SettingsSplitRow] {
@@ -703,7 +774,7 @@ struct PlaybackDetailView: View {
         }]
     }
 
-    private var readAheadRows: [SettingsSplitRow] {
+    var bufferRows: [SettingsSplitRow] {
         [
             SettingsSplitRow(id: "read-ahead", title: "Video buffer") {
                 PlaybackReadAheadControl()
@@ -803,12 +874,11 @@ struct PlaybackDetailView: View {
 
         rows.append(SettingsSplitRow(
             id: "subtitle-remember",
-            title: "Remember subtitles per series",
-            description: "Reuse the subtitle you pick for the rest of a series."
+            title: "Remember subtitles per series"
         ) {
-            Toggle("Remember per series", isOn: $playback.settings.rememberSubtitleTrackPerSeries)
+            Toggle("Remember subtitles per series", isOn: $playback.settings.rememberSubtitleTrackPerSeries)
                 .settingsSearchAnchor("subtitle-remember")
-        })
+        }.labeledControl())
 
         #if os(tvOS)
         rows.insert(contentsOf: subtitleStyleRows, at: 1)
@@ -829,8 +899,7 @@ struct PlaybackDetailView: View {
             },
             SettingsSplitRow(
                 id: "live-subtitle-style",
-                title: "Live TV subtitle style",
-                description: "Use the same subtitle appearance everywhere, or choose a separate look for Live TV."
+                title: "Live TV subtitle style"
             ) {
                 SettingsControlRows {
                     Toggle("Use a separate style for Live TV", isOn: $subtitleStyle.usesSeparateLiveTVStyle)
@@ -894,15 +963,7 @@ struct PlaybackDetailView: View {
                     .settingsSearchAnchor("identify-songs")
                 }
             }
-        ] + (AppReleaseChannel.current.isBeta ? [
-            SettingsSplitRow(id: "dolby-vision-fel", title: "Video") {
-                SettingsDescribedControl {
-                    Toggle("P7 FEL → P8.1 conversion", isOn: $playback.settings.dolbyVisionFELConversion)
-                } description: {
-                    Text("Approximates enhancement-layer brightness without full FEL reconstruction. Turn off to use HDR10.")
-                }
-            }
-        ] : [])
+        ]
     }
 
     private var skipIntroRows: [SettingsSplitRow] {
@@ -932,14 +993,14 @@ struct PlaybackDetailView: View {
                     SettingsStepper(
                         options: SkipInterval.allCases,
                         selection: $playback.settings.skipBackwardInterval,
-                        label: "Backward",
+                        label: "Skip backward",
                         verbatimTitle: { $0.title(locale: locale) }
                     )
                     .settingsSearchAnchor("skip-backward")
                     SettingsStepper(
                         options: SkipInterval.allCases,
                         selection: $playback.settings.skipForwardInterval,
-                        label: "Forward",
+                        label: "Skip forward",
                         verbatimTitle: { $0.title(locale: locale) }
                     )
                     .settingsSearchAnchor("skip-forward")
@@ -976,7 +1037,7 @@ struct PlaybackDetailView: View {
                 Toggle("Ask to resume or start over", isOn: $playback.settings.askBeforeResuming)
                     .accessibilityIdentifier("playback-ask-before-resuming")
                     .settingsSearchAnchor("ask-before-resuming")
-            },
+            }.labeledControl(),
             SettingsSplitRow(
                 id: "resume-rewind",
                 title: "Rewind on resume",
@@ -1014,10 +1075,7 @@ struct PlaybackDetailView: View {
         [
             SettingsSplitRow(
                 id: "seek-without-pausing",
-                title: "Seek without pausing",
-                description: playback.settings.seekWithoutPausing
-                    ? "Swipe to scrub while a title is playing and it resumes the moment you land — faster, but a stray swipe can move your position."
-                    : "You must pause before you can scrub — a swipe while playing won't seek or pause. Pause (Play/Pause, or center-press the scrubber), scrub, then press Play to resume. Prevents accidental seeks.",
+                title: "Seek without pausing"
             ) {
                 Toggle("Seek without pausing", isOn: $playback.settings.seekWithoutPausing)
                     .settingsSearchAnchor("seek-without-pausing")
@@ -1025,30 +1083,25 @@ struct PlaybackDetailView: View {
         ]
     }
 
-    /// Both display fades live in ONE row. They're the same idea — hide the blank
-    /// your TV shows while it renegotiates the picture — and splitting them made
-    /// the page imply a "Display Transitions" grouping the flat master list never
-    /// renders. The toggles are labelled by what they cover, so they need no
-    /// headers or per-toggle paragraphs above them.
-    private var displayFadeRows: [SettingsSplitRow] {
-        [
-            SettingsSplitRow(
-                id: "display-fades",
-                title: "Fade on display changes",
-                description: "If you don't match dynamic range or frame rate on your Apple TV, turn these off for faster transitions.",
-            ) {
-                SettingsControlRows {
-                    // "HDR" and "Dolby Vision" are both `neverTranslate` brands, so
-                    // this label must reach the UI verbatim rather than entering the
-                    // catalog where a translator would have no way to know that.
-                    Toggle(isOn: $playback.settings.fadeOnDynamicRangeChange) {
-                        Text(verbatim: "HDR & Dolby Vision")
-                    }.settingsSearchAnchor("fade-hdr")
-                    Toggle("Frame rate", isOn: $playback.settings.fadeOnFrameRateChange).settingsSearchAnchor("fade-frame-rate")
+    private var displayFadeGroup: SettingsSplitRow {
+        SettingsSplitRow(id: "display-fades", title: "Fade on display changes") {
+            SettingsControlRows {
+                SettingsDescribedControl {
+                    Toggle("Fade when switching between SDR, HDR, and Dolby Vision",
+                           isOn: $playback.settings.fadeOnDynamicRangeChange)
+                        .settingsSearchAnchor("fade-hdr")
+                } description: {
+                    Text("If Match Dynamic Range is off, turn this off for faster transitions.")
                 }
-                .settingsSearchAnchor("display-fades")
+                SettingsDescribedControl {
+                    Toggle("Fade when switching frame rates", isOn: $playback.settings.fadeOnFrameRateChange)
+                        .settingsSearchAnchor("fade-frame-rate")
+                } description: {
+                    Text("If Match Frame Rate is off, turn this off for faster transitions.")
+                }
             }
-        ]
+            .settingsSearchAnchor("display-fades")
+        }
     }
 
     /// Autoplay and the Up Next card, in that order: whether the next episode

@@ -19,6 +19,9 @@ struct IPTVRecord: Codable, Sendable {
     /// Fingerprint of the provider's listing entry this record was derived from. A refreshed
     /// listing re-derives only entries whose stamp changed; unchanged ones keep their details.
     var listingStamp: String?
+    /// The movie or series name exactly as the panel lists it, kept so a title without an id can be searched for
+    /// on TMDB with what the cleaned title drops (a second title in its own script, event dates, the `SOC` code).
+    var listingName: String?
 }
 
 /// Order-independent fingerprint of a whole listing (ids + stamps). Equal fingerprints mean the
@@ -107,6 +110,12 @@ final class IPTVCatalog {
                 );
                 CREATE TABLE IF NOT EXISTS lineup (
                     key TEXT PRIMARY KEY, token TEXT NOT NULL, payload BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS played_facts (
+                    id TEXT PRIMARY KEY, revision TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS title_matches (
+                    id TEXT PRIMARY KEY, query TEXT NOT NULL, tmdb TEXT, checked REAL NOT NULL
                 );
                 """)
             try createIndexes()
@@ -351,6 +360,110 @@ final class IPTVCatalog {
         defer { resetWriteStatement(statement) }
         try bind([id], to: statement)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+    }
+
+    /// Most files whose played facts are kept. Playing another one drops the file played longest ago.
+    static let maximumPlayedFacts = 8_192
+
+    /// Keeps what playback learned about a file. Listing imports leave the table alone.
+    func storePlayedFacts(_ payload: String, id: String, revision: String, limit: Int = maximumPlayedFacts) throws {
+        let statement = try writeStatement("INSERT OR REPLACE INTO played_facts(id,revision,payload) VALUES(?,?,?)")
+        defer { resetWriteStatement(statement) }
+        try bind([id, revision, payload], to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+        // A replaced row is inserted again with the highest rowid, so rowid order is the order files were last played.
+        try execute("""
+            DELETE FROM played_facts WHERE rowid IN (
+                SELECT rowid FROM played_facts ORDER BY rowid DESC LIMIT -1 OFFSET \(max(limit, 0))
+            )
+            """)
+    }
+
+    /// Keeps what a TMDB search found for a title listed without an id: the id, or nil for no exact match.
+    /// Listing imports leave the table alone, so a refresh does not search again.
+    func storeTitleMatch(id: String, query: String, tmdb: String?, checked: Date) throws {
+        let statement = try writeStatement("INSERT OR REPLACE INTO title_matches(id,query,tmdb,checked) VALUES(?,?,?,?)")
+        defer { resetWriteStatement(statement) }
+        try bind([id, query, tmdb, String(checked.timeIntervalSince1970)], to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+    }
+
+    /// Every saved title search, by item id.
+    func titleMatches() throws -> [String: (query: String, tmdb: String?, checked: Date)] {
+        let statement = try prepare("SELECT id, query, tmdb, checked FROM title_matches")
+        defer { sqlite3_finalize(statement) }
+        var result: [String: (query: String, tmdb: String?, checked: Date)] = [:]
+        while true {
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { return result }
+            guard status == SQLITE_ROW else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+            guard let id = sqlite3_column_text(statement, 0), let query = sqlite3_column_text(statement, 1) else {
+                throw IPTVError.storage
+            }
+            result[String(cString: id)] = (
+                String(cString: query), sqlite3_column_text(statement, 2).map { String(cString: $0) },
+                Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
+            )
+        }
+    }
+
+    /// The TMDB ids found for these items.
+    func matchedTMDBIDs(ids: [String]) throws -> [String: String] {
+        var result: [String: String] = [:]
+        var start = 0
+        while start < ids.count {
+            let batch = Array(ids[start..<min(start + 500, ids.count)])
+            start += batch.count
+            let statement = try prepare(
+                "SELECT id, tmdb FROM title_matches WHERE tmdb IS NOT NULL AND id IN (\(repeatElement("?", count: batch.count).joined(separator: ",")))"
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind(batch, to: statement)
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { break }
+                guard status == SQLITE_ROW else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+                guard let id = sqlite3_column_text(statement, 0), let tmdb = sqlite3_column_text(statement, 1) else {
+                    throw IPTVError.storage
+                }
+                result[String(cString: id)] = String(cString: tmdb)
+            }
+        }
+        return result
+    }
+
+    func playedFacts(ids: [String]) throws -> [String: (revision: String, payload: String)] {
+        var result: [String: (revision: String, payload: String)] = [:]
+        var start = 0
+        while start < ids.count {
+            let batch = Array(ids[start..<min(start + 500, ids.count)])
+            start += batch.count
+            let statement = try prepare(
+                "SELECT id, revision, payload FROM played_facts WHERE id IN (\(repeatElement("?", count: batch.count).joined(separator: ",")))"
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind(batch, to: statement)
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { break }
+                guard status == SQLITE_ROW else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+                guard let id = sqlite3_column_text(statement, 0), let revision = sqlite3_column_text(statement, 1),
+                      let payload = sqlite3_column_text(statement, 2) else { throw IPTVError.storage }
+                result[String(cString: id)] = (String(cString: revision), String(cString: payload))
+            }
+        }
+        return result
+    }
+
+    /// Leaves an incoming listing entry out of the committed catalogue, together with its stored row and anything
+    /// stored beneath it.
+    func dropFromImport(_ id: String) throws {
+        for sql in ["DELETE FROM incoming WHERE id = ?", "DELETE FROM incoming_keep WHERE id = ?"] {
+            let statement = try writeStatement(sql)
+            defer { resetWriteStatement(statement) }
+            try bind([id], to: statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+        }
     }
 
     func remove(library: String) throws {

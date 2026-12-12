@@ -17,6 +17,12 @@ public protocol LiveTVLineupStoring: Sendable {
 /// other Live TV preferences. Device-local. An unreadable stored value is reported and never overwritten.
 public final class LiveTVLineupStore: LiveTVLineupStoring, @unchecked Sendable {
     static let baseKey = "com.plozz.liveTV.lineup"
+    /// Posted after a lineup is saved, so another editor of the same profile's lineup (Settings, the guide) can reload it. The
+    /// `userInfo` names the store (`storeKey`), never the lineup itself.
+    public static let didSave = Notification.Name("com.plozz.liveTV.lineup.didSave")
+    public static let storeKey = "store"
+    /// Identifies this profile's lineup in `didSave`.
+    public var identity: String { lineupKey }
     private let defaults: UserDefaults
     private let lineupKey: String
     private let inventoryKey: String
@@ -31,12 +37,16 @@ public final class LiveTVLineupStore: LiveTVLineupStoring, @unchecked Sendable {
     public func load() throws -> (lineup: LiveTVLineup, inventory: LiveTVLineupInventory)? {
         lock.lock()
         defer { lock.unlock() }
-        guard let stored = defaults.object(forKey: lineupKey) else { return nil }
+        // The inventory is a cache of the provider's list: an unreadable one is only a missing one.
+        let inventory = (defaults.data(forKey: inventoryKey)).flatMap { try? JSONDecoder().decode(LiveTVLineupInventory.self, from: $0) }
+        guard let stored = defaults.object(forKey: lineupKey) else {
+            // Never applied: the standard lineup, still counted from the list the guide last loaded (Settings opens the
+            // sheet before any Apply, and must show the countries and counts the guide's sheet would).
+            return inventory.map { (LiveTVLineup.standard, $0) }
+        }
         guard let data = stored as? Data, let lineup = try? JSONDecoder().decode(LiveTVLineup.self, from: data) else {
             throw LiveTVLineupStoreError.invalidStoredValue
         }
-        // The inventory is a cache of the provider's list: an unreadable one is only a missing one.
-        let inventory = (defaults.data(forKey: inventoryKey)).flatMap { try? JSONDecoder().decode(LiveTVLineupInventory.self, from: $0) }
         return (lineup, inventory ?? .empty)
     }
 
@@ -49,6 +59,10 @@ public final class LiveTVLineupStore: LiveTVLineupStoring, @unchecked Sendable {
             throw LiveTVLineupStoreError.invalidStoredValue
         }
         defaults.set(data, forKey: lineupKey)
+        let key = lineupKey
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.didSave, object: nil, userInfo: [Self.storeKey: key])
+        }
     }
 
     public func save(inventory: LiveTVLineupInventory) throws {
@@ -203,6 +217,20 @@ public final class LiveTVLineupState {
         }
     }
 
+    /// Re-reads the saved lineup after another editor saved it (`LiveTVLineupStore.didSave` for `storeIdentity`). An unedited draft
+    /// follows it. Returns whether the applied lineup changed (a new import is then due).
+    public func reloadSaved() -> Bool {
+        guard let store, let stored = try? store.load() else { return false }
+        if stored.inventory != .empty, stored.inventory != inventory { inventory = stored.inventory }
+        guard stored.lineup != applied else { return false }
+        if draft == applied { draft = stored.lineup }
+        applied = stored.lineup
+        return true
+    }
+
+    /// The saved lineup's identity in `LiveTVLineupStore.didSave`, or nil without a store.
+    public var storeIdentity: String? { (store as? LiveTVLineupStore)?.identity }
+
     /// Saves the draft. Returns whether the lineup changed (a new import is then due). A failed save changes nothing.
     @discardableResult
     public func apply() -> Bool {
@@ -239,7 +267,7 @@ public final class LiveTVLineupState {
         return found
     }
 
-    /// A saved favourite filter whose country is no longer in the lineup, as the mockup words it.
+    /// A saved Smart Guide whose country is no longer in the lineup, as the mockup words it.
     public func missingCountryNotice(forTagIDs tagIDs: [String]) -> String? {
         for id in tagIDs {
             guard let code = Self.countryCode(forTagID: id), !applied.keeps(code: code) else { continue }

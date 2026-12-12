@@ -83,6 +83,27 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
     public static let maximumURLLength = 4_096
     /// Version 2 is one compact row per channel; version 1 (separate lists, a key repeated in each) is still read.
     static let version = 2
+    /// Bumped whenever matcher/curated/Wikidata query improvements should re-evaluate previously negative matches
+    /// (and purge legacy bad QIDs) while keeping user overrides and valid matches.
+    static let matcherVersion = 3
+    private static let invalidatedLegacyQIDs: Set<String> = [
+        "Q15995586", // WHUT-TV building photo wrongly matched to PBS affiliates
+        "Q1032175",  // CFL 2006 Grey Cup photo instead of a logo
+        "Q3045680"   // E! France item carries Bravo 2024.svg on Wikidata
+    ]
+    private static func isInvalidatedLegacyMatch(qid: String, nameKey: String) -> Bool {
+        if invalidatedLegacyQIDs.contains(qid) { return true }
+        switch qid {
+        case "Q100976339": return nameKey == "thefirst48"
+        case "Q4238694": return nameKey == "ktv"
+        case "Q2023537": return nameKey == "event:max"
+        case "Q1325023": return !nameKey.hasPrefix("superchannel")
+        case "Q249892": return nameKey == "max"
+        case "Q5864523": return nameKey == "fueltv"
+        case "Q2877016": return nameKey == "bfm"
+        default: return false
+        }
+    }
 
     private struct OverrideRecord: Codable {
         let key: LiveTVChannelLogoKey
@@ -174,6 +195,7 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
 
     private struct CompactDocument: Codable {
         var version = LiveTVChannelLogoStore.version
+        var matcherVersion: Int? = LiveTVChannelLogoStore.matcherVersion
         var sources: [String] = []
         var rows: [Row] = []
         var networks: [TMDbNetworkLogo] = []
@@ -303,6 +325,7 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         struct Header: Decodable { let version: Int }
         guard let version = (try? JSONDecoder().decode(Header.self, from: data))?.version else { return false }
         if version == Self.version, let document = try? JSONDecoder().decode(CompactDocument.self, from: data) {
+            let staleMatcher = (document.matcherVersion ?? 1) < Self.matcherVersion
             for row in document.rows where document.sources.indices.contains(row.s) {
                 let key = LiveTVChannelLogoKey(sourceID: document.sources[row.s], channelID: row.c)
                 if let value = row.o { overrides[key] = value }
@@ -310,13 +333,18 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
                     switch kind {
                     case 0: if let id = row.i, let path = row.p { matches[key] = StoredMatch(nameKey: nameKey, value: .network(id: id, filePath: path)) }
                     case 1: if let id = row.i, let path = row.p { matches[key] = StoredMatch(nameKey: nameKey, value: .show(id: id, filePath: path)) }
-                    default: matches[key] = StoredMatch(nameKey: nameKey, value: .none(directoryDate: Date(timeIntervalSince1970: row.d ?? 0)))
+                    default:
+                        if !staleMatcher {
+                            matches[key] = StoredMatch(nameKey: nameKey, value: .none(directoryDate: Date(timeIntervalSince1970: row.d ?? 0)))
+                        }
                     }
                 }
                 if let nameKey = row.wn, let kind = row.wk {
                     if kind == 0, let qid = row.wq, let file = row.wf {
-                        wikidataMatches[key] = StoredWikidataMatch(nameKey: nameKey, value: .logo(qid: qid, file: file))
-                    } else if kind == 1 {
+                        if !(staleMatcher && Self.isInvalidatedLegacyMatch(qid: qid, nameKey: nameKey)) {
+                            wikidataMatches[key] = StoredWikidataMatch(nameKey: nameKey, value: .logo(qid: qid, file: file))
+                        }
+                    } else if kind == 1, !staleMatcher {
                         wikidataMatches[key] = StoredWikidataMatch(
                             nameKey: nameKey, value: .none(directoryDate: Date(timeIntervalSince1970: row.wd ?? 0)))
                     }

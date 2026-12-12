@@ -6,6 +6,23 @@ import SwiftUI
 import CoreModels
 import CoreUI
 
+@MainActor @Observable
+private final class PlayerAudioEffects {
+    var volumeBoost: PlayerVolumeBoost = .off
+    var dialogEnhanceEnabled = false
+}
+
+@MainActor
+@Observable
+public final class PlayerUpscalingModel {
+    public var selection: VideoUpscaling = .default
+    public var isAvailable = false
+    public var isChanging = false
+    public var error: LocalizedStringResource?
+
+    public init() {}
+}
+
 @MainActor
 @Observable
 public final class SubtitleAppearanceModel {
@@ -143,6 +160,7 @@ public final class ControlBarEntryModel {
     /// Episode browsing gets a longer idle window than the other bottom cards.
     public var episodeBrowserOpen: Bool = false
     public var discVideosOpen: Bool = false
+    var hasDiscActions = false
 
     public init() {}
 }
@@ -347,6 +365,36 @@ public final class SkipSegmentsModel {
     /// so it doesn't keep re-grabbing focus for the rest of that window.
     public var dismissedSegmentID: String?
 
+    /// The dismissed segment's window, independent of its provider/report id.
+    /// Community markers replace server markers after first paint, so the same
+    /// intro returns with a new id; comparing ids made the button reappear and
+    /// require a second press.
+    public struct DismissedWindow: Equatable, Sendable {
+        let kind: String
+        let start: TimeInterval
+        let end: TimeInterval
+
+        init(_ segment: MediaSegment) {
+            kind = segment.kind.rawValue
+            start = segment.start
+            end = segment.end
+        }
+
+        /// The same kind covering any part of the dismissed window. Community
+        /// reports refine a server marker's end by a fraction of a second and use
+        /// a different id, so exact equality would resurrect the button.
+        func overlaps(_ segment: MediaSegment) -> Bool {
+            kind == segment.kind.rawValue && start < segment.end && end > segment.start
+        }
+    }
+    public var dismissedWindow: DismissedWindow?
+
+    /// Where the last Skip (manual or automatic) landed. Nothing is offered for
+    /// the opening grace window after it: the button that was pressed must leave,
+    /// and a marker that begins at the landing (closing credits following an
+    /// intro) must not appear as a second press in the same gesture.
+    public var skippedLanding: TimeInterval?
+
     /// Mirrors `CustomPlayerContainer.presentingSkipButton`: true only while the
     /// container has actually *presented* the Skip button (focused or the passive
     /// grace-seek present). The SwiftUI `SkipSegmentButton` renders on this — not
@@ -495,6 +543,22 @@ public final class PlayerControlsModel {
     public var playbackSpeed: Double = 1.0
     /// Audio offset in seconds (positive = audio later than video).
     public var audioDelaySeconds: TimeInterval = 0
+    private let audioEffects = PlayerAudioEffects()
+    public var volumeBoost: PlayerVolumeBoost {
+        get { audioEffects.volumeBoost }
+        set { audioEffects.volumeBoost = newValue }
+    }
+    public let audioSyncAdjustment: PlayerAudioSyncEditor
+    public static let audioDelayRange = PlayerAudioSyncAdjustment.range
+    public var audioSyncHint: LocalizedStringResource {
+        Self.audioSyncHint(for: audioDelaySeconds)
+    }
+    public static func audioSyncHint(for seconds: TimeInterval) -> LocalizedStringResource {
+        if seconds < 0 { return "Audio plays earlier than the video." }
+        if seconds > 0 { return "Audio plays later than the video." }
+        return "Adjust audio earlier or later to match the video."
+    }
+    public let upscaling = PlayerUpscalingModel()
     /// Subtitle offset in seconds (positive = subs later than video).
     public var subtitleDelaySeconds: TimeInterval = 0
     /// Whether subtitle timing can actually be shifted right now: true when the
@@ -504,7 +568,10 @@ public final class PlayerControlsModel {
     /// text track we can't shift. Gates the in-player "Sync" control.
     public var subtitleDelayAdjustable: Bool = false
     /// Whether the dialog-enhance audio filter is engaged (when supported).
-    public var dialogEnhanceEnabled: Bool = false
+    public var dialogEnhanceEnabled: Bool {
+        get { audioEffects.dialogEnhanceEnabled }
+        set { audioEffects.dialogEnhanceEnabled = newValue }
+    }
 
     // MARK: Transport UI state (written by the input controller)
     public var controlsVisible: Bool = false {
@@ -576,10 +643,12 @@ public final class PlayerControlsModel {
 
     init(systemAudio: SystemPlaybackAudio) {
         self.systemAudio = systemAudio
+        audioSyncAdjustment = PlayerAudioSyncEditor()
     }
     #endif
 
-    public init() {
+    public init(audioDelayRange: ClosedRange<TimeInterval> = PlayerAudioSyncAdjustment.range) {
+        audioSyncAdjustment = PlayerAudioSyncEditor(range: audioDelayRange)
         #if os(tvOS)
         systemAudio = .shared
         #endif
@@ -604,7 +673,7 @@ public final class PlayerControlsModel {
         #if os(tvOS)
         if !systemAudio.availableSettings.isEmpty { return true }
         #endif
-        return hasSelectableAudio || engineCapabilities.contains(.dialogEnhance)
+        return hasSelectableAudio || !engineCapabilities.intersection([.dialogEnhance, .audioDelay, .volumeBoost]).isEmpty
     }
     public var hasSelectableSubtitles: Bool { !subtitleOptions.isEmpty }
 
@@ -614,8 +683,16 @@ public final class PlayerControlsModel {
     /// as a deliberate jump into the segment and therefore respect by offering no
     /// button at all. Drives whether the in-player Skip button is shown/focusable.
     public var activeSkipSegment: MediaSegment? {
+        // A skip's own landing offers nothing until playback has actually moved
+        // into whatever window begins there.
+        if let landing = skipSegments.skippedLanding,
+           currentSeconds >= landing - 0.25,
+           currentSeconds < landing + MediaSegment.seekGraceWindow {
+            return nil
+        }
         guard let segment = skipSegments.segments.activeSkippable(at: currentSeconds) else { return nil }
         if segment.id == skipSegments.dismissedSegmentID { return nil }
+        if skipSegments.dismissedWindow?.overlaps(segment) == true { return nil }
         // Deep-seek suppression: a seek that landed beyond the grace window of
         // this exact segment means the viewer jumped *into* it on purpose — honor
         // the seek and surface nothing. (Grace-window landings keep the segment so

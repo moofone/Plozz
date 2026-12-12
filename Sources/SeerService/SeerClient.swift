@@ -80,9 +80,11 @@ struct SeerClient: Sendable {
         // These two routes treat `language` as an original-language filter,
         // not a display locale. Their translated metadata uses Seerr's locale.
         if path != "/api/v1/discover/movies", path != "/api/v1/discover/tv" {
-            queryItems.append(URLQueryItem(
-                name: "language", value: language.replacingOccurrences(of: "_", with: "-")
-            ))
+            // The UI locale can include a separate formatting region (e.g. pt_BR@rg=uszzzz).
+            var displayLocale = Locale.Components()
+            displayLocale.languageComponents = Locale.Components(identifier: language).languageComponents
+            let tag = Locale(components: displayLocale).identifier(.bcp47)
+            queryItems.append(URLQueryItem(name: "language", value: tag))
         }
         let endpoint = Endpoint(
             method: .get,
@@ -168,6 +170,14 @@ struct SeerClient: Sendable {
         return try await http.decode([SeerServiceServer].self, from: endpoint, baseURL: baseURL)
     }
 
+    /// `GET /api/v1/service/{radarr|sonarr}/{id}` — one server's quality
+    /// profiles and root folders, for choosing a request destination.
+    func serviceServerDetails(mediaType: String, serverID: Int) async throws -> SeerServiceServerDetails {
+        let service = mediaType == "tv" ? "sonarr" : "radarr"
+        let endpoint = Endpoint(method: .get, path: "/api/v1/service/\(service)/\(serverID)", headers: headers())
+        return try await http.decode(SeerServiceServerDetails.self, from: endpoint, baseURL: baseURL)
+    }
+
     // MARK: - Requests
 
     func authenticatedUser() async throws -> SeerUserDTO {
@@ -242,6 +252,21 @@ struct SeerClient: Sendable {
             path: "/api/v1/request/\(id)/retry",
             headers: headers(actingUserID: actingUserID)
         )
+        let (data, response) = try await http.sendRaw(endpoint, baseURL: baseURL)
+        if (200...299).contains(response.statusCode) {
+            let decoded = try? JSONDecoder.plozz.decode(SeerRequestResponse.self, from: data)
+            return .created(decoded, status: response.statusCode, rawBody: String(data: data, encoding: .utf8))
+        }
+        let message = (try? JSONDecoder.plozz.decode(SeerErrorBody.self, from: data))?.message
+        return .failed(status: response.statusCode, message: message)
+    }
+
+    /// `PUT /api/v1/request/{id}` — change an open request's server, quality
+    /// profile and folder in place, without creating a second request. Same
+    /// result shape as ``createRequest(_:actingUserID:)``.
+    func updateRequest(id: Int, body: SeerRequestUpdateBody) async throws -> CreateRequestResult {
+        let endpoint = try Endpoint(method: .put, path: "/api/v1/request/\(id)", headers: headers())
+            .jsonBody(body)
         let (data, response) = try await http.sendRaw(endpoint, baseURL: baseURL)
         if (200...299).contains(response.statusCode) {
             let decoded = try? JSONDecoder.plozz.decode(SeerRequestResponse.self, from: data)

@@ -16,9 +16,9 @@ struct PlozzChannelIdentityFixture: View {
     }
     @State private var model = makeModel()
     @State private var imports = LiveTVPrototypeImportModel()
-    @State private var selectedID: String? = "identity-0"
-    @State private var selectedRow: LiveTVGuideRowID? = .init(channelID: "identity-0")
-    @State private var focusedProgram: LiveTVPrototypeProgram?
+    @State private var selection = LiveTVGuideHeroSelection(channelID: "identity-0", rowID: .init(channelID: "identity-0"))
+    private var selectedID: String? { selection.channelID }
+    private var focusedProgram: LiveTVPrototypeProgram? { selection.program }
     @State private var hasFocus = false
     @State private var railActive = false
     @State private var restoring = true
@@ -42,7 +42,8 @@ struct PlozzChannelIdentityFixture: View {
                         )
                     } sidebar: {
                         PrototypeBrowseSidebar(
-                            model: model, configuration: imports.configuration, active: $railActive, focusRequest: 0,
+                            model: model, configuration: imports.configuration, active: $railActive,
+                            lastFocusedControl: .constant(nil), focusRequest: 0,
                             search: {}, enterGuide: {}, selectSource: { _ in }, addSource: {},
                             multiviews: {}, manageChannels: {}
                         )
@@ -61,8 +62,7 @@ struct PlozzChannelIdentityFixture: View {
     private var browser: some View {
         PrototypeBrowser(
             model: model, imports: imports,
-            selectedID: $selectedID, selectedRowID: $selectedRow,
-            railActive: $railActive, focusedProgram: $focusedProgram, hasFocus: $hasFocus,
+            selection: selection, railActive: $railActive, hasFocus: $hasFocus,
             topRequest: 0, nowRequest: 0,
             guideOffset: $guideOffset, timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
             restoreFocusRequest: 1, isPresented: true, isRestoringFocus: restoring,

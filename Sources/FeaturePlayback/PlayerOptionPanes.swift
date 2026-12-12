@@ -144,13 +144,40 @@ struct PlayerMenuRowStack: View {
 /// the parent still computes the `audioRows` (its selection state feeds the
 /// focus logic too) and passes them in.
 struct AudioPaneView: View {
+    /// Focus slot of the Sonos Night row. Track rows count up from 0 and the system rows count
+    /// down from -100, so this is clear of both.
+    static let sonosSlot = -300
+
     let rows: [PlayerControls.TrackRow]
     let palette: ThemePalette
     @FocusState.Binding var focus: PlayerControls.FocusSlot?
     let close: () -> Void
+    /// Present while a Sonos speaker is being controlled for this player.
+    @Environment(SonosPlaybackSession.self) private var sonos: SonosPlaybackSession?
+
+    /// Sonos owns the late-night volume while it is active, so Apple's own switch is hidden.
+    private var visibleRows: [PlayerControls.TrackRow] {
+        #if os(tvOS)
+        guard sonos != nil else { return rows }
+        return rows.filter { $0.id != SystemPlaybackAudioSetting.reduceLoudSounds.rawValue }
+        #else
+        return rows
+        #endif
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let sonos {
+                SonosAudioMenuSection(session: sonos, slot: Self.sonosSlot, palette: palette, focus: $focus)
+                    .padding(.horizontal, 14)
+            }
+            tracks
+        }
+    }
 
     @ViewBuilder
-    var body: some View {
+    private var tracks: some View {
+        let rows = visibleRows
         if rows.isEmpty {
             #if os(tvOS)
             VStack(alignment: .leading, spacing: 12) {
@@ -255,8 +282,8 @@ struct SpeedPaneView: View {
     }
 }
 
-/// The A/V Sync menu: Audio Delay and Subtitle Delay coarse steppers (±50 /
-/// ±500 ms + Reset), each gated on the running engine's capabilities. Extracted
+/// The A/V Sync menu: shared Audio Sync and coarse Subtitle Delay steppers,
+/// each gated on the running engine's capabilities. Extracted
 /// from `PlayerControls`; the shared `delayLabel` formatter stays on
 /// `PlayerControls` (the subtitle-sync screen uses it too).
 struct SyncPaneView: View {
@@ -267,13 +294,7 @@ struct SyncPaneView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             if model.engineCapabilities.contains(.audioDelay) {
-                delayRow(
-                    title: "Audio Delay",
-                    value: model.audioDelaySeconds,
-                    firstSlot: 0,
-                    onAdjust: { actions.setAudioDelay(model.audioDelaySeconds + $0) },
-                    onReset: { actions.setAudioDelay(0) }
-                )
+                AudioSyncScreen(model: model, actions: actions, focus: $focus)
             }
             if model.engineCapabilities.contains(.subtitleDelay) {
                 delayRow(

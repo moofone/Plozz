@@ -1,9 +1,57 @@
 # FeatureSettings
 
-The household Sources page places Add Source before saved sources on TV and
-mobile. On TV, Add Source is also the workspace entry focus target and occupies
-its own connected card above saved sources, using the same grouped surfaces as Audio. IPTV source
-rows share the origin-only website-logo lookup and generic fallback across platforms.
+**Tracker v1 exposure:** Connecting a tracker starts its supported tracking activity.
+The first switch is named for the service (for example, **Use Trakt**). Turning it off
+pauses tracking without disconnecting. **Watch history** groups 2-way sync, its libraries
+and the last result. An **Experimental** badge appears beside **2-way sync** before and after
+opt-in; it does not apply to playback reporting. Library controls are hidden when 2-way sync is off. Turning it on
+asks which libraries to sync; canceling reads no history and leaves sync off. **Start sync**
+enrolls only the confirmed libraries. Once enabled, one library displays its name and badge directly. For multiple libraries,
+the collapsed row shows the selected count; expanding it lists each library once with its badge and switch.
+On mobile, the Settings list must show the entire sync error at the available width.
+While a check is running, its current stage and available page counts replace **Sync now**.
+Wrapped errors use the same inner clearance as Settings descriptions; the group owns the horizontal inset.
+**Account** groups connection status and account actions. Every tracker uses a red **Disconnect** button.
+**2-way sync** brings supported
+tracker activity into matching titles on selected media shares in Plozz. Enabling sync
+imports existing watches and supported paused positions without a second confirmation.
+For Plex, Emby, Silo, and Jellyfin libraries, Plozz can report playback to the tracker,
+but 2-way sync does not import watch history back into those libraries.
+One-time imports and exports, PublicMetaDB watchlists, history management, ratings, contributions,
+discovery, external-ID tools, and the Last.fm listening-history browser are not v1 destinations.
+The implementation notes for those tools below describe deferred code, not shipping entry points.
+
+PublicMetaDB catalog labels load verified title names, retaining the exact TMDB
+ID and child coordinates as a fallback when lookup is unavailable. **Open title
+in Plozz** uses the shell's normal detail route rather than a second playback or
+request implementation. Child history uses **Open show in Plozz** because server
+episode numbering must be resolved by the normal show page.
+
+PublicMetaDB confirmations compose every paragraph into one localized `Text`
+through `publicMetaDBConfirmationMessage`. Native dialogs can omit sibling
+message views, hiding visibility, propagation or publication disclosures.
+Keep the reviewed date or vote details in that same message.
+
+PublicMetaDB contribution reads belong to the enclosing page's
+`publicMetaDBRead` modifier, never to the lazy rows emitted by
+`PublicMetaDBReadContent`. Result-row appearance must not start another request.
+The shared read model fences connection, selection, refresh and disabled scopes;
+each action remains a separate native row. Rating browsing can show an explicitly
+capped collection, but contribution changes still require complete readback.
+Single and batch rating scores use native menu pickers with explicit accessible
+labels and values. Do not rely on the automatic tvOS picker style: it compresses
+all 101 scores into an unreadable segmented control.
+
+Settings → Sources lists the current viewer's connections before **Add Source**.
+Both Settings and the guide open the same account-ID-based editor. Libraries
+are the source's actual discovered libraries; changing guide visibility does
+not remove its movies or shows. Rename and removal affect only this profile,
+not the household sign-in or navigation shortcuts. Each saved IPTV playlist
+has its own row even when several share an origin. Website logos use the
+public origin only; playlist addresses stay in secure storage. Xtream sources
+also have a **Live stream format** menu. The choice applies to the next live
+channel this viewer opens from this account. If the server only offers one
+format, Plozz uses it. Ordinary playlists keep their supplied stream URLs.
 
 Mobile customization choice groups use the same Settings cards and content
 insets, including contained groups such as Hero content sources. TV row sizing
@@ -11,6 +59,184 @@ does not select a different mobile section style. Enabled switches keep the
 system green appearance instead of inheriting the page's monochrome navigation tint.
 
 The Settings screen and its detail pages. Profile-aware and integration-aware.
+
+In the Libraries picker, SMB roots on the same host and port share a header
+only for the same saved sign-in. Each named root controls its own profile
+membership. Mixed roots retain individual catalog choices; Browse Files stays
+inside the library. This grouping never changes connection or credential identity.
+
+On Apple TV, a newly opened Settings page should focus its first enabled
+content control, not the Back button. Back remains reachable with the remote.
+
+PublicMetaDB connection and tracking settings are shared across TV and mobile.
+**Connect PublicMetaDB** opens direct, secure key entry on mobile without
+starting browser pairing. On TV, **Connect PublicMetaDB** immediately starts
+pairing and displays `plozz.app/pmdb`. The QR and short code appear
+when ready. Below them, **Enter API key manually** cancels pairing and
+opens the secure field, including during loading or an outage. The keyboard
+opens only when the viewer selects the field. PublicMetaDB and
+the other trackers share `TrackerConnectedStatus`, including the native-platform
+checkmark and green connected label. Replacement
+still requires confirmation; pairing never enables history or playback consent.
+Cancelling an unfinished or failed replacement restores the saved connection
+through read-only verification. A credential-persistence failure stays visible;
+closing the form cannot imply that the required retry succeeded.
+The replacement and disconnect launchers are ordinary native buttons; only
+their confirmed actions have the destructive role.
+The server watch-status setting explains watched status and playback progress
+without repeating its row label or adding a server-count availability message.
+Native media menus, Picks, list entries and history records share title-level
+controls for explicit tracker history and ratings. Publishing
+and deleting contributions require confirmation and fresh readback; votes use
+the authenticated own-vote field rather than inferring ownership from names.
+Unsupported identity is explained without guessing a match or sending a tracker request.
+External-ID controls retain conflicting contributions and offer reverse lookup,
+explicit publishing after a two-direction conflict review, exact deletion and
+votes. These actions never replace server IDs or episode ordering.
+Anime mapping pages distinguish logical seasons from TMDB coordinates, preserve
+cross-show/specials chunks, and separately confirm whole replacement,
+current-key season deletion and exact-chunk deletion. Cached or uncertain
+readback blocks replay rather than claiming the operation was confirmed.
+Community-rating lookup is a separate, default-off profile preference. Its
+description discloses title lookups and preserves existing ratings/server metadata.
+**Compare watch history** is a separate, one-time import. The review names the
+selected destination: a share changes this profile's history in Plozz; a managed
+server changes that server user's history. An anonymous share displays its name
+without a username. Confirmation does not enable ongoing sync.
+The page owns its ephemeral approval and revokes undelivered work
+on exit. Comparison and export share the grouped Settings result list. Counts,
+status and selected-only filters, title search and bounded pages let users
+review large inventories without bulk selection. Filters never alter the selection;
+competing changes to one destination item cannot be selected together. See
+[PublicMetaDBService](../PublicMetaDBService/README.md) for current
+coverage, history fidelity, and remaining integration work.
+
+**2-way sync** is off until the user enables it on the tracker account page.
+Only Plozz-managed watch state for this profile's selected network libraries can change.
+Enrollment starts the first check immediately. A single eligible share is named at the switch;
+with several shares the user chooses the destinations once. Historical import applies only to
+the originally selected shares and categories. Previously skipped history stays skipped.
+Older watched-only enrollments require a fresh opt-in before progress can be imported.
+Returning to the app checks eligible trackers after the libraries are indexed. Repeated index
+callbacks in the same foreground visit are coalesced; failed checks retain backoff. **Sync now**
+checks all eligible activity present at the start across every selected library in one action.
+Writes are batched internally and checked against current tracker and destination state.
+Disabling 2-way sync leaves reporting on and does not undo updates.
+**Last sync** shows confirmed updates from that check. Expand it for counts by
+library: matching history, skipped comparisons and their reasons, and deferred
+entries. Titles in active playback are deferred until playback ends. An unverified
+update instead names the library to check and is not automatically repeated.
+Older saved results have no per-library breakdown. Opening the result never reads or writes history.
+Pre-beta permissions cannot authorize sync. Opening settings reads no tracker history. The comparison
+entry retains its reviewed snapshot as evidence, not the previous page's write
+authorization; returning to comparison creates a fresh session.
+The comparison distinguishes a previously watched title from one never watched,
+even when the current viewing is incomplete. Its resume position is shown separately.
+
+PublicMetaDB, WeTrakr, Trakt and Simkl offer watched state and compatible resume points. AniList and
+MyAnimeList retain their completed-movie-only import restriction. Unsupported
+categories are neither displayed nor accepted by the controller. Simkl retains its
+activity-gated read path on foreground checks. None installs a polling timer.
+Anime rating, count and list-update edits do not turn an existing completed movie
+into a new completion for automatic import.
+
+Trakt, WeTrakr, Simkl, AniList and MyAnimeList expose **Export server history**, using the shared
+native export page. The user chooses one server user and library, previews,
+selects up to 50 titles, then confirms. AniList and MyAnimeList copy movie
+completion without dates or play counts. WeTrakr copies watched movies and
+exactly identified episodes with known or explicitly unknown dates, never
+repeat plays or whole-show expansion. Trakt requires a known server watch date and
+exact movie or episode/parent identities; undated sources remain unsupported.
+Simkl exports
+only exact movie-catalog matches with explicit known or unknown dates; episodes
+and anime-catalog entries remain unsupported. Existing watches, conflicting progress
+and explicit planned/on-hold/dropped list choices are protected. Back,
+source changes and reopening discard the selection. Mobile pickers, title
+switches and actions occupy separate native List rows; TV uses native directional
+focus. The confirmation discloses tracker-account effects and possible racing
+edits without granting ongoing permission. PublicMetaDB retains its richer
+watched/resume exporter and existing receipt format.
+
+Permissions use the stored connection identity, not a process-local generation.
+Refresh and relaunch preserve it; a fresh sign-in replaces it even if the service
+returns identical token bytes. Disconnect and replacement revoke the device-local
+permission before changing the credential, using its profile namespace even
+if another profile is visible. Failed revocation pauses current-process delivery
+and requires retry rather than claiming durable disconnection.
+PublicMetaDB uses a specific credential-change failure state so this required
+retry is visible instead of being swallowed by the generic unknown-error copy.
+
+Trakt and Simkl use this same comparison and approval page. A paused percentage
+can resume a matched media-share file using that file's measured duration, not a catalog estimate. Episode imports
+require corroborated episode and parent IDs rather than inferred numbering.
+Simkl's aggregate episode counts remain informational, never invented individual
+watches. Its read-only comparison checks activity before fetching changes and
+reconciles removals without clearing server state; see
+[SimklService](../SimklService/README.md).
+WeTrakr uses the same page with complete, cursor-paged individual plays and
+playing-list observations. Unknown watched dates remain unknown. Paused progress
+is eligible only with the tracker-supplied runtime and a compatible server
+runtime; active or runtime-free percentages stay informational. See
+[WeTrakrService](../WetrakrService/README.md#reviewed-server-history-comparison).
+AniList's comparison preserves list status, episode counts, repeats and personal
+scores. Only a completed, exactly matched movie can offer a watched-flag import;
+aggregate series progress never becomes individual episodes. The shared page
+also displays Simkl's aggregate counts without making them importable. See
+[AniListService](../AniListService/README.md).
+MyAnimeList uses the same informational anime-progress presentation and
+completed-movie approval rules; see [MALService](../MALService/README.md).
+The existing TV Last.fm account exposes read-only listening history, separate
+from movie/TV comparison and server play-count changes. See
+[LastFmService](../LastFmService/README.md).
+All connections keep their existing independent playback/watchlist behavior.
+Watchlist destination selection is a separate, device-local profile consent.
+It names the selected list, discloses visibility and cross-destination effects,
+and can be stopped without deleting remote records. Connecting a key does not
+enable this choice automatically.
+Playback reporting has its own confirmation and device-local profile consent.
+It explains progress/completion thresholds and duplicate-reporter limitations,
+shows unresolved delivery failures, and does not authorize history imports.
+Owned PublicMetaDB list management confirms visibility and destructive actions;
+public-list browsing is read-only. Account sheets close on key/profile changes
+so old list choices cannot be applied under a newly connected account.
+Individual history records support confirmed date changes, exact-play deletion,
+resume clearing and undropping without importing those changes to media servers.
+Multi-play deletion selects at most 50 observed records per page and confirms
+the selection before any writes. Partial completion stops further records and
+requires a fresh history read/selection, not a blind replay.
+Adding a play is explicit about preserving rewatches and unknown dates. Mobile
+uses a native date picker; TV currently uses native ISO-8601 text entry with
+explicit time-zone validation. Shared mutation state blocks double submission,
+cancels on exit and prevents immediate retries of uncertain writes.
+
+Settings search opens **Auto-hide controls** in Playback on TV, iPhone, and iPad.
+It defaults to **While playing**. **While playing
+or paused** also clears the paused picture after four idle seconds without
+resuming playback. **Never** leaves dismissal to the viewer. VoiceOver and
+Switch Control suspend automatic dismissal regardless of the profile setting.
+
+Playback starts with **Autoplay & Up Next**, **Intros, credits & more**, and
+**Resuming playback** on Apple TV, iPhone and iPad. **Streaming quality** follows on
+mobile only. The remaining order is **Seeking**, **Player**, **Audio**, **Video**,
+**Versions**, **Discs**, **Advanced**. External player stays under **Advanced**.
+
+Playback's **Video** section groups Video upscaling and beta-only Dolby Vision
+conversion in one card, followed by a card for Video buffer
+and Live TV buffer. Apple TV adds a third card for the two display fades. Each
+switch has its own note about the corresponding Apple TV Match Content setting;
+neither switch changes the display format. Dividers separate controls within a
+card; a narrow gap separates topics.
+**Default player zoom** uses the shared native menu on TV and mobile.
+Each profile stores separate iPhone, iPad and Apple TV choices; the current platform's
+control edits only its own choice. Custom exposes the existing 50-200% range.
+Saved movie/series mode overrides take priority. Auto-crop's pinch-selected
+screen-edge/cutout-safe framing instead carries across all videos for that device
+type and profile. Changing Custom's percentage preserves that shared framing.
+The playback settings payload carries all three defaults through profile switching,
+transfer and sync.
+
+**Resuming playback** groups the resume-or-start-over prompt with the rewind
+interval for returning to a title. Skip intervals apply during playback instead.
 
 Live TV's **Clean channel names** switch is profile-scoped and off by default.
 The shared TV/mobile section previews up to three distinct original names from
@@ -23,32 +249,58 @@ the formatting rules and retained metadata are documented in
 
 On mobile, Appearance starts with the shared visual theme cards, Gradient
 Backgrounds and Liquid Glass. Cards, Artwork and Circadian Mode form a separate
-group below. Theme search results open Appearance directly.
+group below. Theme previews share one horizontally scrolling row. Mobile swatches
+are 75 by 55 points and widen equally for longer localized labels. Each shows a short heading line
+and two poster tiles with subtle caption lines, inset from the rounded corners.
+Theme search results open Appearance directly.
 Theme previews on mobile and TV update immediately with Gradient Backgrounds,
 using the app's shared ambient mesh or the theme's flat background. System
 continues to preview both light and dark.
 
+**Plozz logo** chooses the Home Screen icon. Default uses the filled-letter
+wordmark; Plozzy uses the outlined TV icon. Both use the same in-app lettering and
+the outlined mascot for expressions; Classic keeps its pixel icon and
+expressions. UIKit's alternate icon is the source of truth for the whole
+installation, not a profile or iCloud preference. The App Store image and
+static TV Top Shelf banners are shared and don't follow this choice. On mobile,
+the final Appearance section shows app-icon-sized previews in a single horizontal
+row. Each icon is centered in a square above its label for equal top and side
+padding. The default icon keeps the framing and silhouette of its iOS export.
+tvOS declares its alternate image stacks as an array in `CFBundleIcons`.
+Keep Xcode's alternate app icon names setting on iOS only; it generates a
+dictionary that App Store Connect rejects on tvOS.
+To regenerate the artwork on macOS, install `tools/brand/requirements.txt` in a
+Python environment and run `python3 tools/generate_brand_assets.py` from that environment.
+
 On mobile beta builds, Appearance → Music player sits beneath the theme controls
 in the same group and exposes the per-profile choices Match App Theme (default),
-Artwork, Black, Dark, and Light. Its visual cards reuse the app-theme picker
-layout and shared preview-card styling, with each platform's actual player
+Artwork, Black, Dark, and Light. Its visual cards use shared preview-card
+styling, with each platform's actual player
 background. Match App Theme previews the current app theme and Gradient Backgrounds;
 explicit choices stay independent. The picker updates the active player's
 settings model directly, without changing the app theme or music browsing pages.
 Preview-card title heights match only within each visible row; wrapped labels
 do not add empty space to other rows or single-column accessibility layouts.
-Both mobile grids own even 8-point outer insets and gaps through
+Mobile preview grids and strips own even 8-point outer insets and gaps through
 `settingsPreviewRow()`, without a second row inset from the group. Their 18-point
 card corners nest inside the 26-point settings group; the 8-point preview inset
 leaves 10-point swatch corners. Ordinary rows keep their 16-point insets.
+Illustrated Cards rows, including the color picker, use `settingsIllustratedRow()`
+for a 16-point gutter on every side. Single-line controls keep their compact height.
 Onboarding and TV retain their standalone card geometry.
 Settings search reaches the same
 control; production mobile builds hide the page and its search entry. The TV-only track
 details toggle is not offered on mobile.
 
-Ordinary Settings text inputs use CoreUI's `SettingsInputRow` for a persistent
-label above the native field. Existing settings groups/panels own backgrounds and
-insets; the row does not add another surface or replace native editing, secure
+Metadata Providers → Custom uses the shared reorder list. Drag a provider across
+Disabled or use its context menu to disable or re-enable it. The Disabled area
+remains visible even when all providers are enabled. On mobile, the empty
+drop area's dotted outline sits equally far from the card's sides and bottom.
+
+Ordinary Settings text inputs use CoreUI's `SettingsInputRow` with a native
+placeholder and a persistent accessible name, not a caption above the field.
+Existing settings groups/panels own backgrounds and insets; the row does not
+add another surface or replace native editing, secure
 entry, keyboard traits, focus, validation, or save behavior. Home row names, Seerr
 connection fields, TMDB tokens, custom player URLs, and mobile subtitle-language
 codes share this treatment. Search, authorization-code entry, diagnostic-message
@@ -59,9 +311,12 @@ Version selection offers Ask every time, Choose automatically, and Use first fro
 on both platforms and at first use. Use first from server uses the selected server's first
 version and ignores remembered choices; a manual file selection still wins.
 
+Version selection is one native menu row showing its label and current value,
+not an expanded list. Unconfigured profiles show Choose on first play without
+changing the saved preference; the three choices are inside the menu.
 Automatic version selection has a shared information button beside the TV
-description below the choices, beside the selected mobile value, and beside the
-first-use description. TV choice rows keep their full-width checkmark layout.
+description below the menu, beside the selected mobile value, and beside the
+first-use description.
 The native help dialog explains remembered series choices and metadata-based
 ranking with examples; opening or dismissing it never selects a playback mode.
 
@@ -72,12 +327,13 @@ Its helper note explains HDMV-only menus, automatic video playback for BD-J,
 and the watch-progress limitation once on both platforms; disc action menus
 and video pickers do not repeat it.
 
-Controls with supporting text use CoreUI's `SettingsDescribedControl` on both
-platforms. It owns helper typography and spacing, keeps the native control's
-normal clearance, and places group separators after the complete row. Settings
-summaries use `SettingsRowMetrics.descriptionFont`, not per-page caption sizes.
-Seerr appears in the active profile's category list, not Manage Plozz. It edits only
-that profile's connections; the existing Kids-profile restrictions still apply.
+Follow [Settings copy and placement](../../docs/swiftui-guidelines.md#settings-copy-and-placement)
+when choosing between a plain control, a group footer, and `SettingsDescribedControl`.
+The shared components own helper typography, spacing, and separators.
+Seerr appears with its monochrome logo in the active profile's category list
+on TV and mobile, not under Manage Plozz. It edits only that profile's
+connections; the existing Kids-profile restrictions still apply. The full-bleed
+mark is sized against the Language globe without changing the icon column.
 Downloads follows Libraries in the mobile profile card and uses that profile's
 existing download model. It remains hidden for Kids profiles and unavailable on tvOS.
 On mobile, the active profile's avatar and name form the first row of this same
@@ -86,9 +342,17 @@ under Manage Plozz. The shared section has no scope footer; device and sync
 details belong inside the relevant settings. The profile card has no repeated
 scope footer.
 
-Playback groups its five optional **Player tabs** in one shared control surface
-on TV and mobile. Labels match the player tabs, Info stays always available, and
+The last row in **Player** opens **Player tabs**. All five switches are on that
+child page on TV and mobile; Settings search opens the requested switch directly.
+Labels match the player tabs, Info stays always available, and
 visibility preferences are independent of autoplay and Up Next behavior.
+
+Playback's **Video upscaling** control is shared by TV and mobile and is
+profile-scoped. Automatic is the default, including profiles saved before the
+setting existed; Off, Standard and Animation are explicit alternatives.
+Only Automatic needs a hint: it chooses Animation for titles identified as anime
+or tagged as animation, otherwise Standard. Keep engine and format limits in the
+[playback reference](../../docs/playback-engines.md), not in the row.
 
 Movie & show details → Trailers & music is the shared destination for trailer
 availability, independent Home autoplay and detail background playback. Home →
@@ -126,6 +390,20 @@ Results use the current platform's destination and retain their query on Back.
 Protected destinations retain their normal profile/PIN checks; search never
 selects a server, library or user, enables a prerequisite, or submits an editor.
 Unavailable controls lead to their existing prerequisite or availability message.
+PublicMetaDB results lead to the current profile's Connect, Retry, or **Use PublicMetaDB** row.
+Search never starts pairing or grants device-local consent. **2-way sync** stays in the selected tracker:
+its grant, eligible media shares, and supported categories depend on that connection.
+Individual histories, transfers, contributions, and list contents are not indexed.
+Source-specific results reveal an appropriate source in the current profile's
+Sources list without opening or selecting an account automatically. Included
+libraries prefers a source with discovered libraries; Live stream format points
+to a connected Xtream source, or Add Source when none is available.
+Format discovery runs only for that search request, outside view rendering, and
+is scoped to the authorized profile and current account credential revisions.
+Lookup failures show an error and Retry instead of claiming no source exists.
+Source editors anchor the identity, library choices, and format menu itself, not its
+unopened options. Connection, rename, removal, and retry actions retain their
+normal authorization and confirmation flow rather than becoming search actions.
 On mobile, custom quality keeps its normal modal editor: Cancel discards the draft, Apply
 updates only the selected network, and either action returns to the search.
 
@@ -411,8 +689,14 @@ The complete preview-and-controls group is one native tvOS focus section, so
 vertical navigation reaches the size controls even from the preview's side.
 Artwork shares the layout picker's backdrop: Showcase fades in from the right,
 while Home and detail previews use edge-to-edge artwork.
-Mobile Home keeps native sliders beside their labels and one stacked preview.
+On iPhone and iPad, the Hero preview stacks above the native size sliders.
+Its top and side insets match the space below the last slider, with concentric
+card and artwork corners. The wordmark, details, and actions share the center
+on compact screens and the leading edge on regular-width screens.
 No artwork lookup is needed for these fictional previews.
+
+On iPhone and iPad, **Rating sources & order** keeps the switches and native
+reorder handles inside one shared Settings card.
 
 Movie & show details theme music uses the shared `ThemeMusicVolumeControl` on TV and mobile:
 0–100%, with native touch sliders and the shared remote-adjustable Settings stepper.
@@ -445,8 +729,8 @@ column. The stack retains the narrower parent page and its focus on return.
 
 On tvOS, **Everyone → Top Shelf** reuses the native left/right `SettingsStepper`
 for Continue Watching and Recently Added counts (4 by default, 1–20 each).
-`TopShelfSettingsModel` owns one device-local preference shared across Plozz
-profiles, excluded from profile transfer and sync. Household settings require an
+`TopShelfSettingsModel` stores preferences in the current Apple TV user's
+standard defaults, shared by that user's Plozz profiles and excluded from profile transfer and sync. Household settings require an
 adult profile; changing these counts never broadens the shelf's content access.
 The page explains how top-row apps appear on the Apple TV Home Screen. The
 default-on **Show Top Shelf** switch clears published media when disabled and
@@ -456,6 +740,14 @@ Posters / Full Screen reuse the shared `PreviewCard` focus and selection style
 with schematic Home Screen previews. A slightly larger solid-white tile marks
 the focused app, without an icon. Posters stays the default; full-screen explains
 tvOS's swipe-up expansion and retains the same two item limits.
+
+On tvOS, **Manage Plozz → Experimental** is the last household row. It is the
+place for features that are still being tested and come with limited or no
+support, and it requires an adult profile. The page opens on a notice saying
+so. The notice is focusable and is the page's entry focus: a page with nothing
+focusable leaves the remote nowhere to land and its Back button locked. No
+feature is listed yet, so one line under the notice says there is nothing to
+try. The page has no Settings search entry and no iPhone/iPad counterpart.
 
 Playback > Advanced retains the device-wide external-player choice on TV,
 iPhone and iPad. The experimental Dolby Vision FEL control is removed, and the
@@ -780,7 +1072,7 @@ watch history and planning-list behavior are documented in
   On TV, ordinary row names, existing collection names, and navigation names save
   when native text editing ends, whether through Done or keyboard Back. Back
   closes the keyboard without also leaving the editor. There is no second Save
-  action. A secondary checkmark and **Saved** appear beside the field label only
+  action. A secondary checkmark and **Saved** appear below the field only
   after a changed name saves; the status remains until editing starts again.
   It adds no remote focus stop and announces success to VoiceOver.
   A failed name save retains the draft and shows **Couldn't save** with Retry.
@@ -832,8 +1124,7 @@ watch history and planning-list behavior are documented in
   key path, so checkmarks update immediately in retained TV destinations without
   a separate selection cache.
   The editor separates Content from Layout (see [Home terminology](../../CONTEXT.md)).
-  Content, a single-line **Name** input, **Sort**, **Filter**, and **Layout** share one Settings group;
-  the name label stacks above its input at accessibility text sizes.
+  Content, a single-line **Name** input, **Sort**, **Filter**, and **Layout** share one Settings group.
   Mobile Sort, Filter, Layout and Logo menus match the other editor rows' 44-point minimum
   content height before group insets, without changing unrelated Settings menus.
   Choose Posters, Landscape or Featured presentation, with **Logo** below Layout
@@ -1056,8 +1347,8 @@ watch history and planning-list behavior are documented in
   sections. This keeps variable-height groups stable while scrolling rather
   than repeatedly revising lazy height estimates as sections enter view.
   Kids-profile gates and profile/household storage ownership are unchanged.
-  `SettingsLibrarySourcesSummary` shares configured source grouping and profile
-  inclusion with TV. Mobile keeps the source icons/names on one horizontal line,
+  `SettingsLibrarySourcesSummary` counts the same personal source IDs as the
+  full list, including separate connections on one host. Mobile keeps the source icons/names on one horizontal line,
   showing up to three names when they fit and counting the rest in `+N more`.
   Narrow sidebars and larger text show fewer names; an oversized first name
   truncates beside a compact `+N` count rather than wrapping or hiding the count.
@@ -1148,6 +1439,9 @@ watch history and planning-list behavior are documented in
   directional movement, without resizing or sliding across the screen.
   Back from a category restores its selected row and retained scroll position;
   Back from a child returns one page. Playback initially owns focus, not a second pane.
+  Home's Edit shortcut opens Home directly but remembers Screens & Navigation
+  as its root category, so returning leaves a real enabled row to focus rather
+  than gating every category behind a subpage-only route.
   The remembered category only restores navigation: native focus owns the row's
   highlight and selected accessibility trait. Moving to profile actions, credits,
   or any other root control must not leave an inactive category highlighted.
@@ -1202,9 +1496,11 @@ watch history and planning-list behavior are documented in
   Appearance, Screens & Navigation and Trackers retain concise explanatory subtitles.
   Artwork remains profile-owned; Metadata Providers remains shared under Everyone.
   Kids profiles retain their existing parental authorization and household restrictions.
-  About is a compact
-  root summary with version/build, release notes and community QR codes; credits,
-  Help & Diagnostics and the adult-only sign-out action follow in one group.
+  About uses the standard uniform panel inset around its version, description,
+  release notes and Privacy Policy button. The version row shows Plozzy in blue
+  on light surfaces and pastel on dark ones, including when focus inverts the
+  row. Classic always keeps its original pixel colors. Community QR codes follow, then credits,
+  Help & Diagnostics and the adult-only sign-out action in one group.
   `SettingsRowStyle` and `SettingsContext` provide shared controls and dependencies.
   The navigation viewport extends through the vertical safe area, keeping
   the initial top inset inside its scrollable content instead of clipping pages
@@ -1324,6 +1620,10 @@ watch history and planning-list behavior are documented in
   auto-download) lives here; the subtitle *look* is now adjusted in the
   player while watching.
 - **Send Diagnostics** on TV and mobile uses the existing crash-reporting consent.
+  On mobile, the input gives the placeholder and draft the same inset. Successful
+  submission clears the draft on both platforms and keeps the field editable.
+  Starting a new message clears the confirmation without reopening the form.
+  Failure keeps the draft available for retry.
   The setting is labeled **Share Diagnostics** because it covers more than crashes.
   When sharing is off, the native **Enable Sharing** action opens the existing
   consent prompt; confirming only enables sharing, without submitting or clearing
@@ -1331,11 +1631,18 @@ watch history and planning-list behavior are documented in
   explain their limitation and cannot offer an opt-in action.
   Detailed automatic/manual data disclosures and the privacy policy are behind
   the native information button, which remains available while Send is disabled.
-  The main page retains only the message privacy reminder and actionable states.
-  Send uses native button/disabled styling and remains disabled until a nonblank
-  message is entered. The shared submission
-  path also rejects missing or whitespace-only messages before collecting or
-  submitting any diagnostics; automatic crash reports are unchanged.
+  Send stays disabled for an empty message or a pasted Plozz `key=value` export
+  without a description. The form prompts for a short description when the draft
+  is invalid; a few words alongside copied diagnostics are enough. The same check
+  runs before collecting or submitting diagnostics. Automatic crash reports are unchanged.
+  On Apple TV, selecting a Jellyfin episode card records the latest selection in
+  memory for the current profile and accounts. The manual attachment and **Report a
+  Problem** QR draft include the episode number, source of the list, server episode
+  count before filtering (unknown for a snapshot), library and upcoming card counts,
+  and whether the selected card was an upcoming placeholder. No media titles,
+  IDs, paths or server addresses are included. The QR text can be copied on a phone
+  without posting the issue. Reproduce, then report before selecting another card
+  or restarting the app.
   Each submission appears in Sentry's User Feedback inbox with the required message,
   linked to the diagnostic event in Issues and its `plozz-diagnostics.json`
   attachment. The playback section includes the last three independently
@@ -1606,9 +1913,10 @@ watch history and planning-list behavior are documented in
   values (`migrateLegacyIfNeeded` in `ProfileStore`).
 - **No tokens here.** Account & Trakt token management is delegated to
   `FeatureAuth.AccountStore` / `TraktService.TraktTokenStore`.
-- **Dual-provider.** Server/library management must work for both Plex
-  and Jellyfin accounts (Plex Home-user mapping is Plex-specific, but
-  the UI must clearly say so).
+- **Multi-source.** Account/library management must preserve all
+  [supported sources](../../.github/CONTRIBUTING.md#supported-sources) and their
+  capability differences. Plex Home-user mapping remains Plex-specific; the UI
+  must clearly say so.
 - **No persistence schema duplication.** Persistence lives in
   `CoreModels` / `FeatureAuth` / `TraktService`; this module only
   **edits** what they store.
