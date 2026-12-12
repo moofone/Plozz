@@ -78,6 +78,25 @@ final class PlaybackDiagnosticsAudioEncodingTests: XCTestCase {
         }
     }
 
+    func testDTSHDMASourceCannotPredictEngineOutputFromPassthroughCapability() {
+        for codec in ["dca", "dts", "dts-hd", "dtshd"] {
+            for capable in [false, true] {
+                let source = MediaSourceMetadata.AudioStream(
+                    codec: codec, profile: "DTS-HD MA", channels: 8, channelLayout: "7.1", sampleRate: 48_000
+                )
+                let facts = PlaybackDiagnostics.base(
+                    from: .init(audio: source), mode: .plozzigen,
+                    capabilities: MediaCapabilities(supportsDTSPassthrough: capable)
+                )
+                XCTAssertEqual(facts.audioCodec, "DTS-HD MA", codec)
+                XCTAssertEqual(facts.audioChannelsText, "7.1", codec)
+                XCTAssertNil(facts.audioOutputDescription)
+                XCTAssertNil(facts.audioDeliveryDescription)
+                XCTAssertNil(facts.audioEncodingDescription)
+            }
+        }
+    }
+
     func testUnknownOrUnsupportedPathsDoNotAcquireAnEncodingClaim() {
         for pipeline in [nil, "", "AVPlayer", "DTS", "Stream-copy ()", "DTS → unknown bridge",
                          "FLAC → unknown bridge", " → FLAC bridge", "DTS → FLAC bridge → unknown",
