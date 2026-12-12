@@ -30,6 +30,7 @@ enum IPTVMapping {
             guideID: value.text("epg_channel_id"), isLive: library == "live"
         )
         if kind != .video {
+            record.listingName = name
             // `4K-A+ - Before (2024) (US)` reads as "Before" (2024); the language/service codes tell copies apart.
             // A name that follows none of the conventions is kept exactly as the panel wrote it.
             let parsed = IPTVTitleParser.parse(name)
@@ -55,7 +56,7 @@ enum IPTVMapping {
 
     /// Part of every listing stamp: a new format re-derives every listing entry once (clean titles, the 4K claim)
     /// instead of keeping rows stored under the old one.
-    static let listingFormat = "listing-2\u{1F}"
+    static let listingFormat = "listing-3\u{1F}"
 
     /// An SD `.avi` file or a camcorder recording, hidden when the listing has the same title in another copy.
     /// Every sampled `.avi` episode was 720x404.

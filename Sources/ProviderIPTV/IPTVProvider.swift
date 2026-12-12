@@ -18,6 +18,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     private let guideIndex: (any IPTVGuideIndexLoading)?
     /// Read on every presentation, so a change in Settings applies to the next page the app loads.
     private let artworkSources: @Sendable () -> ArtworkSourceSettings
+    /// Finds TMDB ids for movies and series the panel lists without one; nil leaves them unmatched.
+    private let titleMatcher: (any CatalogTitleMatching)?
     /// Lineup changes committed but not yet returned in a report (a later step threw), and the last lineup reported.
     private let lineupReceipt = Mutex(LineupReceipt())
 
@@ -30,7 +32,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         context: ProviderResolutionContext, durableStore: DurableLocalStateStore? = nil,
         cacheDirectory: URL? = nil, configuration: URLSessionConfiguration? = nil,
         guideLoader: IPTVGuideLoader? = nil, guideIndex: (any IPTVGuideIndexLoading)? = nil,
-        artworkSources: @escaping @Sendable () -> ArtworkSourceSettings = { ArtworkSourceSettingsStore().load() }
+        artworkSources: @escaping @Sendable () -> ArtworkSourceSettings = { ArtworkSourceSettingsStore().load() },
+        titleMatcher: (any CatalogTitleMatching)? = nil
     ) throws {
         guard context.session.server.provider == .iptv, let local = context.localMediaContext,
               local.accountID == context.accountID else { throw ProviderResolutionError.localMediaContextRequired(.iptv) }
@@ -40,6 +43,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         self.guideLoader = guideLoader
         self.guideIndex = guideIndex
         self.artworkSources = artworkSources
+        self.titleMatcher = titleMatcher
         session = context.session
         client = try IPTVClient(
             credential: credential, directory: cacheDirectory, configuration: configuration,
@@ -54,6 +58,10 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             flags: [.xtream: credential.mode == .xtream, .localFile: credential.mode == .file]
         )
     }
+
+    /// Waits for a running TMDB title-matching pass (tests).
+    func waitForTitleMatching() async { await client.waitForTitleMatching() }
+    var clientForTesting: IPTVClient { client }
 
     public var capabilities: ProviderCapability { [.video] }
     public var catalogIdentityRequiresEnrichment: Bool { true }
@@ -157,6 +165,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     public func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
         let result = try await client.page(library: containerID, kind: kind, page: page)
+        if let titleMatcher, kind == .movie || kind == .series { await client.startTitleMatching(titleMatcher) }
         return MediaPage(items: await applyingWatch(result.items), startIndex: result.startIndex, totalCount: result.totalCount)
     }
 
@@ -947,8 +956,15 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             PlozzLog.playback.error("IPTV played stream facts could not be read")
             played = [:]
         }
+        let matched: [String: String]
+        do { matched = try await client.matchedTMDBIDs(for: items) } catch {
+            PlozzLog.networking.error("IPTV title matches could not be read")
+            matched = [:]
+        }
         return items.map { original in
-            var item = IPTVArtworkSources.applying(artwork, to: original)
+            var identified = original
+            if let tmdb = matched[original.id] { identified.providerIDs["tmdb"] = tmdb }
+            var item = IPTVArtworkSources.applying(artwork, to: identified)
             if let facts = played[item.id] { item = item.applyingPlayedStreamFacts(facts) }
             item.sourceAccountID = context.accountID
             if let record = records[item.id] {

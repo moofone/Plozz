@@ -27,6 +27,9 @@ actor IPTVClient: ApplicationStorageParticipant {
     private let artworkSecrets: [String]
     let catalog: IPTVCatalog
     private var refresh: Task<Void, Never>?
+    /// The background TMDB search for titles listed without an id; see IPTVTitleMatching.swift.
+    var titleMatching: Task<Void, Never>?
+    var titleMatchingStartedAt: Date?
     private var refreshScope: String?
     private var refreshHasBackgroundOwner = false
     private var refreshRetryAfter: [String: Date] = [:]
@@ -134,6 +137,7 @@ actor IPTVClient: ApplicationStorageParticipant {
     func prepareForSuspension() {
         guard !storageLifecycle.isActive else { return }
         refresh?.cancel()
+        titleMatching?.cancel()
         backgroundAuthID = nil
         backgroundAuthTask?.cancel()
         backgroundAuthTask = nil

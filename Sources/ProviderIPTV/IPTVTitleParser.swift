@@ -22,6 +22,16 @@ struct IPTVParsedName: Equatable, Sendable {
     }
 }
 
+/// What a strict TMDB search for a title the panel lists without an id asks for.
+struct IPTVMatchQuery: Equatable, Sendable {
+    /// The title in Latin script, or the only title the name has.
+    var title: String
+    /// A second title in another script (`Khafaghan (2024) فیلم کوتاه خفقان` → `فیلم کوتاه خفقان`); TMDB's original
+    /// title is often exactly this.
+    var nativeTitle: String?
+    var year: Int?
+}
+
 enum IPTVTitleParser {
     /// Runs for every entry of a catalogue import (hundreds of thousands of names), so it scans the characters itself
     /// instead of using regular expressions.
@@ -131,4 +141,87 @@ enum IPTVTitleParser {
         guard tokens.allSatisfy({ $0.count <= 3 }) else { return false }
         return tokens.count > 1 || tokens.contains { isQualityCode(String($0)) }
     }
+
+    // MARK: - Search queries for titles without an id
+
+    /// The title and year a strict TMDB search should use, or nil for a name TMDB does not list: sports events and
+    /// fixtures, music videos, trailers, award shows and concerts. Runs only for titles the panel gives no id, in the
+    /// background, so it may use regular expressions.
+    static func matchQuery(_ raw: String) -> IPTVMatchQuery? {
+        let name = raw.replacingOccurrences(of: "\u{00A0}", with: " ")
+        let parsed = parse(name)
+        // Sports (`SOC`) and music videos (`MV`) are categories TMDB does not cover.
+        if parsed.codes.contains(where: { ["SOC", "MV"].contains($0) }) { return nil }
+        if matches(eventExpression, name) { return nil }
+        var title = parsed.title
+        var year = parsed.year
+        // `IN=BI - Rupasi`: a prefix the code reader does not accept.
+        title = replacing(oddPrefixExpression, in: title, with: "")
+        // `Dilnaz Naseeb Wali ｜ HUM TV`: the channel after a bar.
+        if let bar = title.firstIndex(where: { $0 == "|" || $0 == "｜" }) { title = String(title[..<bar]) }
+        // `MINGA.et.la.cuillère.cassée.2016`: a release name with dots for spaces and the year last.
+        if !title.contains(" "), title.filter({ $0 == "." }).count >= 2 {
+            var words = title.split(separator: ".").map(String.init)
+            if year == nil, let last = words.last, let number = Int(last), (1888...2100).contains(number) {
+                year = number
+                words.removeLast()
+            }
+            title = words.joined(separator: " ")
+        }
+        // `Khafaghan (2024) فیلم کوتاه خفقان`: a Latin title, then the same title in its own script.
+        var native: String?
+        if let split = title.firstIndex(where: isNonLatinLetter),
+           title[..<split].contains(where: { $0.isLetter }) {
+            let rest = title[split...].trimmingCharacters(in: .whitespaces)
+            native = rest.isEmpty ? nil : rest
+            title = String(title[..<split])
+        }
+        // `(2024)` left inside the title, or a solar-calendar `(1393)`; `( PK)` and other spaced country groups.
+        if year == nil, let found = firstYear(in: title) { year = found }
+        title = replacing(groupExpression, in: title, with: " ")
+        title = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " -:–"))
+        guard title.contains(where: \.isLetter) || title.contains(where: \.isNumber) else { return nil }
+        return IPTVMatchQuery(title: title, nativeTitle: native, year: year)
+    }
+
+    private static func isNonLatinLetter(_ character: Character) -> Bool {
+        guard character.isLetter, let scalar = character.unicodeScalars.first else { return false }
+        switch scalar.value {
+        case 0x41...0x5A, 0x61...0x7A, 0xC0...0x24F, 0x1E00...0x1EFF, 0xFF21...0xFF5A: return false
+        default: return true
+        }
+    }
+
+    private static func firstYear(in text: String) -> Int? {
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = yearGroupExpression.firstMatch(in: text, range: range),
+              let found = Range(match.range(at: 1), in: text), let number = Int(text[found]),
+              (1888...2100).contains(number) else { return nil }
+        return number
+    }
+
+    private static func matches(_ expression: NSRegularExpression, _ text: String) -> Bool {
+        expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    private static func replacing(_ expression: NSRegularExpression, in text: String, with template: String) -> String {
+        expression.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template
+        )
+    }
+
+    /// Dated fixtures (`20.03.25`, `2024-05-25`), `A vs B`, and the leagues, series and formats TMDB does not list.
+    private static let eventExpression = try! NSRegularExpression(
+        pattern: #"\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b|\b\d{4}[-.]\d{2}[-.]\d{2}\b|\s(?:vs?\.?|v)\s"#
+            + #"|\b(?:WWE|AEW|UFC|NBA|NFL|NHL|MLB|F1|Formula 1|Formule 1|Grand Prix|MotoGP|WRC|Rallye|Giro"#
+            + #"|Trailer|Awards?|Live in|Concert|Highlights|Qualifying|Qualifications|Gruppenphase|WM 20\d\d)\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let oddPrefixExpression = try! NSRegularExpression(pattern: #"^[A-Z]{2,3}=[A-Z]{2,3}\s+-\s+"#)
+    private static let yearGroupExpression = try! NSRegularExpression(pattern: #"\((\d{4})\)"#)
+    /// `(2024)`, `(1393)`, `( PK)`, `(pk)`: groups that are not part of a title.
+    private static let groupExpression = try! NSRegularExpression(
+        pattern: #"\(\s*(?:\d{4}|[A-Za-z]{2})\s*\)"#
+    )
 }
