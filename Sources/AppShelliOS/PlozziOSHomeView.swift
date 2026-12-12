@@ -4258,6 +4258,14 @@ struct PlozziOSScreenshotRouter: View {
             director.navigateToItem?(item)
             await director.awaitArrival(after: checkpoint)
 
+        case let .seerr(title):
+            guard let item = try? await appModel.seerService.search(title).first(where: { $0.kind == .movie })
+            else { return notFound }
+            await popToRoot()
+            let checkpoint = director.arrivalCheckpoint()
+            director.navigateToItem?(item)
+            await director.awaitArrival(after: checkpoint)
+
         case let .person(title, name):
             guard let item = await find(title) else { return notFound }
             // The cast list belongs to the detail page's fetch, so read the person
@@ -4469,7 +4477,6 @@ private struct PlozziOSScreenshotPlaybackRegistration: ViewModifier {
         #endif
     }
 }
-#endif
 
 /// Presentation telemetry for Home, kept out of the page body.
 ///
@@ -4509,4 +4516,5 @@ private struct HomePresentationDiagnostics: ViewModifier {
             }
     }
 }
+#endif
 

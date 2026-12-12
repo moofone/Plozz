@@ -42,7 +42,7 @@ public struct ProfileSourcesView: View {
     }
 
     public var body: some View {
-        let accounts = scope.accounts.filter { scope.isAccountIncludedInActiveProfile($0.id) }
+        let accounts = Self.listedAccounts(scope.accounts.filter { scope.isAccountIncludedInActiveProfile($0.id) })
         let formatScope = FormatSearchScope(
             profileID: scope.activeProfile.id,
             accounts: accounts.filter { $0.server.provider == .iptv },
@@ -135,6 +135,15 @@ public struct ProfileSourcesView: View {
                 enrolledNames.removeAll()
             }
         }
+    }
+
+    /// On Apple TV, IPTV providers are managed only in Live TV settings (TV Sources); Sources lists the media servers.
+    static func listedAccounts(_ accounts: [Account]) -> [Account] {
+        #if os(tvOS)
+        accounts.filter { $0.server.provider != .iptv }
+        #else
+        accounts
+        #endif
     }
 
     private func resolveFormatSearch(_ requestScope: FormatSearchScope) {

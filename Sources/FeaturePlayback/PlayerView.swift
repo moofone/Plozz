@@ -89,6 +89,8 @@ public struct PlayerView: View {
     /// around it (with a timeout so it can never strand on black).
     @State private var localTransition = HDRTransitionModel()
     private var hdrTransition: HDRTransitionModel { viewModel.onDemandVeil ?? localTransition }
+    /// The Sonos speaker session for this player; the transport reads it from here.
+    @State private var sonos = SonosPlaybackHolder()
     @Environment(\.locale) private var locale
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.dismiss) private var dismiss
@@ -121,9 +123,14 @@ public struct PlayerView: View {
     }
 
 
+    /// Which sound profile fits the title, once it is known.
+    private var sonosKind: SonosProfileKind? {
+        viewModel.currentItemKind.map(SonosPlaybackStart.profileKind(for:))
+    }
+
     public var body: some View {
         configuredPlayerStack
-        .modifier(SpatialBoostAlert(prompt: viewModel.controls.audioEffects.spatialBoostPrompt, resolve: viewModel.resolveSpatialBoost))
+        .sonosPlayback(sonos, kind: sonosKind, transportVisible: false, hostsToast: false)
         #if canImport(UIKit)
         .transientStatusOverlay(presenter: discStatus, palette: themePalette)
         .onChange(of: discNotice, initial: true) { _, notice in
@@ -476,7 +483,8 @@ public struct PlayerView: View {
                         player: viewModel,
                         palette: themePalette,
                         actions: actions,
-                        onExitToSurface: onExitToSurface
+                        onExitToSurface: onExitToSurface,
+                        sonos: sonos
                     ))
                 },
                 makeSkipButton: { model, onSkip, onDismiss, onPlayPause in

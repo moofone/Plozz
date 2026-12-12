@@ -1,0 +1,612 @@
+#if os(tvOS)
+import CoreModels
+import CoreUI
+import FeatureLiveTVCore
+import SwiftUI
+import UIKit
+
+/// What the glass hero and its heading need from the screen: plain values and
+/// closures, so the hero stays a view and the screen keeps the state.
+struct PrototypeGlassHeroInputs {
+    /// "My Channels", or the category/filters in effect.
+    var headingTitle: String
+    /// The visible channel count, already short-formatted.
+    var headingCount: String
+    var isHeadingOpen: Bool
+    var openHeading: () -> Void
+    /// The guide's focus scope, and whether the heading is where focus returns when the tray closes.
+    var focusScope: Namespace.ID?
+    var prefersFocus = false
+    var navigation: PrototypeGuideMenuRowNavigation?
+    var isPlaying: Bool
+    /// The model's clock: what is on, ended or still to come is derived from it, never from a date captured earlier.
+    var now: Date
+    var isFavorite: Bool
+    var toggleFavorite: () -> Void
+    /// Nil hides Multiview (nothing to add to, or already choosing channels).
+    var multiview: (() -> Void)?
+    var info: () -> Void
+    /// The focused programme starts later and has a reminder: the meta line adds a filled bell (no words).
+    var hasReminder = false
+    /// A picture plays under the guide on its glass sheet: the text column sits on a soft shade (mockup Plozz-like `.herofree`).
+    var glassBacking = false
+}
+
+/// The tvOS hero: text and buttons only, on the right half, with the guide's
+/// heading on the left of the same line. Nothing connects until Watch.
+struct PrototypeGlassHero: View {
+    let channel: LiveTVPrototypeChannel?
+    let program: LiveTVPrototypeProgram?
+    let layout: PrototypePreviewLayout
+    let inputs: PrototypeGlassHeroInputs
+    let watch: () -> Void
+    var watchTitle: LocalizedStringResource?
+    @Environment(\.locale) private var locale
+    @Environment(\.liveTVGlassLayout) private var glass
+
+    /// The 1080p sizes; the layout tokens scale them (`LiveTVGlassLayout.ui`).
+    static let columnWidth: CGFloat = 680
+    static let buttonHeight: CGFloat = 60
+    /// The action buttons' type (Watch and its time left), shared by the guide's heading pill on the same line.
+    static let buttonFontSize: CGFloat = 27
+    /// The secondary words' ink beside a button's title ("7m left", the heading's count).
+    static let buttonSecondaryOpacity = 0.62
+    /// The heading's capsule sits on the button line: the same height and centre as Watch.
+    static let headingDrop: CGFloat = 0
+    /// The mockup's hero block ends above the guide's top (`heroBottomGap`, and the sheet's drop while it is shown); the browse layout
+    /// adds the section gap.
+    static func bottomInset(_ glass: LiveTVGlassLayout) -> CGFloat { glass.guideTop - glass.heroBlockBottom - PrototypeLayout.sectionGap }
+
+    /// The shade behind the text while a picture plays (mockup Plozz-like `.herofree`, the design's default since `hp=1` became the
+    /// option): no panel and no edge, a 50% black rounded shape reaching 70 px above/below and 90 px either side of the text, radius
+    /// 120 px, blurred 46 px, all at the hero's scale. Static, so nothing samples the picture behind it.
+    struct Shade: Equatable {
+        var vertical: CGFloat, horizontal: CGFloat, cornerRadius: CGFloat, blur: CGFloat
+        static let opacity = 0.5
+    }
+    static func shade(_ glass: LiveTVGlassLayout) -> Shade {
+        Shade(vertical: glass.ui(70), horizontal: glass.ui(90), cornerRadius: glass.ui(120), blur: glass.ui(46))
+    }
+    /// How far the heading's capsule bottom hangs below the hero block's bottom: Plozz-like puts it level with the panel's own.
+    static func headingDropPoints(_ glass: LiveTVGlassLayout, onSheet: Bool) -> CGFloat {
+        onSheet ? PrototypePlayingGlass.headingDrop * glass.pixelScale : glass.ui(headingDrop)
+    }
+    /// Padding that puts the heading capsule's left edge on screen at the name's line (130 at 1080p), or, on the glass sheet, at the
+    /// sheet's own left edge (mockup `leftAt: -20`).
+    static func headingLeadingInset(_ layout: PrototypePreviewLayout, glass: LiveTVGlassLayout, onSheet: Bool) -> CGFloat {
+        guard onSheet else { return layout.glassHeadingLeadingInset }
+        let screenX = glass.leadingInset - PrototypePlayingGlass.sheetPadding * glass.pixelScale
+        return screenX - (layout.contentFrame.minX - layout.bounds.minX)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            // The open tray draws its own copy of the pill in its top slot.
+            PrototypeGlassHeading(inputs: inputs, items: menuItems)
+                .opacity(inputs.isHeadingOpen ? 0 : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Placed the same whether or not a picture plays (`glassBacking` only changes the look), so playback doesn't move it.
+                .padding(.leading, Self.headingLeadingInset(layout, glass: glass, onSheet: false))
+                // The name and its count sit in the buttons' row.
+                .offset(y: Self.headingDropPoints(glass, onSheet: false))
+            column
+                .frame(width: glass.ui(Self.columnWidth), alignment: .leading)
+                .background { if inputs.glassBacking { backing } }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, layout.glassHeroTrailingInset)
+        }
+        .padding(.bottom, Self.bottomInset(glass))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    }
+
+    /// Drawn outside the column's frame, so the text keeps its place with or without it.
+    private var backing: some View {
+        let shade = Self.shade(glass)
+        return RoundedRectangle(cornerRadius: shade.cornerRadius, style: .continuous)
+            .fill(Color.black.opacity(Shade.opacity))
+            .padding(.vertical, -shade.vertical)
+            .padding(.horizontal, -shade.horizontal)
+            .blur(radius: shade.blur)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var column: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let program {
+                Text(verbatim: program.title)
+                    .font(.system(size: glass.ui(52), weight: .bold))
+                    .tracking(-0.022 * glass.ui(52))
+                    .lineLimit(1)
+                metaLine(for: program)
+                if let description = Self.description(of: program) {
+                    // Two lines (`.adesc`). The hero's height is fixed, so the text must not give its lines up to fit.
+                    Text(verbatim: description)
+                        .font(.system(size: glass.ui(25)))
+                        .lineSpacing(glass.ui(25) * 0.3)
+                        .foregroundStyle(.white.opacity(PrototypePlayingGlass.heroDescriptionOpacity))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, glass.ui(12))
+                }
+            } else if let channel {
+                // Mockup `appleHero` without a programme: only the line saying so, then the buttons. The channel's name and labels
+                // are the guide row's (no title, no tags here).
+                Text(channel.eventSlot?.isIdle == true ? "No event" : "No guide information")
+                    .font(.system(size: glass.ui(25)))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(1)
+            }
+            buttons
+                .padding(.top, glass.ui(26))
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.45), radius: glass.ui(10), y: 1)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Mockup `appleHero`: one line holding the time (only when the programme is not on now), the episode, then the
+    /// programme's labels (category, language, resolution). Nothing on it leaves an empty line out.
+    @ViewBuilder
+    private func metaLine(for program: LiveTVPrototypeProgram) -> some View {
+        let words = Self.metaWords(for: program, now: inputs.now, ended: actions.showsEndedLabel, locale: locale)
+        let labels = Self.programmeLabels(for: program, channel: channel)
+        let hasReminder = inputs.hasReminder && program.start > inputs.now
+        if words != nil || !labels.isEmpty || hasReminder {
+            HStack(spacing: glass.ui(12)) {
+                if let words {
+                    Text(verbatim: words)
+                        .font(.system(size: glass.ui(25)))
+                        .foregroundStyle(.white.opacity(PrototypePlayingGlass.heroMetaOpacity))
+                        .lineLimit(1)
+                        .layoutPriority(-1)
+                }
+                if !labels.isEmpty {
+                    LiveTVGlassTagRow(texts: labels, fontSize: glass.ui(20)).fixedSize()
+                }
+                if hasReminder {
+                    // The filled bell alone says it (owner, 24 Nov); the words stay for VoiceOver.
+                    Image(systemName: "bell.fill")
+                        .font(.system(size: glass.ui(25), weight: .semibold))
+                        .fixedSize()
+                        .accessibilityLabel(Text("Reminder set"))
+                        .accessibilityIdentifier("live-tv-hero-reminder")
+                }
+            }
+            .padding(.top, glass.ui(6))
+        }
+    }
+
+    /// "8:00 – 8:30 PM · Season 2, Episode 4". On now the time left is in the Watch button, so the line keeps only the
+    /// episode; "Ended" comes first once it is over. A 24/7 loop has no times to read: its words are the loop tag.
+    static func metaWords(for program: LiveTVPrototypeProgram, now: Date, ended: Bool, locale: Locale) -> String? {
+        if program.isContinuousLoop { return LiveTVPrototypeProgram.loopTag }
+        let isOnNow = program.start <= now && now < program.end
+        let range = isOnNow && !ended ? "" :
+            "\(program.start.formatted(.dateTime.hour().minute().locale(locale))) – \(program.end.formatted(.dateTime.hour().minute().locale(locale)))"
+        let parts = [ended ? String(localized: "Ended") : "", range, program.subtitle].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The programme's own facts as labels (`progFacts`): its category from the listing, then the feed's language and
+    /// resolution. The channel's country is the guide row's, not the programme's.
+    static func programmeLabels(for program: LiveTVPrototypeProgram, channel: LiveTVPrototypeChannel?) -> [String] {
+        let category = program.details?.categories.lazy
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        var feed: [String] = []
+        if let channel {
+            let tags = channel.tags.filter { if case .country = $0 { false } else { true } }
+            feed = IPTVChannelTag.displayTexts(for: tags, measured: channel.measuredResolution())
+        }
+        return (category.map { [$0] } ?? []) + feed
+    }
+
+    /// The synopsis alone: the episode is already on the meta line.
+    static func description(of program: LiveTVPrototypeProgram) -> String? {
+        guard let text = program.details?.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return nil }
+        return text
+    }
+
+    private var actions: LiveTVHeroActions {
+        LiveTVHeroActions(program: program, isPlayingChannel: inputs.isPlaying, now: inputs.now)
+    }
+
+    /// The menu row's stops that can take focus now: the same set the views below draw.
+    private var menuItems: [LiveTVMenuRowItem] {
+        LiveTVMenuRowNavigation.items(
+            hasChannel: channel != nil,
+            showsMultiview: actions.showsMultiview && inputs.multiview != nil,
+            primary: actions.primary,
+            watchIsEnabled: channel?.eventSlot?.isIdle != true)
+    }
+
+    /// The hero column's stops of the menu row, after the heading: Watch, Multiview, Favourite, Info.
+    private var buttons: some View {
+        HStack(spacing: glass.ui(16)) {
+            if channel != nil {
+                PrototypeGuideMenuRowFocus(
+                    content: HStack(spacing: glass.ui(16)) {
+                        if actions.primary != .none {
+                            watchButton(now: inputs.now).menuRowFocus(.watch, inputs.navigation)
+                        }
+                        if menuItems.contains(.multiview), let multiview = inputs.multiview {
+                            PrototypeGlassIconButton(
+                                symbol: "rectangle.split.2x2", label: "Add to Multiview", glass: glass, action: multiview)
+                                .accessibilityIdentifier(LiveTVMenuRowItem.multiview.accessibilityIdentifier)
+                                .menuRowFocus(.multiview, inputs.navigation)
+                        }
+                        PrototypeGlassIconButton(
+                            symbol: inputs.isFavorite ? "star.fill" : "star",
+                            label: inputs.isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                            glass: glass, action: inputs.toggleFavorite)
+                            .accessibilityIdentifier(LiveTVMenuRowItem.favourite.accessibilityIdentifier)
+                            .menuRowFocus(.favourite, inputs.navigation)
+                        PrototypeGlassIconButton(
+                            symbol: "info.circle", label: "Channel Details", glass: glass, action: inputs.info)
+                            .accessibilityIdentifier(LiveTVMenuRowItem.info.accessibilityIdentifier)
+                            .menuRowFocus(.info, inputs.navigation)
+                    },
+                    navigation: inputs.navigation, items: menuItems)
+            }
+        }
+        .frame(height: glass.ui(Self.buttonHeight))
+    }
+
+    private func watchButton(now: Date) -> some View {
+        let title = watchTitle == nil ? LiveTVWatchTitle.resolve(primary: actions.primary) : nil
+        let isOnNow = program.map { $0.start <= now && now < $0.end } ?? false
+        let left = title?.showsTimeLeft == true && isOnNow && program?.isContinuousLoop != true ? program.flatMap {
+            LiveTVGlassFormatting.leftShort(remaining: $0.end.timeIntervalSince(now))
+        } : nil
+        return Button(action: watch) {
+            HStack(spacing: glass.ui(10)) {
+                Image(systemName: watchTitle == nil ? "play.fill" : "rectangle.split.2x2")
+                    .font(.system(size: glass.ui(24), weight: .semibold))
+                if let watchTitle {
+                    Text(watchTitle)
+                } else if let title {
+                    Self.text(for: title)
+                    if let left {
+                        Text(left).opacity(Self.buttonSecondaryOpacity)
+                    }
+                }
+            }
+            .font(.system(size: glass.ui(Self.buttonFontSize), weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, glass.ui(28))
+            .frame(minWidth: glass.ui(Self.buttonHeight), minHeight: glass.ui(Self.buttonHeight))
+        }
+        .disabled(channel?.eventSlot?.isIdle == true)
+        .buttonStyle(PrototypeGlassHeroButtonStyle())
+        .accessibilityLabel(watchTitle.map { Text($0) } ?? title.map { Self.text(for: $0) } ?? Text("Watch"))
+        .accessibilityIdentifier(LiveTVMenuRowItem.watch.accessibilityIdentifier)
+    }
+
+    private static func text(for title: LiveTVWatchTitle) -> Text {
+        switch title {
+        case .watch: Text("Watch")
+        case .resume: Text("Resume")
+        case .watchLive: Text("Watch Live")
+        }
+    }
+}
+
+/// One 60 pt control. Glass at rest; focus turns it into a white capsule with black ink. Watch, Multiview, Favourite and Info
+/// are all this one style.
+struct PrototypeGlassHeroButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.plozzReduceTransparency) private var reduceTransparency
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isFocused ? Color.black : Color.white)
+            .background { PrototypeGlassPillBackground(isSolid: isFocused, reduceTransparency: reduceTransparency) }
+            .scaleEffect(isFocused ? 1.07 : (configuration.isPressed ? 0.97 : 1))
+            .animation(.easeOut(duration: 0.18), value: isFocused)
+    }
+}
+
+private struct PrototypeGlassPillBackground: View {
+    let isSolid: Bool
+    let reduceTransparency: Bool
+
+    @ViewBuilder var body: some View {
+        if isSolid {
+            Capsule().fill(Color.white)
+        } else if reduceTransparency {
+            Capsule().fill(Color.white.opacity(0.22))
+        } else if #available(tvOS 26.0, *) {
+            Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
+        } else {
+            Capsule().fill(.ultraThinMaterial)
+        }
+    }
+}
+
+/// Takes its layout tokens as a value: it is drawn inside the menu row's focus host, which does not carry the environment.
+private struct PrototypeGlassIconButton: View {
+    let symbol: String
+    let label: LocalizedStringKey
+    let glass: LiveTVGlassLayout
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: glass.ui(26), weight: .semibold))
+                .frame(width: glass.ui(PrototypeGlassHero.buttonHeight), height: glass.ui(PrototypeGlassHero.buttonHeight))
+        }
+        .buttonStyle(PrototypeGlassHeroButtonStyle())
+        .accessibilityLabel(Text(label))
+    }
+}
+
+/// The guide's heading: the filter's name in bold with a grey chevron, and under it the channel count in small grey type, both
+/// inside the buttons' row (Watch's height, on its line). Text only at rest; focus lifts the block onto glass whose padding
+/// reaches left so the name lines up with the channel numbers below. `items` are the stops of the menu row it belongs to (just
+/// the heading when it stands alone).
+struct PrototypeGlassHeading: View {
+    /// The name (1080p `ui` sizes): a little larger than Watch's type, bold.
+    static let fontSize: CGFloat = 30
+    /// The count beside the name, smaller, baseline-aligned with it, in the hero's secondary ink.
+    static let countFontSize: CGFloat = 24
+    static let countGap: CGFloat = 10
+    /// The focusable block: Watch's height, so it sits in the buttons' row.
+    static let height = PrototypeGlassHero.buttonHeight
+    static let chevronGap: CGFloat = 8
+    static let chevronSize: CGFloat = 20
+    /// The block's padding either side of its text, so the name stays on the plate numbers' line.
+    static let horizontalPadding: CGFloat = 22
+    /// The block's centre above the buttons' bottom line (the open filter list is placed by it).
+    static var centerAboveButtonsBottom: CGFloat { height / 2 }
+    let inputs: PrototypeGlassHeroInputs
+    var items: [LiveTVMenuRowItem] = [.heading]
+    @Environment(\.liveTVGlassLayout) private var glass
+
+    var body: some View {
+        PrototypeGuideMenuRowFocus(
+            content: PrototypeGlassHeadingButton(inputs: inputs, glass: glass).menuRowFocus(.heading, inputs.navigation),
+            navigation: inputs.navigation, items: items)
+        .modifier(PrototypeGlassHeadingFocusPreference(scope: inputs.focusScope, prefers: inputs.prefersFocus))
+    }
+}
+
+private struct PrototypeGlassHeadingButton: View {
+    let inputs: PrototypeGlassHeroInputs
+    let glass: LiveTVGlassLayout
+
+    var body: some View {
+        Button(action: inputs.openHeading) {
+            // The name in bold, the smaller count beside it (baseline-aligned), then the chevron, in the ink of Watch's time left.
+            HStack(spacing: glass.ui(PrototypeGlassHeading.chevronGap)) {
+                HStack(alignment: .firstTextBaseline, spacing: glass.ui(PrototypeGlassHeading.countGap)) {
+                    Text(verbatim: inputs.headingTitle)
+                        .lineLimit(1)
+                    Text(verbatim: inputs.headingCount)
+                        .font(.system(size: glass.ui(PrototypeGlassHeading.countFontSize), weight: .medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .opacity(PrototypeGlassHero.buttonSecondaryOpacity)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: glass.ui(PrototypeGlassHeading.chevronSize), weight: .semibold))
+                    .rotationEffect(.degrees(inputs.isHeadingOpen ? 180 : 0))
+                    .opacity(PrototypeGlassHero.buttonSecondaryOpacity)
+            }
+            .font(.system(size: glass.ui(PrototypeGlassHeading.fontSize), weight: .bold))
+            .padding(.horizontal, glass.ui(PrototypeGlassHeading.horizontalPadding))
+            .frame(height: glass.ui(PrototypeGlassHeading.height))
+        }
+        .buttonStyle(PrototypeGlassHeadingStyle())
+        .accessibilityLabel(Text(verbatim: inputs.headingTitle))
+        .accessibilityValue(Text("\(inputs.headingCount) channels"))
+        .accessibilityIdentifier(LiveTVMenuRowItem.heading.accessibilityIdentifier)
+    }
+}
+
+/// What the menu row needs from the screen: where focus is, and the routes out of the row.
+struct PrototypeGuideMenuRowNavigation {
+    /// The row's focused stop (nil while focus is elsewhere).
+    let focus: FocusState<LiveTVMenuRowItem?>.Binding
+    /// Left from the heading (R1); nil when there is no sidebar.
+    let openSidebar: (() -> Void)?
+    /// Down and Back leave the row for the guide (R4, R6).
+    let requestPlate: (PrototypeGuidePlateRequest) -> Void
+}
+
+extension View {
+    @ViewBuilder fileprivate func menuRowFocus(
+        _ item: LiveTVMenuRowItem, _ navigation: PrototypeGuideMenuRowNavigation?
+    ) -> some View {
+        if let navigation { focused(navigation.focus, equals: item) } else { self }
+    }
+}
+
+/// Hosts a part of the menu row in the focus host that routes its presses (see `LiveTVMenuRowNavigation`), and makes Back
+/// there open the rail (R6), or return to the guide where there is none. Without navigation the content is drawn as it is.
+struct PrototypeGuideMenuRowFocus<Content: View>: View {
+    let content: Content
+    let navigation: PrototypeGuideMenuRowNavigation?
+    let items: [LiveTVMenuRowItem]
+
+    @ViewBuilder var body: some View {
+        if let navigation {
+            PrototypeGuideMenuRowFocusHost(
+                content: content.onExitCommand {
+                    // The press is spent here; the shell's own Back (the sidebar) ignores it.
+                    TVBackConsumption.closePanel("menuRow") {
+                        if let openSidebar = navigation.openSidebar { openSidebar() } else { navigation.requestPlate(.lastFocusedItem) }
+                    }
+                },
+                navigation: navigation,
+                route: LiveTVMenuRowNavigation(items: items, canOpenSidebar: navigation.openSidebar != nil))
+        } else {
+            content
+        }
+    }
+}
+
+/// Scope directional vetoes to the menu row alone. SwiftUI's move command can
+/// be bypassed when UIKit already has a spatial target (notably on Down).
+private struct PrototypeGuideMenuRowFocusHost<Content: View>: UIViewControllerRepresentable {
+    let content: Content
+    let navigation: PrototypeGuideMenuRowNavigation
+    let route: LiveTVMenuRowNavigation
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller(rootView: AnyView(EmptyView()))
+        controller.safeAreaRegions = []
+        updateUIViewController(controller, context: context)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        let environment = context.environment
+        controller.navigation = environment.isEnabled && !environment.accessibilityVoiceOverEnabled ? navigation : nil
+        controller.route = route
+        controller.isRTL = environment.layoutDirection == .rightToLeft
+        controller.rootView = AnyView(content
+            .environment(\.isEnabled, environment.isEnabled)
+            .environment(\.layoutDirection, environment.layoutDirection)
+            .environment(\.colorScheme, environment.colorScheme)
+            .environment(\.locale, environment.locale)
+            .environment(\.liveTVGlassLayout, environment.liveTVGlassLayout)
+            .environment(\.plozzReduceTransparency, environment.plozzReduceTransparency))
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: Controller, context: Context) -> CGSize? {
+        uiViewController.sizeThatFits(in: proposal.replacingUnspecifiedDimensions(by: .init(width: 1_920, height: 1_080)))
+    }
+
+    final class Controller: UIHostingController<AnyView>, HorizontalNavigationInputOwning {
+        var navigation: PrototypeGuideMenuRowNavigation?
+        var route = LiveTVMenuRowNavigation(items: [], canOpenSidebar: false)
+        var isRTL = false
+        /// The row routes Left and Right itself (including the sidebar), so the shell's edge fallback stays out of it.
+        var ownsHorizontalNavigationInput: Bool { navigation != nil }
+        private var pendingMove = false
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(focusMovementFailed(_:)),
+                name: UIFocusSystem.movementDidFailNotification, object: nil
+            )
+        }
+
+        override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+            !redirect(context) && super.shouldUpdateFocus(in: context)
+        }
+
+        @objc private func focusMovementFailed(_ notification: Notification) {
+            guard let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey]
+                    as? UIFocusUpdateContext else { return }
+            _ = redirect(context)
+        }
+
+        private func direction(of heading: UIFocusHeading) -> LiveTVMenuRowNavigation.Direction? {
+            let leading: UIFocusHeading = isRTL ? .right : .left
+            let trailing: UIFocusHeading = isRTL ? .left : .right
+            switch heading {
+            case leading: return .leading
+            case trailing: return .trailing
+            case .up: return .up
+            case .down: return .down
+            default: return nil
+            }
+        }
+
+        /// True when the press is the row's: the engine's own move is vetoed, and the routed one (if any) is made once the
+        /// veto has returned, if focus is still where the press began.
+        private func redirect(_ context: UIFocusUpdateContext) -> Bool {
+            guard let navigation, let previous = context.previouslyFocusedItem,
+                  NativeFocusRegion.contains(previous, in: view),
+                  let direction = direction(of: context.focusHeading),
+                  let item = navigation.focus.wrappedValue,
+                  let epoch = DetailTransitionNavigation.navigationInputEpoch(in: view) else { return false }
+            let action: () -> Void
+            switch route.move(from: item, direction) {
+            case .native: return false
+            // Up, and Right on the last stop: the press is spent and focus stays.
+            case .stay: return true
+            case let .focus(next): action = { navigation.focus.wrappedValue = next }
+            case .openSidebar:
+                guard let openSidebar = navigation.openSidebar else { return false }
+                action = openSidebar
+            case .returnToGuide: action = { navigation.requestPlate(.lastFocusedItem) }
+            }
+            guard !pendingMove else { return true }
+            pendingMove = true
+            DispatchQueue.main.async { [weak self, weak previous] in
+                guard let self else { return }
+                pendingMove = false
+                guard navigation.focus.wrappedValue == item, self.navigation != nil, let previous,
+                      UIFocusSystem.focusSystem(for: view)?.focusedItem === previous,
+                      DetailTransitionNavigation.navigationInputEpoch(in: view) == epoch else { return }
+                action()
+            }
+            return true
+        }
+    }
+}
+
+private struct PrototypeGlassHeadingFocusPreference: ViewModifier {
+    let scope: Namespace.ID?
+    let prefers: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let scope { content.prefersDefaultFocus(prefers, in: scope) } else { content }
+    }
+}
+
+private struct PrototypeGlassHeadingStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.plozzReduceTransparency) private var reduceTransparency
+
+    /// At rest the heading is text and its chevron only; focus lifts it onto a capsule of system glass. Reduce Transparency and
+    /// systems without Liquid Glass keep the solid white capsule with black ink.
+    private var focusUsesGlass: Bool {
+        guard !reduceTransparency else { return false }
+        if #available(tvOS 26.0, *) { return true }
+        return false
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isFocused && !focusUsesGlass ? Color.black : Color.white)
+            .background {
+                if isFocused {
+                    // The buttons' shape: a capsule of their height.
+                    if focusUsesGlass, #available(tvOS 26.0, *) {
+                        Capsule().fill(.clear).glassEffect(.regular.tint(.white.opacity(0.12)), in: Capsule())
+                    } else {
+                        Capsule().fill(Color.white)
+                    }
+                }
+            }
+            .shadow(color: .black.opacity(isFocused ? 0 : 0.45), radius: 10, y: 1)
+            .scaleEffect(isFocused ? 1.07 : 1)
+            .animation(.easeOut(duration: 0.18), value: isFocused)
+    }
+}
+
+extension PrototypePreviewLayout {
+    /// Screen x of the heading capsule's edge: the name lines up with the plate numbers (130 at 1080p).
+    var glassHeadingScreenX: CGFloat { glass.headingLeadingX }
+    /// The hero's right edge, inset from the screen edge like the guide's.
+    var glassHeroScreenMaxXInset: CGFloat { glass.trailingInset }
+
+    /// Padding that puts the heading capsule at `glassHeadingScreenX` on screen;
+    /// negative when the content frame starts to its right.
+    var glassHeadingLeadingInset: CGFloat {
+        glassHeadingScreenX - (contentFrame.minX - bounds.minX)
+    }
+
+    /// Padding that pulls the hero column's right edge in to `glassHeroScreenMaxXInset` from the screen edge.
+    var glassHeroTrailingInset: CGFloat {
+        max(0, contentFrame.maxX - (bounds.maxX - glassHeroScreenMaxXInset))
+    }
+}
+#endif

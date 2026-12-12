@@ -247,7 +247,7 @@ class RepositoryCoverageTests(unittest.TestCase):
     def guide_update_coverage_fixture(self):
         guide = copy.deepcopy(next(
             item for item in self.inventory
-            if item["name"] == "LiveTVGuidePreferences"
+            if item["name"] == "LiveTVGuideRefreshRows"
             and item["file"] == "Sources/FeatureSettings/LiveTVSettingsView.swift"
         ))
         guide["calls"] = []
@@ -257,7 +257,7 @@ class RepositoryCoverageTests(unittest.TestCase):
         picker, = [item for item in guide["controls"] if item["kind"] == "Picker"]
         self.assertEqual(picker["anchors"], [])
         key = GUARD.control_key(guide, picker)
-        self.assertEqual(key, 'Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuidePreferences|body|Picker|"Refresh while open"')
+        self.assertEqual(key, 'Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuideRefreshRows|body|Picker|"Refresh while open"')
         catalog = component("SettingsSearchCatalog", "Sources/CoreModels/SettingsSearch.swift")
         catalog["registrations"] = [
             registration for item in self.inventory for registration in item["registrations"]
@@ -280,7 +280,7 @@ class RepositoryCoverageTests(unittest.TestCase):
         del policy["exclusions"][key]
         errors = GUARD.check(inventory, policy)
         self.assertEqual(len(errors), 1)
-        self.assertIn('unregistered LiveTVGuidePreferences.body Picker "Refresh while open"', errors[0])
+        self.assertIn('unregistered LiveTVGuideRefreshRows.body Picker "Refresh while open"', errors[0])
 
     def test_live_guide_update_registration_rejects_stale_or_inexact_counts(self):
         for mutation in ("removed", "duplicated", "widened-count"):
@@ -317,7 +317,7 @@ class RepositoryCoverageTests(unittest.TestCase):
         names = {
             "PlozziOSAppearanceSettingsView", "TrailersAndMusicSettingsView",
             "PlozziOSMyLibrariesContent", "MyLibrariesContentView",
-            "HomeEditorAutosavingNameInput", "HomeEditorSaveAction", "HomeRowNameEditor",
+            "HomeEditorAutosavingNameInput", "HomeEditorSaveAction", "HomeRowFieldsEditor", "HomeRowNameField",
             "HomeRowRemoveAction", "NavigationNameEditor", "ServerProviderChoices",
             "CollectionSectionSettingsView", "CardCaptionCustomizationContent",
             "ProfileSourcesView", "ProfileSourceDetail", "SMBProfileLibrarySection",

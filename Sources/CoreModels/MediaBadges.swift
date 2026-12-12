@@ -112,18 +112,18 @@ public struct MediaBadge: Hashable, Sendable, Identifiable {
 
 public extension MediaSourceMetadata {
     /// A single resolution-tier badge (`4K`, `1080p`, `720p`, `SD`) from the
-    /// video stream's pixel dimensions, or `nil` when no dimensions are known.
+    /// video stream's pixel dimensions. Without dimensions, the provider's
+    /// ``MediaSourceMetadata/declaredResolution`` when it states one, else `nil`.
     var resolutionBadge: MediaBadge? {
-        guard let video else { return nil }
         // Classify by effective lines (max of true height and the height this
         // width implies at 16:9) so letterboxed cinematic content — e.g. a
         // 1920×804 movie — reads by its real width (1080p) rather than its
         // cropped height (which would wrongly read 720p).
-        guard let lines = PlaybackDiagnostics.effectiveResolutionLines(
+        guard let video, let lines = PlaybackDiagnostics.effectiveResolutionLines(
             width: video.width,
             height: video.height
         ) else {
-            return nil
+            return declaredResolution.map { MediaBadge($0, style: .prominent) }
         }
         let label: String  // l10n:content — technical spec (resolution tier), never translated
         switch lines {

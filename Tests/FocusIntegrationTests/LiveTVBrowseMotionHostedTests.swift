@@ -15,12 +15,13 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        typealias Guide = PrototypeNativeGuideList<Int, Button<Text>>
+        typealias Guide = PrototypeNativeGuideList<Int, Button<Text>, Text>
         let controller = Guide.Controller()
         controller.parentView = Guide(
             rows: [.init(channelID: "channel")], scrollController: PrototypeGuideScrollController(),
-            scrolled: { _, _ in }, revision: { _ in 0 }, leadingExit: {}
-        ) { _ in Button("Channel") {} }
+            scrolled: { _, _ in }, revision: { _ in 0 }, leadingExit: {}, timelineWidth: 5_000, pinnedWidth: 140,
+            stationaryContent: { _ in Button("Channel") {} }, scrollingContent: { _ in Text("Programme") }
+        )
         controller.swiftUIEnvironment = EnvironmentValues()
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -1070,10 +1071,8 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
 
     private struct MixedGuidePage: View {
         let model: MixedGuideModel
-        @State private var selectedID: String?
-        @State private var selectedRowID: LiveTVGuideRowID?
+        @State private var selection = LiveTVGuideHeroSelection()
         @State private var railActive = false
-        @State private var focusedProgram: LiveTVPrototypeProgram?
         @State private var hasFocus = false
         @State private var guideOffset: TimeInterval = 0
         @State private var timelineOffset: CGFloat = 0
@@ -1088,8 +1087,8 @@ final class LiveTVBrowseMotionHostedTests: XCTestCase {
                 Color.red
             } guide: {
                 PrototypeBrowser(
-                    model: model.guide, imports: model.imports, selectedID: $selectedID,
-                    selectedRowID: $selectedRowID, railActive: $railActive, focusedProgram: $focusedProgram,
+                    model: model.guide, imports: model.imports, selection: selection,
+                    railActive: $railActive,
                     hasFocus: $hasFocus, topRequest: 0, nowRequest: 0, guideOffset: $guideOffset,
                     timeAnchor: .constant(model.guide.now), timelineOffset: $timelineOffset,
                     restoreFocusRequest: 0, isPresented: true, isRestoringFocus: false,

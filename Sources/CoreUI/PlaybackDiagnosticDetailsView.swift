@@ -39,6 +39,43 @@ public struct PlaybackDiagnosticDetailsView: View {
             + "\nplatform=\(platform)\nos_version=\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
     }
 
+    @ViewBuilder
+    private var reportContent: some View {
+        #if os(tvOS)
+        let lines = supportText.split(separator: "\n", omittingEmptySubsequences: false)
+        let blockSize = 6
+        let starts = Array(stride(from: 0, to: lines.count, by: blockSize))
+        // A single focus target taller than the viewport cannot be scrolled with the remote.
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(starts, id: \.self) { start in
+                reportBlock(lines[start..<min(start + blockSize, lines.count)].joined(separator: "\n"))
+                    .focusable()
+                    .accessibilityIdentifier(start == 0 ? "playback-diagnostic-report" : "playback-diagnostic-report-\(start)")
+            }
+        }
+        .focusSection()
+        #else
+        reportBlock(supportText)
+            #if os(iOS)
+            .textSelection(.enabled)
+            #endif
+            .accessibilityIdentifier("playback-diagnostic-report")
+        #endif
+    }
+
+    private func reportBlock(_ text: String) -> some View {
+        Text(verbatim: text)
+            #if os(tvOS)
+            .font(.system(.body, design: .monospaced))
+            #else
+            .font(.system(.callout, design: .monospaced))
+            #endif
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -70,22 +107,7 @@ public struct PlaybackDiagnosticDetailsView: View {
                         .accessibilityIdentifier("content-failure-retry")
                 }
                 submission?.form(for: report)
-                Text(verbatim: supportText)
-                    #if os(tvOS)
-                    .font(.system(.body, design: .monospaced))
-                    #else
-                    .font(.system(.callout, design: .monospaced))
-                    #endif
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(24)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
-                    #if os(iOS)
-                    .textSelection(.enabled)
-                    #elseif os(tvOS)
-                    .focusable()
-                    #endif
-                    .accessibilityIdentifier("playback-diagnostic-report")
+                reportContent
                 Text("Sharing is optional. This report excludes server addresses, credentials, account names, and media titles.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
