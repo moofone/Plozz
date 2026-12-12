@@ -90,7 +90,7 @@ final class SonosPlaybackSessionTests: XCTestCase {
         await session.refresh(announce: true)
         XCTAssertEqual(
             session.toast,
-            .volume(room: "Living Room", level: 14, isMuted: false, format: "Dolby Atmos", nightLimit: nil, nightUntil: nil)
+            .volume(room: "Living Room", level: 14, isMuted: false, badges: [], nightLimit: nil, nightUntil: nil)
         )
     }
 
@@ -103,7 +103,7 @@ final class SonosPlaybackSessionTests: XCTestCase {
         await session.poll(announce: true)
         XCTAssertEqual(
             session.toast,
-            .volume(room: "Living Room", level: 11, isMuted: false, format: "Dolby Atmos", nightLimit: nil, nightUntil: nil)
+            .volume(room: "Living Room", level: 11, isMuted: false, badges: [], nightLimit: nil, nightUntil: nil)
         )
     }
 
@@ -116,8 +116,39 @@ final class SonosPlaybackSessionTests: XCTestCase {
         session.receive(SonosVolumeEvent(volume: 16))
         XCTAssertEqual(
             session.toast,
-            .volume(room: "Living Room", level: 16, isMuted: false, format: "Dolby Atmos", nightLimit: nil, nightUntil: nil)
+            .volume(room: "Living Room", level: 16, isMuted: false, badges: [], nightLimit: nil, nightUntil: nil)
         )
+    }
+
+    func testTheToastNamesTheTitlesAudioNotTheSpeakersSignal() async {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        let session = session(fake)
+        let stereo = TrackMenuBuilder.audioBadges(for: MediaTrack(id: 1, kind: .audio, displayTitle: "English", codec: "aac", channels: 2))
+        XCTAssertEqual(stereo, [MediaBadge("AAC", style: .audio, detail: "2.0")])
+        session.contentBadges = stereo
+        await session.refresh(announce: true)
+        session.receive(SonosVolumeEvent(volume: 13))
+        XCTAssertEqual(
+            session.toast,
+            .volume(room: "Living Room", level: 13, isMuted: false, badges: stereo,
+                    nightLimit: nil, nightUntil: nil),
+            "The speaker input must not override the stereo track")
+        let surround = [MediaBadge("Dolby TrueHD", style: .dolby, detail: "7.1"), MediaBadge("Dolby Atmos", style: .dolby)]
+        session.contentBadges = surround
+        session.receive(SonosVolumeEvent(volume: 14))
+        XCTAssertEqual(
+            session.toast,
+            .volume(room: "Living Room", level: 14, isMuted: false, badges: surround,
+                    nightLimit: nil, nightUntil: nil))
+    }
+
+    func testOutsidePlaybackTheToastHasNoFormat() async {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        let session = session(fake)
+        await session.refresh(announce: true)
+        session.receive(SonosVolumeEvent(volume: 13))
+        guard case let .volume(_, _, _, badges, _, _)? = session.toast else { return XCTFail("no toast") }
+        XCTAssertTrue(badges.isEmpty)
     }
 
     func testToastIsSilentWhenVolumeOnScreenIsOff() async {

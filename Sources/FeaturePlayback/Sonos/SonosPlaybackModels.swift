@@ -57,11 +57,17 @@ struct SonosProfileLayer: Equatable {
 
 /// What the on-screen toast shows. Pure data: the view turns it into text.
 public enum SonosToast: Sendable, Equatable {
-    /// The speaker's level, with the format underneath when the user asked for it.
+    /// Only the selected audio track can describe the content, not the speaker input signal.
     case volume(
-        room: String, level: Int, isMuted: Bool, format: String?,
+        room: String, level: Int, isMuted: Bool, badges: [MediaBadge],
         nightLimit: Int?, nightUntil: String?
     )
     /// Night was switched on, and what it changed.
     case nightOn(until: String, nightSound: Bool, subLevel: Int?, volumeLimit: Int?)
 }
+
+#if canImport(UIKit)
+extension PlayerControlsModel {
+    var selectedAudioBadges: [MediaBadge] { audioOptions.first(where: \.isSelected)?.badges ?? [] }
+}
+#endif

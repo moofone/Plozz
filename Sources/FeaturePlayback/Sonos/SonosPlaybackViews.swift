@@ -112,8 +112,16 @@ public struct SonosVolumeToast: View {
     public init(_ toast: SonosToast) { self.toast = toast }
 
     public var body: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 10) {
             firstLine
+            if case let .volume(_, _, _, badges, _, _) = toast, !badges.isEmpty {
+                HStack(spacing: 12) {
+                    ForEach(badges) { MediaBadgeChip(badge: $0) }
+                }
+                .environment(\.metadataTextScale, 1)
+                .environment(\.mediaBadgeScale, SonosMetrics.line / 12.5)
+                .fixedSize()
+            }
             secondLine
         }
         .multilineTextAlignment(.center)
@@ -165,12 +173,8 @@ public struct SonosVolumeToast: View {
 
     private var fineParts: [Text] {
         switch toast {
-        case let .volume(_, _, _, format, nightLimit, nightUntil):
+        case let .volume(_, _, _, _, nightLimit, nightUntil):
             var parts: [Text] = []
-            if let format {
-                parts.append(Text(verbatim: format))
-                parts.append(Text("Plozz sends it unchanged"))
-            }
             if let nightLimit, let nightUntil {
                 parts.append(Text("Night until \(nightUntil), limit \(nightLimit)"))
             }
@@ -186,8 +190,11 @@ public struct SonosVolumeToast: View {
 
     private var accessibilityText: Text {
         switch toast {
-        case let .volume(room, level, isMuted, _, nightLimit, _):
-            let base = isMuted ? Text("\(room), muted, volume \(level)") : Text("\(room), volume \(level)")
+        case let .volume(room, level, isMuted, badges, nightLimit, _):
+            var base = isMuted ? Text("\(room), muted, volume \(level)") : Text("\(room), volume \(level)")
+            for badge in badges {
+                base = base + Text(verbatim: ", " + [badge.label, badge.detail].compactMap { $0 }.joined(separator: " "))
+            }
             if let nightLimit { return base + Text(", ") + Text("Night limit \(nightLimit)") }
             return base
         case let .nightOn(until, _, _, _):

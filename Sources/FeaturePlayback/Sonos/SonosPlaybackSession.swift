@@ -21,6 +21,7 @@ public final class SonosPlaybackSession {
     @ObservationIgnored public let player: SonosPlayer
     @ObservationIgnored public var showsVolume: Bool
     @ObservationIgnored public var showsFormat: Bool
+    @ObservationIgnored var contentBadges: [MediaBadge] = []
     /// Clock time Night lasts until, as shown ("07:00").
     @ObservationIgnored public var nightEnds: String
     @ObservationIgnored public var nightChanges: [SonosPlaybackChange]
@@ -211,7 +212,7 @@ public final class SonosPlaybackSession {
         guard let live else { return }
         present(.volume(
             room: player.roomName, level: live.volume, isMuted: live.isMuted,
-            format: showsFormat ? live.format : nil,
+            badges: showsFormat ? contentBadges : [],
             nightLimit: isNightOn ? nightChanges.first { $0.setting == .volume }?.value : nil,
             nightUntil: isNightOn ? nightEnds : nil
         ))

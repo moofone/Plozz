@@ -110,6 +110,9 @@ public struct PlayerView: View {
     public var body: some View {
         configuredPlayerStack
         .sonosPlayback(sonos, kind: sonosKind, transportVisible: false, hostsToast: false)
+        .onChange(of: viewModel.controls.selectedAudioBadges, initial: true) { _, badges in
+            sonos.contentBadges = badges
+        }
         #if canImport(UIKit)
         .transientStatusOverlay(presenter: discStatus, palette: themePalette)
         .onChange(of: discNotice, initial: true) { _, notice in
