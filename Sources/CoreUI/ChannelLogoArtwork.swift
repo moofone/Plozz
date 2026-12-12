@@ -101,7 +101,9 @@ public struct ChannelLogoArtwork: View {
     }
 
     public var body: some View {
-        if let logoURL, plozzChannelID == nil {
+        // `.plate` (Home, playback, multiview) draws the themed plate, which shows a warmed `HeroLogoMemo` logo synchronously.
+        // Only a bare style, or a cache-only row (`preparedArtworkCache`), takes the plateless guide path.
+        if let logoURL, plozzChannelID == nil, bareStyle != nil || preparedArtworkCache != nil {
             BareChannelLogo(
                 name: name, logoURL: logoURL, size: size, cornerRadius: cornerRadius,
                 artworkInset: artworkInset, qualityBadge: bareStyle?.badge,
