@@ -123,6 +123,54 @@ final class IPTVPlaybackRedirectTests: XCTestCase {
         }
     }
 
+    func testEpisodeFileSeeksReuseTheRedirectedDeliveryInsteadOfReenteringThePanel() async throws {
+        let leaseCount = OSAllocatedUnfairLock(initialState: 0)
+        let staleLease = OSAllocatedUnfairLock(initialState: false)
+        let media = Data(repeating: 7, count: 4_096)
+        let delivery = try IPTVTestHTTPServer { request in
+            if request.contains("/lease-1/"), staleLease.withLock({ $0 }) { return .init(status: 500) }
+            XCTAssertFalse(request.lowercased().contains("x-provider-key:"))
+            return .init(data: media, headers: ["Content-Type": "video/x-matroska"])
+        }
+        let deliveryURL = try await delivery.start()
+        addTeardownBlock { await delivery.stop() }
+        let panel = try IPTVTestHTTPServer { _ in
+            let lease = leaseCount.withLock { $0 += 1; return $0 }
+            return .init(status: 302, headers: [
+                "Location": deliveryURL.appendingPathComponent("lease-\(lease)/10.mkv").absoluteString
+            ])
+        }
+        let origin = try await panel.start().appendingPathComponent("series/viewer/fixture-password/10.mkv")
+        addTeardownBlock { await panel.stop() }
+        let proxy = try IPTVPlaybackProxy(
+            origin: origin, headers: ["X-Provider-Key": "fixture-key"], content: .onDemand
+        )
+        addTeardownBlock { await proxy.stop() }
+        let url = try await proxy.start()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        func get(_ range: String) async throws -> Int {
+            var request = URLRequest(url: url)
+            request.setValue(range, forHTTPHeaderField: "Range")
+            let (_, response) = try await session.data(for: request)
+            return try XCTUnwrap(response as? HTTPURLResponse).statusCode
+        }
+        let s0 = try await get("bytes=0-")
+        XCTAssertEqual(s0, 200)
+        let s1024 = try await get("bytes=1024-")
+        XCTAssertEqual(s1024, 200)
+        let s2048 = try await get("bytes=2048-")
+        XCTAssertEqual(s2048, 200)
+        let reentries = await panel.requestCount
+        XCTAssertEqual(reentries, 1, "Only the first request may enter the panel; seeks must use the delivery URL.")
+        // An expired/failed delivery lease is renewed once through the panel.
+        staleLease.withLock { $0 = true }
+        let s3072 = try await get("bytes=3072-")
+        XCTAssertEqual(s3072, 200)
+        let renewed = await panel.requestCount
+        XCTAssertEqual(renewed, 2)
+    }
+
     func testPlaybackRedirectsPreserveProviderURLsButNeverCrossOriginAccountHeaders() throws {
         let source = try XCTUnwrap(URL(string: "https://provider.example/live/viewer/fixture-password/10.m3u8"))
         var original = URLRequest(url: source)
