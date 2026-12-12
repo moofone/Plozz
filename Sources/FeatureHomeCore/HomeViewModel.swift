@@ -320,6 +320,31 @@ public final class HomeViewModel: HomeContentSnapshotProviding {
         }
     }
 
+    @ObservationIgnored private lazy var cachedServerInfo = accounts.sourceServerInfo()
+
+    private struct PresentationRowsCacheKey: Equatable {
+        let stateRevision: UInt64
+        let reenrichGeneration: UInt64
+        let rowSummary: [RowSummary]
+        let visibility: HomeLibraryVisibility
+        let liveTV: HomeLiveTVSnapshot
+        let upcoming: [UpcomingRelease]
+        let presentation: LibraryPresentationSettings
+        let showsEmptySectionMessages: Bool
+        let loadingRows: Set<HomeRowKind>
+        let rowFailures: [HomeRowKind: AppError]
+        let watchlistPlaceholderCount: Int
+
+        struct RowSummary: Equatable {
+            let id: HomeRowKind
+            let cardCount: Int
+            let hasMore: Bool
+            let customTitle: String?
+        }
+    }
+
+    @ObservationIgnored private var presentationRowsCache: [(key: PresentationRowsCacheKey, rows: [HomePresentationRow])] = []
+
     public func presentationRows(
         rows: [HomeRow], content: Content, visibility: HomeLibraryVisibility,
         liveTV: HomeLiveTVSnapshot = .empty, presentation: LibraryPresentationSettings = .default,
@@ -329,14 +354,54 @@ public final class HomeViewModel: HomeContentSnapshotProviding {
             rows: rows, content: content, visibility: visibility, liveTV: liveTV,
             upcoming: upcoming.homeReleases, presentation: presentation,
             showsEmptySectionMessages: showsEmptySectionMessages,
-            serverInfo: accounts.sourceServerInfo(), identitySources: identitySources
+            serverInfo: cachedServerInfo, identitySources: identitySources
         )
+    }
+
+    /// Memoized presentation-row resolution against this model's current loaded
+    /// `state`. Avoids re-running `HomePresentationRow.resolve` 3× per `HomeView`
+    /// body pass while invalidating automatically whenever `state`, re-enrichment,
+    /// visibility, Live TV, upcoming releases, or row status changes.
+    public func currentPresentationRows(
+        rows: [HomeRow], visibility: HomeLibraryVisibility,
+        liveTV: HomeLiveTVSnapshot = .empty, presentation: LibraryPresentationSettings = .default,
+        showsEmptySectionMessages: Bool = true
+    ) -> [HomePresentationRow] {
+        guard case let .loaded(content) = state else { return [] }
+        let key = PresentationRowsCacheKey(
+            stateRevision: stateRevision,
+            reenrichGeneration: reenrichGeneration,
+            rowSummary: rows.map {
+                .init(id: $0.id, cardCount: $0.cardCount, hasMore: $0.hasMore, customTitle: $0.customTitle)
+            },
+            visibility: visibility,
+            liveTV: liveTV,
+            upcoming: upcoming.homeReleases,
+            presentation: presentation,
+            showsEmptySectionMessages: showsEmptySectionMessages,
+            loadingRows: loadingRows,
+            rowFailures: rowFailures,
+            watchlistPlaceholderCount: watchlistLoadingPlaceholderCount
+        )
+        if let hit = presentationRowsCache.first(where: { $0.key == key }) {
+            return hit.rows
+        }
+        let resolved = presentationRows(
+            rows: rows, content: content, visibility: visibility, liveTV: liveTV,
+            presentation: presentation, showsEmptySectionMessages: showsEmptySectionMessages
+        )
+        presentationRowsCache.removeAll { $0.key.showsEmptySectionMessages == showsEmptySectionMessages }
+        presentationRowsCache.append((key: key, rows: resolved))
+        return resolved
     }
 
     public let upcoming = UpcomingFeedModel(cache: .shared)
 
     public private(set) var state: LoadState<Content> = .idle {
-        didSet { stateRevision &+= 1 }
+        didSet {
+            stateRevision &+= 1
+            presentationRowsCache.removeAll(keepingCapacity: true)
+        }
     }
     @ObservationIgnored private var stateRevision: UInt64 = 0
     @ObservationIgnored private var reenrichGeneration: UInt64 = 0
@@ -3145,8 +3210,9 @@ public final class HomeViewModel: HomeContentSnapshotProviding {
     public func reenrich() async {
         guard canLoadContent else { return }
         reenrichGeneration &+= 1
+        presentationRowsCache.removeAll(keepingCapacity: true)
         let generation = reenrichGeneration
-        let serverInfoMap = accounts.sourceServerInfo()
+        let serverInfoMap = cachedServerInfo
         let sources = identitySources
 
         while !Task.isCancelled, canLoadContent, generation == reenrichGeneration {

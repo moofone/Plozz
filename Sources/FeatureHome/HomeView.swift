@@ -490,8 +490,8 @@ public struct HomeView: View {
                 failures: viewModel.rowFailures,
                 skeletonLayout: viewModel.skeletonLayout
             )
-            let presentationRows = viewModel.presentationRows(
-                rows: rows, content: content, visibility: visibility.visibility, liveTV: liveTV,
+            let presentationRows = viewModel.currentPresentationRows(
+                rows: rows, visibility: visibility.visibility, liveTV: liveTV,
                 presentation: libraryPresentation?.settings ?? .default
             )
             let heroContent = HomeHeroLaunchPolicy.content(
@@ -1021,8 +1021,8 @@ public struct HomeView: View {
                 isGlobalRowEnabled: visibility.isGlobalRowEnabled,
                 loadingRows: viewModel.loadingRows, failures: viewModel.rowFailures
             )
-            if viewModel.presentationRows(
-                rows: rows, content: content, visibility: visibility.visibility, liveTV: liveTV,
+            if viewModel.currentPresentationRows(
+                rows: rows, visibility: visibility.visibility, liveTV: liveTV,
                 presentation: libraryPresentation?.settings ?? .default
             ).isEmpty, visibility.visibility.rowSections(choices: choices).enabled.isEmpty {
                 return .noHomeRows
@@ -1602,8 +1602,8 @@ public struct HomeView: View {
             )
         }
         var result: [(row: FocusHeroRow, source: FocusHomeRowSource)] = []
-        for presentation in viewModel.presentationRows(
-            rows: rows, content: content, visibility: visibility.visibility, liveTV: liveTV,
+        for presentation in viewModel.currentPresentationRows(
+            rows: rows, visibility: visibility.visibility, liveTV: liveTV,
             presentation: libraryPresentation?.settings ?? .default, showsEmptySectionMessages: false
         ) {
             switch presentation.source {
