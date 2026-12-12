@@ -6,6 +6,40 @@ final class PlayerPresentationBackRemoteTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testPlexSelectToFirstFrame() throws {
+        guard let broker = ProcessInfo.processInfo.environment["PLOZZ_PLEX_STARTUP_BROKER"] else {
+            throw XCTSkip("Requires the internal Plex startup broker.")
+        }
+        let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
+        app.launchArguments = ["--plex-play-startup"]
+        app.launchEnvironment["PLOZZ_PLEX_STARTUP_BROKER"] = broker
+        defer { app.terminate() }
+        for _ in 0..<3 {
+            app.launch()
+            let play = app.buttons["startup-play"]
+            let setup = app.staticTexts["startup-setup"]
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                play.exists || (setup.exists && setup.label.contains("failed"))
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 35), .completed, "Plex setup did not finish")
+            XCTAssertTrue(play.exists, setup.exists ? setup.label : "Missing Play")
+            waitUntil("Play must own native focus before Select") { play.exists && play.hasFocus }
+            XCUIRemote.shared.press(.select)
+            let result = app.staticTexts["startup-frame-ms"]
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                result.exists && result.label != "pending"
+            }, object: nil)], timeout: 35), .completed)
+            let times = result.label.split(separator: ",").compactMap { Int($0) }
+            guard times.count == 3 else { return XCTFail("No advancing video frame: \(result.label)") }
+            XCTAssertGreaterThanOrEqual(times[0], times[2])
+            XCTAssertGreaterThanOrEqual(times[2], times[1])
+            XCTContext.runActivity(named: "Plex Select to first frame: \(times[0]) ms; to model: \(times[1]) ms; to engine ready: \(times[2]) ms") { _ in }
+            XCUIRemote.shared.press(.menu)
+            XCTAssertTrue(play.waitForExistence(timeout: 10))
+            app.terminate()
+        }
+    }
+
     func testLoadedSurfaceMenuDismissesBeforeAnyTouchpadTap() {
         let app = launch()
         defer { app.terminate() }
@@ -88,6 +122,69 @@ final class PlayerPresentationBackRemoteTests: XCTestCase {
         expect(app, "player-back-preparing", "false")
         expect(app, "player-back-make-count", "0")
         expect(app, "player-back-load-count", "0")
+    }
+
+    func testUpNextHandsFocusToVersionsAndPlaysTheSelectedFile() {
+        let app = launch(extra: ["--player-up-next-versions"])
+        defer { app.terminate() }
+        let next = app.buttons["player-up-next"]
+        waitUntil("Up Next must receive native focus") { next.exists && next.hasFocus }
+        XCUIRemote.shared.press(.select)
+        let high = app.buttons["version-choice-high"]
+        let low = app.buttons["version-choice-low"]
+        waitUntil("The preferred version must receive focus without a directional press") { high.exists && high.hasFocus }
+        XCUIRemote.shared.press(.down)
+        waitUntil("Down must stay inside the version choices") { low.exists && low.hasFocus }
+        XCUIRemote.shared.press(.select)
+        expect(app, "player-back-selected-version", "low")
+        expect(app, "player-back-make-count", "2")
+        waitForLoadedSurface(app)
+    }
+
+    func testBackFromUpNextVersionsReturnsToTheCurrentPlayer() {
+        let app = launch(extra: ["--player-up-next-versions", "--remember-720p"])
+        defer { app.terminate() }
+        let next = app.buttons["player-up-next"]
+        waitUntil("Up Next must receive native focus") { next.exists && next.hasFocus }
+        expect(app, "player-up-next-countdown", "true")
+        XCUIRemote.shared.press(.select)
+        let version = app.buttons["version-choice-low"]
+        waitUntil("The remembered second row must own focus before Back") { version.exists && version.hasFocus }
+        XCUIRemote.shared.press(.menu)
+        waitUntil("Back must return focus to Up Next without dismissing playback") {
+            !version.exists && next.exists && next.hasFocus
+        }
+        expect(app, "player-back-make-count", "1")
+        expect(app, "player-back-stop-count", "0")
+        expect(app, "player-up-next-countdown", "false")
+        XCUIRemote.shared.press(.select)
+        waitUntil("The same episode's picker can be reopened") { version.exists && version.hasFocus }
+    }
+
+    func testFirstUpNextVersionChoiceHandsFocusFromIntroductionToVersions() {
+        let app = launch(extra: ["--player-up-next-versions", "--first-version-choice"])
+        defer { app.terminate() }
+        let next = app.buttons["player-up-next"]
+        waitUntil("Up Next must receive native focus") { next.exists && next.hasFocus }
+        XCUIRemote.shared.press(.select)
+        let ask = app.buttons["version-choice-ask"]
+        waitUntil("Ask every time must receive initial focus") { ask.exists && ask.hasFocus }
+        let title = app.staticTexts["How should versions be selected?"]
+        let info = app.buttons["automatic-version-information"]
+        XCTAssertGreaterThanOrEqual(info.frame.minX, title.frame.maxX)
+        XCTAssertEqual(info.frame.midY, title.frame.midY, accuracy: 2)
+        XCUIRemote.shared.press(.up)
+        waitUntil("Up from the first choice must reach Info") { info.hasFocus }
+        XCUIRemote.shared.press(.select)
+        let help = app.alerts["How automatic selection works"]
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(help.waitForNonExistence(timeout: 5))
+        if info.hasFocus { XCUIRemote.shared.press(.down) }
+        waitUntil("Reading help must leave the choices usable") { ask.hasFocus }
+        XCUIRemote.shared.press(.select)
+        let version = app.buttons["version-choice-high"]
+        waitUntil("Choosing Ask must move focus to the preferred file") { version.exists && version.hasFocus }
     }
 
     func testRateLimitedVersionLookupRetriesWithoutClosingPlayer() {

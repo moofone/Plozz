@@ -2,7 +2,7 @@ import Foundation
 import CoreModels
 import CoreNetworking
 
-public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFieldProviding, ServerAddressUpdating, Sendable {
+public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFieldProviding, ServerAddressUpdating, ServerProfilePINVerifying, Sendable {
     public let kind: ProviderKind = .silo
     public let session: UserSession
     public let accountID: String
@@ -15,6 +15,10 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     public func updateServerAddresses(_ alternatives: [URL]) {
         client.addressResolver.updateAlternatives(alternatives)
+    }
+
+    public func verifyProfilePIN(_ pin: String) async throws -> @Sendable () throws -> Void {
+        try await client.verifyProfilePIN(pin)
     }
 
     public init(
@@ -52,6 +56,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     public func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
         guard page.startIndex >= 0, page.limit > 0 else { throw AppError.invalidResponse }
+        if page.sort.field == .lastEpisodeDateAdded && kind != .series { throw AppError.invalidResponse }
         return try await catalogPage(
             [URLQueryItem(name: "library_id", value: containerID),
              URLQueryItem(name: "type", value: kind.rawValue)],
@@ -153,10 +158,21 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
     }
 
     public func continueWatching(limit: Int, inLibraries libraryIDs: [String]?) async throws -> [MediaItem] {
+        try await historyItems(limit: limit, libraryIDs: libraryIDs, forHome: false)
+    }
+
+    public func homeContinueWatching(
+        limit: Int, inLibraries libraryIDs: [String]?, separateNextUp: Bool
+    ) async throws -> [MediaItem] {
+        try await historyItems(limit: limit, libraryIDs: libraryIDs, forHome: true)
+    }
+
+    private func historyItems(limit: Int, libraryIDs: [String]?, forHome: Bool) async throws -> [MediaItem] {
         guard limit > 0 else { return [] }
         let scopes: [String?] = libraryIDs.map { $0.map(Optional.some) } ?? [nil]
         guard !scopes.isEmpty else { return [] }
         var result: [MediaItem] = []
+        var briefByID: [String: MediaItem] = [:]
         var seen = Set<String>()
         var requested = Set<String>()
         for scope in scopes {
@@ -202,8 +218,14 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                         }
                         return items
                     }
-                    scopeCount += items.count
-                    for item in items where seen.insert(item.id).inserted { result.append(item) }
+                    for item in items {
+                        if forHome, !ContinueWatchingPolicy.admits(item) {
+                            briefByID[item.id] = item
+                        } else if seen.insert(item.id).inserted {
+                            scopeCount += 1
+                            result.append(item)
+                        }
+                    }
                 }
                 cursor = try page.nextCursor()
                 if let cursor, (page.items.isEmpty || !cursors.insert(cursor).inserted) { throw AppError.invalidResponse }
@@ -221,6 +243,12 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                     parentSeries[summary.id] = parent
                 }
                 let playableID = dto.play_content_id ?? dto.content_id
+                if let brief = briefByID[playableID] {
+                    if section.section_type == "next_up", brief.kind == .episode, seen.insert(playableID).inserted {
+                        result.append(ContinueWatchingPolicy.presentingNextUp(brief))
+                    }
+                    continue
+                }
                 guard !seen.contains(playableID), !requested.contains(playableID) else { continue }
                 var candidate = summary
                 if let target = dto.play_content_id, target != dto.content_id {
@@ -235,6 +263,13 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
                     candidate.libraryID = membership
                 }
                 guard candidate.kind == .movie || candidate.kind == .episode else { continue }
+                if forHome, section.section_type == "next_up" {
+                    candidate = ContinueWatchingPolicy.presentingNextUp(candidate)
+                }
+                guard !forHome || ContinueWatchingPolicy.admits(candidate) else {
+                    briefByID[candidate.id] = candidate
+                    continue
+                }
                 if seen.insert(candidate.id).inserted { result.append(candidate) }
             }
         }
@@ -302,6 +337,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         if kind == .collection { return [.name] }
         return [.name, .year, .releaseDate] + (libraryRatings.contains("rt_critic") ? [.criticRating] : [])
             + [.communityRating, .contentRating, .runtime, .progress, .plays, .lastPlayed, .dateAdded]
+            + (kind == .series ? [.lastEpisodeDateAdded] : [])
     }
 
     public func mediaSegments(for itemID: String) async throws -> [MediaSegment] {
@@ -326,6 +362,7 @@ public final class SiloProvider: MediaProvider, CapabilityReporting, MediaSortFi
         switch page.sort.field {
         case .name: field = "title"
         case .dateAdded: field = "added_at"
+        case .lastEpisodeDateAdded: field = "latest_episode_added"
         case .releaseDate: field = "release_date"
         case .communityRating: field = libraryRatings.contains("rt_audience") ? "rating_rt_audience" : "rating_imdb"
         case .criticRating:

@@ -129,10 +129,14 @@ struct FocusHostApp: App {
                 PlaybackFailureFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--setup-picker-fixture") {
                 SetupPickerFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--added-profile-setup-fixture") {
+                AddedProfileSetupFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--setup-summary-fixture") {
                 SetupSummaryFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--player-presentation-back-fixture") {
                 PlayerPresentationBackFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--plex-play-startup") {
+                PlexPlayStartupFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--disc-menu-input-fixture") {
                 DiscMenuInputFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--deep-link-resume-fixture") {

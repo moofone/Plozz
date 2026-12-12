@@ -92,10 +92,7 @@ extension SiloProvider {
                 } catch {
                     let failure = Self.homeError(error)
                     results[section.id] = .failure(failure)
-                    switch failure {
-                    case .rateLimited, .unauthorized, .cancelled: throw failure
-                    default: break
-                    }
+                    if failure.interruptsAccountReads { throw failure }
                 }
             }
         } catch {
@@ -164,6 +161,7 @@ extension SiloProvider {
                 }
                 candidate.libraryID = membership
             }
+            if row.definition.kind == .nextUp { candidate = ContinueWatchingPolicy.presentingNextUp(candidate) }
             guard seen.insert(candidate.id).inserted else { continue }
             items.append(candidate)
             if items.count == limit { break }

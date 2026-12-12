@@ -2,6 +2,138 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "id": "release/076.7",
+      "version": "2026.12.5",
+      "marketingVersion": "2026.11.29",
+      "build": "76.7",
+      "releasedAt": "2026-12-05",
+      "sections": [
+        {
+          "category": "Updated",
+          "items": [
+            "Home does less work as you scroll, and returning to a movie or show keeps its details in place.",
+            "Upcoming shows use portrait posters.",
+            "Up Next moves out of the way when playback controls appear. The version picker has a simpler introduction.",
+            {"text": "Shorter transitions between episodes with the same dynamic range and frame rate. Fades still cover display changes.", "platforms": ["tvOS"]},
+            {"text": "Home, title details and playback controls fit the folded and unfolded iPhone Duo screens better.", "platforms": ["iOS"]}
+          ]
+        },
+        {
+          "category": "Fixed",
+          "items": [
+            "A show could stay in Upcoming after its next episode was ready in Continue Watching.",
+            "Skipping ahead during the final credits or briefly starting the next episode could leave the wrong episode in Continue Watching.",
+            "Sorted or filtered Recently Added and network-share rows could miss titles or show them in the wrong order.",
+            "Plozz now waits for saved profiles and parental controls to load instead of opening server sign-in with the wrong viewer.",
+            {"text": "Opening the version picker from Up Next could leave remote focus behind it. Back now returns to Up Next while the current episode is still open.", "platforms": ["tvOS"]},
+            {"text": "Opening Playback Info could resize the fullscreen video.", "platforms": ["iOS"]}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "release/076.6",
+      "version": "2026.12.3",
+      "marketingVersion": "2026.11.29",
+      "build": "76.6",
+      "releasedAt": "2026-12-03",
+      "sections": [
+        {
+          "category": "New",
+          "items": [
+            "Use plozz:// links to open or play movies, shows, seasons and episodes in your library.",
+            "Sign in with Emby Connect without entering a server address.",
+            "Sort TV shows by the most recent episode added to your library.",
+            "Add backup server addresses for Live TV playlists and Xtream accounts.",
+            {"text": "Hide or restore Music in app navigation.", "platforms": ["iOS"]}
+          ]
+        },
+        {
+          "category": "Updated",
+          "items": [
+            "Home separates premieres in Coming Soon from the next episodes of ongoing shows in Upcoming.",
+            "Home keeps cached rows visible while refreshing and loads less data for Recently Added.",
+            "Pause and resume new profile setup, or unlock a saved Silo profile with its PIN without pairing again.",
+            "Playback remembers your volume boost and movie soundtrack choices. Audio preferences now distinguish regional dubs.",
+            "Diagnostic reports confirm delivery and give you a reference to include in a bug report.",
+            {"text": "Season Requests shows download progress or a future premiere date separately from offline Downloads.", "platforms": ["iOS"]},
+            {"text": "Top Shelf restores saved cards when you return to a Plozz profile. Switching Apple TV profiles alone may still show the last Plozz profile’s cards.", "platforms": ["tvOS"]}
+          ]
+        },
+        {
+          "category": "Fixed",
+          "items": [
+            "Watched episodes could still appear as upcoming on Home.",
+            "Emby library filters could omit genres and years.",
+            "Some Plex, Jellyfin and Emby movies could fail to start. Some remote HEVC videos could time out before the first frame.",
+            "Plozz Channels could play the wrong soundtrack when Original audio was selected.",
+            {"text": "Normal video framing could leave uneven borders in fullscreen.", "platforms": ["iOS"]},
+            {"text": "Opening Playback Info could close the app. Long labels could keep scrolling after focus moved away.", "platforms": ["tvOS"]},
+            {"text": "Live TV controls could stay hidden or leave focus stuck between Subtitles and More.", "platforms": ["tvOS"]}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "release/076.5",
+      "version": "2026.12.2",
+      "marketingVersion": "2026.11.29",
+      "build": "76.5",
+      "releasedAt": "2026-12-02",
+      "sections": [
+        {
+          "category": "Updated",
+          "items": [
+            "Finishing an anime movie or the final episode of a series can now mark it complete on AniList and MyAnimeList."
+          ]
+        },
+        {
+          "category": "Fixed",
+          "items": [
+            "An unavailable network share could hide other saved servers after an update.",
+            "Plex now asks who’s watching when a saved server needs a viewer, without making you link the server again.",
+            "Movies and episodes could fail to play on Emby Server 4.11 beta.",
+            "Watchlist changes or playback could overwrite existing AniList or MyAnimeList status and progress.",
+            "Music could briefly show another profile’s library after switching viewers.",
+            "Live TV search could miss upcoming programs on Plozz Channels.",
+            "Plex Home PINs could appear in activity logs."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "release/076.4",
+      "version": "2026.12.2",
+      "marketingVersion": "2026.11.29",
+      "build": "76.4",
+      "releasedAt": "2026-12-02",
+      "sections": [
+        {
+          "category": "New",
+          "items": [
+            "Plozz can find Emby servers that advertise a custom port on your local network."
+          ]
+        },
+        {
+          "category": "Updated",
+          "items": [
+            {"text": "TV shows now have separate controls for requesting missing seasons and downloading episodes to watch offline.", "platforms": ["iOS"]},
+            {"text": "Missing seasons and episodes show dimmed artwork when available.", "platforms": ["iOS"]},
+            "Music keeps its rows in place while loading, and new posters fade in as you browse.",
+            {"text": "After you enter a profile PIN, the keypad stays in place until Home opens.", "platforms": ["iOS"]}
+          ]
+        },
+        {
+          "category": "Fixed",
+          "items": [
+            {"text": "Swiping back between two featured titles on Home could fail, and short swipes could snap back without animating.", "platforms": ["iOS"]},
+            "Discover could show a series as missing when it had the wrong year in your Jellyfin or Emby library.",
+            "Reconnecting Plex could leave a profile without a way to select its Plex Home viewer."
+          ]
+        }
+      ]
+    },
+    {
       "id": "release/076.3",
       "version": "2026.12.1",
       "marketingVersion": "2026.11.29",

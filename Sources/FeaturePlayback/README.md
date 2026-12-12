@@ -146,6 +146,8 @@ bounded language-match/accessibility flags without track titles or URLs.
     is preserved, but trailers never appear in Continue Watching, converge onto their parent,
     or scrobble their parent's identity to trackers.
     This client-side visibility rule does not override server resume policies.
+    A brief play alone never earns an episode a card or displaces an independently
+    established next episode. That suggestion still starts at the beginning.
     Plex can accept a short progress write without retaining a resume offset;
     live verification observed that behavior at 60 seconds and below.
     Plex trailers and special features additionally retain a device-local,
@@ -348,10 +350,12 @@ On iPhone and iPad, the Live TV guide's inline preview uses the shared
 previous/play-pause/next controls and an in-place fullscreen action.
 Fullscreen also exposes a bottom-trailing inward-arrow action to return to the
 preview, matching the expand control's placement; the top-left Close remains.
-Mobile fullscreen video uses the full player bounds, with Normal and the cutout-safe
-Auto-crop level respecting horizontal cutout insets independently of controls and subtitles.
-Showing or hiding controls does not resize
-the picture. The status bar and persistent system overlays hide with the
+Mobile fullscreen video in Normal uses the full player bounds. The cutout-safe
+Auto-crop level still respects horizontal cutout insets. Controls keep their own safe area.
+Showing or hiding controls, including opening Info with a recognized song,
+does not resize the picture. In landscape the two cards size to the width
+inside the transport margins; the episode still yields before the actions do.
+The status bar and persistent system overlays hide with the
 fullscreen controls and return when controls are revealed or fullscreen ends.
 The mobile fullscreen playback cover opts out of iOS 27.1's vertical system bar,
 so iPhone Duo does not reserve a side strip beside the video and custom controls.
@@ -555,8 +559,9 @@ Dialogue** when Apple TV reports support for the current output. These are
 Apple TV-wide settings, not profile preferences or engine capabilities; VOD and
 Live TV share one system-backed state, even with only one audio track.
 Adjustments appear above the track list, separated by the shared panel divider
-only when both groups are present. Long audio labels reuse the focus-driven player
-menu marquee, preserving localized `Text` and the Reduce Motion fallback.
+only when both groups are present. Long audio labels and subtitle search results
+scroll only while their row has focus. Moving focus restores the previous title
+to its beginning immediately; Reduce Motion keeps all titles still.
 `SystemPlaybackAudio` uses the undocumented sound-preferences/distributed-
 notification bridge, fails closed when it is unavailable, and requires bounded
 state readback before showing a changed selection. Controls refresh while visible,
@@ -583,16 +588,18 @@ the output/content; availability and preference acknowledgement are not proof of
 processing for every engine route. Undocumented integration carries OS
 compatibility and App Review risk. This system-preference bridge is tvOS-only.
 
-**Volume Boost** is a separate player adjustment, off for each new playback
-session. On Apple TV, focus its Audio row and press left or right; on iPhone
+**Volume Boost** defaults to Off. The Audio menu remembers the last selection,
+including Off, for this profile on this device. On Apple TV, focus its Audio
+row and press left or right; on iPhone
 and iPad, choose a percentage in Audio. Percentages are added signal amplitude
 (100% doubles it), not device volume. Plozzigen applies gain before its peak
 limiter, and turns shaping off at Off. Rapid presses settle into one adjustment.
 Boost is offered only where the engine can rebuild at the playhead. It is
 hidden for player-managed audio and on remuxed titles with any E-AC-3 track:
 the track can carry spatial audio even when its metadata doesn't say so.
-If the boosted pipeline drops audio, the player restores unboosted playback.
-Opening a new disc playlist or clip resets Boost to Off.
+Unsupported videos play unboosted without clearing the selection. If boosting
+drops audio, that video falls back to unboosted playback; the next eligible
+video, live channel, or disc clip uses the saved level.
 
 On iPhone and iPad, VOD and Live TV share adaptive native `PlayerMoreMenuButton`
 controls. Portrait uses one ellipsis. Landscape shows Audio, Subtitles, the
@@ -698,11 +705,11 @@ such as `VOSTFR`, and encoder-name substrings do not identify an audio version.
 Audio and subtitle display preserve explicit BCP 47 details, including Brazilian/European
 Portuguese (`pt-BR`/`pt-PT`), Latin American/Spain Spanish (`es-419`/`es-ES`),
 Canadian/France French (`fr-CA`/`fr-FR`), and Cantonese (`yue`/`zh-yue`).
-If the OS collapses an explicit tag such as Mandarin `cmn` to a macrolanguage
-name, the supplied tag remains visible. Script subtags describe writing, not
-proof of an audio dialect; generic `zh`, `fr`, `es`, or `pt` never acquires an
-inferred regional version. Language matching, preferred ordering, selection IDs,
-and automatic track selection are unchanged. Locale extensions such as calendar
+An explicit Mandarin `cmn` is labeled Mandarin even if the OS calls it Chinese.
+Script subtags describe writing, not proof of an audio dialect; a generic
+language tag alone never establishes a regional dub. Audio menus rank the
+requested variant ahead of other tracks in the same language; subtitle
+preferences and selection IDs are independent. Locale extensions such as calendar
 preferences are not track-language details. This preserves metadata actually
 supplied by the provider/engine, not distinctions missing from that metadata.
 Primary and secondary subtitle menus retain these distinctions together with
@@ -831,8 +838,8 @@ pale solid track. This contrast rule does not tint or override native glass.
 Symbols invert only where covered by the fill. Their vertical geometry, inward
 direct-touch expansion, overshoot, and fixed 44-by-156-point interaction area
 remain independent of the material. The shared gesture feedback view owns
-window-safe-area padding once, so both VOD and Live meters clear the Dynamic
-Island in either landscape orientation.
+window-safe-area padding once. VOD and Live meters clear the Dynamic Island,
+but a Duo camera corner outside the meter's reach doesn't inset the whole edge.
 
 On iPhone and iPad, the main transport row is centered on the video. Its 92-point
 play button and 64-point skip buttons use 68 points of edge-to-edge spacing in
@@ -856,8 +863,9 @@ phone with a one-sided safe inset, main and Live use the ordinary margin on
 unobstructed rows. Close moves inward when its corner is occupied. The timeline
 keeps both time labels aligned with the title and options; if its 44-point hit
 area meets a lower camera corner, it rises just enough to clear it. Video is not inset.
-Compact Live TV controls do not reserve fullscreen camera clearance.
-Without that geometry, the controls keep the conservative safe margins. Adjacent
+Fullscreen controls ignore a side inset reserved for a vertical system bar when
+UIKit reports no occlusion there. Compact Live TV controls do not reserve fullscreen
+camera clearance. Without that geometry, the controls keep the conservative safe margins. Adjacent
 routing and playback-option controls share one untinted glass capsule while
 retaining independent actions. Grouped children have no individual glass
 backgrounds or circular clipping, including UIKit menu buttons; Close and the
@@ -947,7 +955,11 @@ leave a pending automatic skip.
 
 Separate credits windows remain separate: a mid-credits scene is not a duplicate
 marker. Up Next owns only a credits window that reaches the known playback
-duration. A finite earlier window retains its normal Skip Credits behavior and
+duration, including an end reported at the whole second containing fractional
+EOF. A known following scene, chapter or marker prevents that rounding.
+Advancing to the queued successor during terminal credits completes the outgoing
+episode even if its credits begin before the usual watched-percentage cutoff.
+A finite earlier window retains its normal Skip Credits behavior and
 lands at its own end; neither a short unmarked tail nor a missing scene marker
 justifies skipping to the next item. Natural EOF still follows episode/playlist
 autoplay preferences. Unknown duration defers the credits-based handoff.
@@ -1251,14 +1263,21 @@ full-player key delivery remains an unresolved interaction-test limitation.
 Mobile Up Next uses a tappable episode card with spoiler-aware artwork, the show
 name and episode metadata, plus a separate dismiss control. There is no separate
 Play button; selecting the card advances to the next episode. Its countdown still
-follows playback time. The card shares a bottom stack with the measured transport
-content and stays above that reserved band even while controls are hidden, so
-revealing the timeline cannot cover the card or move its tap target. While the
-card is present, play/pause and both skip buttons sit above it in the same stack,
-with the title and timeline below it, instead of overlapping the card at the
-center of a narrow or large-text player. The thumbnail fills its content row,
-preserving equal outer insets even when the adjacent title wraps. Open player
-menus, expanded information cards and scrubbing temporarily hide Up Next.
+follows playback time. With playback controls hidden, the card rests at the
+bottom trailing corner with equal space to both player edges, clear of the
+camera and home indicator. Revealing the controls lifts the same card
+above the title and timeline; hiding them lowers it again. Play/pause and both
+skip buttons sit above the card when visible. On Apple TV the card likewise
+lifts for the transport overlay; its focus effect grows inward to keep both
+resting margins equal. It still yields to menus that take remote
+focus. When Up Next opens a version picker on Apple TV, the preferred file
+receives remote focus. Back before the current episode ends returns to its
+paused player with Up Next focused and no automatic countdown; Select reopens
+the picker. Back from an initial version choice still closes the player.
+Both platforms change position without sliding when Reduce Motion is on.
+The mobile thumbnail fills its content row, preserving equal outer insets even
+when the adjacent title wraps. Open player menus, expanded information cards
+and scrubbing temporarily hide Up Next.
 
 Holding on-demand video for at least one second temporarily accelerates moving
 playback to at most 2x when the engine supports it; shorter presses do not boost
@@ -1275,7 +1294,7 @@ rewind window, not speed boosting.
 In Auto-crop, pinch inward for cutout-safe active-picture fitting and outward for
 screen-edge active-picture fitting. Neither deliberately trims detected picture
 content, though the screen-edge level can extend behind the notch. Outside Auto-crop,
-pinch outward for explicit Crop and inward for Normal's whole-frame safe-area fit.
+pinch outward for explicit Crop and inward for Normal's whole-frame fit.
 Landscape safe fitting uses the full height behind the home indicator; portrait
 keeps the full safe-area inset. Controls and ordinary captions retain their safe-area
 placement. These choices use the existing zoom preference path without reloading video
@@ -1299,7 +1318,7 @@ not restore saved brightness; restoration belongs to leaving foreground playback
 or dismissing the player. This applies to both on-demand and Live TV timelines.
 
 Level feedback is a 32-by-156-point monochrome vertical capsule, inset 8 points
-from the respective safe-area edge. It fills upward with
+from the respective edge, plus any clearance needed there. It fills upward with
 the swipe, without revealing the timeline. Only the fill and 16-point native output icon
 are visible; the percentage is available to accessibility, not drawn on screen.
 Volume uses the muted speaker at zero, then native one-, two- and three-wave
@@ -1479,6 +1498,16 @@ inactivity such as Control Center does not trigger restoration.
   AVPlayer text style — it all flows through `SubtitleStyleRules`.
 - **No secrets in URLs logged.** Stream URLs frequently embed tokens —
   `PlayerViewModel` redacts before logging.
+- **Fade before switching on tvOS.** For on-demand playback, a matching
+  dynamic-range or frame-rate change gets a 0.35-second fade to black before
+  teardown or engine commit. The separate black hold covers the display switch.
+  When neither matching preference applies, use a 0.15-second fade without
+  waiting for a display callback. tvOS can report that both matching settings
+  are off, but not which one is on; otherwise consult the two profile settings.
+  Between prepared episodes, keep a compatible display range to avoid resetting
+  through the menu's mode. Only known matching range **and** frame rates permit
+  an early reveal. Live TV keeps its own `LiveChannelDisplayTransition` rules.
+  `PLZXHAND DISPLAY` lines (opt-in) time each switch and veil.
 
 Plozzigen's Audio **Processing** row samples Aether's active audio pipeline
 label, independently of source-video probe availability. `TRUEHD → FLAC
@@ -1671,13 +1700,12 @@ which can retain duplicate highlights. Mobile adds Zoom Mode to its existing
 native playback menu. Live TV offers the same zoom controls without playback-speed
 changes.
 
-Normal fits the entire encoded frame inside the cutout-safe viewport without
-cropping picture content. It uses the largest proportional fit, so height-limited
-videos can leave space before the cutout. Safe bounds come from current view/window
-insets rather than device-model or notch-size constants. TV, inline and external
-surfaces retain their whole-frame fitting; Normal is not every player's default.
+Normal centers the entire encoded frame in the full video surface without cropping
+or stretching. Any letterboxing or pillarboxing from the fit is symmetric, even
+when the camera cutout is on one side. Normal is not every player's default.
 Crop enlarges proportionally, Stretch fills both axes without
-preserving proportions, and Custom scales relative to Normal. For these manual
+preserving proportions, and Custom scales from the cutout-safe fit in mobile
+fullscreen or the full surface elsewhere. For these manual
 modes, `VideoPresentationView` transforms and clips only the stable video surface,
 without restarting playback, changing the engine layer's gravity, or processing frames.
 The subtitle overlay uses the same displayed-video rectangle for source-positioned
@@ -1761,10 +1789,16 @@ buffer can remain full resolution. Its original display canvas is retained
 separately and size changes invalidate pending results. Disabling analysis
 releases only its owned tap.
 
-Manual movie audio selections now remember the normalized language per profile
-and movie, independently of the per-series audio-memory toggle. Returning playback
-re-matches that language against the current file's tracks, falling back to the
-provider default when unavailable. Audio memory captures the outgoing title before
+Manual movie audio selections remember the track for the same profile, account,
+movie and file, independently of the per-series audio-memory toggle. Playback checks
+current track metadata before reusing a stream index. Only the language preference
+travels across servers and versions. Silo's server audio ordinals are not
+container stream IDs: unless a managed rendition exposes provider rows, advanced
+playback matches the decoder inventory. Rendition changes map back to a provider
+row only when the metadata identifies it.
+Regional preferences match the supplied tag
+first; an unambiguous VFF/VFQ label can distinguish otherwise generically tagged
+French audio. Bare VF does not identify a region. Audio memory captures the outgoing title before
 a server-rendition replacement clears its request. Series audio/subtitle toggles
 and series-only subtitle memory are unchanged. Storage is read during playback
 setup and written for manual choices, not during frame analysis or seeking.
@@ -2374,8 +2408,8 @@ reused; other selections from Plozzigen HDR playback resolve and probe before
 the outgoing engine stops. Silo is excluded from both speculative prefetch and
 pre-teardown HDR preparation: its inactive sessions can end before a signed
 URL expires. The incoming player negotiates a fresh session at playback time.
-Matching HDR display classes retain Aether's display
-criteria; unknown ranges, SDR, or native-engine transitions still reset normally.
+Matching known display classes, including SDR, retain Aether's display
+criteria; unknown ranges or native-engine transitions still reset normally.
 Cancelled handoffs release unadopted sessions and clear retained display criteria.
 The source-range decision does not establish HDMI output; physical-TV verification
 must check both initial Dolby Vision and forward/backward episode transitions.
@@ -2450,7 +2484,7 @@ before requesting a forced replacement; it never fetches an original file to
 bypass the server's conversion decision. Conversion can change HDR and audio.
 An unknown delivered codec gets the existing H.264 recovery, not an assumption
 that the original file's HEVC badge describes the failed rendition.
-The Plex H.264 fallback requests MPEG-TS at the unchanged budget.
+The Plex H.264 fallback requests fragmented MP4 HLS at the unchanged budget.
 Confirmed missing or ended resources require a fresh user retry, not a codec change; retry
 never falls back to the uncapped original. Decision status and numeric codes are retained without
 copying raw server descriptions into the player.
@@ -2472,6 +2506,8 @@ Automatic offers both HEVC and H.264 to the server. Prefer HEVC makes an HEVC-on
 conversion request first on capable devices; a refused codec/decision or failed
 rendition can retry H.264 once at the same quality. An HEVC-only request rejected
 as an invalid/unsupported request (HTTP 400/415/422) gets that same bounded retry.
+Plex also gets one H.264-only retry if its decision endpoint returns HTTP 400
+for Automatic's combined codec offer, but not if Automatic already offered only H.264.
 Authentication, permission, rate-limit, network and HTTP 5xx failures do not.
 The selected preference is retained during fallback; the player's quality sheet
 shows the observed stream codec when available, never the original file's codec
@@ -2888,10 +2924,12 @@ including its embedded guide; standalone guide and library styling is unchanged.
 Channels change only on the remote's Channel Up / Down buttons (`.pageUp` /
 `.pageDown`, see `LiveChannelRemotePresses`), never on Left/Right.
 
-The tvOS transport declares the timeline as its default focus. If native
-navigation stalls on More, pressing toward the other toolbar buttons requests
-the nearest one, or the timeline if there are no others. Down requests the
-timeline. This recovery does not run inside the More menu.
+When the tvOS controls hide, the video takes remote input. Select, a light
+clickpad tap, a swipe or an arrow reveals the timeline without activating a
+button. Play/Pause, Back and the channel buttons keep their normal actions.
+Up from the timeline enters the first available toolbar action. Down from any
+toolbar action returns to the timeline even if native directional movement
+fails. Open menus keep their own focus.
 
 Guide opens `LiveChannelGuideOverlay`, the player's own lineup over the playing
 picture. It is modelled on the Multiview picker but is not the browse guide:

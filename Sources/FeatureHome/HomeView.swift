@@ -67,6 +67,20 @@ public final class HomeHeroRuntimeState {
 
     public init() {}
 
+    func hydrateLaunchHero(
+        from model: HomeViewModel, settings: HeroSettings?, disabledKeys: Set<String>, language: String
+    ) {
+        guard !hasHydratedCache, completedKey == nil, items.isEmpty else { return }
+        if let settings, let cached = model.cachedHeroItems(for: settings, language: language) {
+            cachedKey = HeroConfigurationKey(settings: settings, language: language)
+            cachedDisabledLibraryKeys = disabledKeys
+            cachedItems = cached
+            hasHydratedCache = true
+        } else {
+            hasHydratedCache = !model.needsLaunchPreparation
+        }
+    }
+
     func synchronizeRequestContext(_ context: String) {
         guard requestStatusContext != context else { return }
         items = HeroDiscoveryStatus.clearingRequestStatus(in: items)
@@ -81,7 +95,7 @@ public final class HomeHeroRuntimeState {
         let previous = items
         let sameRequestContext = requestStatusContext == requestContext
         resetForSourceScopeChange()
-        hasHydratedCache = true
+        hasHydratedCache = !cached.isEmpty
         cachedDisabledLibraryKeys = disabledKeys
         cachedItems = HeroDiscoveryStatus.retainingRequestStatus(
             in: cached, from: previous, sameRequestContext: sameRequestContext
@@ -406,15 +420,10 @@ public struct HomeView: View {
         self.onBrowse = onBrowse
         self.configuredServerCount = configuredServerCount
         self.enabledServerCount = enabledServerCount
-        if !heroRuntime.hasHydratedCache {
-            heroRuntime.hasHydratedCache = true
-            if let settings = Self.curationSettings(for: heroSettings?.effectiveSettings),
-               let cached = viewModel.cachedHeroItems(for: settings, language: metadataLanguage) {
-                heroRuntime.cachedKey = HeroConfigurationKey(settings: settings, language: metadataLanguage)
-                heroRuntime.cachedDisabledLibraryKeys = visibility.visibility.disabledKeys
-                heroRuntime.cachedItems = cached
-            }
-        }
+        heroRuntime.hydrateLaunchHero(
+            from: viewModel, settings: Self.curationSettings(for: heroSettings?.effectiveSettings),
+            disabledKeys: visibility.visibility.disabledKeys, language: metadataLanguage
+        )
     }
 
     public var body: some View {
@@ -455,7 +464,7 @@ public struct HomeView: View {
         return ContentStateView(
             state: HomePresentationRow.displayState(
                 viewModel.state, liveTV: liveTV, visibility: visibility.visibility,
-                upcoming: viewModel.upcoming.homeReleases
+                upcoming: viewModel.upcoming.homeReleases()
             ),
             emptyMessage: "Your libraries are empty. Add media on your media server to see it here.",
             onRetry: { Task { await viewModel.load() } },
@@ -467,7 +476,7 @@ public struct HomeView: View {
                     )
                 } else {
                     HomeSkeletonView(
-                        layout: viewModel.skeletonLayout, heroActive: carouselSettings?.isActive ?? false,
+                        layout: viewModel.skeletonLayout, visibility: visibility.visibility, heroActive: carouselSettings?.isActive ?? false,
                         continueWatchingShowsSeriesArtwork: visibility.continueWatchingUsesSeriesArtwork,
                         continueWatchingLayout: visibility.continueWatchingLayout
                     )
@@ -714,23 +723,26 @@ public struct HomeView: View {
                                                     && presentation.id == presentationRows.first?.id,
                                                 onBrowse: browseAction(for: presentation)
                                             )
+                                            .environment(\.plozzLandscapeTitleLogo, presentation.appearance.titleLogo)
+                                        case let .releases(releases):
+                                            UpcomingHomeRow(title: presentation.choice.displayName, releases: releases,
+                                                            layout: presentation.appearance.style, spoilers: spoilerSettings) {
+                                                onBrowse(.upcoming)
+                                            }
+                                            .environment(\.plozzLandscapeTitleLogo, presentation.appearance.titleLogo)
                                         case let .library(row):
-                                            if presentation.id == .global(.comingSoon) {
-                                                UpcomingHomeRow(title: row.section.displayName, releases: viewModel.upcoming.homeReleases) {
-                                                    onBrowse(.upcoming)
-                                                }
+                                            libraryRowView(row, onBrowse: browseAction(for: presentation),
+                                                           isCustom: presentation.choice.collectionSection != nil)
+                                                .environment(\.plozzLandscapeTitleLogo, presentation.appearance.titleLogo)
+                                        case let .liveTV(channels):
+                                            if presentation.appearance.style == .featured {
+                                                HomeFeaturedLiveTVRow(title: liveTVTitle, channels: channels)
                                             } else {
-                                                libraryRowView(row, onBrowse: browseAction(for: presentation))
-                                                .environment(
-                                                    \.plozzLandscapeTitleLogo,
-                                                    presentation.choice.collectionSection?.titleLogo ?? .off
+                                                MediaRowView(
+                                                    title: liveTVTitle, items: [], style: presentation.appearance.style == .poster ? .poster : .landscape,
+                                                    liveChannels: channels, onSelect: { _ in }
                                                 )
                                             }
-                                        case let .liveTV(channels):
-                                            MediaRowView(
-                                                title: liveTVTitle, items: [], style: .landscape,
-                                                liveChannels: channels, onSelect: { _ in }
-                                            )
                                         }
                                     }
                                 }
@@ -814,7 +826,12 @@ public struct HomeView: View {
             }
             // Recompute the curated hero set whenever Home content or the hero
             // config changes. Off the main actor via the curator's async sources.
-            .task(id: heroRecomputeKey) {
+            .task(id: viewModel.needsLaunchPreparation ? nil : heroRecomputeKey) {
+                guard !Task.isCancelled, !viewModel.needsLaunchPreparation else { return }
+                heroRuntime.hydrateLaunchHero(
+                    from: viewModel, settings: curationSettings,
+                    disabledKeys: visibility.visibility.disabledKeys, language: locale.identifier
+                )
                 await recomputeHero(
                     content: heroContent,
                     randomLibraries: randomLibraries,
@@ -939,6 +956,7 @@ public struct HomeView: View {
                 navigationActivity: navigationActivity
             )
         )
+        .refreshHomeAtEpisodeRelease(viewModel, visibility: visibility.visibility, isVisible: heroIsFrontmost && scenePhase == .active)
         .contentRefreshSurface(
             id: ContentRefreshSurfaceID(kind: .home),
             isVisible: heroIsFrontmost
@@ -1009,7 +1027,7 @@ public struct HomeView: View {
         if configuredServerCount == 0 { return .noServersConfigured }
         if enabledServerCount == 0 { return .allServersSwitchedOff }
         if visibility.visibility.rowCustomization != nil, let content = viewModel.state.value {
-            let choices = HomeRowChoice.shared
+            let choices = HomeRowChoice.shared + visibility.visibility.upcomingCopies
                 + content.libraries.filter { visibility.isEnabled($0.key) }.flatMap(HomeRowChoice.baseRows)
                 + content.librarySections.flatMap { group in
                     group.sections.map { HomeRowChoice(section: $0, library: group.library) }
@@ -1453,13 +1471,29 @@ public struct HomeView: View {
                 report: row.kind == .continueWatching
                     ? viewModel.continueWatchingDiagnostic.map(PlaybackDiagnosticReport.library) : nil
             )
+        } else if row.layoutOverride == .featured, row.kind == .libraries {
+            FeaturedMediaRowPresentation(title: row.displayName, isLoading: row.loadingPlaceholderCount > 0) { size in
+                ForEach(row.libraries) { library in
+                    Button { onSelectLibrary(library.library) } label: {
+                        HomeFeaturedLibraryArtwork(library: library, source: viewModel.libraryArtworkSource(for: library), size: size)
+                    }
+                    #if os(tvOS)
+                    .buttonStyle(.card)
+                    #endif
+                }
+            }
+        } else if row.layoutOverride == .featured {
+            featuredRow(
+                title: row.displayName, items: row.items, isLoading: row.items.isEmpty && row.loadingPlaceholderCount > 0,
+                onBrowse: onBrowse, pendingRemovalIDs: row.pendingRemovalIDs(handler: mediaItemActionHandler, revision: watchlistIntentRevision),
+                onSelect: onSelectItem
+            )
         } else {
             homeRowContent(row, reservesLoadingFocus: reservesLoadingFocus, onBrowse: onBrowse)
         }
     }
 
     private func browseAction(for row: HomePresentationRow) -> (() -> Void)? {
-        if row.id == .global(.comingSoon) { return { onBrowse(.upcoming) } }
         guard row.canBrowse else { return nil }
         if row.id == .global(.watchlist) { return { onBrowse(.watchlist) } }
         return { onBrowse(.row(viewModel.browseRow(row))) }
@@ -1500,10 +1534,7 @@ public struct HomeView: View {
                 items: row.items,
                 style: posterStyle(row.style),
                 spoilerSettings: spoilerSettings,
-                pendingRemovalIDs: pendingWatchlistRemovalIDs(
-                    for: row.items,
-                    revision: watchlistIntentRevision
-                ),
+                pendingRemovalIDs: row.pendingRemovalIDs(handler: mediaItemActionHandler, revision: watchlistIntentRevision),
                 loadingPlaceholderCount:
                     max(row.loadingPlaceholderCount, viewModel.watchlistLoadingPlaceholderCount),
                 reservesLoadingFocus: reservesLoadingFocus,
@@ -1517,13 +1548,13 @@ public struct HomeView: View {
                 reservesLoadingFocus: reservesLoadingFocus,
                 onSelect: onSelectItem
             )
-            .adaptingPersonalVideoSlots(true)
+            .adaptingPersonalVideoSlots(row.layoutOverride == nil)
             .browsingRow(row.items.isEmpty ? nil : onBrowse)
         case .libraries:
             if row.loadingPlaceholderCount > 0 {
-                HomeSkeletonRowView(row: HomeRowLayout(kind: .libraries, count: row.loadingPlaceholderCount))
+                HomeSkeletonRowView(row: HomeRowLayout(kind: .libraries, count: row.loadingPlaceholderCount), layoutOverride: row.layoutOverride)
             } else {
-                librariesRow(row.libraries)
+                librariesRow(row.libraries, isPoster: row.layoutOverride == .poster)
             }
         }
     }
@@ -1536,6 +1567,7 @@ public struct HomeView: View {
             MediaRowStatusContent(message: error.userMessage, symbol: "exclamationmark.triangle") {
                 EmptyView()
             } actions: {
+                ProfileUnlockButton(error).plozzActionButton()
                 ContentFailureActions(report: report) {
                     Task { await viewModel.load(showLoadingState: false) }
                 }
@@ -1566,6 +1598,7 @@ public struct HomeView: View {
     enum FocusHomeRowSource {
         case home(HomeRow, HomePresentationRow?)
         case section(HomeLibrarySectionGroup.Row, HomePresentationRow)
+        case releases(HomePresentationRow, [UpcomingRelease])
         case liveTV([HomeLiveTVChannel])
         case discover([MediaItem], isLoading: Bool)
         case notice(HomeContentNotice)
@@ -1608,6 +1641,15 @@ public struct HomeView: View {
         ) {
             switch presentation.source {
             case let .home(row): result.append(entry(row, presentation: presentation))
+            case let .releases(releases):
+                let items = releases.map(\.item)
+                result.append((
+                    FocusHeroRow(
+                        id: presentation.id.presentationID, itemIDs: items.map(\.stablePresentationID),
+                        leadItem: items.first, items: items, releases: releases
+                    ),
+                    .releases(presentation, releases)
+                ))
             case let .liveTV(channels):
                 result.append((
                     FocusHeroRow(
@@ -1625,7 +1667,7 @@ public struct HomeView: View {
                         leadItem: section.items.first, items: section.items,
                         isPlaceholder: row.isLoading,
                         hasFocusableControls: (row.issue != nil || row.failure != nil) && !viewModel.isRefreshing,
-                        cardArtwork: row.cardStyle == .landscape
+                        cardArtwork: row.showcaseCardStyle == .landscape
                             ? { PosterCardView.leadingLandscapeArtwork(
                                 for: $0, showsSeriesArtwork: false, presentationPolicy: artworkPolicy.forArea(.homeRows)
                             ) }
@@ -1809,7 +1851,7 @@ public struct HomeView: View {
         switch source {
         case .liveTV(let channels):
             MediaRowView(
-                title: liveTVTitle, items: [], style: .landscape,
+                title: liveTVTitle, items: [], style: visibility.visibility.homeRowAppearance(for: .liveTV).style?.showcaseStyle == .poster ? .poster : .landscape,
                 onFocusEntered: reporter.entered,
                 liveChannels: channels, onLiveChannelFocused: reporter.focusedLiveChannel,
                 onSelect: { _ in }
@@ -1855,16 +1897,14 @@ public struct HomeView: View {
                         onFocusEntered: reporter.entered,
                         onFocusChange: onFocusChange,
                         onCardFocused: reporter.cardFocused,
-                        pendingRemovalIDs: pendingWatchlistRemovalIDs(
-                            for: row.items,
-                            revision: watchlistIntentRevision
-                        ),
+                        pendingRemovalIDs: row.pendingRemovalIDs(handler: mediaItemActionHandler, revision: watchlistIntentRevision),
                         loadingPlaceholderCount:
                             max(row.loadingPlaceholderCount, viewModel.watchlistLoadingPlaceholderCount),
                         reservesLoadingFocus: reservesLoadingFocus,
                         onSelect: onSelectItem
                     )
                     .browsingRow(row.items.isEmpty ? nil : onBrowse)
+                    .environment(\.plozzLandscapeTitleLogo, presentation?.appearance.titleLogo ?? .off)
                 case .recentlyAdded:
                     MediaRowView(
                         title: row.displayName,
@@ -1878,13 +1918,15 @@ public struct HomeView: View {
                         reservesLoadingFocus: reservesLoadingFocus,
                         onSelect: onSelectItem
                     )
-                    .adaptingPersonalVideoSlots(true)
+                    .adaptingPersonalVideoSlots(row.layoutOverride == nil)
                     .browsingRow(row.items.isEmpty ? nil : onBrowse)
+                    .environment(\.plozzLandscapeTitleLogo, presentation?.appearance.titleLogo ?? .off)
                 case .libraries:
                     if row.loadingPlaceholderCount > 0 {
-                        HomeSkeletonRowView(row: HomeRowLayout(kind: .libraries, count: row.loadingPlaceholderCount))
+                        HomeSkeletonRowView(row: HomeRowLayout(kind: .libraries, count: row.loadingPlaceholderCount),
+                                            layoutOverride: row.layoutOverride?.showcaseStyle)
                     } else {
-                        librariesRow(row.libraries, onFocused: reporter.focusedLibrary)
+                        librariesRow(row.libraries, isPoster: row.layoutOverride?.showcaseStyle == .poster, onFocused: reporter.focusedLibrary)
                     }
                 }
             }
@@ -1895,14 +1937,11 @@ public struct HomeView: View {
             )
             .background { NativeFocusRegionObserver(onFocusEntered: reporter.entered) }
         case .discover(let items, let isLoading):
+            let appearance = visibility.visibility.homeRowAppearance(for: .discovery)
             MediaRowView(
-                title: Text(LocalizedStringResource(
-                    "home.row.discovery",
-                    defaultValue: "Discovery",
-                    comment: "Name of a Home row of recommended titles from outside the user's libraries."
-                )),
+                title: visibility.visibility.homeRowName(for: .discovery).map { Text(verbatim: $0) } ?? HomeRowChoice.discovery.displayName,
                 items: items,
-                style: .poster,
+                style: appearance.style == .landscape ? .landscape : .poster,
                 spoilerSettings: spoilerSettings,
                 onFocusEntered: reporter.entered,
                 onFocusChange: onFocusChange,
@@ -1913,18 +1952,21 @@ public struct HomeView: View {
                 reservesLoadingFocus: reservesLoadingFocus,
                 onSelect: onSelectItem
             )
+            .environment(\.plozzLandscapeTitleLogo, appearance.titleLogo)
+        case .releases(let presentation, let releases):
+            UpcomingHomeRow(
+                title: presentation.choice.displayName, releases: releases,
+                layout: presentation.appearance.style, spoilers: spoilerSettings, isShowcase: true,
+                onFocusEntered: reporter.entered, onFocusChange: onFocusChange,
+                onCardFocused: reporter.cardFocused
+            ) { onBrowse(.upcoming) }
+            .environment(\.plozzLandscapeTitleLogo, presentation.appearance.titleLogo)
         case .section(let row, let presentation):
             let onBrowse = browseAction(for: presentation)
             let section = row.section
-            let playsOnSelect = row.browseItem == nil && section.style == .landscape
+            let playsOnSelect = row.browseItem == nil && section.style == .landscape && presentation.choice.collectionSection?.cardStyle != .featured
                 && !CollectionCoverLayout.isCollectionGroup(section.items)
-            if presentation.id == .global(.comingSoon) {
-                UpcomingHomeRow(
-                    title: section.displayName, releases: viewModel.upcoming.homeReleases,
-                    onFocusEntered: reporter.entered, onFocusChange: onFocusChange,
-                    onCardFocused: reporter.cardFocused
-                ) { onBrowse?() }
-            } else if let issue = row.issue {
+            if let issue = row.issue {
                 sectionStatusView(issue, browseItem: row.browseItem)
                     .background { NativeFocusRegionObserver(onFocusEntered: reporter.entered) }
             } else if let failure = row.failure {
@@ -1935,7 +1977,7 @@ public struct HomeView: View {
                 MediaRowView(
                     title: section.displayName,
                     items: section.items,
-                    style: cardStyle(row.cardStyle),
+                    style: cardStyle(row.showcaseCardStyle),
                     spoilerSettings: spoilerSettings,
                     onFocusEntered: reporter.entered,
                     onFocusChange: onFocusChange,
@@ -1948,25 +1990,9 @@ public struct HomeView: View {
                 )
                 .adaptingPersonalVideoSlots(row.usesPersonalVideoLayout)
                 .browsingRow(row.isLoading ? nil : onBrowse)
+                .environment(\.plozzLandscapeTitleLogo, presentation.appearance.titleLogo)
             }
         }
-    }
-
-    /// A card still present in the durable row but no longer considered watchlisted
-    /// is the exact stale-presentation window the removal treatment needs to cover.
-    private func pendingWatchlistRemovalIDs(
-        for items: [MediaItem],
-        revision _: Int
-    ) -> Set<String> {
-        guard let mediaItemActionHandler else { return [] }
-        return Set(
-            items.lazy
-                .filter {
-                    mediaItemActionHandler
-                        .isActivelyRemovingFromWatchlist($0)
-                }
-                .map(\.stablePresentationID)
-        )
     }
 
     /// Maps the SwiftUI-free `HomeRowStyle` back to the concrete card style.
@@ -1991,7 +2017,7 @@ public struct HomeView: View {
     /// browse entry points into each library's full grid. Poster rows open detail
     /// on select; a landscape row plays — matching the merged rows' behaviour.
     @ViewBuilder
-    func libraryRowView(_ row: HomeLibrarySectionGroup.Row, onBrowse: (() -> Void)?) -> some View {
+    func libraryRowView(_ row: HomeLibrarySectionGroup.Row, onBrowse: (() -> Void)?, isCustom: Bool = true) -> some View {
             let section = row.section
             let playsOnSelect = row.browseItem == nil && section.style == .landscape
                 && !CollectionCoverLayout.isCollectionGroup(section.items)
@@ -1999,8 +2025,12 @@ public struct HomeView: View {
                 sectionStatusView(issue, browseItem: row.browseItem)
             } else if let failure = row.failure {
                 rowFailureView(title: section.displayName, error: failure)
-            } else if row.collectionCardStyle == .featured, !row.isLoading {
-                featuredRow(row, onBrowse: onBrowse)
+            } else if row.collectionCardStyle == .featured {
+                featuredRow(
+                    title: section.displayName, items: section.items, isLoading: row.isLoading,
+                    onBrowse: onBrowse, onSeeAll: row.browseItem.map { item in { onSelectItem(item) } },
+                    onSelect: !isCustom && playsOnSelect ? onPlayItem : onSelectItem
+                )
             } else {
                 MediaRowView(
                     title: section.displayName,
@@ -2018,19 +2048,19 @@ public struct HomeView: View {
     }
 
     private func featuredRow(
-        _ row: HomeLibrarySectionGroup.Row, onBrowse: (() -> Void)?,
-        onFocus: ((MediaItem) -> Void)? = nil
+        title: Text, items: [MediaItem], isLoading: Bool, onBrowse: (() -> Void)?,
+        onSeeAll: (() -> Void)? = nil, pendingRemovalIDs: Set<String> = [], onSelect: @escaping (MediaItem) -> Void
     ) -> some View {
         FeaturedMediaRow(
-            title: row.section.displayName, items: row.section.items,
+            title: title, items: items,
             scope: ObjectIdentifier(viewModel),
             coordinator: featuredTrailers, controller: heroTrailerController,
             settings: heroBackground.settings, resolver: heroTrailerResolver,
-            isActive: heroIsFrontmost, spoilers: spoilerSettings, onFocus: onFocus,
-            onSeeAll: row.browseItem.map { item in { onSelectItem(item) } },
-            onSelect: onSelectItem
+            isActive: heroIsFrontmost, spoilers: spoilerSettings, pendingRemovalIDs: pendingRemovalIDs,
+            onSeeAll: onSeeAll, onSelect: onSelect
         )
         .browsingRow(onBrowse)
+        .loading(isLoading)
     }
 
     private func sectionStatusView(_ issue: HomeSectionIssue, browseItem: MediaItem?) -> some View {
@@ -2048,11 +2078,11 @@ public struct HomeView: View {
     }
 
     private func librariesRow(
-        _ libraries: [AggregatedLibrary],
+        _ libraries: [AggregatedLibrary], isPoster: Bool = false,
         onFocused: ((AggregatedLibrary) -> Void)? = nil
     ) -> some View {
         HomeLibrariesRow(
-            libraries: libraries, onSelectLibrary: onSelectLibrary, onFocused: onFocused,
+            libraries: libraries, isPoster: isPoster, onSelectLibrary: onSelectLibrary, onFocused: onFocused,
             artworkSource: viewModel.libraryArtworkSource,
             title: visibility.visibility.homeRowName(for: .libraries).map { Text(verbatim: $0) } ?? Text("Libraries")
         )
@@ -2459,6 +2489,7 @@ struct HomeShareScanRefreshObserver: View {
 /// tile opened, and focus is reported for a Home that follows it.
 struct HomeLibrariesRow: View {
     let libraries: [AggregatedLibrary]
+    var isPoster = false
     let onSelectLibrary: (MediaLibrary) -> Void
     var onFocused: ((AggregatedLibrary) -> Void)?
     var artworkSource: ((AggregatedLibrary) -> LibraryArtworkSource?)? = nil
@@ -2481,6 +2512,12 @@ struct HomeLibrariesRow: View {
     }
     private var slotWidth: CGFloat {
         let style: CardStyle = usesBorderlessSurface ? .borderless : .framed
+        if isPoster {
+            return metrics.portraitRowSlotWidth(
+                viewportWidth: viewportWidth, leadingInset: PlozzTheme.Metrics.screenPadding, cardStyle: style,
+                showsCaption: captions.showsLabels(in: .homeLibraries, isShowcase: isShowcase)
+            )
+        }
         return metrics.fittingLandscapeRow(
             viewportWidth: viewportWidth, leadingInset: PlozzTheme.Metrics.screenPadding,
             cardStyle: style, showsSeriesArtwork: false,
@@ -2511,6 +2548,7 @@ struct HomeLibrariesRow: View {
                                 aggregated: aggregated,
                                 subtitle: HomeView.librarySubtitle(for: aggregated, in: libraries),
                                 railSlotWidth: slotWidth,
+                                aspectRatio: isPoster ? 2 / 3 : 16 / 9,
                                 action: { onSelectLibrary(aggregated.library) },
                                 onFocusChange: { focused in
                                     if focused { onFocused?(aggregated) }
@@ -2540,6 +2578,7 @@ struct LibraryCardView: View {
     let aggregated: AggregatedLibrary
     let subtitle: String   // l10n:content — library card subtitle from the server
     var railSlotWidth: CGFloat?
+    var aspectRatio: CGFloat = 16 / 9
     /// When `true`, the card wears a subtle corner spinner — this library belongs
     /// to a media share that's currently scanning/enriching, so its contents and
     /// artwork are still filling in. Purely decorative (non-focusable).
@@ -2594,7 +2633,7 @@ struct LibraryCardView: View {
         if focusStyle.usesSystemEffect {
             NativeArtworkPoster(
                 width: max(1, slotWidth - metrics.borderlessCardSideMargin * 2),
-                aspectRatio: 16.0 / 9.0,
+                aspectRatio: aspectRatio,
                 title: aggregated.library.title,
                 subtitle: subtitle.isEmpty ? nil : subtitle,
                 localizedTitle: aggregated.library.localizedTitle,
@@ -2630,7 +2669,7 @@ struct LibraryCardView: View {
     private var framedCard: some View {
         VStack(alignment: .leading, spacing: metrics.landscapeCaptionTopSpacing) {
             artwork
-                .frame(width: framedArtworkWidth, height: framedArtworkWidth * metrics.landscapeHeight / metrics.landscapeWidth)
+                .frame(width: framedArtworkWidth, height: framedArtworkWidth / aspectRatio)
                 // Keep fill-scaled artwork inside its inset rounded bounds.
                 .clipShape(RoundedRectangle(cornerRadius: PlozzTheme.Metrics.mediumMediaCornerRadius, style: .continuous))
                 .plozzMediaEdge(cornerRadius: PlozzTheme.Metrics.mediumMediaCornerRadius)
@@ -2698,7 +2737,7 @@ struct LibraryCardView: View {
         let push = metrics.focusCaptionPush(for: focusStyle)
         return VStack(alignment: .leading, spacing: metrics.landscapeCaptionTopSpacing + push) {
             Color.clear
-                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .aspectRatio(aspectRatio, contentMode: .fit)
                 .frame(width: width)
                 .overlay { artwork }
                 .clipShape(RoundedRectangle(cornerRadius: metrics.landscapeCardCornerRadius, style: .continuous))

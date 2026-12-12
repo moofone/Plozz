@@ -307,6 +307,7 @@ public struct MediaRowView: View {
     /// marks sequels/spin-offs as "Continues"). The row owns card construction,
     /// so callers need this seam rather than rebuilding the whole rail.
     private let statusCue: ((MediaItem) -> Text?)?
+    private var captionSubtitle: ((MediaItem) -> LocalizedStringResource?)?
     /// Cards retained by a stale Watchlist row after their removal was accepted.
     private let pendingRemovalIDs: Set<String>
     /// Stable lookup tables so focus/prefetch hot paths avoid repeated linear scans.
@@ -346,6 +347,12 @@ public struct MediaRowView: View {
     public func adaptingPersonalVideoSlots(_ enabled: Bool) -> Self {
         var copy = self
         copy.hasWidePersonalVideoSlots = enabled && presentation == .poster && items.contains(where: \.isPersonalVideo)
+        return copy
+    }
+
+    public func cardSubtitles(_ subtitle: @escaping (MediaItem) -> LocalizedStringResource?) -> Self {
+        var copy = self
+        copy.captionSubtitle = subtitle
         return copy
     }
 
@@ -680,7 +687,7 @@ public struct MediaRowView: View {
                                 }
                             }
                             ForEach(liveChannels) { channel in
-                                HomeLiveTVCard(channel: channel, width: cardSlotWidth) { focused in
+                                HomeLiveTVCard(channel: channel, width: cardSlotWidth, isPoster: presentation == .poster) { focused in
                                     activity.pendingReport?.cancel()
                                     activity.pendingReport = nil
                                     onFocusEntered?()
@@ -987,6 +994,7 @@ public struct MediaRowView: View {
                     artworkPolicy: artworkPolicy,
                     spoilerSettings: spoilerSettings,
                     showsSeriesArtwork: showsSeriesArtwork,
+                    captionSubtitle: captionSubtitle?(item),
                     statusCue: statusCue?(item),
                     playsOnSelect: playsOnSelect,
                     showsResumeChip: showsResumeChip,

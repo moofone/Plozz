@@ -170,6 +170,25 @@ region. In five retained pairs, client reads were **3 → 1**, decoded response
 bytes **18,505 → 2,038**, and median elapsed time **152 → 51 ms**. This measures
 preparing that series, not the time to launch the app.
 
+**Plex Recently Added (LAN):** For an explicitly added movie shelf, five samples
+per path returned the same 21 IDs in the same order. Looking up the paging key
+with `count=1` cut median response bytes across both requests from 481,404 to
+171,682, and median request-plus-JSON time from 408 to 309 ms. This is not a
+Home first-paint measurement. The test server omitted its mixed TV shelf from
+the small index, so TV libraries continue to use the original query.
+
+**Plex Play to first frame (tvOS simulator):** `testPlexSelectToFirstFrame`
+uses a loopback `PLOZZ_PLEX_STARTUP_BROKER` to receive an authorized test
+viewer and a native-compatible, single-version movie. With the fixture host
+installed, the test selects a focused Play button, times from its action to
+`AVPlayerLayer` readiness, and requires advancing video and remote dismissal.
+Three fresh launches per run avoid reusing a player. In nine control starts
+over LAN the median was 1,017 ms (857–3,127 ms). In the slowest start the
+player model existed by 48 ms, but the engine was not ready until 2,506 ms.
+An experiment preparing the paused player before audio-session activation did
+not show a consistent win and was not retained. These measurements exclude
+app launch, choosing episodes, multiple-version prompts and transcoding.
+
 **First pixels and scrolling (tvOS simulator, real servers):**
 
 | From → visible result | Baseline | Candidate |
@@ -517,6 +536,31 @@ Resume action and withholds the first shelf's SwiftUI focus report. Nothing is
 polled between the two remote presses; the expected result is a native shelf 1
 → shelf 2 transition and final focus on shelf 2. Disconnecting just the native
 row-entry callback made this assertion fail; restoring it made the test pass.
+
+#### Isolating Home shelf and restore costs
+
+The following comparisons use `95b44c41e` as the baseline and a tvOS 27
+simulator. They measure three different workloads, **not** profile selection
+to first usable Home:
+
+- **Showcase:** `HomeLayoutInvalidationPerformanceTests` hosts eight shelves.
+  Preparing the last three rebuilt the first shelf three times; moving focus
+  down one row rebuilt the last shelf once. Isolating each shelf's content
+  brought both counts to zero without skipping any deferred attachments.
+- **Custom global Recently Added:** `ExpandedRecentlyAddedTests` uses production
+  providers with fixture HTTP responses. Jellyfin and Emby each transferred
+  2,858 records in 16 shelf requests before, versus 1,041 in 7 after. Plex
+  transferred 2,117 versus 430 records in the same 8 requests. Each returned
+  the same ordered, filtered titles (429, 429 and 367 respectively). This is
+  not the default Recently Added preview, and records are not bytes or server CPU.
+- **Cached Home:** `HomeViewModelSnapshotHydrationTests` restores 1,030 row
+  entries and eight hero items after a save and from a cold directory. It
+  reports time in main-actor construction/first hero lookup separately from
+  elapsed time through usable cached data. In one matched run, construction
+  fell from 19.7 to 0.7 ms after a save and from 17.7 to 0.2 ms cold. Elapsed
+  restore was 20.2 to 1.3 ms after a save, but **18.2 to 20.4 ms cold**.
+  Saves now decode the sanitized wire data on the persistence actor; a cold
+  read still has to decode it. These are not first-frame timings.
 
 #### What the 40-shelf Home requested before the viewer could navigate
 
@@ -1440,6 +1484,31 @@ of main-thread CPU during 218–300 ms pauses. This does not account for
 framework layout, commit, or compositing; it is not evidence to delay loading
 offscreen shelves.
 
+A separate Featured-row probe mounted 20 movies on an iPhone 17 Pro simulator
+(iOS 26.2) and animated four 400-point vertical scrolls. With trailers off,
+`4aafb76c2` reevaluated the row and ran its trailer task 15 times per scroll;
+isolating trailer nomination reduced both counts to zero. With trailers enabled,
+the new nomination still updated 14–15 times while the card row did not
+reevaluate. The two stationary controls left both counters unchanged in either mode.
+Across the middle 80% of these eight candidate traversals, the longest gaps
+between visible marker movements were 16.7–18.3 ms. This compares settings on
+the candidate, not physical frames or a before/after hitch rate. A separate
+eight-episode main-actor probe reduced the median for 48 warm textless reads
+from 1.39 to 0.29 ms by building one key per episode rather than one per read.
+
+To isolate artwork persistence, seed the URL cache with 0, 1,000 or 10,000
+unexpired entries, add 24 answers sequentially (one third misses), wait for the
+final write, and reopen every answer. With 10,000 entries, five matched optimized
+macOS samples had medians of 24 writes / 30.48 MB before and 2 writes / 2.54 MB
+after. The burst returned in 1.12 ms instead of 560 ms; the final write finished
+at 52.9 ms. These are elapsed times for cache callers and file bytes, not time
+spent blocking the UI. A burst at either smaller size likewise took two writes;
+isolated answers arriving after the prior write still require a new snapshot.
+The native tvOS `home-navigation` fixture completed all three cycles on both
+revisions. Cache writing and budget encoding appeared in the baseline's top 40
+sampled background app frames, not the candidate's. That ranking includes
+waiting; the standalone write counts above are the direct measure of avoided I/O.
+
 `HomeScrollGestureTests/testMinuteHeroProgressiveAndSettledSwipes` covers a
 different startup workload: the shipping mobile hero is enabled and synthetic
 providers deliver shelves over roughly 56 seconds, without waiting for input.
@@ -2012,6 +2081,17 @@ without pretending a sample count measures frame smoothness.
 
 ### Saved custom-row queries and preview parity
 
+`share-home-row-filters` runs the custom-row pager over a temporary SQLite
+share (221 films, 80 two-episode series), a counting 221-file directory, and
+injected profile snapshots. It checks all nine media/watch filter pairs in
+source order and both directions of all four sorts, including empty results.
+`DefaultUs` is the bounded preview; `ColdUs` is a fresh traversal through the
+first explicitly sorted preview. `ColdMaxUs` is the slowest fresh preview for
+each filter pair across sources. `MaxUs` is the slowest warm projection for
+that filter pair in each sample. Listing counts are transport calls, not
+simulated network latency. The fixture has no Blu-ray folders; detecting a
+disc can require additional subdirectory reads. No personal NAS is contacted.
+
 `home-saved-row-queries` completes two 10,000-title sources through
 `HomeContentPager`, verifies the descending result, reuses that inventory for
 four ascending sort fields, and waits for a watched-state mutation to finish.
@@ -2094,6 +2174,119 @@ an instant first sorted preview or physical-device UI smoothness. Median
 per-sample maximum main-actor wake-up gaps were 3.5–5.0 ms; those are simulator
 scheduling observations, not frame measurements. Results do not cover every server
 version, network condition, provider, or larger library.
+
+#### Live server row filters
+
+The opt-in workload uses the [read-only Home broker](testing-policy.md#live-watch-state-verification).
+With `PLOZZ_LIVE_HOME_BROKER` set and an owned simulator:
+
+```sh
+python3 tools/performance.py run --platform tvOS --sim-id "$SIMULATOR_ID" \
+  --scenario home-live-plex-row-filters home-live-jellyfin-row-filters home-live-emby-row-filters \
+  --timeout 1800
+```
+
+Each sample checks one movie library, one TV library (largest reported count
+among up to eight candidates), two collections, two playlists, each library's
+Recently Added, and expanded global Recently Added. Jellyfin and Emby also
+offer library Next Up. Every row gets 81 warm queries: All/Movies/TV Shows
+crossed with All/Unwatched/In Progress, in source order and in both directions
+of Name, Date Added, Release Date and Runtime. The test compares ordered IDs,
+including empty results, not just counts.
+
+Optimized tvOS 26.2 simulator, one warmup and five retained samples. These are
+median elapsed times for fresh **pagers**, not flushed server caches. The default
+preview asks for the first 20 in source order; an explicit sort must determine
+the order across the complete shelf. Request counts are provider HTTP client
+calls, not necessarily separate wire transfers. Discovery and reference reads
+are outside these timings.
+
+| Provider | Movie Recently Added titles | Default preview (requests) | Date Added descending (requests) | Ordinary movie library, Date Added descending (requests) |
+| --- | ---: | ---: | ---: | ---: |
+| Jellyfin | 1,524 | 120 ms (1) | 37.39 s (26) | 1.63 s (9) |
+| Plex | 1,524 | 298 ms (2) | 11.93 s (52) | 5.47 s (9) |
+| Emby | 1,516 | 24 ms (1) | 5.83 s (26) | 0.34 s (9) |
+
+| Provider | TV Recently Added: titles / sorted time | Expanded global Recently Added: titles / sorted time | TV Next Up |
+| --- | ---: | ---: | --- |
+| Jellyfin | 308 / 4.98 s | 1,843 / 6.50 s | 7 items |
+| Plex | 50 / 0.93 s | 50 / 0.21 s | Library row not offered |
+| Emby | 319 / 0.84 s | 1,835 / 0.91 s | Empty on the test account |
+
+Jellyfin/Emby library Recently Added repeatedly request a growing native prefix
+and discard earlier entries. In these libraries the completed paged result
+matched one terminal native response, including TV grouping. Plex's movie shelf
+rediscovers the hub before fetching each page. These are first-load costs, not
+costs of changing a filter once the inventory exists. Plex returned Date Added
+for 1,521 of the 1,524 movie shelf titles; its 50-item global shelf is not the
+same inventory as an expanded Jellyfin/Emby feed.
+
+All 2,349 warm projections per sample (729 Plex, 810 each Jellyfin and Emby)
+matched their reference with zero extra HTTP reads in the completed scenarios.
+The slowest single projection in the default-preview measurements above was
+10.52 ms. This is query time, not UI frame time. The ordinary default global
+row uses an existing Home snapshot and is not timed here. Empty Emby Next Up
+does not establish populated ordering; the workload does not cover every
+recommendation, account, server version, network or physical device.
+
+Run `f3dbf1af367349659159d8e6d60d07fd` passed all three sorted-row matrices
+and the combined saved-query workload (18 sources, 1,939 merged items, 7.17 s
+median cold). The default-preview figures above are the completed Plex/Jellyfin
+scenarios from `2af9a5161df44220aeb8953d3f063c57` and the isolated Emby run
+`92dc0c2ebf484fda9e464e9e64b375d1`. The former run **failed overall** on
+Emby with `invalidResponse`. An earlier run, `5a6925f57b6040709660a3eaf9a8a7d3`,
+also failed on the Emby matrix and the combined query while all three separate
+saved-query scenarios passed. The intermittent failure's cause is unresolved;
+passing isolated measurements do not establish reliability.
+
+**Library shelf optimization.** Run `df91e915388046c9a1f74ad6d383b807` used
+the same three scenarios, account libraries, Xcode version, simulator type and
+runtime as the default-preview measurements above, on a fresh simulator.
+All three passed (one warmup and five retained samples each). The Plex warmup
+also compared complete native metadata and ordering with ordinary shelf paging.
+
+| Provider | Movies, sorted: before → after | Movie requests | TV, sorted: before → after | TV requests |
+| --- | ---: | ---: | ---: | ---: |
+| Jellyfin | 37.39 → 3.89 s | 26 → 2 | 4.98 → 1.11 s | 6 → 1 |
+| Plex | 11.93 → 5.10 s | 52 → 27 | 0.93 → 0.94 s | 2 → 2 |
+| Emby | 5.83 → 0.53 s | 26 → 2 | 0.84 → 0.20 s | 6 → 1 |
+
+Membership, dated counts and default-preview request counts stayed unchanged.
+All 2,349 warm projections per iteration still matched without refetching.
+The 50-item Plex TV shelf already fit in one page; it did not get faster.
+Jellyfin/Emby now retain one terminal native video shelf per library for a
+complete traversal. Larger prefix reads trade a larger single decode for much
+less repeat transfer and decoding. Default previews keep their smaller window.
+For Plex, merely pinning the key and doing nine serial reads took 11.67 s
+(`b72b732f1d0045228e51f364d047759d`). Overlapping enriched shelf pages within
+the existing three-request budget mattered more than minimizing the count.
+Cancellation stops further scheduling; partial inventories are not published.
+
+Median whole-scenario CPU fell from 5.46 to 2.78 s on Jellyfin, 4.70 to
+2.34 s on Emby and 2.34 to 2.18 s on Plex. Median end-of-sample physical
+footprints were 72.7, 36.2 and 76.0 MiB respectively (previously 72.8, 34.0
+and 76.1 MiB); these are not peak memory or server resource measurements.
+
+**Grouped-shelf completeness.** The short-response shortcut above missed older
+shows in a fixture with 3,000 episodes from one series. Testing successively
+wider ungrouped reads fixed membership but raised the live Jellyfin TV median to
+9.56 s (run `ee365b73fb8f4c029558ea0a5638389a`). The selected implementation
+sizes the native grouped request using a recursive total from a one-record
+query. Run `f7c7d105e8264bc0b8e063880b4e0483` passed the same three scenarios:
+
+| Provider | Movies (seconds / requests) | TV (seconds / requests) | Global Recently Added (seconds) |
+| --- | ---: | ---: | ---: |
+| Jellyfin | 3.45 / 2 | 2.42 / 2 | 2.76 |
+| Plex | 4.54 / 27 | 0.85 / 2 | 0.21 |
+| Emby | 0.45 / 2 | 0.27 / 2 | 0.70 |
+
+These are five-sample medians. TV completeness costs one extra read on
+Jellyfin and Emby relative to the short-response shortcut. Default previews
+used the same request counts, and all 2,349 warm projections per iteration
+matched without further HTTP reads. The truncated Plex inline response and
+shrinking-shelf races were verified with fixtures, not induced on live servers.
+This is a live-server comparison, not a latency guarantee or a fix for the
+earlier intermittent `invalidResponse`.
 
 #### Selective networking and Jellyfin scheduling comparison
 
@@ -2927,8 +3120,9 @@ evidence does not establish physical-device responsiveness or network improvemen
 
 For Showcase gutter discovery, `home-focus-discovery` performs 24 actual native
 focus changes across eight production rows of 75 cards, including horizontal
-movement and row changes. It counts queried rows and native focus containers,
-then checks title updates, focus retention and visible overscan artwork.
+movement and row changes. It presents the host full-screen in the active window
+so UIKit delivers focus updates, counts queried rows and native focus
+containers, and verifies the intended card owns focus at each step.
 It does not measure network loading, screen frame rate or device hang duration.
 
 A later symbolicated physical hang reached `UIFocusSystem.didUpdateNotification`
@@ -2951,6 +3145,13 @@ Baseline `a4f4c31b81914c9e94a8c6bc4dfd831c`, candidate
 The roughly 52% CPU reduction is specific to this workload, not a claim that
 whole-app navigation or the physical hang duration improved by that amount.
 Separate regression coverage verifies that discovery follows row reordering.
+
+On tvOS 27.0 with Xcode 27.1, a new matched comparison
+(`ad74042b748d428e83be26aab877f448`) measured **168 → 42 row scans**,
+**16,944 → 5,118 container queries** and **164 → 92 ms** median wall time over
+the 24 moves. The UIKit row container owns the guides; the card targets still
+come from the hosted content. Remote tests cover nearest-edge and aligned
+entry for one-, two- and three-card shelves and an intervening loading shelf.
 
 The same device diagnostics also captured synchronous `SecItemCopyMatching`
 from automatic sign-in publication. Channel capture and account-verification

@@ -30,6 +30,8 @@ struct CollectionSectionSettingsView: View {
     let accounts: [ResolvedAccount]
     let spoilerSettings: SpoilerSettings
     @State private var draft: CollectionSection
+    @State private var upcomingCategories = UpcomingHomeCategory.all
+    @State private var upcomingStyle: CollectionSection.CardStyle?
     @State private var preview: LoadState<[MediaItem]> = .idle
     @State private var previewFailure: AppError?
     @State private var previewHasMore = false
@@ -42,12 +44,33 @@ struct CollectionSectionSettingsView: View {
     @State private var preferencesSaveFailed = false
     #if os(tvOS)
     @State private var exitConfirmation = SettingsPageBackConfirmation()
+    @Environment(HeroSettingsModel.self) private var hero: HeroSettingsModel?
     #endif
-    @FocusState private var isNameFocused: Bool
     @Environment(CardStyleSettingsModel.self) private var cards
     @Environment(\.homeContentSnapshot) private var homeSnapshot
     @Environment(\.locale) private var locale
     @SettingsPageDismiss private var dismiss
+
+    private var usesShowcase: Bool {
+        #if os(tvOS)
+        hero?.settings.followsFocus == true
+        #else
+        false
+        #endif
+    }
+
+    private var presentedCardStyle: CollectionSection.CardStyle {
+        usesShowcase ? draft.cardStyle.showcaseStyle : draft.cardStyle
+    }
+
+    // Previously saved collection rows keep their query and media-card presentation.
+    private var createsUpcomingRow: Bool {
+        isNew && draft.sources.count == 1 && draft.sources.first?.home == .upcoming
+    }
+
+    private var upcomingAppearance: HomeRowAppearance {
+        .init(style: upcomingStyle, titleLogo: draft.titleLogo)
+    }
 
     init(
         section: CollectionSection, isNew: Bool = false,
@@ -71,12 +94,13 @@ struct CollectionSectionSettingsView: View {
         let disabledLibraries: Set<String>
         let profile: ObjectIdentifier
         let retry: Int
+        let expandsRecentShelf: Bool
         var query: HomeContentQuery
 
         func sharesContent(with other: Self) -> Bool {
             sources == other.sources && credentials == other.credentials
                 && disabledLibraries == other.disabledLibraries && profile == other.profile && retry == other.retry
-                && (!sources.contains { $0.home == .recentlyAdded } || query.isDefault == other.query.isDefault)
+                && expandsRecentShelf == other.expandsRecentShelf
         }
     }
 
@@ -88,7 +112,9 @@ struct CollectionSectionSettingsView: View {
                  $0.provider.session.userID, $0.plexHomeUserID ?? ""]
             },
             disabledLibraries: visibility.visibility.disabledKeys,
-            profile: ObjectIdentifier(visibility), retry: retry, query: draft.query
+            profile: ObjectIdentifier(visibility), retry: retry,
+            expandsRecentShelf: !draft.query.isDefault && draft.sources.contains { $0.expandsForSavedQuery(in: accounts) },
+            query: draft.query
         )
     }
 
@@ -105,53 +131,42 @@ struct CollectionSectionSettingsView: View {
                 }
                 .buttonStyle(SettingsFormButtonStyle())
                 .accessibilityIdentifier("collection-section-source")
-                #if os(tvOS)
-                if !isNew {
-                    HomeEditorAutosavingNameInput(
-                        "Name", name: draft.name, prompt: draft.localizedContentTitle.map(Text.init) ?? Text(verbatim: draft.contentTitle),
-                        identifier: "collection-section-name", axis: .horizontal
-                    ) { value in
+                HomeRowNameField(
+                    name: $draft.name, prompt: draft.localizedContentTitle.map(Text.init) ?? Text(verbatim: draft.contentTitle),
+                    identifier: "collection-section-name", autosave: isNew ? nil : { value in
                         guard var saved = visibility.visibility.collectionSections.first(where: { $0.id == draft.id })
                         else { throw AppError.notFound }
                         saved.name = value
                         guard canSaveSources(saved) else { throw AppError.notFound }
                         try visibility.saveCollectionSection(saved, catalog: currentCatalog)
                         draft.name = value
+                    })
+                if !createsUpcomingRow {
+                    SettingsMenuRow(title: "Sort", value: sortValue, minimumContentHeight: 44) {
+                        HomeContentSortOptions(query: $draft.query)
                     }
-                } else {
-                    nameInput
-                }
-                #else
-                nameInput
-                #endif
-                SettingsMenuRow(title: "Sort", value: sortValue, minimumContentHeight: 44) {
-                    HomeContentSortOptions(query: $draft.query)
-                }
-                .accessibilityIdentifier("collection-section-sort")
-                SettingsMenuRow(title: "Filter", value: filterValue, minimumContentHeight: 44) {
-                    HomeContentFilterOptions(query: $draft.query)
-                }
-                .accessibilityIdentifier("collection-section-filter")
-                SettingsMenuRow(title: "Layout", value: Text(draft.cardStyle.title), minimumContentHeight: 44) {
-                    Picker("Layout", selection: $draft.cardStyle) {
-                        ForEach(CollectionSection.CardStyle.allCases, id: \.self) { style in
-                            Text(style.title).tag(style)
-                        }
+                    .accessibilityIdentifier("collection-section-sort")
+                    SettingsMenuRow(title: "Filter", value: filterValue, minimumContentHeight: 44) {
+                        HomeContentFilterOptions(query: $draft.query)
                     }
+                    .accessibilityIdentifier("collection-section-filter")
                 }
-                .accessibilityIdentifier("collection-section-card-style")
-                if draft.cardStyle == .landscape {
-                    SettingsMenuRow(title: "Logo", value: Text(draft.titleLogo.title), minimumContentHeight: 44) {
-                        Picker("Logo", selection: $draft.titleLogo) {
-                            ForEach(LandscapeTitleLogo.allCases, id: \.self) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("collection-section-title-logo")
-                }
+                HomeRowLayoutFields(
+                    style: Binding(get: { createsUpcomingRow ? upcomingStyle : draft.cardStyle }, set: { style in
+                        upcomingStyle = style
+                        if let style { draft.cardStyle = style }
+                    }),
+                    titleLogo: $draft.titleLogo, allowsDefault: createsUpcomingRow, showsLogo: true, isShowcase: usesShowcase
+                )
             }
-            if !draft.sources.isEmpty {
+            if createsUpcomingRow {
+                UpcomingRowFilters(included: $upcomingCategories)
+                UpcomingRowEditorPreview(
+                    title: draft.localizedTitle.map(Text.init) ?? Text(verbatim: draft.title),
+                    sample: homeSnapshot?.layoutSample(for: .global(.upcoming), visibility: visibility.visibility),
+                    included: upcomingCategories, appearance: upcomingAppearance, spoilers: spoilerSettings, isShowcase: usesShowcase
+                )
+            } else if !draft.sources.isEmpty {
                 previewContent
                 .padding(.top, 8)
                 .accessibilityIdentifier("collection-section-preview")
@@ -207,7 +222,9 @@ struct CollectionSectionSettingsView: View {
                 libraries: libraries, accounts: accounts, allowsEmpty: isNew
             )
         }
-        .task(id: request) { await loadPreview() }
+        .task(id: request) { [request] in
+            if !createsUpcomingRow { await loadPreview(request) }
+        }
         .environment(\.plozzCardCaptionView, .home)
         .environment(\.plozzCardCaptionSettings, cards.captions)
         .environment(\.plozzArtworkSettings, cards.artwork)
@@ -228,16 +245,6 @@ struct CollectionSectionSettingsView: View {
 
     private var filterValue: Text {
         draft.query.activeFilterCount == 0 ? Text("All") : Text(verbatim: draft.query.filterSummary(in: locale))
-    }
-
-    private var nameInput: some View {
-        SettingsInputRow("Name", axis: .horizontal) {
-            TextField("Name", text: $draft.name, prompt: draft.localizedContentTitle.map(Text.init) ?? Text(verbatim: draft.contentTitle))
-                .focused($isNameFocused)
-                .submitLabel(.done)
-                .onSubmit { isNameFocused = false }
-                .accessibilityIdentifier("collection-section-name")
-        }
     }
 
     private var explicitSaveAction: some View {
@@ -293,8 +300,12 @@ struct CollectionSectionSettingsView: View {
 
     private func save() throws {
         guard canSaveSources(draft) else { throw AppError.notFound }
-        try visibility.saveCollectionSection(draft, catalog: currentCatalog)
-        isNameFocused = false
+        if createsUpcomingRow {
+            try visibility.addUpcomingRow(name: draft.name, categories: upcomingCategories,
+                                         appearance: upcomingAppearance, catalog: currentCatalog)
+        } else {
+            try visibility.saveCollectionSection(draft, catalog: currentCatalog)
+        }
     }
 
     private func canSaveSources(_ section: CollectionSection) -> Bool {
@@ -320,7 +331,8 @@ struct CollectionSectionSettingsView: View {
         case let .loaded(items):
             HomeRowPreviewView(
                 title: draft.localizedTitle.map(Text.init) ?? Text(verbatim: draft.title),
-                items: items, style: draft.cardStyle, spoilers: spoilerSettings, hasMore: previewHasMore
+                items: items, style: presentedCardStyle, spoilers: spoilerSettings,
+                hasMore: previewHasMore, isShowcase: usesShowcase
             )
             #if !os(tvOS)
             .padding(.horizontal, -24)
@@ -329,8 +341,8 @@ struct CollectionSectionSettingsView: View {
         }
     }
 
-    private func loadPreview() async {
-        let requested = request
+    private func loadPreview(_ requested: PreviewRequest) async {
+        guard !Task.isCancelled, request == requested else { return }
         loadedRequest = requested
         preview = .loading
         previewFailure = nil
@@ -398,10 +410,11 @@ struct CollectionSectionSettingsView: View {
                 preview = items.isEmpty ? .empty : .loaded(items)
             }
         } catch {
-            guard !Task.isCancelled, !(error is CancellationError),
-                  request == requested, (error as? AppError) != .cancelled else { return }
-            preview = .failed((error as? AppError) ?? .invalidResponse)
-            PlozzLog.app.error("Could not load collection section preview")
+            guard !Task.isCancelled, request == requested else { return }
+            // A provider can cancel without SwiftUI replacing this task.
+            let failure = error is CancellationError ? AppError.cancelled : (error as? AppError) ?? .invalidResponse
+            preview = .failed(failure)
+            if failure != .cancelled { PlozzLog.app.error("Could not load collection section preview") }
         }
     }
 }

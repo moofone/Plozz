@@ -490,6 +490,7 @@ private func makePlayerViewModel(
     behavior: SubtitleBehavior,
     style: SubtitleStyle,
     playbackSettings: PlaybackSettings,
+    playbackPreferences: PlaybackPreferencesStore,
     spoilerSettings: SpoilerSettings,
     subtitlePolicy: SubtitlePolicy,
     audioPolicy: AudioPolicy,
@@ -588,7 +589,8 @@ private func makePlayerViewModel(
         scrobbler: scrobbler,
         engineFactory: HybridPlayback.engineFactory(
             networkFileResolver: networkFileResolver,
-            authenticatedHTTPResolver: authenticatedHTTPResolver
+            authenticatedHTTPResolver: authenticatedHTTPResolver,
+            playbackPreferences: playbackPreferences
         ),
         authenticatedHTTPResolver: authenticatedHTTPResolver,
         neighborResolver: neighborResolver,
@@ -627,6 +629,7 @@ private func makePlayerViewModel(
         },
         adoptedResolved: adoptedResolved
     )
+    episodeViewModel.enableOnDemandDisplayTransitions()
     episodeViewModel.onSubtitleStyleChanged = onSubtitleStyleChanged
     // What the in-player Cast tab can say about a person beyond their face.
     //
@@ -749,7 +752,7 @@ extension View {
     /// one modifier — auto-advance and player wiring live in a single place.
     func playerHost(
         playRequest: Binding<PlayRequest?>,
-        resumePrompt: Binding<MediaItem?>,
+        resumePrompt: Binding<PlaybackResumeIntent?>,
         pendingPlaylistOrigin: Binding<VideoPlaylistPlaybackOrigin?>,
         accounts: [ResolvedAccount],
         metadataLanguage: @escaping @MainActor @Sendable () -> String,
@@ -759,6 +762,7 @@ extension View {
         behavior: SubtitleBehavior,
         style: SubtitleStyle,
         playbackSettingsModel: PlaybackSettingsModel,
+        playbackPreferences: PlaybackPreferencesStore,
         spoilerSettings: SpoilerSettings,
         subtitlePolicy: SubtitlePolicy,
         audioPolicy: AudioPolicy,
@@ -777,7 +781,8 @@ extension View {
         /// Home's Continue Watching row, for the player's tab.
         continueWatching: @escaping @MainActor () -> [MediaItem] = { [] }
     ) -> some View {
-        playbackPresentation(playRequest: playRequest, resumePrompt: resumePrompt, onResume: { item, startPosition in
+        playbackPresentation(playRequest: playRequest, resumePrompt: resumePrompt, onResume: { intent, startPosition in
+            let item = intent.item
             let origin = pendingPlaylistOrigin.wrappedValue
                 .flatMap { $0.containsSelection(item) ? $0 : nil }
             let playlist: VideoPlaylistPlaybackContext? = origin.flatMap { origin in
@@ -785,11 +790,7 @@ extension View {
                 return VideoPlaylistPlaybackContext(origin: origin, provider: provider)
             }
             pendingPlaylistOrigin.wrappedValue = nil
-            let request = PlayRequest(
-                item: item,
-                startPosition: startPosition,
-                playlist: playlist
-            )
+            guard let request = intent.request(at: startPosition, playlist: playlist) else { return }
             HandoffDiagnostics.emit(
                 "tap RESUME_CHOICE trace=\(request.traceID.uuidString.prefix(8)) "
                     + "item=\(item.id) start=\(Int(startPosition))"
@@ -810,6 +811,7 @@ extension View {
                         behavior: behavior,
                         style: style,
                         playbackSettings: playbackSettingsModel.settings,
+                        playbackPreferences: playbackPreferences,
                         spoilerSettings: spoilerSettings,
                         subtitlePolicy: subtitlePolicy,
                         audioPolicy: audioPolicy,
