@@ -576,7 +576,7 @@ let package = Package(
 
         // MARK: Top Shelf (shared with the tvOS Top Shelf extension)
         //
-        // `TopShelfSnapshot` + `TopShelfStore` are Foundation-only and are also
+        // `TopShelfSnapshot` + `TopShelfStore` have no package dependencies and are also
         // compiled directly into the Top Shelf extension by source path (see
         // project.yml). `TopShelfPublisher` imports CoreModels and is therefore
         // app-only — the extension never compiles it.
@@ -1048,7 +1048,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CrashReportingTests",
-            dependencies: ["CrashReporting"]
+            dependencies: ["CrashReporting", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "FeatureWatchlistCoreTests",

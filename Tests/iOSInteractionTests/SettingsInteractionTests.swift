@@ -1440,21 +1440,54 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertEqual(ratings.value as? String, value)
     }
 
+    func testAppNavigationCanHideAndRestoreMusicAlongsideVideoLibraries() {
+        openSettingsPage("App navigation", verifyTitleLayout: false, arguments: ["--music-navigation-fixture"])
+        let music = app.staticTexts["Music"].firstMatch
+        for action in ["Hide", "Show"] {
+            reveal(music, fullyVisible: true)
+            XCTAssertTrue(music.isHittable)
+            music.press(forDuration: 1)
+            let choice = app.buttons[action].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 3))
+            choice.tap()
+            app.navigationBars["App navigation"].buttons["BackButton"].tap()
+            button("App navigation").tap()
+        }
+        reveal(music, fullyVisible: true)
+        music.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Hide"].firstMatch.waitForExistence(timeout: 3))
+    }
+
     func testAppNavigationEntryAndTitleStayConsistent() {
-        openSettingsPage("Screens & Navigation")
+        openSettingsPage("Screens & Navigation", arguments: ["--libraries-in-more", "--all-libraries-fixture"])
         let navigation = button("App navigation")
         reveal(navigation, fullyVisible: true)
         XCTAssertGreaterThanOrEqual(navigation.frame.height, 44)
-        XCTAssertLessThan(navigation.frame.maxY, button("Customize Home").frame.minY)
+        XCTAssertLessThanOrEqual(navigation.frame.maxY, app.buttons["screens-all-screens"].frame.minY)
         XCTAssertFalse(button("Navigation").exists)
         capture("app-navigation-entry")
         navigation.tap()
         XCTAssertTrue(app.navigationBars["App navigation"].waitForExistence(timeout: 3))
         assertInlineTitle("App navigation")
+        let rows = app.tables.firstMatch
+        let hidden = rows.staticTexts["Hidden"]
+        let search = rows.cells.containing(.staticText, identifier: "Search").firstMatch
+        let discover = rows.staticTexts["Discover"]
+        XCTAssertGreaterThan(hidden.frame.minY - search.frame.maxY, discover.frame.minY - hidden.frame.maxY)
         capture("app-navigation-page")
         let reset = app.buttons["Reset Navigation"]
-        XCTAssertTrue(reset.isHittable)
-        XCTAssertTrue(app.windows.firstMatch.frame.contains(reset.frame))
+        reveal(reset, fullyVisible: true)
+        capture("app-navigation-reset")
+        let card = app.collectionViews.cells.containing(.button, identifier: "Reset Navigation").firstMatch
+        XCTAssertGreaterThanOrEqual(reset.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(card.frame.maxY - reset.frame.maxY, 12)
+        reveal(discover, fullyVisible: true)
+        discover.press(forDuration: 1)
+        app.buttons["Show"].tap()
+        XCTAssertLessThan(discover.frame.maxY, hidden.frame.minY)
+        reveal(reset, fullyVisible: true)
+        reset.tap()
+        XCTAssertGreaterThan(discover.frame.minY, hidden.frame.maxY)
         app.navigationBars["App navigation"].buttons["BackButton"].tap()
         XCTAssertTrue(app.navigationBars["Screens & Navigation"].waitForExistence(timeout: 3))
         XCTAssertTrue(navigation.isHittable)
@@ -3141,6 +3174,67 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(thumbnail.isSelected, app.debugDescription)
     }
 
+    func testCreatingANamedUpcomingRowKeepsItsFiltersSeparateFromTheOriginal() {
+        app.launchArguments = ["--collection-settings-fixture", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        openHomeSections()
+        app.buttons["home-section-add"].tap()
+        XCTAssertFalse(app.buttons["home-add-upcoming-copy"].exists)
+        app.buttons["home-add-collection"].tap()
+        app.buttons["collection-section-source"].tap()
+        let upcoming = app.buttons["home-content-choice-upcoming"]
+        reveal(upcoming)
+        upcoming.tap()
+        app.buttons["home-content-done"].tap()
+        let otherEpisodes = app.switches["upcoming-include-otherEpisodes"]
+        let name = app.textFields["collection-section-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
+        reveal(otherEpisodes)
+        tapNativeSwitch(otherEpisodes)
+        XCTAssertEqual(otherEpisodes.value as? String, "0")
+        reveal(name)
+        name.tap()
+        name.typeText("Movie nights")
+        app.buttons["collection-section-save"].tap()
+        XCTAssertTrue(app.navigationBars["Add row"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["BackButton"].tap()
+        let original = app.buttons["home-section-home-upcoming"]
+        reveal(original)
+        original.tap()
+        reveal(otherEpisodes)
+        XCTAssertEqual(otherEpisodes.value as? String, "1")
+        app.navigationBars.buttons["BackButton"].tap()
+        let copy = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home-section-home-upcoming-")).firstMatch
+        reveal(copy)
+        XCTAssertTrue(copy.label.contains("Movie nights"), copy.label)
+        copy.tap()
+        reveal(otherEpisodes)
+        XCTAssertEqual(otherEpisodes.value as? String, "0")
+    }
+
+    func testUpcomingLayoutCanBeSavedAndReset() {
+        app.launchArguments = ["--collection-settings-fixture", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        openHomeSections()
+        let row = app.buttons["home-section-home-upcoming"]
+        let layout = app.buttons["collection-section-card-style"]
+        for choice in ["Landscape", "Default"] {
+            reveal(row)
+            row.tap()
+            XCTAssertTrue(layout.waitForExistence(timeout: 5))
+            if choice == "Default" { XCTAssertEqual(layout.value as? String, "Landscape") }
+            layout.tap()
+            app.buttons[choice].tap()
+            XCTAssertEqual(app.buttons["collection-section-title-logo"].exists, choice == "Landscape")
+            app.buttons["home-section-name-save"].tap()
+            XCTAssertTrue(app.navigationBars["Home rows"].waitForExistence(timeout: 5))
+        }
+        reveal(row)
+        row.tap()
+        XCTAssertTrue(layout.waitForExistence(timeout: 5))
+        XCTAssertEqual(layout.value as? String, "Default")
+    }
+
     func testHomeRowPresetsRequireConfirmationAndKeepRowsEditable() {
         openSettingsPage("Customize Home")
         openHomeSections()
@@ -3340,36 +3434,47 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
         add.tap()
         app.buttons["home-add-collection"].tap()
+        XCTAssertTrue(app.navigationBars["Create row"].waitForExistence(timeout: 5))
+        let source = app.buttons["collection-section-source"]
+        let layout = app.buttons["collection-section-card-style"]
+        let done = app.buttons["home-content-done"]
+        source.tap()
+        app.buttons["home-content-collections"].tap()
         let weekend = button("Weekend picks")
         XCTAssertTrue(weekend.waitForExistence(timeout: 5), app.debugDescription)
         weekend.tap()
+        XCTAssertTrue(weekend.isSelected, app.debugDescription)
+        done.tap()
+        XCTAssertTrue(app.buttons["Remove Weekend picks"].waitForExistence(timeout: 3), app.debugDescription)
+        done.tap()
         XCTAssertTrue(app.navigationBars["Create row"].waitForExistence(timeout: 5), app.debugDescription)
-        let landscape = app.segmentedControls.buttons["Landscape"]
-        XCTAssertTrue(landscape.exists, app.debugDescription)
-        landscape.tap()
+        layout.tap()
+        app.buttons["Landscape"].tap()
         XCTAssertTrue(app.staticTexts["Orbit"].waitForExistence(timeout: 5), app.debugDescription)
         capture("collection-section-created-from-picker")
-
-        let source = app.buttons["collection-section-source"]
-        reveal(source)
+        let save = app.buttons["collection-section-save"]
+        save.tap()
+        XCTAssertTrue(app.navigationBars["Add row"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["BackButton"].tap()
+        XCTAssertTrue(app.navigationBars["Home rows"].waitForExistence(timeout: 5))
+        reveal(weekend)
+        weekend.tap()
+        XCTAssertTrue(app.navigationBars["Edit row"].waitForExistence(timeout: 5))
         source.tap()
+        app.buttons["home-content-collections"].tap()
         let favorites = button("Favorites")
         XCTAssertTrue(favorites.waitForExistence(timeout: 5), app.debugDescription)
         favorites.tap()
-        XCTAssertTrue(app.navigationBars["Create row"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Favorites"].exists, app.debugDescription)
-        XCTAssertTrue(landscape.isSelected)
-        let save = app.buttons["collection-section-save"]
-        reveal(save)
+        weekend.tap()
+        done.tap()
+        done.tap()
+        XCTAssertEqual(layout.value as? String, "Landscape")
         save.tap()
-        XCTAssertTrue(app.navigationBars["Add row"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Home rows"].waitForExistence(timeout: 5))
-        let section = button("Favorites")
-        reveal(section)
-        section.tap()
-        XCTAssertTrue(app.navigationBars["Edit section"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(landscape.isSelected)
+        reveal(favorites)
+        favorites.tap()
+        XCTAssertTrue(app.navigationBars["Edit row"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(layout.value as? String, "Landscape")
         XCTAssertTrue(app.staticTexts["Orbit"].waitForExistence(timeout: 5))
         capture("collection-section-reopened-after-saving")
     }

@@ -23,7 +23,7 @@ extension EnvironmentValues {
 
 @MainActor
 private enum PlozziOSProcessComposition {
-    static let appModel = PlozziOSAppModel()
+    static let appModel = LazyViewState<PlozziOSAppModel>()
 }
 
 public struct PlozziOSRootView: View {
@@ -55,6 +55,9 @@ public struct PlozziOSRootView: View {
     /// A pairing link that arrived while a sheet was open — see
     /// `receivePairingURL`.
     @State private var deferredPairingURL: URL?
+    @State private var mediaLinks = PlozziOSMediaLinkInbox()
+    @State private var presentedMediaLink: PlozziOSMediaLinkRequest?
+    @State private var checkedStartupNotes = false
     @State private var downloadNotifications = PlozziOSDownloadNotificationNavigation.shared
     @State private var notificationDismissals: Set<NotificationPresentation> = []
     /// A synced server the user tapped "Set Up" on, used to pre-fill the Add Server
@@ -82,8 +85,10 @@ public struct PlozziOSRootView: View {
     @State private var settingsShellIdentity: (profileID: String, value: String)?
     private var releaseNotes: ReleaseNotesModel { .shared }
 
-    public init() {
-        _appModel = State(initialValue: PlozziOSProcessComposition.appModel)
+    public init(profiles: ProfilesModel) {
+        _appModel = State(initialValue: PlozziOSProcessComposition.appModel.value {
+            PlozziOSAppModel(profilesModel: profiles)
+        })
     }
 
     init(appModel: PlozziOSAppModel, homeViewModelBox: LazyViewState<HomeViewModel>? = nil) {
@@ -165,7 +170,16 @@ public struct PlozziOSRootView: View {
         }
         .onOpenURL { url in
             if ExternalPlaybackRuntime.shared.receive(url) { return }
+            if let link = MediaDeepLink.parse(url) {
+                mediaLinks.receive(link, context: mediaLinkContext)
+                updateMediaLinkPresentation()
+                return
+            }
+            if MediaDeepLink.hasReservedRoute(url) { return }
             receivePairingURL(url)
+        }
+        .onChange(of: mediaLinks.hasPending || presentedMediaLink != nil ? mediaLinkContext : nil) { _, context in
+            if context != nil { updateMediaLinkPresentation() }
         }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             if let url = activity.webpageURL {
@@ -217,6 +231,11 @@ public struct PlozziOSRootView: View {
                     homeEntrance: homeEntrance,
                     onHomeEntranceReady: finishHomeEntrance,
                     deferredPairingURL: $deferredPairingURL,
+                    presentedMediaLink: $presentedMediaLink,
+                    mediaLinkIsCurrent: { request in
+                        let context = mediaLinkContext
+                        return presentedMediaLink?.id == request.id && context.scope == request.scope && context.ready
+                    },
                     onNotificationPresentationDismissed: { notificationDismissals.remove($0) },
                     systemColorScheme: systemColorScheme
                 )
@@ -234,6 +253,10 @@ public struct PlozziOSRootView: View {
             showAddServer()
         }))
         .environment(\.managedProviderSetupRouter, providerSetupRouter)
+        .environment(\.profileUnlockAccount, { error in
+            guard appModel.isLiveTVProfileAuthorized, !appModel.managementRequiresParentalPIN else { return nil }
+            return appModel.accountsProviders.profileUnlockAccount(for: error)
+        })
         .background { downloadSelectionPresenter }
         .onChange(of: appModel.isActiveProfileAuthorized) { _, authorized in
             if !authorized { appModel.pendingDownloadSelection = nil }
@@ -254,7 +277,7 @@ public struct PlozziOSRootView: View {
             ).presentationSizing(.page)
         }
         .plozzSheet(item: $providerSetupRouter.reauthenticationAccount) { account in
-            PlozziOSAccountReauthenticationView(appModel: appModel, account: account)
+            PlozziOSAccountReauthenticationView(appModel: appModel, account: account, profilePINOnly: providerSetupRouter.profilePINOnly)
                 .presentationSizing(.page)
         }
         .onChange(of: appModel.profiles.activeProfileID) { _, _ in
@@ -645,6 +668,7 @@ public struct PlozziOSRootView: View {
         .task(id: releaseNotesStartupReady) {
             if releaseNotesStartupReady {
                 releaseNotes.prepareForStartup()
+                checkedStartupNotes = true
             }
         }
         .plozzSheet(
@@ -722,6 +746,27 @@ public struct PlozziOSRootView: View {
         setupPresentationReady && appModel.pendingSyncSetupOffer == nil
     }
 
+    private var mediaLinkContext: PlozziOSMediaLinkInbox.Context {
+        let viewer = appModel.allowsHomeContentAccess ? appModel.profiles.activeProfileID : nil
+        let scope: PlozziOSMediaLinkRequest.Scope? = viewer != nil && !appModel.accountsProviders.resolvedActiveAccounts.isEmpty
+            ? .init(authorization: appModel.accountsProviders.liveTVAuthorizationID,
+                    identity: appModel.navigationLibrariesScopeKey,
+                    hiddenLibraries: appModel.settings.homeVisibility.visibility.disabledKeys)
+            : nil
+        let ready = setupPresentationReady && !appModel.isSettingsPresented
+            && !needsDiagnosticConsent && !appModel.syncSetup.needsOnboardingChoice
+            && appModel.initialSetupRestoration.phase == .hidden && appModel.pendingSyncSetupOffer == nil
+            && checkedStartupNotes && !releaseNotes.hasPendingStartupNotes && homeEntrance == nil
+            && appModel.plexHomeUsers.pendingPlexUserSelection == nil && providerSetupRouter.reauthenticationAccount == nil
+        return .init(viewer: viewer, scope: scope, ready: ready)
+    }
+
+    private func updateMediaLinkPresentation() {
+        let context = mediaLinkContext
+        if !context.ready || presentedMediaLink?.scope != context.scope { presentedMediaLink = nil }
+        if let request = mediaLinks.take(in: context) { presentedMediaLink = request }
+    }
+
     private var setupPresentationReady: Bool {
         appModel.canEnterApp
             && !appModel.pendingStandaloneLiveTVEntry
@@ -789,7 +834,7 @@ public struct PlozziOSRootView: View {
                 // Suppressed during first run: the flow cover renders this step
                 // inline, so presenting it here too would stack a sheet on the
                 // cover (and reintroduce the dismiss-to-Home hand-off).
-                showingSettings || appModel.pendingFirstRunStep != nil
+                showingSettings || appModel.pendingFirstRunStep != nil || appModel.profileSetupOwnsSourcePresentation
                     ? nil
                     : appModel.plexHomeUsers.pendingPlexUserSelection
             },
@@ -809,7 +854,7 @@ public struct PlozziOSRootView: View {
                 if appModel.lockedSwitch != nil { return true }
                 if appModel.parentalSwitch != nil { return true }
                 guard !showingSettings,
-                      appModel.profileOnboardingStep != .libraries
+                      !appModel.profileSetupOwnsSourcePresentation
                 else { return false }
                 return appModel.plexPINRequestForAppPresentation != nil
             },
@@ -830,7 +875,7 @@ public struct PlozziOSRootView: View {
             get: {
                 // Same as the Plex-user step: inline during first run, its own
                 // sheet when adding a server later.
-                showingSettings || appModel.pendingFirstRunStep != nil
+                showingSettings || appModel.pendingFirstRunStep != nil || appModel.profileSetupOwnsSourcePresentation
                     ? nil
                     : appModel.pendingLibrarySelection
             },
@@ -1353,6 +1398,8 @@ struct PlozziOSTabShell: View {
     /// A pairing link parked until this shell's sheets have closed — see
     /// `PlozziOSRootView.receivePairingURL`.
     @Binding var deferredPairingURL: URL?
+    @Binding var presentedMediaLink: PlozziOSMediaLinkRequest?
+    let mediaLinkIsCurrent: @MainActor (PlozziOSMediaLinkRequest) -> Bool
     let onNotificationPresentationDismissed: (PlozziOSRootView.NotificationPresentation) -> Void
     let systemColorScheme: ColorScheme
     let onLiveTVActivityChanged: (Bool) -> Void
@@ -1367,6 +1414,8 @@ struct PlozziOSTabShell: View {
         homeEntrance: PlozziOSProfileHomeEntrance? = nil,
         onHomeEntranceReady: @escaping @MainActor (PlozziOSProfileHomeEntrance, String) -> Void = { _, _ in },
         deferredPairingURL: Binding<URL?>,
+        presentedMediaLink: Binding<PlozziOSMediaLinkRequest?> = .constant(nil),
+        mediaLinkIsCurrent: @escaping @MainActor (PlozziOSMediaLinkRequest) -> Bool = { _ in false },
         onNotificationPresentationDismissed:
             @escaping (PlozziOSRootView.NotificationPresentation) -> Void = { _ in },
         systemColorScheme: ColorScheme
@@ -1380,6 +1429,8 @@ struct PlozziOSTabShell: View {
         self.homeEntrance = homeEntrance
         self.onHomeEntranceReady = onHomeEntranceReady
         _deferredPairingURL = deferredPairingURL
+        _presentedMediaLink = presentedMediaLink
+        self.mediaLinkIsCurrent = mediaLinkIsCurrent
         self.onNotificationPresentationDismissed = onNotificationPresentationDismissed
         self.systemColorScheme = systemColorScheme
         let visible = Self.configuredDestinations(appModel: appModel)
@@ -1596,15 +1647,11 @@ struct PlozziOSTabShell: View {
                     && !showingSettings && !appModel.isSettingsPresented
             )
             .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbarBackground(.hidden, for: .tabBar)
             .background { AppBackground(palette: palette) }
-            .background {
-                PlozziOSHomeSidebarOverlapProbe(
-                    enabled: effectiveSelectedDestination == .home && !isShowingMorePage,
-                    geometryModel: sidebarGeometry
-                )
-                .frame(width: 0, height: 0)
-            }
+            .modifier(PlozziOSHomeTabBackground(
+                isActive: effectiveSelectedDestination == .home && !isShowingMorePage,
+                sidebar: sidebarGeometry
+            ))
         case .watchlist:
             PlozziOSDestinationView(
                 destination: .watchlist,
@@ -1836,6 +1883,10 @@ struct PlozziOSTabShell: View {
             )
             .frame(width: 0, height: 0)
         }
+        .plozzFullScreenCover(item: $presentedMediaLink) { request in
+            PlozziOSMediaLinkDestination(appModel: appModel, request: request) { mediaLinkIsCurrent(request) }
+                .id(request.id)
+        }
         .environment(sharedHomeViewModel)
         .task(id: "\(upcomingScopeKey)|\(sharedHomeViewModel.upcoming.refreshRevision)|\(appModel.isLiveTVProfileAuthorized)") {
             await refreshUpcoming()
@@ -1843,7 +1894,7 @@ struct PlozziOSTabShell: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sharedHomeViewModel.upcoming.refreshIfStale() }
         }
-        .environment(\.homeContentSnapshot, sharedHomeViewModel)
+        .homeEditorSnapshot(sharedHomeViewModel)
         .onChange(of: appModel.allowsHomeContentLoading, initial: true) { _, allowed in
             if !allowed { sharedHomeViewModel.cancelPendingLoad() }
         }
@@ -2108,7 +2159,7 @@ struct PlozziOSTabShell: View {
                 onSwitchTo: { pendingSwitchProfileID = $0 },
                 systemColorScheme: systemColorScheme
             )
-            .environment(\.homeContentSnapshot, sharedHomeViewModel)
+            .homeEditorSnapshot(sharedHomeViewModel)
             .environment(\.themeMusicPreviewResolver, {
                 try await ThemeMusicPreviewResolver.resolve(
                     content: homeViewModelBox.existingValue(forKey: homeContentIdentity)?.state.value,

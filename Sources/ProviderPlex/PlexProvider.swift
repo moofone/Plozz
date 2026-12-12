@@ -62,6 +62,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
         durableStore: DurableLocalStateStore? = nil,
         http: HTTPClient = URLSessionHTTPClient(),
         interactiveHTTP: HTTPClient? = nil,
+        capabilities: MediaCapabilities = .detected(),
         hybridEngineEnabled: Bool = false,
         connectionRefresh: PlexConnectionResolver.Refresh? = nil,
         probe: HTTPClient = URLSessionHTTPClient(session: .plozzDiscovery),
@@ -128,6 +129,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
             cloudTokenResolver: cloudTokenResolver,
             http: http,
             interactiveHTTP: interactiveHTTP,
+            capabilities: capabilities,
             hybridEngineEnabled: hybridEngineEnabled
         )
     }
@@ -195,7 +197,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
         "plex:collections:\(sectionID)"
     }
 
-    private static func collectionSectionID(_ containerID: String) -> String? {
+    static func collectionSectionID(_ containerID: String) -> String? {
         let prefix = "plex:collections:"
         guard containerID.hasPrefix(prefix) else { return nil }
         let sectionID = String(containerID.dropFirst(prefix.count))
@@ -217,15 +219,33 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
     /// can omit untouched next episodes. Older servers may not route `/items`;
     /// the plain hub is tried next, and `onDeck` last.
     public func continueWatching(limit: Int) async throws -> [MediaItem] {
+        try await continueWatchingItems(limit: limit, forHome: false)
+    }
+
+    public func homeContinueWatching(
+        limit: Int, inLibraries libraryIDs: [String]?, separateNextUp: Bool
+    ) async throws -> [MediaItem] {
+        try await continueWatchingItems(limit: limit, forHome: true)
+    }
+
+    private func continueWatchingItems(limit: Int, forHome: Bool) async throws -> [MediaItem] {
         let (items, endpoint) = try await resumeFeed(limit: limit)
-        let seriesMetadata = try await seriesMetadataBestEffort(for: items)
         logContinueWatchingFeed(
             items,
             endpoint: endpoint,
             requestedLimit: limit
         )
+        let stamped = try await historyItems(items, forHome: forHome)
+        return forHome ? stamped.filter(ContinueWatchingPolicy.admits) : stamped
+    }
+
+    func historyItems(_ items: [PlexMetadata], forHome: Bool, enrichAll: Bool = true) async throws -> [MediaItem] {
         let mapped = items.map(map(metadata:))
-        let stamped = mapped.map { stampingSeriesMetadata($0, using: seriesMetadata) }
+        let needingSeries = enrichAll ? items : zip(items, mapped).compactMap { dto, item in
+            item.kind == .episode && ContinueWatchingPolicy.isBriefResume(item.resumePosition, duration: item.runtime) ? dto : nil
+        }
+        let seriesMetadata = try await seriesMetadataBestEffort(for: needingSeries)
+        let stamped = mapped.map { stampingSeriesMetadata($0, using: seriesMetadata, forHome: forHome) }
         logSeriesRecencyLifts(from: mapped, to: stamped)
         return stamped
     }
@@ -369,6 +389,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
     }
 
     private struct ContinueWatchingSeriesMetadata {
+        let hasCompletedEpisodes: Bool
         let lastPlayedAt: Date?
         let logoURL: URL?
         let providerIDs: [String: String]
@@ -424,6 +445,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
                     continue
                 }
                 result[ratingKey] = ContinueWatchingSeriesMetadata(
+                    hasCompletedEpisodes: (show.viewedLeafCount ?? 0) > 0,
                     lastPlayedAt: show.lastViewedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) },
                     logoURL: logoURL(from: show),
                     providerIDs: Self.providerIDs(from: show)
@@ -438,7 +460,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
     /// parent supplies missing logos and series-scoped external IDs; playable
     /// episode identity and watched/resume state remain unchanged.
     private func stampingSeriesMetadata(
-        _ item: MediaItem, using seriesMetadata: [String: ContinueWatchingSeriesMetadata]
+        _ item: MediaItem, using seriesMetadata: [String: ContinueWatchingSeriesMetadata], forHome: Bool
     ) -> MediaItem {
         guard item.kind == .episode,
               let seriesID = item.seriesID,
@@ -449,7 +471,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
         }
         if copy.logoURL == nil { copy.logoURL = series.logoURL }
         copy.providerIDs.mergeSeriesProviderIDs(from: series.providerIDs)
-        return copy
+        return forHome && series.hasCompletedEpisodes && !copy.hasBeenPlayed ? ContinueWatchingPolicy.presentingNextUp(copy) : copy
     }
 
     public func latest(limit: Int) async throws -> [MediaItem] {
@@ -1017,6 +1039,10 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
     }
 
     public func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
+        if page.sort.field == .lastEpisodeDateAdded,
+           !supportedSortFields(in: containerID, kind: kind).contains(.lastEpisodeDateAdded) {
+            throw AppError.invalidResponse
+        }
         if containerID.hasPrefix("plex:collections:") {
             guard let sectionID = Self.collectionSectionID(containerID) else {
                 throw AppError.invalidResponse
@@ -1035,6 +1061,9 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
             if page.filters.genre != nil, genreID == nil {
                 return MediaPage(items: [], startIndex: page.startIndex, totalCount: 0)
             }
+            if page.sort.field == .lastEpisodeDateAdded && page.sort.direction == .ascending {
+                return try await reversedEpisodeAddedPage(in: containerID, page: page, genreID: genreID)
+            }
             let container = try await client.sectionItems(
                 sectionID: containerID, type: type, start: page.startIndex,
                 size: page.limit, sort: page.sort, filters: page.filters, genreID: genreID,
@@ -1051,6 +1080,32 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
             PlozzLog.networking.error("Plex library browse failed: section=\(containerID) error=\(String(describing: error))")
             throw error
         }
+    }
+
+    // Read the opposite window of Plex's newest-first series order, not a page of episodes.
+    private func reversedEpisodeAddedPage(in sectionID: String, page: PageRequest, genreID: String?) async throws -> MediaPage {
+        guard page.startIndex >= 0, page.limit > 0 else { throw AppError.invalidResponse }
+        func window(start: Int, size: Int) async throws -> PlexMediaContainer {
+            try await client.sectionItems(
+                sectionID: sectionID, type: 2, start: start, size: size,
+                sort: .init(field: .lastEpisodeDateAdded, direction: .descending),
+                filters: page.filters, genreID: genreID
+            )
+        }
+        let first = try await window(start: 0, size: 1)
+        guard let total = first.totalSize, total >= 0 else { throw AppError.invalidResponse }
+        guard page.startIndex < total else {
+            return MediaPage(items: [], startIndex: page.startIndex, totalCount: total)
+        }
+        let end = total - page.startIndex
+        let size = min(page.limit, end)
+        let start = end - size
+        try Task.checkCancellation()
+        let batch = start == 0 && size == 1 ? first : try await window(start: start, size: size)
+        guard batch.totalSize == total, batch.offset == nil || batch.offset == start,
+              let rows = batch.Metadata, rows.count == size else { throw AppError.invalidResponse }
+        return MediaPage(items: rows.reversed().map { map(metadata: $0, libraryID: sectionID) },
+                         startIndex: page.startIndex, totalCount: total)
     }
 
     /// The alphabet fast-scroll index for a name-sorted section. Plex's
@@ -1131,18 +1186,18 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
         // Original playback needs only metadata. Bounded conversion additionally
         // validates Plex's decision before handing a transcode URL to the player.
         let detail = try await client.metadata(ratingKey: itemID, includeChapters: true)
-        // Pick the chosen Media element (version) by id, else Plex's first.
         let mediaList = detail.Media ?? []
-        if streaming != nil, let mediaSourceID,
-           !mediaList.contains(where: { $0.id.map(String.init) == mediaSourceID }) {
-            PlozzLog.playback.error("Selected streaming media source is no longer available.")
-            throw StreamingQualityError.sourceUnavailable
+        let mediaIndex: Int?
+        if let mediaSourceID {
+            guard let index = mediaList.firstIndex(where: { $0.id.map(String.init) == mediaSourceID }) else {
+                PlozzLog.playback.error("Selected media source is no longer available.")
+                throw StreamingQualityError.sourceUnavailable
+            }
+            mediaIndex = index
+        } else {
+            mediaIndex = mediaList.indices.first
         }
-        let mediaIndex = mediaSourceID.flatMap { id in
-            mediaList.firstIndex { $0.id.map(String.init) == id }
-        } ?? mediaList.indices.first
         guard let mediaIndex,
-              mediaList.indices.contains(mediaIndex),
               let part = mediaList[mediaIndex].Part?.first else {
             throw AppError.notFound
         }
@@ -1157,7 +1212,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
             let audio = try (part.Stream ?? []).filter { $0.streamType == 2 }.map {
                 try map(stream: $0, itemID: itemID, mediaSourceID: media.id.map(String.init))
             }
-            streaming?.audioTrack = options.selectedAudio(in: audio)
+            streaming?.audioTrack = options.selectedAudio(in: audio, sourceID: part.id.map(String.init))
             let subtitles = try (part.Stream ?? []).filter { $0.streamType == 3 }.map {
                 try map(stream: $0, itemID: itemID, mediaSourceID: media.id.map(String.init))
             }
@@ -1308,6 +1363,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
                 ?? PlaybackRequest.sourceFileName(from: part.key)
         )
         request.scrubStillSource = originalPlaybackSource
+        request.audioSourceID = part.id.map(String.init)
         let chapterEntries: [PlexChapter] = detail.Chapter ?? []
         request.chapters = MediaChapter.normalized(chapterEntries.compactMap { chapter -> MediaChapter? in
             guard let milliseconds = chapter.startTimeOffset else {
@@ -2788,8 +2844,8 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
         itemID: String,
         mediaSourceID: String?
     ) throws -> MediaTrack {
-        let language = dto.languageTag ?? dto.language
         let isSubtitle = dto.streamType == 3
+        let language = dto.languageTag ?? (isSubtitle ? nil : dto.languageCode) ?? dto.language
         let title = dto.extendedDisplayTitle ?? dto.displayTitle ?? language ?? dto.codec ?? "Track"
         // External/sidecar subtitles expose a `key` we can fetch as text and
         // normalise to WebVTT for the native picker. Embedded subs (no key) and

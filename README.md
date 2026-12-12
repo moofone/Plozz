@@ -94,6 +94,7 @@ Live TV is experimental; Plozz supplies no channels or IPTV subscription.
 | **Versions and quality** | Switch between files or editions on the same server without leaving the player. Choose streaming quality on iPhone and iPad. |
 | **Offline downloads** | Save movies and episodes on iPhone and iPad, choose their quality, and browse saved artwork and details without a connection. |
 | **Library details** | Explore cast, ratings, collections, extras and trailers, depending on what your server provides. |
+| **[Deep links](docs/feature-home/library-browsing.md#open-a-title-with-a-link)** | Open or play movies, shows, seasons, and episodes by TMDB ID. IMDb title IDs and links to a specific library copy also work. |
 | **Watchlists and history** | Keep a watchlist across services, mark episodes or seasons watched, and optionally sync watch history across servers. |
 
 ### Supported formats
@@ -198,7 +199,9 @@ for development/TestFlight builds, but aren't in the App Store version yet.
 [Build and contribute](.github/CONTRIBUTING.md) ·
 [Release notes](https://github.com/brandomoore/Plozz/releases)
 
-Keep passwords, tokens and private server URLs out of public issues.
+If you send diagnostics from **Settings → Help & Diagnostics → Send Diagnostics**,
+include the **Report code** in your GitHub or Discord bug report. Keep passwords,
+tokens and private server URLs out of public posts.
 If Plozz is useful to you, [donations are welcome](https://github.com/sponsors/brandomoore).
 It's free either way.
 

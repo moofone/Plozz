@@ -124,7 +124,7 @@ private struct MyLibrariesContentView: View {
             }
             .scrollClipDisabled()
         }
-        .task { await scope.reloadLibraries() }
+        .task(id: scope.discoveryRevision) { await scope.reloadLibraries() }
     }
 
     // MARK: - Empty state
@@ -496,6 +496,7 @@ private struct MyLibrariesContentView: View {
                 .font(.footnote)
                 .plozzForeground(.secondary)
                 Spacer()
+                ProfileUnlockButton(failure)
                 if failure.requiresSignIn, let account,
                    account.server.provider.supportsAccountReauthentication, let providerSetupRouter {
                     Button("Sign In Again") { providerSetupRouter.reauthenticationAccount = account }
