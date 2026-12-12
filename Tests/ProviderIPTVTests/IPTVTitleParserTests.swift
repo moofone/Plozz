@@ -101,4 +101,41 @@ final class IPTVTitleParserTests: XCTestCase {
         XCTAssertEqual(episode.title, "The Imposter")
         XCTAssertEqual(episode.parentTitle, "Before")
     }
+
+    // MARK: - Search queries for titles without an id (names copied from a panel's listing)
+
+    func testMatchQueryCleansWhatTheDisplayTitleKeeps() {
+        let cases: [(String, String, String?, Int?)] = [
+            ("IR - Khafaghan (2024) \u{00A0}فیلم کوتاه خفقان", "Khafaghan", "فیلم کوتاه خفقان", 2024),
+            ("IR - Setareh Forouzan (1969) ستاره فروزان", "Setareh Forouzan", "ستاره فروزان", 1969),
+            ("IR - Film (1393) فیلم", "Film", "فیلم", nil),
+            ("IN=BI - Rupasi", "Rupasi", nil, nil),
+            ("PK - Bhool Jaa Ay Dil  (2020) ( PK)", "Bhool Jaa Ay Dil", nil, 2020),
+            ("PK - Dilnaz Naseeb Wali ｜ HUM TV", "Dilnaz Naseeb Wali", nil, nil),
+            ("AF-FR - MINGA.et.la.cuillère.cassée.2016", "MINGA et la cuillère cassée", nil, 2016),
+            ("GR - ΕΝΑ ΜΙΚΡΟ ΛΑΘΟΣ (1979)", "ΕΝΑ ΜΙΚΡΟ ΛΑΘΟΣ", nil, 1979),
+            ("IL - ארוחה של החיים", "ארוחה של החיים", nil, nil),
+            ("PK - Beqadar (PK)", "Beqadar", nil, nil),
+            ("EN - Mission: Impossible - Dead Reckoning (2023)", "Mission: Impossible - Dead Reckoning", nil, 2023),
+        ]
+        for (raw, title, native, year) in cases {
+            XCTAssertEqual(
+                IPTVTitleParser.matchQuery(raw), IPTVMatchQuery(title: title, nativeTitle: native, year: year), raw
+            )
+        }
+    }
+
+    func testMatchQuerySkipsWhatTMDBDoesNotList() {
+        for raw in [
+            "SOC - Toulouse", "SOC- Team A vs Team B",
+            "DE - Fussball WM 2026 Gruppenphase: Katar vs Schweiz",
+            "FR - Formule 1 Grand Prix Monaco Les Qualifications.2024-05-25",
+            "EN - Team A v Team B 20.03.25",
+            "MV - Pet Shop Boys - Domino Dancing",
+            "IN - Kark Rogue Trailer", "PK - 9th Kashmir HUM Awards (2024)",
+            "EN - André Rieu - Live in Dresden  (2009)", "EN - WWE Raw",
+        ] {
+            XCTAssertNil(IPTVTitleParser.matchQuery(raw), raw)
+        }
+    }
 }

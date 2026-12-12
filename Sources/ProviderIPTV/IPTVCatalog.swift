@@ -19,6 +19,9 @@ struct IPTVRecord: Codable, Sendable {
     /// Fingerprint of the provider's listing entry this record was derived from. A refreshed
     /// listing re-derives only entries whose stamp changed; unchanged ones keep their details.
     var listingStamp: String?
+    /// The movie or series name exactly as the panel lists it, kept so a title without an id can be searched for
+    /// on TMDB with what the cleaned title drops (a second title in its own script, event dates, the `SOC` code).
+    var listingName: String?
 }
 
 /// Order-independent fingerprint of a whole listing (ids + stamps). Equal fingerprints mean the
@@ -110,6 +113,9 @@ final class IPTVCatalog {
                 );
                 CREATE TABLE IF NOT EXISTS played_facts (
                     id TEXT PRIMARY KEY, revision TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS title_matches (
+                    id TEXT PRIMARY KEY, query TEXT NOT NULL, tmdb TEXT, checked REAL NOT NULL
                 );
                 """)
             try createIndexes()
@@ -371,6 +377,59 @@ final class IPTVCatalog {
                 SELECT rowid FROM played_facts ORDER BY rowid DESC LIMIT -1 OFFSET \(max(limit, 0))
             )
             """)
+    }
+
+    /// Keeps what a TMDB search found for a title listed without an id: the id, or nil for no exact match.
+    /// Listing imports leave the table alone, so a refresh does not search again.
+    func storeTitleMatch(id: String, query: String, tmdb: String?, checked: Date) throws {
+        let statement = try writeStatement("INSERT OR REPLACE INTO title_matches(id,query,tmdb,checked) VALUES(?,?,?,?)")
+        defer { resetWriteStatement(statement) }
+        try bind([id, query, tmdb, String(checked.timeIntervalSince1970)], to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+    }
+
+    /// Every saved title search, by item id.
+    func titleMatches() throws -> [String: (query: String, tmdb: String?, checked: Date)] {
+        let statement = try prepare("SELECT id, query, tmdb, checked FROM title_matches")
+        defer { sqlite3_finalize(statement) }
+        var result: [String: (query: String, tmdb: String?, checked: Date)] = [:]
+        while true {
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { return result }
+            guard status == SQLITE_ROW else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+            guard let id = sqlite3_column_text(statement, 0), let query = sqlite3_column_text(statement, 1) else {
+                throw IPTVError.storage
+            }
+            result[String(cString: id)] = (
+                String(cString: query), sqlite3_column_text(statement, 2).map { String(cString: $0) },
+                Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
+            )
+        }
+    }
+
+    /// The TMDB ids found for these items.
+    func matchedTMDBIDs(ids: [String]) throws -> [String: String] {
+        var result: [String: String] = [:]
+        var start = 0
+        while start < ids.count {
+            let batch = Array(ids[start..<min(start + 500, ids.count)])
+            start += batch.count
+            let statement = try prepare(
+                "SELECT id, tmdb FROM title_matches WHERE tmdb IS NOT NULL AND id IN (\(repeatElement("?", count: batch.count).joined(separator: ",")))"
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind(batch, to: statement)
+            while true {
+                let status = sqlite3_step(statement)
+                if status == SQLITE_DONE { break }
+                guard status == SQLITE_ROW else { throw Self.databaseError(sqlite3_extended_errcode(db)) }
+                guard let id = sqlite3_column_text(statement, 0), let tmdb = sqlite3_column_text(statement, 1) else {
+                    throw IPTVError.storage
+                }
+                result[String(cString: id)] = String(cString: tmdb)
+            }
+        }
+        return result
     }
 
     func playedFacts(ids: [String]) throws -> [String: (revision: String, payload: String)] {
