@@ -292,6 +292,8 @@ struct LiveChannelOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: openMenu)
         .animation(.easeInOut(duration: 0.3), value: styleEditing)
         .onChange(of: trackOptionsSource, initial: true) { _, source in syncTrackOptions(source) }
+        .onChange(of: sonos.map(ObjectIdentifier.init), initial: true) { sonos?.contentBadges = trackOptions.selectedAudioBadges }
+        .onChange(of: trackOptions.selectedAudioBadges) { _, badges in sonos?.contentBadges = badges }
         .onChange(of: locale.identifier) { syncTrackOptions(trackOptionsSource) }
         .onChange(of: focus) { _, control in focusChanged(control) }
         .onChange(of: openMenu != nil || cardOpen || mobileOptionsBusy) { _, pinned in

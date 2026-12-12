@@ -163,7 +163,12 @@ import SwiftUI
 @MainActor
 @Observable
 public final class SonosPlaybackHolder {
-    public internal(set) var session: SonosPlaybackSession?
+    public internal(set) var session: SonosPlaybackSession? {
+        didSet { session?.contentBadges = contentBadges }
+    }
+    @ObservationIgnored var contentBadges: [MediaBadge] = [] {
+        didSet { session?.contentBadges = contentBadges }
+    }
     @ObservationIgnored fileprivate var pendingFinish: Task<Void, Never>?
 
     public init() {}
