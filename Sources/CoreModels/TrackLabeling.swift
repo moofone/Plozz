@@ -138,6 +138,16 @@ public enum TrackLabeling {
         }
     }
 
+    /// Source profile shared by track rows, Playback Info and media badges.
+    static func dtsFormat(codec: String?, profile: String?) -> String? { // l10n:content — DTS profile names
+        guard let name = audioCodecName(codec), ["DTS", "DTS-HD", "DTS-HD MA"].contains(name) else { return nil }
+        let profile = (profile ?? "").lowercased()
+        let words = profile.split { !$0.isLetter && !$0.isNumber }
+        if name == "DTS-HD MA" || words.contains("ma") || profile.contains("master audio") { return "DTS-HD MA" }
+        if words.contains("hra") || profile.contains("high resolution") { return "DTS-HD HRA" }
+        return words.contains("hd") ? "DTS-HD" : name
+    }
+
     private static func audioSourceFormat(
         codec: String?, profile: String?, isAtmos: Bool, isDTSX: Bool
     ) -> (name: String?, objectBased: Bool) { // l10n:content - encoded source-format names, not output capabilities.
@@ -149,12 +159,8 @@ public enum TrackLabeling {
                 || (name == "Dolby Digital+" && words.contains("joc"))
             if atmos { return (name.map { "\($0) Atmos" } ?? "Dolby Atmos", true) }
         }
-        if let name, ["DTS", "DTS-HD", "DTS-HD MA"].contains(name) {
+        if let base = dtsFormat(codec: codec, profile: profile) {
             let dtsx = isDTSX || ["dts:x", "dts-x", "dts x", "dtsx"].contains { profile.contains($0) }
-            let master = name == "DTS-HD MA" || words.contains("ma") || profile.contains("master audio")
-            let highResolution = words.contains("hra") || profile.contains("high resolution")
-            let base = master ? "DTS-HD MA" : highResolution ? "DTS-HD HRA"
-                : words.contains("hd") ? "DTS-HD" : name
             if dtsx {
                 let spatial = words.contains("imax") ? "DTS:X IMAX" : "DTS:X"
                 return (base == "DTS" ? spatial : "\(base) + \(spatial)", true)
@@ -171,7 +177,7 @@ public enum TrackLabeling {
         case "ac3", "ac-3": return "Dolby Digital"
         case "eac3", "e-ac-3", "ec3", "ec-3": return "Dolby Digital+"
         case "truehd", "mlp": return "Dolby TrueHD"
-        case "dts", "dca": return "DTS"
+        case "dts", "dca", "dtsc", "dtsh": return "DTS"
         case "dts-hd", "dtshd": return "DTS-HD"
         case "dca-ma", "dts-hd ma": return "DTS-HD MA"
         case "aac", "aac_latm": return "AAC"

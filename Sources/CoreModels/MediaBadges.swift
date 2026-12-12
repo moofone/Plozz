@@ -260,18 +260,14 @@ public extension MediaSourceMetadata {
         codec: String?, profile: String?, channels: Int?, channelLayout: String? = nil
     ) -> [MediaBadge] {
         let profile = (profile ?? "").lowercased()
+        let dts = TrackLabeling.dtsFormat(codec: codec, profile: profile)
         let codec = PlaybackDiagnostics.friendlyCodecName(codec)
         let layout = surroundLabel(channelLayout: channelLayout, channels: channels)
         var format: MediaBadge?
         if codec == "Dolby TrueHD" {
             format = MediaBadge("Dolby TrueHD", style: .dolby)
-        } else if codec == "DTS-HD" || codec == "DTS-HD MA" {
-            format = MediaBadge("DTS-HD", style: .dts)
-        } else if codec == "DTS" {
-            let tokens = profile.split(whereSeparator: { !$0.isLetter })
-            let highDefinition = tokens.contains("hd") || tokens.contains("ma")
-                || tokens.contains("hra") || profile.contains("master audio")
-            format = MediaBadge(highDefinition ? "DTS-HD" : "DTS", style: .dts)
+        } else if let dts {
+            format = MediaBadge(dts, style: .dts)
         } else if codec == "Dolby Digital+" {
             format = MediaBadge("Dolby Digital+", style: .dolby)
         } else if codec == "Dolby Digital" {
@@ -678,7 +674,7 @@ public extension MediaSourceMetadata {
         case "Dolby Atmos": return 7
         case "DTS:X": return 6
         case "Dolby TrueHD": return 5
-        case "DTS-HD": return 4
+        case "DTS-HD", "DTS-HD MA", "DTS-HD HRA": return 4
         case "Dolby Digital+": return 3
         case "Dolby Digital": return 2
         case "DTS": return 1
