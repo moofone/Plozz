@@ -4446,7 +4446,6 @@ private struct PlozziOSScreenshotPlaybackRegistration: ViewModifier {
         #endif
     }
 }
-#endif
 
 /// Presentation telemetry for Home, kept out of the page body.
 ///
@@ -4486,4 +4485,5 @@ private struct HomePresentationDiagnostics: ViewModifier {
             }
     }
 }
+#endif
 
