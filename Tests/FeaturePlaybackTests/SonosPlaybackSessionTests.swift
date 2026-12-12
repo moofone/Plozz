@@ -153,6 +153,32 @@ final class SonosPlaybackSessionTests: XCTestCase {
                     nightLimit: nil, nightUntil: nil))
     }
 
+    func testPlaybackInfoAndVolumeAgreeWhenSwitchingDTSProfiles() async {
+        let fake = FakeSpeaker(speaker(volume: 12))
+        let session = session(fake)
+        await session.refresh(announce: true)
+        let cases = [
+            ("dca", "DTS-HD MA", 8, "DTS-HD MA", "7.1"),
+            ("dts", "MA", 6, "DTS-HD MA", "5.1"),
+            ("dca", "DTS-HD HRA", 6, "DTS-HD HRA", "5.1"),
+            ("dts", "Main", 6, "DTS", "5.1")
+        ]
+        for (index, entry) in cases.enumerated() {
+            let (codec, profile, channels, name, layout) = entry
+            let track = MediaTrack(id: index, kind: .audio, displayTitle: "English", codec: codec,
+                                   profile: profile, channels: channels)
+            session.contentBadges = TrackMenuBuilder.audioBadges(for: track)
+            session.receive(SonosVolumeEvent(volume: 13 + index))
+            guard case let .volume(_, _, _, badges, _, _) = session.toast else { return XCTFail("no toast") }
+            XCTAssertEqual(badges, [MediaBadge(name, style: .dts, detail: layout)])
+            let info = PlaybackDiagnostics.base(
+                from: .init(audio: .init(codec: codec, profile: profile, channels: channels)), mode: .plozzigen
+            )
+            XCTAssertEqual(info.audioCodecText, name)
+            XCTAssertEqual(info.audioChannelsText, layout)
+        }
+    }
+
     func testOutsidePlaybackTheToastHasNoFormat() async {
         let fake = FakeSpeaker(speaker(volume: 12))
         let session = session(fake)
