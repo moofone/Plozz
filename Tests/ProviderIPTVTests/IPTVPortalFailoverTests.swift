@@ -154,6 +154,7 @@ final class IPTVPortalFailoverTests: XCTestCase {
         XCTAssertFalse(IPTVPortalPool.shouldFailOver(after: IPTVError.expired))
         XCTAssertFalse(IPTVPortalPool.shouldFailOver(after: AppError.conflict))
         XCTAssertFalse(IPTVPortalPool.shouldFailOver(after: AppError.rateLimited(retryAfter: 5)))
+        XCTAssertFalse(IPTVPortalPool.shouldFailOver(after: IPTVError.httpStatus(509)))
         XCTAssertFalse(IPTVPortalPool.shouldFailOver(after: AppError.notFound))
         XCTAssertFalse(IPTVPortalPool.shouldFailOver(after: AppError.accessRestricted))
         XCTAssertFalse(IPTVPortalPool.shouldFailOver(after: CancellationError()))
@@ -166,6 +167,7 @@ final class IPTVPortalFailoverTests: XCTestCase {
         let tsPayload = Data(repeating: 0x47, count: 188 * 4)
 
         let liveHostsSeen = OSAllocatedUnfairLock(initialState: [String]())
+        let authHostsSeen = OSAllocatedUnfairLock(initialState: [String]())
 
         let config = PortalFailoverURLProtocol.configuration { request in
             let url = try XCTUnwrap(request.url)
@@ -176,6 +178,9 @@ final class IPTVPortalFailoverTests: XCTestCase {
             }
             let action = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "action" })?.value
+            if url.lastPathComponent == "player_api.php", action == nil {
+                authHostsSeen.withLock { $0.append(host) }
+            }
             if action == "get_live_categories" { return (200, [:], categoriesJSON) }
             if action == "get_live_streams" { return (200, [:], channelsJSON) }
             if action == "get_vod_categories" || action == "get_vod_streams"
@@ -216,7 +221,9 @@ final class IPTVPortalFailoverTests: XCTestCase {
         )
         addTeardownBlock { await provider.teardown() }
 
+        authHostsSeen.withLock { $0.removeAll() }
         await provider.warmLiveTVConnection()
+        XCTAssertEqual(authHostsSeen.withLock { $0 }, ["fast-backup.test"])
 
         let lease = try await provider.openLiveTVChannel(id: "live:101")
         guard case .authenticatedHTTP(let locator) = lease.playbackSource else {
@@ -301,6 +308,51 @@ final class IPTVPortalFailoverTests: XCTestCase {
         XCTAssertEqual(attemptedHosts.withLock { $0 }, ["limit-primary.test"])
         let remainingPortal = await limitPool.activePortal()
         XCTAssertEqual(remainingPortal, limitPortal)
+    }
+
+    func testDirectLiveManifestRefusalDoesNotTryAnAlternate() async throws {
+        let primary = try XCTUnwrap(URL(string: "https://primary.test"))
+        let alternate = try XCTUnwrap(URL(string: "https://alternate.test"))
+        let attempts = OSAllocatedUnfairLock(initialState: [String]())
+        let config = PortalFailoverURLProtocol.configuration { request in
+            let host = try XCTUnwrap(request.url?.host)
+            let count = attempts.withLock { $0.append(host); return $0.count }
+            if count > 1 { return (403, [:], Data()) }
+            let manifest = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment.ts\n"
+            return (200, ["Content-Type": "application/vnd.apple.mpegurl"], Data(manifest.utf8))
+        }
+        let proxy = try IPTVPlaybackProxy(
+            origin: primary.appendingPathComponent("channel.m3u8"), headers: [:], configuration: config,
+            originPortal: primary,
+            alternateOrigins: [.init(portal: alternate, url: alternate.appendingPathComponent("channel.m3u8"))]
+        )
+        addTeardownBlock { await proxy.stop() }
+        let request = URLRequest(url: try await proxy.start(), cachePolicy: .reloadIgnoringLocalCacheData)
+        let (_, initial) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((initial as? HTTPURLResponse)?.statusCode, 200)
+        let (_, refresh) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((refresh as? HTTPURLResponse)?.statusCode, 403)
+        XCTAssertEqual(attempts.withLock { $0 }, ["primary.test", "primary.test"])
+    }
+
+    func testAlternateGuideUsesTheOriginalGuidesHeaderOverride() async throws {
+        let primary = try XCTUnwrap(URL(string: "https://primary.test"))
+        let alternate = try XCTUnwrap(URL(string: "https://alternate.test"))
+        let guide = primary.appendingPathComponent("guide.xml")
+        let config = PortalFailoverURLProtocol.configuration { request in
+            guard request.url?.host == alternate.host else { return (502, [:], Data()) }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Fixture-Key"), "guide")
+            return (200, [:], Data("<tv/>".utf8))
+        }
+        let credential = try IPTVCredential(
+            mode: .playlist, address: primary.appendingPathComponent("list.m3u"),
+            headers: ["X-Fixture-Key": "playlist"], guideURL: guide,
+            guideHeaders: ["X-Fixture-Key": "guide"], alternateAddresses: [alternate]
+        )
+        let client = try IPTVClient(credential: credential, directory: temporaryDirectory(), configuration: config)
+        addTeardownBlock { await client.cancel() }
+        let data = try await client.guideData(from: guide)
+        XCTAssertEqual(data, Data("<tv/>".utf8))
     }
 
     func testLiveProxyReturnsToOriginalServerWhenBackupFails() async throws {

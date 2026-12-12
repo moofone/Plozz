@@ -458,6 +458,128 @@ public final class IdentityIndexModel {
         }
     }
 
+    /// Resolve within the same viewer and credential generation throughout.
+    /// The index supplies candidate IDs, never authority to display an item.
+    public func resolveMediaLink(
+        _ link: MediaDeepLink, accounts: [ResolvedAccount], scope: LibraryMatchScope = .unrestricted
+    ) async throws -> [MediaItem] {
+        let index = _identityIndex
+        let profile = namespace()
+        func checkScope() throws {
+            try Task.checkCancellation()
+            guard index === _identityIndex, profile == namespace(), isWarmingAllowed() else { throw AppError.cancelled }
+            let current = activeAccounts()
+            guard accounts.allSatisfy({ source in current.contains {
+                $0.account.id == source.account.id && $0.credentialRevision == source.credentialRevision
+                    && $0.plexHomeUserID == source.plexHomeUserID
+            } }) else { throw AppError.cancelled }
+        }
+        try checkScope()
+        switch link.target {
+        case let .exact(owner, locator, version):
+            let matches = accounts.filter {
+                scope.includesAccount($0.account.id) && MediaDeepLink.fingerprint($0.account.mediaLinkSourceID) == owner
+            }
+            guard matches.count == 1, let source = matches.first else { throw AppError.notFound }
+            var item: MediaItem
+            switch locator {
+            case .item(let id):
+                // Plex Discover IDs address the public catalog, not this server.
+                if source.provider.kind == .plex && !id.utf8.allSatisfy({ (48...57).contains($0) }) {
+                    throw AppError.notFound
+                }
+                if version == nil {
+                    item = try await source.provider.item(id: id)
+                } else {
+                    item = try await source.provider.playbackItem(id: id)
+                }
+                guard item.id == id else { throw AppError.notFound }
+            case .file(let components):
+                guard let browser = source.provider as? any MediaLinkFileProviding else { throw AppError.notFound }
+                item = try await browser.linkedFile(components: components, owner: owner)
+            }
+            try checkScope()
+            guard scope.allows(accountID: source.account.id, libraryID: item.libraryID), item.locallyValidatedPlayableSource,
+                  [.movie, .series, .season, .episode, .video].contains(item.kind) else { throw AppError.notFound }
+            if let version {
+                let files = item.versions.filter { $0.playbackMediaSourceID.map(MediaDeepLink.fingerprint) == version }
+                guard files.count == 1, let file = files.first else { throw AppError.notFound }
+                item.versions = [file]
+                item.selectedVersionID = file.playbackMediaSourceID
+            }
+            return [item.taggingSource(source.account.id)]
+        case let .catalog(namespace, id, kind, part):
+            // Reuse the normal movie/series membership scan on cold launch.
+            // A bare TMDB ID cannot be decided on the first account's partial
+            // results: a different account may still contribute the other kind.
+            warmIdentityIndex()
+            await waitForIdentityWarm()
+            try checkScope()
+            let identity = MediaIdentity.external(source: namespace, value: id)
+            let references = identitySnapshot.candidates(forCatalogIdentity: identity)
+            var items: [MediaItem] = []
+            var availabilityError: AppError?
+            for ref in references where (ref.kind == .movie || ref.kind == .series) && (kind == nil || kind == ref.kind) {
+                guard scope.allows(accountID: ref.accountID, libraryID: ref.libraryID),
+                      let source = accounts.first(where: { $0.account.id == ref.accountID }) else { continue }
+                try checkScope()
+                do {
+                    let item = try await source.provider.item(id: ref.itemID)
+                    try checkScope()
+                    guard item.id == ref.itemID, item.kind == ref.kind, item.locallyValidatedPlayableSource,
+                          item.sourceAccountID.map({ $0 == source.account.id }) != false,
+                          MediaItemIdentity.identities(for: item).contains(identity) else { continue }
+                    var match = item.taggingSource(source.account.id)
+                    if match.libraryID == nil { match.libraryID = ref.libraryID }
+                    guard scope.allows(accountID: ref.accountID, libraryID: match.libraryID) else { continue }
+                    if let part {
+                        items += try await linkedSeriesPart(part, of: match, source: source, scope: scope, checkScope: checkScope)
+                    } else {
+                        items.append(match)
+                    }
+                } catch AppError.notFound { continue }
+                catch AppError.accessRestricted { continue }
+                catch let error as AppError {
+                    switch error {
+                    case .serverUnreachable, .rateLimited:
+                        availabilityError = availabilityError ?? error
+                        continue
+                    default: throw error
+                    }
+                }
+            }
+            try checkScope()
+            guard !items.isEmpty else { throw availabilityError ?? .notFound }
+            let serverInfo = accounts.sourceServerInfo()
+            return MediaItemMerger.merge(items, serverInfo: { serverInfo[$0] })
+        }
+    }
+
+    private func linkedSeriesPart(
+        _ part: MediaDeepLink.SeriesPart, of series: MediaItem, source: ResolvedAccount,
+        scope: LibraryMatchScope, checkScope: () throws -> Void
+    ) async throws -> [MediaItem] {
+        let children = try await source.provider.children(of: series.id)
+        try checkScope()
+        let seasons = children.filter { $0.kind == .season && $0.seasonNumber == part.season }
+            .compactMap { scope.linkedChild($0, of: series) }
+        guard let number = part.episode else { return seasons }
+        func matchesEpisode(_ item: MediaItem) -> Bool {
+            guard item.kind == .episode, item.seasonNumber == part.season,
+                  let first = item.episodeNumber, first > 0 else { return false }
+            return first <= number && number <= (item.episodeNumberEnd ?? first)
+        }
+        // Some libraries return loose episodes directly under the series.
+        var matches = children.filter(matchesEpisode).compactMap { scope.linkedChild($0, of: series) }
+        for season in seasons {
+            let episodes = try await source.provider.episodes(inSeason: season.id, ofSeries: series.id)
+            try checkScope()
+            matches += episodes.compactMap { scope.linkedChild($0, of: season) }.filter(matchesEpisode)
+        }
+        var seen = Set<String>()
+        return matches.filter { seen.insert($0.id).inserted }
+    }
+
     /// Scans one account's movie + series libraries in bounded pages and ingests
     /// every catalogue entry's identity → source into the index.
     enum IndexOutcome: Equatable { case completed, inconclusive, rateLimited, stopped }
@@ -516,7 +638,7 @@ public final class IdentityIndexModel {
         // and never drops a server permanently, and a transient network blip is
         // never frozen as a "complete" (but truncated) scan until the TTL.
         var inconclusive = false
-        for library in libraries where library.kind == .movie || library.kind == .series {
+        for library in libraries where [.movie, .series, .mixedLibrary].contains(library.kind) {
             if Task.isCancelled { return .stopped }
             var offset = 0
             while offset < maxPerLibrary {
@@ -531,11 +653,8 @@ public final class IdentityIndexModel {
                 } catch {
                     let failure = (error as? AppError) ?? (error is CancellationError ? .cancelled : .invalidResponse)
                     FanoutDiagnostics.emit("index.page failed reason=\(HandoffDiagnostics.errorCode(failure))")
-                    switch failure {
-                    case .rateLimited: return .rateLimited
-                    case .unauthorized, .cancelled: return .stopped
-                    default: break
-                    }
+                    if case .rateLimited = failure { return .rateLimited }
+                    if failure.interruptsAccountReads { return .stopped }
                     // A page fetch threw (network / server error), not a clean end
                     // of catalogue. Mark the scan inconclusive so this library —
                     // and thus the account — is re-warmed rather than finished as

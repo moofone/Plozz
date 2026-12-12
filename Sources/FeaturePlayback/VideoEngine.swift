@@ -56,13 +56,9 @@ public struct PlayerEngineCapabilities: OptionSet, Sendable {
     public static let volumeBoost = PlayerEngineCapabilities(rawValue: 1 << 6)
 }
 
-/// Added signal amplitude, not device volume or a perceived-loudness target.
-public enum PlayerVolumeBoost: Int, CaseIterable, Sendable {
-    case off = 0, quarter = 25, half = 50, threeQuarters = 75, double = 100
-    case extra150 = 150, extra200 = 200, extra250 = 250, extra300 = 300
+public typealias PlayerVolumeBoost = CoreModels.PlayerVolumeBoost
 
-    public var gainDB: Double { 20 * log10(1 + Double(rawValue) / 100) }
-
+extension PlayerVolumeBoost {
     func stepped(_ direction: Int) -> Self {
         let levels = Self.allCases
         guard let index = levels.firstIndex(of: self) else { return self }
@@ -179,9 +175,9 @@ public protocol VideoEngine: AnyObject {
     /// engine is inert until `load` is called again.
     func stop()
 
-    /// Stops playback but optionally keeps the current display (HDR/Dolby Vision)
-    /// mode programmed on the panel, so a same-dynamic-range episode hand-off
-    /// (e.g. DV → DV) doesn't flap the TV to SDR and back. Only engines that
+    /// Stops playback but optionally keeps the current display mode programmed on
+    /// the panel, so a same-dynamic-range episode hand-off doesn't flap the TV
+    /// (DV → SDR → DV, or 24 Hz → UI rate → 24 Hz with Match Frame Rate). Only engines that
     /// program the panel act on it; others perform a normal stop. Defaulted in the
     /// protocol extension so existing engines need no change.
     func stop(preserveDisplayMode: Bool)

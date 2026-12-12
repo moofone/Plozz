@@ -13,7 +13,8 @@ import FeaturePlayback
 /// Plozz — an open-source tvOS client for Jellyfin, Emby, Plex, and media shares.
 @main
 struct PlozzApp: App {
-    @State private var launchPrepared: Bool
+    @State private var launchProfiles: ProfilesModel?
+    @State private var shell = LazyViewState<AppState>()
     #if DEBUG
     @State private var showsSubtitleFileMatchPreview = SubtitleFileMatchPreview.isRequested()
     #endif
@@ -26,12 +27,12 @@ struct PlozzApp: App {
         NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
         ) { _ in LaunchDiagnostics.shared.noteBackground() }
-        TopShelfPublisher.revoke()
+        if !TopShelfSettingsModel.shared.settings.isEnabled { TopShelfPublisher.revoke() }
         _ = AppInstallation.current
-        let prepared = SyncSetupLaunchPreparation.prepare()
-        _launchPrepared = State(initialValue: prepared)
+        let profiles = SyncSetupLaunchPreparation.prepareProfiles()
+        _launchProfiles = State(initialValue: profiles)
         LaunchDiagnostics.shared.mark(.launchPrepared)
-        if !prepared { LaunchDiagnostics.shared.finish(screen: .setupUnavailable) }
+        if profiles == nil { LaunchDiagnostics.shared.finish(screen: .setupUnavailable) }
         ProcessSignalPolicy.ignoreBrokenPipe()
         URLCache.shared = URLCache(
             memoryCapacity: 64 * 1024 * 1024,   // 64 MB in memory
@@ -57,22 +58,22 @@ struct PlozzApp: App {
             AppLanguageScope {
                 if !ReleaseChannelLaunch.shared.isReady {
                     ProgressView()
-                } else if !launchPrepared {
-                    ICloudSetupUnavailableView {
-                        launchPrepared = SyncSetupLaunchPreparation.prepare()
-                    }
-                } else {
+                } else if let launchProfiles {
                     #if DEBUG
                     if showsSubtitleFileMatchPreview {
                         SubtitleFileMatchPreview {
                             showsSubtitleFileMatchPreview = false
                         }
                     } else {
-                        RootView()
+                        RootView(appState: shell.value { AppState(profilesModel: launchProfiles) })
                     }
                     #else
-                    RootView()
+                    RootView(appState: shell.value { AppState(profilesModel: launchProfiles) })
                     #endif
+                } else {
+                    ICloudSetupUnavailableView {
+                        launchProfiles = SyncSetupLaunchPreparation.prepareProfiles()
+                    }
                 }
             }
             // Back must never quit the app just because focus hasn't settled —

@@ -1,6 +1,14 @@
 {
-  "originHash" : "e148fb8389fe166bcb35db0bbd358e0effb56ece4ab0add6a7b95d9b25b1ac23",
+  "originHash" : "0448bfed759ab4b47e726a108896b2e0fa416de42e092dc028f06affa6015477",
   "pins" : [
+    {
+      "identity" : "aetherengine",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/moofone/AetherEngine",
+      "state" : {
+        "revision" : "9d6f493a8ff763fafb8586c9ce0e6e8ec0f7c74a"
+      }
+    },
     {
       "identity" : "ffmpegbuild",
       "kind" : "remoteSourceControl",

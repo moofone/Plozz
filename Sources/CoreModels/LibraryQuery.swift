@@ -120,6 +120,7 @@ public struct LibraryQueryCapabilities: Equatable, Sendable {
 public struct LibrarySortValues: Codable, Hashable, Sendable {
     public var sortName: String?
     public var dateAdded: Date?
+    public var lastEpisodeDateAdded: Date?
     /// Ratings use a common 0...100 scale.
     public var audienceRating: Double?
     public var criticRating: Double?
@@ -131,7 +132,7 @@ public struct LibrarySortValues: Codable, Hashable, Sendable {
     public var hasAtmos: Bool?
 
     public init(
-        sortName: String? = nil, dateAdded: Date? = nil,
+        sortName: String? = nil, dateAdded: Date? = nil, lastEpisodeDateAdded: Date? = nil,
         audienceRating: Double? = nil, criticRating: Double? = nil,
         userRating: Double? = nil, playCount: Int? = nil,
         watched: Bool? = nil, matched: Bool? = nil, episodeWatchRollup: Bool? = nil,
@@ -139,6 +140,7 @@ public struct LibrarySortValues: Codable, Hashable, Sendable {
     ) {
         self.sortName = sortName
         self.dateAdded = dateAdded
+        self.lastEpisodeDateAdded = lastEpisodeDateAdded
         self.audienceRating = audienceRating
         self.criticRating = criticRating
         self.userRating = userRating
@@ -284,12 +286,12 @@ public struct LibraryQueryRecord: Sendable {
         runtime = item.runtime
         isPlayed = item.isPlayed
         unwatchedEpisodeCount = item.unwatchedEpisodeCount
-        completed = item.librarySortValues?.watched ?? item.isPlayed
+        completed = Self.isCompleted(item)
         let resumed = item.runtime.flatMap { duration in
             duration > 0 ? item.resumePosition.map { $0 / duration } : nil
         }
         progress = min(1, max(0, item.playedPercentage ?? resumed ?? (item.isPlayed ? 1 : 0)))
-        inProgress = !item.isPlayed && ((item.resumePosition ?? 0) > 0 || progress > 0)
+        inProgress = Self.isInProgress(item)
         lastPlayed = item.lastPlayedAt
         seriesID = item.seriesID
         providerIDs = item.providerIDs
@@ -330,6 +332,17 @@ public struct LibraryQueryRecord: Sendable {
         }
     }
 
+    static func isCompleted(_ item: MediaItem) -> Bool {
+        item.librarySortValues?.watched ?? item.isPlayed
+    }
+
+    static func isInProgress(_ item: MediaItem) -> Bool {
+        // A series can have an active episode without a completed episode (or
+        // a known runtime). Its completion fraction is not a playback offset.
+        !item.isPlayed && ((item.resumePosition ?? 0) > 0 || (item.playedPercentage ?? 0) > 0
+            || (item.librarySortValues?.episodeWatchRollup == true && item.hasBeenPlayed))
+    }
+
     public var identityKey: String {
         LibraryBrowsePreferencesStore.address(
             accountID: reference.accountID ?? "", libraryID: reference.id, mode: kind.rawValue)
@@ -361,6 +374,7 @@ public struct LibraryQueryRecord: Sendable {
         if values?.userRating == nil { values?.userRating = other.values?.userRating }
         let playCount = [values?.playCount, other.values?.playCount].compactMap { $0 }.max()
         values?.playCount = playCount
+        includeEpisodeAddedDate(other.values?.lastEpisodeDateAdded)
     }
 
     public var estimatedStorageBytes: Int {
@@ -391,6 +405,12 @@ public struct LibraryQueryRecord: Sendable {
         return bytes
     }
 
+    public mutating func includeEpisodeAddedDate(_ date: Date?) {
+        guard let date else { return }
+        if let latest = values?.lastEpisodeDateAdded, latest >= date { return }
+        values?.lastEpisodeDateAdded = date
+    }
+
     public mutating func includeEpisodeFacts(_ episode: Self) {
         formats |= episode.formats
         duplicates = duplicates || episode.duplicates
@@ -406,6 +426,10 @@ public struct LibraryQueryRecord: Sendable {
         var result = item
         result.rejectedSourceIDs.formUnion(rejectedSourceIDs)
         result.sources.removeAll { result.rejectedSourceIDs.contains($0.id) }
+        if let latest = values?.lastEpisodeDateAdded {
+            if result.librarySortValues == nil { result.librarySortValues = LibrarySortValues() }
+            result.librarySortValues?.lastEpisodeDateAdded = latest
+        }
         guard values?.episodeWatchRollup == true else { return result }
         result.isPlayed = isPlayed
         result.unwatchedEpisodeCount = unwatchedEpisodeCount
@@ -458,6 +482,7 @@ public struct LibraryQueryRecord: Sendable {
         case .year: order = compare(year, other.year)
         case .releaseDate: order = compare(releaseDate, other.releaseDate)
         case .dateAdded: order = compare(values?.dateAdded, other.values?.dateAdded)
+        case .lastEpisodeDateAdded: order = compare(values?.lastEpisodeDateAdded, other.values?.lastEpisodeDateAdded)
         case .communityRating: order = compare(values?.audienceRating, other.values?.audienceRating)
         case .criticRating: order = compare(values?.criticRating, other.values?.criticRating)
         case .userRating: order = compare(values?.userRating, other.values?.userRating)

@@ -23,6 +23,7 @@ struct FocusHeroRow: Identifiable {
     /// wide art. The hero steers its backdrop off it. `nil` for poster rows.
     var cardArtwork: ((MediaItem) -> [ArtworkReference])? = nil
     var liveChannels: [HomeLiveTVChannel] = []
+    var releases: [UpcomingRelease] = []
 
     func acceptsEntry(at index: Int) -> Bool {
         (index == 0 && isPlaceholder) || hasUsableContent
@@ -818,9 +819,14 @@ private struct FocusHeroRowStack<RowContent: View>: View {
             ? FocusHeroRow.idleShelfIDs(in: rows, nearby: nearby) : []
         VStack(alignment: .leading, spacing: FocusHeroLayout.rowSpacing) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                rowBody(row, index: index, stages: stages, mount: !stages || index < FocusHeroRow.initialShelfCount
+                FocusHeroShelf(
+                    rows: rows, index: index, model: model, rowContent: rowContent,
+                    hasEnteredContent: $hasEnteredContent,
+                    mount: !stages || index < FocusHeroRow.initialShelfCount
                         || nearby.contains(row.id) || prepared.contains(row.id),
-                        waitsForEntry: awaitsFirstEntry && index > 0)
+                    stagesPosterPrefetch: stages, entryGate: stagesRowViews ? featuredEntry : nil,
+                    waitsForEntry: awaitsFirstEntry && index > 0
+                )
                     .navigationEntryFocus(index == 0 ? (row.isPlaceholder ? .pending : .content) : nil)
                     .disabled(!stagesRowViews && awaitsFirstEntry && index > 0)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -849,9 +855,23 @@ private struct FocusHeroRowStack<RowContent: View>: View {
         onBackToTop?()
         if !backReturnsToHero { resetFocus(in: focusScope) }
     }
+}
 
-    @ViewBuilder
-    private func rowBody(_ row: FocusHeroRow, index: Int, stages: Bool, mount: Bool, waitsForEntry: Bool) -> some View {
+/// Keep the content builder and its native host outside the stack's changing
+/// focus and preparation state. Only the affected shelf receives new inputs.
+private struct FocusHeroShelf<RowContent: View>: View {
+    let rows: [FocusHeroRow]
+    let index: Int
+    let model: FocusHeroModel
+    let rowContent: (FocusHeroRow, FocusHeroRowReporter) -> RowContent
+    @Binding var hasEnteredContent: Bool
+    let mount: Bool
+    let stagesPosterPrefetch: Bool
+    let entryGate: FeaturedRowEntryGate?
+    let waitsForEntry: Bool
+
+    var body: some View {
+        let row = rows[index]
         let content = rowContent(row, reporter(for: row))
             .environment(\.plozzRowTitleOffset, {
                 model.resolvedActiveRowID(in: rows) == row.id ? -FocusHeroLayout.activeTitleLift : 0
@@ -861,8 +881,8 @@ private struct FocusHeroRowStack<RowContent: View>: View {
             content: content.fixedSize(horizontal: false, vertical: true)
                 .safeAreaPadding(.leading, FocusHeroLayout.maskHorizontalOverhang),
             motion: model.motion, kind: .row(row.id),
-            entrySourceRowIDs: entrySourceRowIDs(at: index), mount: mount, stagesPosterPrefetch: stages,
-            entryGate: stagesRowViews ? featuredEntry : nil, waitsForEntry: waitsForEntry
+            entrySourceRowIDs: entrySourceRowIDs(at: index), mount: mount, stagesPosterPrefetch: stagesPosterPrefetch,
+            entryGate: entryGate, waitsForEntry: waitsForEntry
         )
         .padding(.leading, -FocusHeroLayout.maskHorizontalOverhang)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1644,6 +1664,16 @@ struct FocusHeroColumn: View {
         settings.showcaseLogoSize != .default || settings.showcaseTextSize != .default || appTextScale != 1
     }
 
+    private var focusedRelease: UpcomingRelease? {
+        guard let id = model.details?.item?.stablePresentationID,
+              let rowID = model.resolvedActiveRowID(in: rows) else { return nil }
+        return rows.first { $0.id == rowID }?.releases.first { $0.item.stablePresentationID == id }
+    }
+
+    private func reservesBadge(for item: MediaItem) -> Bool {
+        focusedRelease != nil || HeroScheduleLines.canShowLine(for: item)
+    }
+
     var body: some View {
         FocusHeroColumnMotion(
             content: column.environment(\.metadataTextScale, metadataScale), model: model,
@@ -1659,8 +1689,8 @@ struct FocusHeroColumn: View {
                 guard let enrich, let item = model.subject?.item else { return }
                 await metadata.load(item, using: enrich)
             }
-            .task(id: schedules.fetchKey(for: model.subject?.item)) {
-                guard let item = model.subject?.item else { return }
+            .task(id: focusedRelease == nil ? schedules.fetchKey(for: model.subject?.item) : nil) {
+                guard focusedRelease == nil, let item = model.subject?.item else { return }
                 await schedules.loadCached([item])
                 // Fetch only the title the viewer settles on.
                 try? await Task.sleep(for: .milliseconds(400))
@@ -1684,7 +1714,7 @@ struct FocusHeroColumn: View {
     private var standardColumn: some View {
         let top = FocusHeroLayout.columnTop(for: navigationStyle)
         let reference = FocusHeroLayout.lowestSlotTop
-        let badgeHeadroom: CGFloat = model.details?.item.map(HeroScheduleLines.canShowLine(for:)) == true
+        let badgeHeadroom: CGFloat = model.details?.item.map(reservesBadge(for:)) == true
             ? 36 * metadataScale + 16 : 0
         // A block of fixed height just above the pinned row, its content pinned
         // to the block's top: the logo holds one place from title to title, and a
@@ -1735,7 +1765,7 @@ struct FocusHeroColumn: View {
                             .modifier(FocusHeroContentFit(motion: model.motion))
                     } else if hasCustomSizing {
                         VStack(alignment: .leading, spacing: 0) {
-                            if HeroScheduleLines.canShowLine(for: item) {
+                            if reservesBadge(for: item) {
                                 HeroScheduleBadge(text: "Upcoming")
                                     .lineLimit(1)
                                     .hidden()
@@ -1767,7 +1797,7 @@ struct FocusHeroColumn: View {
 
     private func defaultConstrainedColumn(item: MediaItem, box: CGSize) -> some View {
         FocusHeroConstrainedDetailsLayout(logoHeight: box.height) {
-            if HeroScheduleLines.canShowLine(for: item) {
+            if reservesBadge(for: item) {
                 // Reserve the native badge height before its data arrives.
                 HeroScheduleBadge(text: "Upcoming")
                     .lineLimit(1)
@@ -1853,7 +1883,7 @@ struct FocusHeroColumn: View {
         }
         .accessibilityIdentifier("showcase-title-logo")
         .overlay(alignment: .topLeading) {
-            if let line = schedules.line(for: item) {
+            if let line = focusedRelease.map({ SeriesUpcoming.releaseLine(for: $0) }) ?? schedules.line(for: item) {
                 HeroScheduleBadge(text: line)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -1993,6 +2023,7 @@ final class FocusHeroLayoutMeasurement {
 
     var onMeasure: ((Sample) -> Void)?
     var onFocusScan: ((String, Int) -> Void)?
+    var onShelfUpdate: ((String) -> Void)?
     private var nestingDepth = 0
 
     func measure(surface: Surface, proposal: CGSize, operation: () -> CGSize) -> CGSize {
@@ -2081,6 +2112,7 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
         if mount { controller.mount = true }
         #if DEBUG
         controller.measurement = context.environment.focusHeroLayoutMeasurement
+        if case .row(let id) = kind { controller.measurement?.onShelfUpdate?(id) }
         #endif
         if stagesPosterPrefetch != (controller.posterShelf != nil) {
             controller.posterShelf = stagesPosterPrefetch ? StagedPosterShelf() : nil
@@ -2198,7 +2230,8 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
             case .row(let id):
                 entryGate?.update(host.view, waitsForEntry: waitsForEntry)
                 motion.bindRow(id, view: host.view)
-                rowEntryGuides = [RowEntryGuide(in: host.view), RowEntryGuide(in: host.view)]
+                // Attach to UIKit's row container; the SwiftUI host can omit its own guides from focus search.
+                rowEntryGuides = [RowEntryGuide(in: view), RowEntryGuide(in: view)]
                 return
             case .mask:
                 fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
@@ -2249,7 +2282,7 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
             var owner = NativeFocusRegion.owningController(of: focused)
             while let current = owner, !(current is Controller) { owner = current.parent }
             guard let source = owner as? Controller, source !== self, source.motion === motion,
-                  case .row = source.kind else {
+                  case .row(let sourceID) = source.kind, entrySourceRowIDs.contains(sourceID) else {
                 rowEntryGuides.forEach { $0.update(target: nil, frame: .zero) }
                 return
             }
@@ -2263,6 +2296,11 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
             var seen = Set<ObjectIdentifier>()
             var first: (item: any UIFocusItem, frame: CGRect)?
             var last: (item: any UIFocusItem, frame: CGRect)?
+            #if DEBUG
+            defer {
+                if case .row(let id) = kind { measurement?.onFocusScan?(id, seen.count) }
+            }
+            #endif
             while let container = containers.popLast() {
                 guard seen.insert(ObjectIdentifier(container)).inserted else { continue }
                 let area = container.coordinateSpace.convert(query, from: content)
@@ -2277,12 +2315,12 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
                 }
             }
             rowEntryGuides[0].update(target: first?.item, frame: first.map {
-                CGRect(x: query.minX, y: $0.frame.minY,
-                       width: max(0, $0.frame.minX - query.minX), height: $0.frame.height)
+                content.convert(CGRect(x: query.minX, y: $0.frame.minY,
+                       width: max(0, $0.frame.minX - query.minX), height: $0.frame.height), to: view)
             } ?? .zero)
             rowEntryGuides[1].update(target: last?.item, frame: last.map {
-                CGRect(x: $0.frame.maxX, y: $0.frame.minY,
-                       width: max(0, query.maxX - $0.frame.maxX), height: $0.frame.height)
+                content.convert(CGRect(x: $0.frame.maxX, y: $0.frame.minY,
+                       width: max(0, query.maxX - $0.frame.maxX), height: $0.frame.height), to: view)
             } ?? .zero)
         }
 
@@ -2304,8 +2342,11 @@ private struct FocusHeroMotionSurface<Content: View>: UIViewControllerRepresenta
             }
 
             func update(target: (any UIFocusItem)?, frame: CGRect) {
-                guide.preferredFocusEnvironments = target.map { [$0] } ?? []
-                guide.isEnabled = target != nil && frame.width > 1 && frame.height > 1
+                if guide.preferredFocusEnvironments.first !== target {
+                    guide.preferredFocusEnvironments = target.map { [$0] } ?? []
+                }
+                let enabled = target != nil && frame.width > 1 && frame.height > 1
+                if guide.isEnabled != enabled { guide.isEnabled = enabled }
                 if x.constant != frame.minX { x.constant = frame.minX }
                 if y.constant != frame.minY { y.constant = frame.minY }
                 if width.constant != frame.width { width.constant = frame.width }

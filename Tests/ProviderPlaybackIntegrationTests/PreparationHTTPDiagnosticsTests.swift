@@ -40,7 +40,16 @@ final class PreparationHTTPDiagnosticsTests: XCTestCase {
             }
             let requests = await server.requests
             XCTAssertEqual(requests.filter { $0.target.contains("/PlaybackInfo") }.count, 1)
-            XCTAssertTrue(requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty })
+            for request in requests {
+                let embyInventory = kind == .emby && request.target.contains("/PlaybackInfo")
+                XCTAssertEqual(request.method, embyInventory ? "POST" : "GET")
+                if embyInventory {
+                    let flags = try JSONDecoder().decode([String: Bool].self, from: request.body)
+                    XCTAssertEqual(flags, ["IsPlayback": false, "AutoOpenLiveStream": false])
+                } else {
+                    XCTAssertTrue(request.body.isEmpty)
+                }
+            }
         }
     }
 

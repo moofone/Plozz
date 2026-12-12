@@ -14,7 +14,8 @@ into name sorting. This applies to library, collection, playlist, and Home feeds
 - `JellyfinProvider` (the `MediaProvider` conformer) — libraries, items,
   continue-watching, latest, seasons/episodes, search, watched state,
   playback URL/streaming info, progress reporting, and Jellyfin Quick Connect.
-- Emby compatibility — password authentication, Emby UDP discovery, chapter
+- Emby compatibility — password authentication, Emby UDP discovery, identity-checked
+  local and remote addresses from Emby Connect, chapter
   intro/credit markers, BIF trickplay, combined theme media, and Emby playback
   negotiation while preserving the shared feature surface.
 - Delayed E-AC-3 JOC enrichment — when Emby omits Atmos from its API, Plozz
@@ -227,6 +228,15 @@ The owning series provides its separate TVDB ID and order during playback.
 
 ## Library recommendations
 
+Explicitly sorting or filtering library Recently Added needs the complete
+video-only `/Items/Latest` shelf, not slices of successively wider results.
+A short grouped response is not proof that older shows are absent. For a full
+traversal the loader first gets the recursive item total from a one-record query
+for the same user, parent and item types, with collection grouping disabled. It
+asks the native shelf for that many candidates plus one, retaining only the final
+grouped response if the shelf grows. The count query never supplies display
+items. Source-order previews still ask only for a small prefix.
+
 Jellyfin's Home layout and Emby's legacy fallback read `CustomPrefs` from
 `/DisplayPreferences/usersettings` as nullable strings. An unset unrelated
 preference such as `tvhome` must not reject the whole layout. Null Home slots
@@ -413,7 +423,10 @@ Description languages never create selectable audio tracks, change playback
 preferences, override codecs, or leak into other versions.
 
 Remote movie/episode detail responses sometimes expose one generic source while
-`GET /Items/{id}/PlaybackInfo?UserId=...` contains the actual inventory.
+`/Items/{id}/PlaybackInfo?UserId=...` contains the actual inventory. Jellyfin
+uses GET. Emby uses POST with `IsPlayback: false` and `AutoOpenLiveStream: false`:
+Emby 4.11.0.21 returns HTTP 500 for a bodyless GET. This request lists versions;
+the later playback negotiation still sends the device profile and selected source.
 `item(id:)` is strictly presentation metadata: Home rows, focused heroes, detail
 pages and episode badges never request PlaybackInfo as background enrichment.
 GET is not proof of a cheap read: Jellyfin can refresh STRM metadata and run
@@ -431,9 +444,10 @@ IDs and unsupported/failed inventory requests block playback through its error
 presentation while leaving browsing available. Cancellation still propagates.
 An explicitly remote source whose ID is the item ID and whose description starts
 with the bridge's `No streams · ` marker is a negative lookup, not a file. It is
-excluded from inventories and rejected before creating a playback locator, even
-when the bridge supplies invented tracks and direct-play support. Ordinary file
-names and local files are not classified by loose keyword matching.
+excluded from both inventory and playback negotiation, even when the bridge
+supplies invented tracks and direct-play support. Default Play uses the first
+remaining source in server order; an explicit version never switches files.
+Ordinary file names and local files are not classified by loose keyword matching.
 An all-placeholder inventory throws `StreamingQualityError.noStreams`, distinct
 from a missing item, malformed response or connection failure. Detail pages can
 therefore offer a truthful, retryable `No streams found` action without treating
@@ -442,7 +456,7 @@ Both backends expose Version even when the cached list has zero or one source.
 Opening the overflow menu alone does not load it. The version page owns loading,
 failure and explicit Retry, and shares alternate-file resolution with the Play gate.
 
-`PlaybackInfoRequestCoordinator` admits one VOD inventory GET or negotiation POST
+`PlaybackInfoRequestCoordinator` admits one VOD inventory or negotiation request
 per server in this app process, with at most 16 queued requests. Concurrent inventory
 readers for the same client, user and item share in-flight work; changed credentials
 do not share results. Queued work retains its caller's task-local diagnostics and
@@ -453,8 +467,8 @@ An ambiguous timeout, connection failure, invalid response (including HTTP 5xx),
 or decoding failure stops queued requests and rejects new ones for at least
 30 seconds; longer numeric Retry-After values are safely bounded and honored.
 Only a rate-limited inventory GET can retry once after a pause of up to 30 seconds.
-Negotiations, ambiguous failures and longer waits do not retry automatically.
-Inventory GET also disables address-failover
+POST requests, ambiguous failures and longer waits do not retry automatically.
+Inventory requests also disable address-failover
 replay, so a lost response cannot trigger a second probe through the same server's
 other address.
 
@@ -463,7 +477,7 @@ still probe multiple files, and other clients, plugins and scans remain independ
 It does not establish the cause or resolution of a reported server OOM.
 
 Version-preparation diagnostics distinguish the item-detail GET from the inventory
-GET, transport timeouts from HTTP failures, and decoding from source validation.
+request, transport timeouts from HTTP failures, and decoding from source validation.
 Validation identifies an empty inventory, missing/blank/duplicate source IDs,
 an explicit unavailable placeholder, or server refusal without retaining source
 IDs or payloads. The shared version gate and explicit detail/episode discovery

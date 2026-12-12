@@ -271,9 +271,10 @@ let package = Package(
         // Native media-selection IPC uses bounded off-main readers during media-service stalls.
         // Selective P7 conversion requires positive MEL/FEL evidence; unknown P7 keeps HDR10.
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
-        // 7.77.0 + moofone/feat/live-fast-start (ed46d5c) + liveFastJoin acting witness.
+        // 7.77.0 + live fast join (`liveFastJoin`) and H.264 hardware decode: the plozz-7.77.0-live-perf pin from upstream #554.
         localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves"]) } ?? .package(
-            path: "/Users/greg/dev/git/wt/AetherEngine/live-fast-start-all/AetherEngine",
+            url: "https://github.com/moofone/AetherEngine",
+            revision: "9d6f493a8ff763fafb8586c9ce0e6e8ec0f7c74a",
             traits: ["DolbyVisionFelCurves"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n8.1.x media libraries) and LibDovi (Dolby Vision
@@ -576,7 +577,7 @@ let package = Package(
 
         // MARK: Top Shelf (shared with the tvOS Top Shelf extension)
         //
-        // `TopShelfSnapshot` + `TopShelfStore` are Foundation-only and are also
+        // `TopShelfSnapshot` + `TopShelfStore` have no package dependencies and are also
         // compiled directly into the Top Shelf extension by source path (see
         // project.yml). `TopShelfPublisher` imports CoreModels and is therefore
         // app-only — the extension never compiles it.
@@ -1048,7 +1049,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CrashReportingTests",
-            dependencies: ["CrashReporting"]
+            dependencies: ["CrashReporting", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "FeatureWatchlistCoreTests",

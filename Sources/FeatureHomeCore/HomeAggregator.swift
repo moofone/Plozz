@@ -62,6 +62,7 @@ public struct HomeAggregator: Sendable {
         visibility: HomeLibraryVisibility = .default,
         forceLibraryScoping: Bool = false,
         homeLoad: HomeLoadLibraryInventory? = nil,
+        releaseRows: UpcomingHomeReleases = .init([]),
         identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef] = { _ in [] },
         onContinueWatching: @escaping @Sendable (String, [MediaItem]) async -> Void = { _, _ in },
         onProgress: @escaping @Sendable (Progress) async -> Void = { _ in }
@@ -71,7 +72,7 @@ public struct HomeAggregator: Sendable {
             continueWatchingLimit: continueWatchingLimit ?? policy.rowLimit,
             latestLimit: latestLimit, watchlistLimit: watchlistLimit,
             perLibraryLimit: nil, visibility: visibility, homeLoad: homeLoad,
-            forceLibraryScoping: forceLibraryScoping,
+            releaseRows: releaseRows, forceLibraryScoping: forceLibraryScoping,
             identitySources: identitySources,
             onContinueWatching: onContinueWatching, onProgress: onProgress
         )
@@ -254,6 +255,7 @@ public struct HomeAggregator: Sendable {
         perLibraryLimit: Int = 20,
         visibility: HomeLibraryVisibility = .default,
         homeLoad: HomeLoadLibraryInventory? = nil,
+        releaseRows: UpcomingHomeReleases = .init([]),
         identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef] = { _ in [] },
         onContinueWatching: @escaping @Sendable (String, [MediaItem]) async -> Void = { _, _ in },
         onProgress: @escaping @Sendable (Progress) async -> Void = { _ in }
@@ -262,7 +264,7 @@ public struct HomeAggregator: Sendable {
             from: accounts, policy: policy,
             continueWatchingLimit: continueWatchingLimit ?? policy.rowLimit,
             latestLimit: latestLimit, watchlistLimit: watchlistLimit,
-            perLibraryLimit: perLibraryLimit, visibility: visibility, homeLoad: homeLoad,
+            perLibraryLimit: perLibraryLimit, visibility: visibility, homeLoad: homeLoad, releaseRows: releaseRows,
             identitySources: identitySources,
             onContinueWatching: onContinueWatching, onProgress: onProgress
         )
@@ -461,6 +463,7 @@ public struct HomeAggregator: Sendable {
         perLibraryLimit: Int?,
         visibility: HomeLibraryVisibility,
         homeLoad: HomeLoadLibraryInventory?,
+        releaseRows: UpcomingHomeReleases,
         forceLibraryScoping: Bool = false,
         identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
         onContinueWatching: @escaping @Sendable (String, [MediaItem]) async -> Void,
@@ -483,6 +486,10 @@ public struct HomeAggregator: Sendable {
                 let collectionSession = HomeContentPageLoader.Session(
                     accounts: accounts, visibility: visibility, cachesPages: true,
                     homeSnapshot: { _ in throw AppError.notFound }
+                )
+                let expandedSession = HomeContentPageLoader.Session(
+                    accounts: accounts, visibility: visibility, cachesPages: true, expandsRecentlyAdded: true,
+                    identitySources: identitySources, homeSnapshot: { _ in throw AppError.notFound }
                 )
                 var requests = accounts.indices.map { Request.libraries($0, preparedLibraries[$0]) }
                 for index in accounts.indices {
@@ -543,7 +550,7 @@ public struct HomeAggregator: Sendable {
                                 latestLimit: latestLimit, perLibraryLimit: perLibraryLimit ?? 20,
                                 visibility: visibility,
                                 seriesIdentities: seriesIdentities,
-                                collectionSession: collectionSession, identitySources: identitySources,
+                                collectionSession: collectionSession, expandedSession: expandedSession, identitySources: identitySources,
                                 onContinueWatching: onContinueWatching
                             )
                             return (lane, response)
@@ -718,6 +725,8 @@ public struct HomeAggregator: Sendable {
                        !pendingCollectionDefinitions.isEmpty {
                         let items: [HomeGlobalRow: [MediaItem]] = [
                             .continueWatching: content.continueWatching,
+                            .comingSoon: releaseRows.comingSoon.map(\.item),
+                            .upcoming: releaseRows.releases(including: visibility.upcomingCategories(for: .global(.upcoming))).map(\.item),
                             .watchlist: content.watchlist,
                             .recentlyAdded: HomeRecentlyAddedPolicy.items(
                                 content.recentlyAddedCandidates ?? content.latest,
@@ -773,6 +782,7 @@ public struct HomeAggregator: Sendable {
         visibility: HomeLibraryVisibility,
         seriesIdentities: [SeriesIdentities],
         collectionSession: HomeContentPageLoader.Session,
+        expandedSession: HomeContentPageLoader.Session,
         identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
         onContinueWatching: @escaping @Sendable (String, [MediaItem]) async -> Void
     ) async -> Response {
@@ -794,8 +804,8 @@ public struct HomeAggregator: Sendable {
                     switch feed {
                     case .continueWatching:
                         if visibility.mergesNextUpRows {
-                            items = try await provider.continueWatching(
-                                limit: continueWatchingLimit, inLibraries: nil
+                            items = try await provider.homeContinueWatching(
+                                limit: continueWatchingLimit, inLibraries: nil, separateNextUp: false
                             )
                         } else if let row = visibility.rowCustomization?.availableServerRows.first(where: {
                             $0.accountID == resolved.account.id && $0.section.kind == .continueWatching
@@ -934,18 +944,11 @@ public struct HomeAggregator: Sendable {
             })
         case let .collection(definition, snapshots):
             do {
-                let expandedSession = HomeContentPageLoader.Session(
-                    accounts: accounts, visibility: visibility, expandsRecentlyAdded: true,
-                    identitySources: identitySources, homeSnapshot: { kind in
-                        guard let snapshot = snapshots[kind] else { throw AppError.notFound }
-                        return try snapshot.get()
-                    }
-                )
                 let pager = HomeContentPager(
                     sources: definition.availableSources(accounts: accounts, visibility: visibility),
                     serverInfo: accounts.sourceServerInfo(), identitySources: identitySources
                 ) { source, start, limit in
-                    if !definition.query.isDefault, source.home == .recentlyAdded {
+                    if !definition.query.isDefault, source.expandsForSavedQuery(in: accounts) {
                         return try await expandedSession.load(source, start: start, limit: limit)
                     }
                     if let kind = source.home {

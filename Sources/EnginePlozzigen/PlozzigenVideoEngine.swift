@@ -528,6 +528,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private let liveDVRWindowPreference: @MainActor () -> TimeInterval?
     private let losslessAudioPreference: @MainActor () -> Bool
     private let videoUpscalingPreference: @MainActor () -> VideoUpscaling
+    private let playbackPreferences: PlaybackPreferencesStore?
     private var liveOutputPolicy = LiveChannelOutputPolicy()
     private var outputPolicyReload: Task<Void, Never>?
     private var outputLoadGeneration = UUID()
@@ -581,7 +582,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         liveAdaptiveCushion: @escaping @MainActor () -> TimeInterval? = { nil },
         liveDVRWindowPreference: @escaping @MainActor () -> TimeInterval? = { nil },
         losslessAudioPreference: @escaping @MainActor () -> Bool = { LosslessAudioSettingsStore().load() },
-        videoUpscalingPreference: @escaping @MainActor () -> VideoUpscaling = { .off }
+        videoUpscalingPreference: @escaping @MainActor () -> VideoUpscaling = { .off },
+        playbackPreferences: PlaybackPreferencesStore? = nil
     ) throws {
         self.engine = try AEEngine()
         // Plozz owns its audio session, and on an E-AC-3/Atmos bitstream-passthrough route the HDMI sink
@@ -597,6 +599,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         self.liveDVRWindowPreference = liveDVRWindowPreference
         self.losslessAudioPreference = losslessAudioPreference
         self.videoUpscalingPreference = videoUpscalingPreference
+        self.playbackPreferences = playbackPreferences
         #if canImport(UIKit)
         let surface = AetherPlayerView()
         engine.bind(view: surface)
@@ -699,7 +702,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         #endif
         streamingFailure = nil
         hasReachedSessionReadiness = false
-        if let streaming = request.streamingOptions, request.isTranscoding, !request.audioTracks.isEmpty {
+        if let streaming = request.serverRenditionAudioOptions {
             serverRenditionAudio = (
                 request.audioTracks,
                 streaming.selectedAudio(in: request.audioTracks)?.id
@@ -849,6 +852,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                             guard self.outputLoadGeneration == outputGeneration, !Task.isCancelled else {
                                 throw CancellationError()
                             }
+                            self.needsVolumeBoostRestore = self.playbackPreferences != nil
                             let reachedEnd: Bool
                             if case .ended = self.engine.playbackPhase { reachedEnd = true } else { reachedEnd = false }
                             if reachedEnd || self.intendsPause || self.discMenuPresentation.isStill {
@@ -937,6 +941,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                     for: request,
                     sourceURL: url
                 )
+                // A long opening GOP can take longer to seal than the startup watchdog allows.
+                options.progressiveSegmentDelivery = Self.usesProgressiveSegments(for: request, url: url)
                 let boundedProbe = PlozzigenRemoteProbePolicy.apply(to: &options, request: request, url: url)
                 if boundedProbe {
                     HandoffDiagnostics.emit("aether PROBE_POLICY kind=bounded-remote-av1")
@@ -1093,9 +1099,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             // AetherPlayerView has no AVPlayerViewController to do it for us,
             // while Aether remains the sole owner of category configuration.
             try await Self.activateLiveAudioSession(
-                isStillCurrent: { [activeLiveAttempt] in
-                    activeLiveAttempt.withLock { $0 == liveGeneration }
-                }
+                for: liveGeneration, current: activeLiveAttempt
             )
             guard liveAttemptGate.accepts(liveGeneration), !Task.isCancelled else { return }
             if intendsPause {
@@ -1160,10 +1164,12 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         engine.volume = policy.isAudible ? 1 : 0
         engine.deactivatesAudioSessionOnStop = !policy.sharesAudioSession
         reconcileLiveDisplayPolicy()
+        restoreVolumeBoostIfReady()
     }
 
     private func beginOutputLoad() async -> UUID? {
         resetVolumeBoost()
+        needsVolumeBoostRestore = playbackPreferences != nil
         allowsVideoUpscalingOverride = false
         outputLoadGeneration = UUID()
         let generation = outputLoadGeneration
@@ -1186,6 +1192,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         outputLoadInProgress = false
         loadedDisplaySuppression = policy.suppressesDisplayMatching
         reconcileLiveDisplayPolicy()
+        restoreVolumeBoostIfReady()
     }
 
     private func reconcileLiveDisplayPolicy() {
@@ -1236,6 +1243,16 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     nonisolated static func supportsFELConversion(for request: PlaybackRequest) -> Bool {
         !request.suppressOrdinaryWatchReporting && request.externalAudioURL == nil
             && request.discPlayback != .openMenu
+    }
+
+    nonisolated static func usesProgressiveSegments(for request: PlaybackRequest, url: URL) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              request.deliveryMode == .directPlay || request.deliveryMode == .plozzigen,
+              !request.isManifestStream, !request.isTranscoding, !request.suppressOrdinaryWatchReporting,
+              request.discPlayback == .playVideo, request.externalAudioURL == nil,
+              let metadata = request.localRemuxSource?.sourceMetadata ?? request.sourceMetadata,
+              ["matroska", "mkv"].contains(metadata.container?.lowercased() ?? "") else { return false }
+        return ["hevc", "h265", "hvc1", "hev1"].contains(metadata.video?.codec?.lowercased() ?? "")
     }
 
     func onDemandLoadOptions(
@@ -1432,7 +1449,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     }
 
     nonisolated static func activateLiveAudioSession(
-        isStillCurrent: @escaping @Sendable () -> Bool = { true },
+        for generation: UInt64, current: OSAllocatedUnfairLock<UInt64?>,
         activate: @escaping @Sendable () throws -> Void = {
             #if os(iOS) || os(tvOS)
             try AVAudioSession.sharedInstance().setActive(true)
@@ -1440,35 +1457,18 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         }
     ) async throws {
         try Task.checkCancellation()
-        guard isStillCurrent() else { throw CancellationError() }
         #if os(iOS) || os(tvOS)
-        let state = OSAllocatedUnfairLock<(cancelled: Bool, task: Task<Void, Error>?)>(
-            initialState: (false, nil)
-        )
-        try await withTaskCancellationHandler {
-            let task: Task<Void, Error> = try state.withLock { box in
-                if box.cancelled || Task.isCancelled {
-                    box.cancelled = true
-                    throw CancellationError()
-                }
-                let detached = Task.detached(priority: .userInitiated) {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask(priority: .userInitiated) {
+                // Stop and channel replacement use this same lock. Neither can
+                // invalidate the attempt between admission and setActive(true).
+                try current.withLock { active in
                     try Task.checkCancellation()
-                    if state.withLock({ $0.cancelled }) { throw CancellationError() }
-                    guard isStillCurrent() else { throw CancellationError() }
-                    try Task.checkCancellation()
-                    if state.withLock({ $0.cancelled }) { throw CancellationError() }
+                    guard active == generation else { throw CancellationError() }
                     try activate()
                 }
-                box.task = detached
-                return detached
             }
-            try await task.value
-        } onCancel: {
-            let task = state.withLock { box -> Task<Void, Error>? in
-                box.cancelled = true
-                return box.task
-            }
-            task?.cancel()
+            try await group.waitForAll()
         }
         #endif
         try Task.checkCancellation()
@@ -1758,8 +1758,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
 
     /// Same-dynamic-range hand-off: when asked to preserve the display mode, stop
     /// AetherEngine WITHOUT nil-ing `preferredDisplayCriteria`, so the panel stays
-    /// in its current HDR/DV mode. The incoming episode's engine re-applies the
-    /// identical criteria, so tvOS performs no re-sync (no DV→SDR→DV flap).
+    /// in its current mode. The incoming episode's engine re-applies the same
+    /// criteria, so tvOS performs no re-sync (no DV→SDR→DV or 24→60→24 Hz flap).
     public func stop(preserveDisplayMode: Bool) {
         stopEngine(resetDisplayCriteria: !preserveDisplayMode)
     }
@@ -1837,12 +1837,15 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     public var maximumPlaybackSpeed: Double { Double(engine.maxSupportedRate) }
 
     public private(set) var volumeBoost: PlayerVolumeBoost = .off
+    var audioShapingState: AudioShapingState { engine.audioShapingState }
     private var volumeBoostCommit: Task<Void, Never>?
+    private var needsVolumeBoostRestore = false
 
     private func resetVolumeBoost() {
         volumeBoostCommit?.cancel()
         volumeBoostCommit = nil
         volumeBoost = .off
+        needsVolumeBoostRestore = false
     }
 
     private var canEditVolumeBoost: Bool {
@@ -1880,7 +1883,25 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     }
 
     public func setVolumeBoost(_ boost: PlayerVolumeBoost) {
-        guard canEditVolumeBoost, volumeBoost != boost else { return }
+        guard canEditVolumeBoost else { return }
+        needsVolumeBoostRestore = false
+        playbackPreferences?.saveVolumeBoost(boost)
+        applyVolumeBoost(boost)
+    }
+
+    private func restoreVolumeBoostIfReady() {
+        guard needsVolumeBoostRestore, let playbackPreferences, engine.isSessionReady,
+              engine.state == .playing || engine.state == .paused, canEditVolumeBoost else { return }
+        // Consume once: a dropped audio pipeline must be able to roll back without a retry loop.
+        needsVolumeBoostRestore = false
+        let boost = playbackPreferences.loadVolumeBoost()
+        guard boost != volumeBoost else { return }
+        applyVolumeBoost(boost)
+        onTracksChanged?()
+    }
+
+    private func applyVolumeBoost(_ boost: PlayerVolumeBoost) {
+        guard volumeBoost != boost else { return }
         volumeBoostCommit?.cancel()
         volumeBoost = boost
         // One playhead-preserving rebuild after a burst of remote presses.
@@ -2553,7 +2574,10 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private func observeEngine() {
         engine.$audioDelivery.combineLatest(engine.$isSessionReady, engine.$state)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.recoverDroppedBoostAudio() }
+            .sink { [weak self] _ in
+                self?.recoverDroppedBoostAudio()
+                self?.restoreVolumeBoostIfReady()
+            }
             .store(in: &cancellables)
         engine.$hasFirstFrameReadyForDisplay
             .combineLatest(engine.$isSessionReady, engine.$playbackBackend)
@@ -2736,6 +2760,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                 #if canImport(DiscNavigation) && canImport(UIKit)
                 self.discSession?.updateTime(time, sourceSeconds: self.engine.sourceTime,
                                             hasPresentedFrame: self.engine.hasFirstFrameReadyForDisplay)
+                if self.discSession != nil { self.restoreVolumeBoostIfReady() }
                 #endif
                 guard self.liveAttemptGate.activeGeneration == nil else { return }
                 if time > self.furthestObservedPosition {
@@ -3022,6 +3047,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         #if canImport(DiscNavigation) && canImport(UIKit)
         discSession?.tracksReady()
         #endif
+        restoreVolumeBoostIfReady()
         onTracksChanged?()
     }
 }
@@ -3032,13 +3058,15 @@ public enum PlozzigenVideoEngineFactory {
     @MainActor
     public static func makeEngine(
         networkFileResolver: any MediaTransportNetworkFileResolving,
-        authenticatedHTTPResolver: any AuthenticatedHTTPResourceResolving
+        authenticatedHTTPResolver: any AuthenticatedHTTPResourceResolving,
+        playbackPreferences: PlaybackPreferencesStore
     ) -> (any VideoEngine)? {
         try? PlozzigenVideoEngine(
             networkFileResolver: networkFileResolver,
             authenticatedHTTPResolver: authenticatedHTTPResolver,
             readAheadPreference: { PlaybackReadAheadStore().load() },
-            liveBufferPreference: { LivePlaybackBufferStore().load() }
+            liveBufferPreference: { LivePlaybackBufferStore().load() },
+            playbackPreferences: playbackPreferences
         )
     }
 }

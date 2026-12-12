@@ -3128,12 +3128,12 @@
       "reason": "Dismisses the current editor's save-error alert.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowNameEditor|body|Button|\"Save changes\"": {
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowFieldsEditor|body|Button|\"Save changes\"": {
       "count": 1,
       "reason": "Confirms the selected Home row's name; search must never submit the draft.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowNameEditor|nameField|TextField|\"Row name\"": {
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowNameField|field|TextField|\"Name\"": {
       "count": 1,
       "reason": "Renames the explicitly selected Home row within the indexed row editor.",
       "covered_by": [
@@ -3278,14 +3278,7 @@
       "reason": "Navigation to an existing editor; its controls are independently discovered.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuidePreferences|body|Button|\"Sync Now\"": {
-      "reason": "Immediate validation of the saved guide next to its indexed interval; not a separate preference.",
-      "covered_by": [
-        "live-guide-update"
-      ],
-      "count": 1
-    },
-    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuidePreferences|body|Picker|\"Refresh while open\"": {
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuideRefreshRows|body|Picker|\"Refresh while open\"": {
       "count": 1,
       "reason": "The contextual interval Picker edits the indexed Refresh while open row; live-guide-update owns search reveal and selection.",
       "covered_by": [

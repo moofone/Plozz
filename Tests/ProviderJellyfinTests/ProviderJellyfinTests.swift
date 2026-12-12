@@ -451,6 +451,22 @@ final class JellyfinProviderMappingTests: XCTestCase {
         XCTAssertEqual(items.first?.resumePosition, 1800, "Dedup must keep the Resume copy that carries resume position")
     }
 
+    func testBriefResumeRequiresIndependentNextUpEvidence() async throws {
+        for kind in [ProviderKind.jellyfin, .emby] {
+            let stub = StubHTTPClient()
+            let next = #"{"Id":"next","Name":"Next","Type":"Episode","UserData":{"PlaybackPositionTicks":20000000}}"#
+            let other = next.replacingOccurrences(of: "next", with: "first")
+            stub.stub(pathSuffix: "/Users/u1/Items/Resume", json: #"{"Items":[\#(other),\#(next)],"TotalRecordCount":2}"#)
+            stub.stub(pathSuffix: "/Shows/NextUp", json: #"{"Items":[\#(next)],"TotalRecordCount":1}"#)
+            let provider = JellyfinProvider(session: makeSession(provider: kind), http: stub)
+            let items = try await provider.homeContinueWatching(limit: 1, inLibraries: nil, separateNextUp: false)
+            XCTAssertEqual(items.map(\.id), ["next"])
+            XCTAssertNil(items.first?.resumePosition)
+            let history = try await provider.continueWatching(limit: .max, includeSeriesRecency: false)
+            XCTAssertEqual(history.first { $0.id == "next" }?.resumePosition, 2)
+        }
+    }
+
     func testContinueWatchingStampsNextUpWithSeriesLastPlayedDate() async throws {
         // A just-finished show surfaces ONLY in NextUp (its next episode), after the
         // whole Resume block, and its episode carries no LastPlayedDate. Without the
@@ -1166,6 +1182,24 @@ final class JellyfinProviderMappingTests: XCTestCase {
         let query = try XCTUnwrap(stub.queryItems(forPathSuffix: "/Users/u1/Items"))
         XCTAssertEqual(query.first(where: { $0.name == "SortBy" })?.value, "SortName")
         XCTAssertEqual(query.first(where: { $0.name == "SortOrder" })?.value, "Ascending")
+    }
+
+    func testLastEpisodeDateAddedRequestsSeriesFromJellyfinAndEmby() async throws {
+        for kind in [ProviderKind.jellyfin, .emby] {
+            let stub = StubHTTPClient()
+            stub.stub(pathSuffix: "/Users/u1/Items", json: #"{"Items":[],"TotalRecordCount":0}"#)
+            let provider = JellyfinProvider(session: makeSession(provider: kind), http: stub)
+            XCTAssertTrue(provider.supportedSortFields(in: "lib", kind: .series).contains(.lastEpisodeDateAdded))
+            XCTAssertFalse(provider.supportedSortFields(in: "lib", kind: .mixedLibrary).contains(.lastEpisodeDateAdded))
+            for direction in SortDirection.allCases {
+                _ = try await provider.items(in: "lib", kind: .series,
+                                             page: .init(sort: .init(field: .lastEpisodeDateAdded, direction: direction)))
+                let query = try XCTUnwrap(stub.queryItems(forPathSuffix: "/Users/u1/Items"))
+                XCTAssertTrue(query.contains(.init(name: "IncludeItemTypes", value: "Series")))
+                XCTAssertTrue(query.contains(.init(name: "SortBy", value: "DateLastContentAdded")))
+                XCTAssertTrue(query.contains(.init(name: "SortOrder", value: direction == .ascending ? "Ascending" : "Descending")))
+            }
+        }
     }
 
     func testItemsPageMapsEachSortFieldToJellyfinSortBy() async throws {

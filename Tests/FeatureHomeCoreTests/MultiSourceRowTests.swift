@@ -94,6 +94,8 @@ final class MultiSourceRowTests: XCTestCase {
                 accounts: [account], visibility: visibility, isCurrent: { true }
             )
             XCTAssertEqual(browser.query, definition.query)
+            XCTAssertEqual(browser.appliedQuery, definition.query)
+            XCTAssertEqual(browser.items, row.items)
             await browser.load()
             XCTAssertNil(browser.error)
             XCTAssertEqual(browser.items, preview.items)
@@ -128,6 +130,37 @@ final class MultiSourceRowTests: XCTestCase {
         XCTAssertEqual(browser.items, preview.items)
         let projected = row.resolving(home: [.recentlyAdded: []], visibility: visibility)
         XCTAssertEqual(projected.items, row.items, "A shorter native Home snapshot cannot overwrite full query membership")
+    }
+
+    func testSortingDefaultRecentGridRestartsWithNativeInventoryEvenAfterPreviewEnds() async {
+        let provider = MultiSourceProvider()
+        let account = ResolvedAccount(account: .init(id: "account", from: provider.session), provider: provider)
+        let source = HomeContentSource(feed: .recommendation(sectionID: "recentlyAdded", kind: .movie),
+                                      accountID: "account", serverUserID: "viewer", libraryID: "movies", title: "Recent")
+        let definition = CollectionSection(sources: [source])
+        let browser = HomeRowBrowseFactory.make(
+            .init(choice: .init(collectionSection: definition), source: .library(HomeCollectionRow(definition: definition).row)),
+            accounts: [account], visibility: settings(definition), isCurrent: { true }
+        )
+        await browser.load()
+        XCTAssertFalse(browser.hasMore)
+        let bounded = await provider.calls
+        XCTAssertFalse(bounded.contains("inventory"))
+        browser.query.sort = .init(field: .name, direction: .descending)
+        await browser.load()
+        XCTAssertNil(browser.error)
+        XCTAssertEqual(browser.items.first?.id, "native-7")
+        browser.query = .init(media: .movies)
+        await browser.load()
+        XCTAssertEqual(browser.items.first?.id, "native-0")
+        browser.query = .init()
+        await browser.load()
+        XCTAssertEqual(browser.items.first?.id, "library-0")
+        browser.query = .init(media: .movies)
+        await browser.load()
+        XCTAssertEqual(browser.items.first?.id, "native-0")
+        let calls = await provider.calls
+        XCTAssertEqual(calls.filter { $0 == "inventory" }.count, 1)
     }
 
     func testSavedWatchlistQueryUsesAddedDatesAndRefreshesItsFilteredSnapshot() {
@@ -348,6 +381,9 @@ final class MultiSourceRowTests: XCTestCase {
         XCTAssertEqual(try model.contentSnapshot(for: .watchlist, visibility: .default), [saved])
         authorized = false
         XCTAssertThrowsError(try model.contentSnapshot(for: .watchlist, visibility: .default))
+        let choice = try XCTUnwrap(HomeRowChoice.shared.first { $0.id == .global(.recentlyAdded) })
+        let oldRow = HomePresentationRow(choice: choice, source: .home(.init(kind: .recentlyAdded, items: [saved])))
+        XCTAssertTrue(model.browseRow(oldRow).items.isEmpty)
         authorized = true
         visibility.setEnabled(false, for: "account:movies")
         XCTAssertThrowsError(try model.contentSnapshot(for: .watchlist, visibility: .default))
@@ -523,7 +559,7 @@ private actor SnapshotCounter {
     }
 }
 
-private actor MultiSourceProvider: MediaProvider {
+private actor MultiSourceProvider: HomeLibraryRecentInventoryProviding {
     nonisolated let kind: ProviderKind
     nonisolated let session: UserSession
     var calls: [String] = []
@@ -548,6 +584,10 @@ private actor MultiSourceProvider: MediaProvider {
         let all = items(prefix)
         return .init(items: Array(all.dropFirst(request.startIndex).prefix(request.limit)),
                      startIndex: request.startIndex, totalCount: all.count)
+    }
+    func libraryRecentInventory(in libraryID: String, kind: MediaItemKind) async throws -> HomeRowInventory {
+        calls.append("inventory")
+        return HomeRowInventory(items("native"))
     }
     func collectionMembers(of collectionID: String, page request: PageRequest) async throws -> MediaPage {
         calls.append("collection:\(collectionID)")

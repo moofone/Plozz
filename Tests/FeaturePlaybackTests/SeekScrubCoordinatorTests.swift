@@ -622,7 +622,8 @@ final class PlayerScrubInputTests: XCTestCase {
         pan.travel = CGPoint(x: 70, y: 0)
         pan.speed = CGPoint(x: 3_500, y: 0)
         controller.handlePan(pan)
-        try await Task.sleep(for: .milliseconds(10))
+        let deadline = ContinuousClock.now + .seconds(1)
+        while model.previewImage == nil, ContinuousClock.now < deadline { await Task.yield() }
         let firstImage = try XCTUnwrap(model.previewImage)
         pan.phase = .ended
         controller.handlePan(pan)

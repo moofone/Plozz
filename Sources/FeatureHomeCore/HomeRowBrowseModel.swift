@@ -24,11 +24,15 @@ public final class HomeRowBrowseModel: Identifiable, Hashable {
     public private(set) var appliedQuery = HomeRowBrowseQuery()
     @ObservationIgnored private let loaders: [PageLoader]
     @ObservationIgnored private let contentPager: HomeContentPager?
+    @ObservationIgnored private let expandedContentPager: HomeContentPager?
+    @ObservationIgnored private var usesExpandedPager = false
     @ObservationIgnored private let isCurrent: @MainActor () -> Bool
     @ObservationIgnored private let merge: @Sendable ([[MediaItem]]) -> [MediaItem]
     @ObservationIgnored private let snapshotProvider: (@MainActor () -> [MediaItem]?)?
     @ObservationIgnored private let watchlistDates: Bool
+    @ObservationIgnored private let preservesNextUpSuggestions: Bool
     @ObservationIgnored private var mutations: [MediaItemMutation] = []
+    @ObservationIgnored private var openingPreview: [MediaItem]?
     @ObservationIgnored private var groups: [[MediaItem]]
     @ObservationIgnored private var offsets: [Int?]
     @ObservationIgnored private var generation = 0
@@ -37,7 +41,9 @@ public final class HomeRowBrowseModel: Identifiable, Hashable {
         title: String, localizedTitle: LocalizedStringResource? = nil, titleSuffix: String? = nil, // l10n:content — original Home row heading; app copy uses localizedTitle
         style: LibrarySection.Style = .poster,
         snapshot: [MediaItem] = [], loaders: [PageLoader] = [], contentPager: HomeContentPager? = nil,
+        expandedContentPager: HomeContentPager? = nil,
         snapshotProvider: (@MainActor () -> [MediaItem]?)? = nil, watchlistDates: Bool = false,
+        preservesNextUpSuggestions: Bool = false,
         query: HomeRowBrowseQuery = .init(),
         isCurrent: @escaping @MainActor () -> Bool = { true },
         merge: @escaping @Sendable ([[MediaItem]]) -> [MediaItem] = { $0.flatMap { $0 } }
@@ -48,15 +54,22 @@ public final class HomeRowBrowseModel: Identifiable, Hashable {
         self.style = style
         self.loaders = loaders
         self.contentPager = contentPager
+        self.expandedContentPager = expandedContentPager
         self.isCurrent = isCurrent
         self.merge = merge
         self.snapshotProvider = snapshotProvider
         self.watchlistDates = watchlistDates
+        self.preservesNextUpSuggestions = preservesNextUpSuggestions
         self.query = query
+        let snapshot = isCurrent() ? snapshot : []
         groups = contentPager != nil ? [[]] : loaders.isEmpty ? [snapshot] : Array(repeating: [], count: loaders.count)
         offsets = Array(repeating: 0, count: loaders.count)
         hasMore = contentPager != nil || !loaders.isEmpty
-        items = contentPager == nil && loaders.isEmpty ? query.applying(to: snapshot, watchlistDates: watchlistDates) : []
+        // A Home preview can be filtered or merged across servers. It is display
+        // data, not a fetched page or a count of consumed provider records.
+        openingPreview = hasMore && !snapshot.isEmpty ? snapshot : nil
+        items = query.applying(to: snapshot, watchlistDates: watchlistDates)
+        appliedQuery = query
     }
 
     public var liveSnapshot: [MediaItem]? { snapshotProvider?() }
@@ -98,6 +111,11 @@ public final class HomeRowBrowseModel: Identifiable, Hashable {
         error = nil
         let token = generation
         let requested = query
+        let expanded = !requested.isDefault && expandedContentPager != nil
+        if expanded != usesExpandedPager {
+            usesExpandedPager = expanded
+            hasMore = true
+        }
         defer { if token == generation { isLoading = false } }
         do {
             repeat {
@@ -120,15 +138,19 @@ public final class HomeRowBrowseModel: Identifiable, Hashable {
     private func project(query: HomeRowBrowseQuery, generation token: Int, isMutation: Bool = false) async throws {
         let merge = merge
         let watchlistDates = watchlistDates
+        let preservesNextUp = preservesNextUpSuggestions
         while true {
-            let groups = groups
+            let preview = isMutation ? openingPreview : nil
+            let groups = preview.map { [$0] } ?? self.groups
             let mutations = mutations
             let projection = Task.detached {
                 try Task.checkCancellation()
                 let updated = try mutations.isEmpty ? groups : groups.map { group in
                     try group.enumerated().map { index, item in
                         if index.isMultiple(of: 256) { try Task.checkCancellation() }
-                        return mutations.reduce(item) { $1.applied(to: $0) }
+                        return mutations.reduce(item) { card, mutation in
+                            preservesNextUp && mutation.preservesNextUp(card) ? card : mutation.applied(to: card)
+                        }
                     }
                 }
                 let all = merge(updated)
@@ -144,14 +166,17 @@ public final class HomeRowBrowseModel: Identifiable, Hashable {
             guard isCurrent() else { invalidate(); throw CancellationError() }
             guard token == generation else { throw CancellationError() }
             guard !isMutation || appliedQuery == query else { throw CancellationError() }
+            guard preview == nil || openingPreview != nil else { continue }
             guard mutations.count == self.mutations.count else { continue }
             items = result
+            if !isMutation { openingPreview = nil }
             return
         }
     }
 
     public func invalidate() {
         generation += 1
+        openingPreview = nil
         groups = []
         offsets = []
         items = []
@@ -161,7 +186,7 @@ public final class HomeRowBrowseModel: Identifiable, Hashable {
     }
 
     private func appendPage(generation token: Int, complete: Bool = false) async throws {
-        if let contentPager {
+        if let contentPager = usesExpandedPager ? expandedContentPager : contentPager {
             let result = complete ? try await contentPager.loadAll()
                 : try await contentPager.loadNext(limit: PageRequest.defaultLimit)
             try Task.checkCancellation()

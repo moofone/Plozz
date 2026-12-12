@@ -782,7 +782,8 @@ public struct PlexClient: Sendable {
         sort: CoreModels.SortDescriptor,
         filters: LibraryFilters = .all,
         genreID: String? = nil,
-        includeCollections: Bool = false
+        includeCollections: Bool = false,
+        includeStreams: Bool = true
     ) async throws -> PlexMediaContainer {
         var query = containerQuery(start: start, size: size)
         if let type {
@@ -792,9 +793,10 @@ public struct PlexClient: Sendable {
         query.append(URLQueryItem(name: "includeCollections", value: includeCollections ? "1" : "0"))
         query += try Self.libraryFilterQuery(filters, genreID: genreID)
         let path = "/library/sections/\(sectionID)/all"
-        if includeCollections {
+        if includeCollections || sort.field == .lastEpisodeDateAdded || !includeStreams {
             // Even optional Stream enrichment can silently omit collection cards
             // and reduce totalSize in HTTP 200 responses while keeping members hidden.
+            // Series ordered by their episodes also need no per-file stream payload.
             let container = try await decode(
                 PlexMediaContainerResponse.self,
                 Endpoint(path: path, queryItems: query, headers: headers)
@@ -854,6 +856,16 @@ public struct PlexClient: Sendable {
         }
     }
 
+    /// Discover a shelf's native paging key without requesting stream details for every hub.
+    func sectionHubIndex(sectionID: String) async throws -> [PlexHub] {
+        try await HTTPResponseDiagnostics.$route.withValue(.libraryHubs) {
+            try await decode(PlexMediaContainerResponse.self, Endpoint(
+                path: "/hubs/sections/\(sectionID)", queryItems: [.init(name: "count", value: "1")],
+                headers: headers, allowsRequestCoalescing: true
+            )).MediaContainer.Hub ?? []
+        }
+    }
+
     static func homeShelfKey(_ key: String?) -> String? {
         guard let key else { return nil }
         guard var parts = URLComponents(string: key),
@@ -874,7 +886,7 @@ public struct PlexClient: Sendable {
     }
 
     func homeShelfPage(key: String, startIndex: Int, limit: Int) async throws
-        -> (items: [PlexMetadata], nextOffset: Int?) {
+        -> (items: [PlexMetadata], nextOffset: Int?, total: Int?) {
         // Native Home recovery also reads the bounded 100-item filtering window.
         guard startIndex >= 0, limit > 0, limit <= 100,
               startIndex < Int.max - limit,
@@ -914,7 +926,7 @@ public struct PlexClient: Sendable {
         }
         let more = total.map { startIndex + items.count < $0 } ?? (hub?.more ?? (items.count == limit))
         guard !more || !items.isEmpty else { throw AppError.invalidResponse }
-        return (items, more ? startIndex + items.count : nil)
+        return (items, more ? startIndex + items.count : nil, total)
     }
 
     func promotedHubs(sectionID: String, count: Int) async throws -> [PlexHub] {
@@ -2434,6 +2446,10 @@ public struct PlexClient: Sendable {
             field = "titleSort"
         case .dateAdded:
             field = "addedAt"
+        case .lastEpisodeDateAdded:
+            // Ascending on this Plex key selects each show's *earliest* addition.
+            guard sort.direction == .descending else { throw AppError.invalidResponse }
+            field = "episode.addedAt"
         case .releaseDate:
             field = "originallyAvailableAt"
         case .communityRating:

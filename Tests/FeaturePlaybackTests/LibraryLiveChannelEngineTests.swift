@@ -506,9 +506,20 @@ final class LibraryLiveChannelEngineTests: XCTestCase {
         await fixture.adapter.drainTransport()
     }
 
+    func testFastJoinAllowsStreamAudioBeforeTheFirstVideoFrame() async throws {
+        let fixture = try UniversalLiveFixture()
+        fixture.decoder.providesFirstFrame = false
+        try await fixture.adapter.loadChannel(streamA)
+        XCTAssertFalse(fixture.adapter.liveSnapshot.firstFrameReady)
+        XCTAssertEqual(fixture.decoder.outputPolicies.last?.isAudible, true)
+        fixture.adapter.stop()
+        await fixture.adapter.drainTransport()
+    }
+
     func testConfirmedAudioOnlyOutputDoesNotWaitForAVideoFrame() async throws {
         let fixture = try UniversalLiveFixture()
         fixture.decoder.providesFirstFrame = false
+        fixture.adapter.configureLiveOutput(.init(isAudible: true, allowsFastJoin: false))
         try await fixture.adapter.loadChannel(streamA)
         XCTAssertEqual(fixture.decoder.outputPolicies.last?.isAudible, false)
         fixture.decoder.isAudioOnlyPlaybackReady = true
