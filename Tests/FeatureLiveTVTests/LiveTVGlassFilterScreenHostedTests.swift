@@ -21,6 +21,10 @@ final class LiveTVGlassFilterScreenHostedTests: XCTestCase {
         try await super.setUp()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "LiveTVGlassFilterScreenHostedTests.\(UUID().uuidString)"))
         model = LiveTVPrototypeModel(channels: Self.channels(), favoriteFilterStore: LiveTVFavoriteFilterStore(defaults: defaults, namespace: "ff"))
+        // The render reference has exactly two rows, not the new-profile starter guide.
+        for filter in model.favoriteFilterList {
+            XCTAssertTrue(model.deleteFavoriteFilter(id: filter.id))
+        }
         XCTAssertNotNil(model.createFavoriteFilter(tagIDs: ["canada"]))
         XCTAssertNotNil(model.createFavoriteFilter(tagIDs: ["sports", "4k"]))
     }

@@ -206,7 +206,8 @@ final class LiveTVGuideRefreshCoordinatorTests: XCTestCase {
         XCTAssertNil(detached)
         XCTAssertTrue(coordinator.isRefreshing, "The pinned run outlives its waiter")
         await provider.release()
-        await settle()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while coordinator.isRefreshing, ContinuousClock.now < deadline { await Task.yield() }
         XCTAssertEqual(hooks.withLock { $0 }, 1)
         XCTAssertFalse(coordinator.isRefreshing)
     }
@@ -247,7 +248,7 @@ final class LiveTVGuideRefreshCoordinatorTests: XCTestCase {
         let provider = Provider(gated: false)
         let coordinator = coordinator(provider)
         coordinator.requestManualRefresh()
-        await settle()
+        await provider.waitUntilStarted()
         var triggers = await provider.triggers
         XCTAssertEqual(triggers, [.manual])
 

@@ -170,7 +170,12 @@ final class LiveTVLogoMainThreadTests: XCTestCase {
             worst = max(worst, elapsed)
         }
         XCTAssertLessThan(worst, .milliseconds(50), "a store mutation never encodes or writes on the caller's thread")
-        try await Task.sleep(for: .milliseconds(1_200))
+        let deadline = clock.now + .seconds(10)
+        while service.store.writeCount == baseline, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Observe another full settle period so a second write cannot pass unnoticed.
+        try await Task.sleep(for: .milliseconds(350))
         XCTAssertEqual(service.store.writeCount - baseline, 1, "60 changes inside one settle period share a write")
         XCTAssertFalse(service.store.lastWriteWasOnMainThread)
         XCTAssertEqual(LiveTVChannelLogoStore(fileURL: directory.appendingPathComponent("store.json")).match(
