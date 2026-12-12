@@ -1,6 +1,7 @@
 #if DEBUG
 import CoreModels
 import Foundation
+import SQLite3
 import XCTest
 @testable import FeatureLiveTVCore
 
@@ -229,6 +230,52 @@ final class LiveTVIndexedCacheTests: XCTestCase {
             query: "pokemon", sourceIDs: [guideID], range: range, sourceURLs: [guideID: guideURL]
         )
         XCTAssertTrue(removed.isEmpty)
+    }
+
+    /// "nothing matches anything in searching programs": a guide saved before programme words were indexed (no
+    /// `program_text_*` table, which an unchanged guide never gains by import) is still searched by every field.
+    @MainActor
+    func testSearchProgramsFindsGuideSavedBeforeWordsWereIndexed() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let guideURL = try XCTUnwrap(URL(string: "https://example.test/guide.xml"))
+        let source = LiveTVPlaylistSource(
+            id: "source", name: "Source",
+            playlistURL: try XCTUnwrap(URL(string: "https://example.test/source.m3u")),
+            guideURLs: [guideURL]
+        )
+        let guideID = try XCTUnwrap(source.guideSourceIDs.first)
+        let resolved = try await fixture.cache.reconcile(playlist([channel(0), channel(1)]), sourceID: source.id)
+        try await fixture.cache.storePlaylist(resolved.playlist, source: source, now: now)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMddHHmmss Z"
+        func time(_ minutes: Double) -> String { formatter.string(from: now.addingTimeInterval(minutes * 60)) }
+        let xml = """
+        <tv><channel id="g0"><display-name>Zero</display-name></channel><channel id="g1"><display-name>One</display-name></channel>
+        <programme channel="g0" start="\(time(0))" stop="\(time(30))"><title>Cartoon Hour</title><desc>Starring Pokémon.</desc></programme>
+        <programme channel="g1" start="\(time(60))" stop="\(time(90))"><title>Pokémon Journeys</title></programme>
+        <programme channel="g0" start="\(time(80))" stop="\(time(110))"><title>Weather</title></programme>
+        </tv>
+        """
+        _ = try await fixture.cache.importGuide(
+            data: Data(xml.utf8), sourceID: guideID, channels: resolved.playlist.channels,
+            provider: nil, now: now, sourceURL: guideURL
+        )
+        try fixture.dropProgramTextTables()
+        let range = DateInterval(start: now, duration: 8 * 3_600)
+        func search(_ query: String) async throws -> [String] {
+            try await fixture.cache.searchPrograms(
+                query: query, sourceIDs: [guideID], range: range, sourceURLs: [guideID: guideURL]
+            ).map(\.title)
+        }
+        let pokemon = try await search("pokemon")
+        XCTAssertEqual(pokemon, ["Pokémon Journeys", "Cartoon Hour"])
+        let weather = try await search("weather")
+        XCTAssertEqual(weather, ["Weather"])
+        let missing = try await search("purple")
+        XCTAssertEqual(missing, [])
     }
 
     @MainActor
@@ -1356,6 +1403,34 @@ struct CacheFixture {
             authorizationScope: authorization, secureStore: secure,
             importedFilesURL: directory.appendingPathComponent("imported", isDirectory: true), storageLifecycle: lifecycle
         )
+    }
+
+    /// Leaves the saved guides as a build from before programme words were indexed left them: programmes, no
+    /// `program_text_*` table. Such a guide is not imported again while the server reports it unchanged.
+    func dropProgramTextTables() throws {
+        var handle: OpaquePointer?
+        let path = directory.appendingPathComponent("catalog.sqlite").path
+        guard sqlite3_open(path, &handle) == SQLITE_OK, let handle else { throw LiveTVCacheError.invalidRecord }
+        defer { sqlite3_close(handle) }
+        sqlite3_busy_timeout(handle, 5_000)
+        var names: [String] = []
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            handle, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'program_text%'",
+            -1, &statement, nil
+        ) == SQLITE_OK else { throw LiveTVCacheError.invalidRecord }
+        while sqlite3_step(statement) == SQLITE_ROW, let name = sqlite3_column_text(statement, 0) {
+            // The full-text table itself, not its shadow tables (`program_text_<digest>_data`, …).
+            let name = String(cString: name)
+            if name.split(separator: "_").count == 3 { names.append(name) }
+        }
+        sqlite3_finalize(statement)
+        guard !names.isEmpty else { throw LiveTVCacheError.invalidRecord }
+        for name in names {
+            guard sqlite3_exec(handle, "DROP TABLE \(name)", nil, nil, nil) == SQLITE_OK else {
+                throw LiveTVCacheError.invalidRecord
+            }
+        }
     }
 
     func removeOwnedFiles() {

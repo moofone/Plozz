@@ -144,8 +144,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var sidebarLastFocusedControl: PrototypeBrowseSidebar.Control?
     @State private var guideHasFocus = false
     #if os(tvOS)
-    /// The heading and hero buttons stay out of the focus chain while the first
-    /// lineup loads, so its replacing the saved rows cannot hand entry focus to the heading.
+    /// Keep entry focus in the guide until a row takes focus or the first load finishes.
     @State private var heroAcceptsFocus = false
     #endif
     @State private var toolbarFocusRequest = 0
@@ -1426,7 +1425,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         .onChange(of: guideHasFocus) { _, focused in
             #if os(tvOS)
-            if focused && !isSearching { categorySidebarCollapsed = true }
+            if focused && !isSearching {
+                categorySidebarCollapsed = true
+                heroAcceptsFocus = true
+            }
             #endif
             updatePreviewAvailability()
         }
@@ -2338,7 +2340,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private func guideLeadingExit(fallback: (() -> Void)?) -> (() -> Void)? {
         #if os(tvOS)
-        guard guidePlateRequest != nil, !blocksBrowseControls, !heroHoldsBackFocus else { return nil }
+        guard LiveTVPrototypeBackAction.canReachHeading(
+            guideFocused: guideHasFocus, hasPlate: guidePlateRequest != nil,
+            holdingEntryFocus: heroHoldsBackFocus, blocked: blocksBrowseControls || isSearching || glassPresentation.trapsFocus
+        ) else { return nil }
         return { menuRowFocus = .heading }
         #else
         return fallback
@@ -2584,7 +2589,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var blocksBrowseControls: Bool {
         #if os(tvOS)
-        if !preview.hasRequestedInitialGuideFocus,
+        if !preview.hasRequestedInitialGuideFocus, !guideHasFocus, menuRowFocus == nil,
            model.guideChannels.first != nil || imports.catalogPhase == .idle || imports.catalogPhase == .loading {
             return true
         }
@@ -2593,8 +2598,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     #if os(tvOS)
-    /// While the lineup loads and replaces the saved rows, only the guide may hold focus;
-    /// the first completed load releases the heading and hero buttons.
+    /// A pending provider refresh must not trap Back on a focused row.
     private var heroHoldsBackFocus: Bool {
         !heroAcceptsFocus && imports.catalogPhase == .loading && !model.guideChannels.isEmpty
     }

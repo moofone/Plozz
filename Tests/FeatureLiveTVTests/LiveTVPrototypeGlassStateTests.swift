@@ -236,6 +236,18 @@ final class LiveTVPrototypeGlassStateTests: XCTestCase {
         XCTAssertEqual(BackAction.resolve(presentation: .rail, isFullScreen: false, headingAvailable: true), .shell)
     }
 
+    func testBackOnFocusedRowReachesHeadingWhileLoadingWithoutPlate() {
+        func action(focused: Bool, plate: Bool, blocked: Bool = false) -> BackAction {
+            let available = BackAction.canReachHeading(
+                guideFocused: focused, hasPlate: plate, holdingEntryFocus: true, blocked: blocked)
+            return BackAction.resolve(presentation: .none, isFullScreen: false, headingAvailable: available)
+        }
+        XCTAssertEqual(action(focused: true, plate: false), .focusHeading)
+        XCTAssertEqual(action(focused: true, plate: true), .focusHeading)
+        XCTAssertEqual(action(focused: false, plate: true), .shell)
+        XCTAssertEqual(action(focused: true, plate: false, blocked: true), .shell)
+    }
+
     func testBackCancelsOnlyAWatchStillWaitingForItsFirstFrame() {
         XCTAssertEqual(
             BackAction.resolve(presentation: .none, isStartingWatch: true, isFullScreen: false, headingAvailable: true),

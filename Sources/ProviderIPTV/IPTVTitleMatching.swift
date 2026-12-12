@@ -41,18 +41,24 @@ extension IPTVClient {
 
     /// One pass over the movie and series listings. Each distinct search is sent once; a failed request ends the
     /// pass without saving anything for the titles left, so they are searched next time.
-    func matchTitles(_ matcher: any CatalogTitleMatching, pause: Duration = .zero, now: @Sendable () -> Date = Date.init) async throws {
+    func matchTitles(
+        _ matcher: any CatalogTitleMatching, pause: Duration = .zero, pageSize: Int = 2_000,
+        now: @Sendable () -> Date = Date.init
+    ) async throws {
         for library in ["movies", "series"] { try await ensureCatalog(library) }
         let saved = try catalog.titleMatches()
         var pending: [String: (query: IPTVMatchQuery, isSeries: Bool, ids: [String])] = [:]
         var order: [String] = []
-        var start = 0
+        var after = ""
         while true {
             try Task.checkCancellation()
+            // Keyset paging walks the primary key (`+live` keeps the planner off the live index); an OFFSET
+            // re-sorted every payload per page and held this actor for minutes on a large panel.
             let page = try catalog.records(
-                where: "kind IN ('movie','series') AND live = 0", values: [], order: "id", start: start, limit: 2_000
+                where: "kind IN ('movie','series') AND +live = 0 AND id > ?", values: [after], order: "id",
+                limit: pageSize
             )
-            start += page.count
+            after = page.last?.item.id ?? after
             for record in page {
                 let item = record.item
                 guard ["tmdb", "tvdb", "imdb"].allSatisfy({ item.providerIDs[$0]?.isEmpty != false }),
@@ -68,7 +74,9 @@ extension IPTVClient {
                 }
                 pending[key]?.ids.append(item.id)
             }
-            if page.count < 2_000 { break }
+            if page.count < pageSize { break }
+            // Live TV and browsing share this actor; let them run between pages of a background pass.
+            await Task.yield()
         }
         var matched = 0
         for key in order {
