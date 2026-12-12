@@ -4,6 +4,10 @@ import Foundation
 
 extension LiveTVPrototypeImportModel {
     public func restoreCachedServerCatalogs(into model: LiveTVPrototypeModel) async {
+        await restoreCachedServerCatalogs(into: model, replacingPreviewOnly: false)
+    }
+
+    func restoreCachedServerCatalogs(into model: LiveTVPrototypeModel, replacingPreviewOnly: Bool) async {
         let request = serverRevision
         for source in configuration.servers where source.isEnabled {
             guard request == serverRevision, !Task.isCancelled,
@@ -13,8 +17,11 @@ extension LiveTVPrototypeImportModel {
                 discardUnauthorizedSource(source.id, into: model)
                 continue
             }
+            if replacingPreviewOnly {
+                guard context.kind == .iptv, cachedServerCatalogs[source.id]?.isProvisional == true else { continue }
+            }
             if serverSources.first(where: { $0.id == source.id })?.phase == .loading { continue }
-            if let cached = cachedServerCatalogs[source.id],
+            if let cached = cachedServerCatalogs[source.id], !cached.isProvisional,
                cached.authorizationID == context.authorizationID, cached.kind == context.kind,
                serverSources.first(where: { $0.id == source.id })?.phase == .loaded { continue }
             do {
