@@ -806,7 +806,8 @@ actor IPTVClient: ApplicationStorageParticipant {
                     record.container = container
                     record.item.mediaInfo?.container = container.lowercased()
                 }
-                if let refresh { try await refresh.value }
+                // Only a movie import can replace this row. Playback also reads details here.
+                if refreshScope == "movies", let refresh { await refresh.value }
                 record = sanitizedArtwork(record)
                 try store(record)
                 try catalog.markDetailsFetched(id, library: "movies", stamp: Self.detailsStamp(record.listingStamp))
