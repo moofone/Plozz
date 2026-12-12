@@ -17,6 +17,8 @@ public final class SonosPlaybackSession {
     public private(set) var toast: SonosToast?
     /// False after a failed poll, true again after the next good one.
     public private(set) var isReachable = true
+    var speakerScale: Int?
+    var speakerClient: SonosClient? { controller as? SonosClient }
 
     @ObservationIgnored public let player: SonosPlayer
     @ObservationIgnored public var showsVolume: Bool

@@ -55,6 +55,19 @@ struct SonosProfileLayer: Equatable {
     }
 }
 
+/// Slider values are relative to the speaker's output ceiling, including the Night tick.
+struct SonosBarScale {
+    let maximum: Double
+
+    init(_ percent: Int?) {
+        maximum = percent.flatMap { (1..<100).contains($0) ? Double($0) / 100 : nil } ?? 1
+    }
+
+    func position(_ level: Int) -> Double {
+        maximum * (Double(min(100, max(0, level))) / 100)
+    }
+}
+
 /// What the on-screen toast shows. Pure data: the view turns it into text.
 public enum SonosToast: Sendable, Equatable {
     /// Only the selected audio track can describe the content, not the speaker input signal.

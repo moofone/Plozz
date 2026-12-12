@@ -78,28 +78,39 @@ private struct SonosGlassSurface<S: InsettableShape>: ViewModifier {
 struct SonosLevelBar: View {
     let level: Int
     var limit: Int?
+    var speakerScale: Int?
 
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
+            let scale = SonosBarScale(speakerScale)
+            let end = width * scale.maximum
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.22)).frame(height: SonosMetrics.barHeight)
+                if scale.maximum < 1 {
+                    Capsule().fill(Color.white.opacity(0.09))
+                        .frame(width: max(0, width - end - 5), height: SonosMetrics.barHeight)
+                        .offset(x: end + 5)
+                    Capsule().fill(Color.white.opacity(0.8))
+                        .frame(width: 3, height: SonosMetrics.tickHeight)
+                        .offset(x: end - 1.5)
+                }
+                Capsule().fill(Color.white.opacity(0.22)).frame(width: end, height: SonosMetrics.barHeight)
                 Capsule().fill(Color.white)
-                    .frame(width: width * fraction(level), height: SonosMetrics.barHeight)
+                    .frame(width: width * scale.position(level), height: SonosMetrics.barHeight)
                 if let limit {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(Color.white.opacity(0.85))
                         .frame(width: 3, height: SonosMetrics.tickHeight)
-                        .offset(x: width * fraction(limit) - 1)
+                        .offset(x: width * scale.position(limit) - 1)
                 }
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
         .frame(height: SonosMetrics.tickHeight)
         .accessibilityHidden(true)
     }
 
-    private func fraction(_ value: Int) -> CGFloat { CGFloat(min(max(value, 0), 100)) / 100 }
+
 }
 
 // MARK: - Toast
@@ -109,7 +120,12 @@ struct SonosLevelBar: View {
 public struct SonosVolumeToast: View {
     private let toast: SonosToast
 
-    public init(_ toast: SonosToast) { self.toast = toast }
+    private let speakerScale: Int?
+
+    public init(_ toast: SonosToast, speakerScale: Int? = nil) {
+        self.toast = toast
+        self.speakerScale = speakerScale
+    }
 
     public var body: some View {
         VStack(spacing: 10) {
@@ -140,7 +156,7 @@ public struct SonosVolumeToast: View {
                     .font(.system(size: SonosMetrics.icon))
                 Text(verbatim: room)
                     .font(.system(size: SonosMetrics.line, weight: .semibold))
-                SonosLevelBar(level: level, limit: nightLimit)
+                SonosLevelBar(level: level, limit: nightLimit, speakerScale: speakerScale)
                     .frame(width: SonosMetrics.bar)
                 Text("\(level)")
                     .font(.system(size: SonosMetrics.number, weight: .bold))
@@ -232,7 +248,7 @@ public struct SonosToastHost: View {
         VStack {
             Spacer(minLength: 0)
             if let toast = session.toast {
-                SonosVolumeToast(toast)
+                SonosVolumeToast(toast, speakerScale: session.speakerScale)
                     .padding(.bottom, transportVisible
                         ? SonosMetrics.toastBottomAboveTransport : SonosMetrics.toastBottomClear)
                     .transition(.opacity)
@@ -252,7 +268,10 @@ public struct SonosVolumeLine: View {
     private let level: Int
     private let nightLimit: Int?
 
-    public init(room: String, level: Int, nightLimit: Int? = nil) {
+    private let speakerScale: Int?
+
+    public init(room: String, level: Int, nightLimit: Int? = nil, speakerScale: Int? = nil) {
+        self.speakerScale = speakerScale
         self.room = room
         self.level = level
         self.nightLimit = nightLimit
@@ -266,7 +285,7 @@ public struct SonosVolumeLine: View {
             Text(verbatim: room)
                 .font(.system(size: SonosMetrics.line, weight: .semibold))
                 .lineLimit(1)
-            SonosLevelBar(level: level, limit: nightLimit)
+            SonosLevelBar(level: level, limit: nightLimit, speakerScale: speakerScale)
             Text("\(level)")
                 .font(.system(size: SonosMetrics.number, weight: .bold))
                 .monospacedDigit()
@@ -362,7 +381,8 @@ struct SonosAudioMenuSection: View {
                 SonosVolumeLine(
                     room: session.player.roomName, level: live.volume,
                     nightLimit: session.isNightOn
-                        ? session.nightChanges.first { $0.setting == .volume }?.value : nil
+                        ? session.nightChanges.first { $0.setting == .volume }?.value : nil,
+                    speakerScale: session.speakerScale
                 )
             }
             SonosNightRow(

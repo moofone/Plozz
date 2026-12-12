@@ -43,6 +43,17 @@ private let nightProfile = [
     SonosPlaybackChange(setting: .volume, value: 20),
 ]
 
+final class SonosBarScaleTests: XCTestCase {
+    func testSpeakerCapScalesTheWholeSlider() {
+        let scale = SonosBarScale(75)
+        XCTAssertEqual(scale.position(100), 0.75)
+        XCTAssertEqual(scale.position(50), 0.375)
+        XCTAssertEqual(scale.position(0), 0)
+        XCTAssertEqual(SonosBarScale(nil).position(100), 1)
+        XCTAssertEqual(SonosBarScale(100).position(50), 0.5)
+    }
+}
+
 final class SonosProfileLayerTests: XCTestCase {
     func testVolumeIsOnlyEverLowered() {
         var layer = SonosProfileLayer()

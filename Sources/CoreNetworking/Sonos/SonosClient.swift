@@ -256,6 +256,12 @@ public struct SonosClient: SonosDiscovering, SonosControlling {
         }
     }
 
+    /// Sonos scales the entire 0…100 slider into this percentage of the output range.
+    public func volumeScalingFactor(of player: SonosPlayer) async -> Int? {
+        guard let value = await eq("VolumeScalingFactor", on: player), (1...100).contains(value) else { return nil }
+        return value
+    }
+
     private func eq(_ type: String, on player: SonosPlayer) async -> Int? {
         guard let output = try? await soap.call(
             host: player.host, service: .renderingControl, action: "GetEQ",
