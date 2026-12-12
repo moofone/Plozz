@@ -56,6 +56,10 @@ actor IPTVPlaybackProxy {
     private var playbackURL: URL?
     private var deliveryFailure: PlaybackDeliveryFailure?
     private var livePlaylistURL: URL?
+    /// Delivery URL the panel redirected the on-demand file entrypoint to. A player seeks with several
+    /// range requests; re-entering the panel for each one opens a new provider connection, which a
+    /// one-connection account refuses (often as HTTP 5xx). Later requests go straight to the edge.
+    private var resolvedFileURL: URL?
     private var cachedManifestHandoff: (data: Data, expiresAt: TimeInterval)?
     private var cachedFailureHandoff: (status: Int, expiresAt: TimeInterval)?
     private var heldStreamHandoff: HeldStreamHandoff?
@@ -856,8 +860,18 @@ actor IPTVPlaybackProxy {
             rejectedBody = true
             throw AppError.invalidResponse
         }
+        if !isLive, method == "GET", url == origin, (200...299).contains(response.statusCode),
+           let delivered = response.url, delivered != url,
+           !contentIsManifest(response, prefix: prefix) {
+            resolvedFileURL = delivered
+        }
         keepStream = true
         return (stream, response, prefix)
+    }
+
+    private func contentIsManifest(_ response: HTTPURLResponse, prefix: Data) -> Bool {
+        (response.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("mpegurl") ?? false)
+            || Self.hasManifestHeader(prefix)
     }
 
     private func openUpstream(
@@ -1014,7 +1028,7 @@ actor IPTVPlaybackProxy {
                 }
             }
         }
-        let target = isLive && url == origin ? (livePlaylistURL ?? url) : url
+        let target = url == origin ? (isLive ? livePlaylistURL : resolvedFileURL) ?? url : url
         do {
             let result = try await fetchResolvingEdge407(
                 target,
@@ -1031,11 +1045,12 @@ actor IPTVPlaybackProxy {
             }
             guard target != url, !stopped, !Task.isCancelled, !(error is CancellationError),
                   let status = evidence.snapshot.status,
-                  Self.redirectedEdgeRetryStatuses.contains(status) else { throw error }
+                  Self.redirectedEdgeRetryStatuses.contains(status) || (!isLive && status >= 500) else { throw error }
             evidence.finish(outcome: .upstreamFailure, receivedBytes: 0)
             // Renew only an expired redirected session, once. A refusal from
             // the original entrypoint still follows the terminal failure path.
             livePlaylistURL = nil
+            resolvedFileURL = nil
             evidence.reset()
             PlozzLog.playback.debug("Renewing expired IPTV live delivery")
             let renewed = try await fetchResolvingEdge407(url, allowRedirected407Retry: isLive)
