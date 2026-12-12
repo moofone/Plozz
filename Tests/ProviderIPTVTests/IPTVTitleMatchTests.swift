@@ -113,4 +113,20 @@ final class IPTVTitleMatchTests: XCTestCase {
         try await client.matchTitles(later, now: { Date().addingTimeInterval(31 * 86_400) })
         XCTAssertEqual(later.asked.withLock { $0.count }, searched, "…then searched again.")
     }
+
+    /// Guards the Living Room report: a whole-panel pass paged with OFFSET held the IPTV actor, so Live TV never got
+    /// past its 150 saved rows. One-row pages still visit every title exactly once.
+    func testOneRowPagesVisitEveryTitleOnce() async throws {
+        IPTVFixture.state.reset()
+        defer { IPTVFixture.state.reset() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let matcher = StubMatcher([:])
+        let provider = try await provider(matcher, root: root)
+        addTeardownBlock { await provider.teardown() }
+        let client = await provider.clientForTesting
+        try await client.matchTitles(matcher, pageSize: 1)
+        let asked = matcher.asked.withLock { $0.map(\.title) }
+        XCTAssertEqual(asked.sorted(), ["Khafaghan", "Nothing Like It", "Qegħdin Sew", "Rescue"])
+    }
 }

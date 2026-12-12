@@ -569,6 +569,12 @@ public final class LiveTVPrototypeImportModel {
         let request = reloadGeneration
         if sourceID == nil { await restoreLastSeen(into: model) }
         guard request == reloadGeneration, !Task.isCancelled, ensureCatalogAuthorization(into: model) else { return .cancelled }
+        // The last-seen rows are a viewport, not the lineup. Promote the committed IPTV
+        // catalogue before any guide work or live refresh can delay the full list.
+        if sourceID == nil, showsLastSeenRows {
+            await restoreCachedServerCatalogs(into: model, replacingPreviewOnly: true)
+            guard request == reloadGeneration, !Task.isCancelled, ensureCatalogAuthorization(into: model) else { return .cancelled }
+        }
         if sourceID == nil { await restoreCachedCatalog(into: model, now: model.now) }
         guard request == reloadGeneration, !Task.isCancelled, ensureCatalogAuthorization(into: model) else { return .cancelled }
         let playlistResult = sourceID == nil || configuration.playlists.contains(where: { $0.id == sourceID })

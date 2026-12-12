@@ -85,6 +85,27 @@ final class LiveTVLineupSourcePathTests: XCTestCase {
         XCTAssertEqual(lineup.inventory.total, 8)
     }
 
+    func testFullCanadianCacheReplaces150RowPreviewBeforeLiveReadFinishes() async throws {
+        let rows = (1...587).map { ServerLiveTVChannel(id: "n\($0)", name: "CA: Station \($0)", groups: ["CA| GENERAL EN"]) }
+        let started = expectation(description: "Live lineup held")
+        let provider = LineupServerProvider(channels: rows, suspendsChannels: started)
+        let catalog = try LiveTVServerCatalog(source: server, context: authorized(provider), channels: rows)
+        let entries = zip(rows, catalog.channels).prefix(150).map { LiveTVLastSeenSnapshot.Entry(nativeID: $0.id, channel: $1) }
+        let snapshot = LiveTVLastSeenSnapshot(
+            sources: [.init(sourceID: server.id, accountID: server.accountID, kind: .iptv, entries: entries, viewerScopeID: "viewer")],
+            browse: .init(categories: [], categoryCounts: [:], totalCount: 150))
+        let (imports, lineup) = imports(provider, lastSeen: LineupLastSeenStore(snapshot))
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        let task = Task { await imports.reload(into: model, forceServerRefresh: false) }
+        await fulfillment(of: [started], timeout: 10)
+        XCTAssertEqual(model.guideChannels.count, 587)
+        XCTAssertEqual(lineup.inventory.total, 587)
+        XCTAssertEqual(imports.serverChannelReferences.count, 587)
+        await provider.resume()
+        await task.value
+        XCTAssertEqual(model.guideChannels.count, 587)
+    }
+
     func testLastSeenRowsSavedUnderAnEarlierLineupAreNarrowed() async throws {
         let provider = LineupServerProvider(channels: list)
         let context = authorized(provider)

@@ -249,6 +249,10 @@ enum LiveTVPrototypeBackAction: Equatable {
     case shell
     case player
 
+    static func canReachHeading(guideFocused: Bool, hasPlate: Bool, holdingEntryFocus: Bool, blocked: Bool) -> Bool {
+        !blocked && (guideFocused || (hasPlate && !holdingEntryFocus))
+    }
+
     static func resolve(
         presentation: LiveTVPrototypeGlassPresentation, isStartingWatch: Bool = false, isFullScreen: Bool,
         isSearching: Bool = false, headingAvailable: Bool = false, isOnHeading: Bool = false
