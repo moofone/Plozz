@@ -72,6 +72,39 @@ final class IPTVIdentityCacheTests: XCTestCase {
         try await client.page(library: "movies", kind: .movie, page: .init(limit: 50)).items
     }
 
+    private final class HeldSeries: URLProtocol, @unchecked Sendable {
+        override class func canInit(with request: URLRequest) -> Bool {
+            URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?
+                .contains(URLQueryItem(name: "action", value: "get_series")) == true
+        }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {} // Pending until the test cancels the import.
+        override func stopLoading() {}
+    }
+
+    func testMovieDetailsDoNotWaitForSeriesRefresh() async throws {
+        let configuration = IPTVFixture.configuration()
+        configuration.protocolClasses = [HeldSeries.self, IPTVFixture.self]
+        let client = try IPTVClient(credential: credential, directory: root, configuration: configuration)
+        _ = try await movies(client)
+        let series = Task { try await client.ensureCatalog("series", force: true) }
+        defer { series.cancel() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await client.pendingCatalogRequestCount == 0, ContinuousClock.now < deadline { await Task.yield() }
+        let ready = expectation(description: "Movie details available during series import")
+        let movie = Task {
+            let record = try await client.record("movie:21", details: true)
+            XCTAssertEqual(record.container, "mkv")
+            ready.fulfill()
+        }
+        await fulfillment(of: [ready], timeout: 3)
+        let waiting = await client.pendingCatalogRequestCount
+        XCTAssertEqual(waiting, 1)
+        series.cancel()
+        _ = await series.result
+        try await movie.value
+    }
+
     func testListingIDIsIdentityCompleteWithoutAnyDetailRequest() async throws {
         let client = try makeClient()
         let items = try await movies(client)
