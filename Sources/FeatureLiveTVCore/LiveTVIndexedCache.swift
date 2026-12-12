@@ -55,6 +55,8 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
     private let catalogDecoder = JSONDecoder()
     private var portableRevision = UUID()
     private var portableRevisionState: PortableRevisionState?
+    /// Words tables being rebuilt for guides saved without one (`ensureProgramText`), by source.
+    private var programTextRebuilds: [String: Task<Void, Error>] = [:]
 
     private struct PortableRevisionState: Equatable {
         let databaseChanges: [Double]
@@ -1026,7 +1028,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         query: String, sourceIDs: Set<String>, range: DateInterval, limit: Int = 100,
         selectedSourceByChannel: [String: String]? = nil, allowedChannelIDs: Set<String>? = nil,
         sourceURLs: [String: URL]? = nil
-    ) throws -> [LiveTVPrototypeProgram] {
+    ) async throws -> [LiveTVPrototypeProgram] {
         guard !sourceIDs.isEmpty, limit > 0, allowedChannelIDs?.isEmpty != true else { return [] }
         let tokens = LiveTVProgramSearchMatcher(query).tokens
         guard !tokens.isEmpty else { return [] }
@@ -1045,6 +1047,15 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             sourceBindings[sourceID] = binding
         }
         guard !sources.isEmpty else { return [] }
+        for source in sources {
+            try await ensureProgramText(sourceID: source, binding: sourceBindings[source])
+        }
+        try db.checkFileIdentity()
+        for source in sources {
+            guard try storedSourceBinding(kind: "guide", sourceID: source, database: db) == sourceBindings[source] else {
+                throw CancellationError()
+            }
+        }
         try db.execute("CREATE TEMP TABLE IF NOT EXISTS search_scope(channel TEXT PRIMARY KEY,source TEXT)")
         try db.execute("DELETE FROM search_scope")
         if let selectedSourceByChannel {
@@ -1081,16 +1092,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         for source in sources {
             try Task.checkCancellation()
             let table = Self.programTextTable(source)
-            guard try Self.tableExists(table, database: db) else {
-                // A guide saved before its words were indexed: titles only, until its next import.
-                let rows = try db.rows("""
-                    SELECT p.payload,p.id FROM program_search s JOIN programs p ON p.source=s.source AND p.id=s.id
-                    WHERE program_search MATCH ? AND p.source=? AND p.start<? AND p.end>? \(scope)
-                    ORDER BY p.start,p.id LIMIT ?
-                    """, [.text(LiveTVProgramSearchText.anyExpression(tokens)), .text(source)] + window)
-                try collect(rows, source: source, isName: true)
-                continue
-            }
+            guard try Self.tableExists(table, database: db) else { continue }
             for (expression, isName) in [
                 (LiveTVProgramSearchText.nameExpression(tokens), true), (LiveTVProgramSearchText.anyExpression(tokens), false),
             ] {
@@ -1113,15 +1115,18 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         channels: [LiveTVPrototypeChannel], query: String, range: DateInterval, limit: Int,
         trustsGuideIDs: Bool = false,
         isEligible: (@Sendable (LiveTVGuideIndexState) -> Bool)? = nil
-    ) throws -> [LiveTVPrototypeProgram] {
+    ) async throws -> [LiveTVPrototypeProgram] {
         guard channels.count <= 100_000, range.duration > 0, range.duration <= 32 * 86_400,
               range.start.timeIntervalSince1970.isFinite, range.end.timeIntervalSince1970.isFinite else {
             throw LiveTVCacheError.invalidRange
         }
         let tokens = LiveTVProgramSearchMatcher(query).tokens
         let pageLimit = min(max(0, limit), 500)
-        let db = try database()
         let binding = try sourceBinding(kind: "guide", sourceID: sourceID, url: sourceURL)
+        if !tokens.isEmpty, !channels.isEmpty, pageLimit > 0 {
+            try await ensureProgramText(sourceID: sourceID, binding: binding)
+        }
+        let db = try database()
         try db.checkFileIdentity()
         let key = try guideMemoKey(sourceID: sourceID, binding: binding, database: db)
         let table = Self.programTextTable(sourceID)
@@ -1240,6 +1245,57 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
     }
 
     static let programTextColumns = "name,details,content='',tokenize='unicode61 remove_diacritics 2'"
+
+    /// Gives a saved guide its words table when it has none: one saved by a build from before programme words were
+    /// indexed. Such a guide is not imported again while its server reports it unchanged, so without this every
+    /// programme search of it found nothing. The table is built once from the saved programmes, without the network.
+    ///
+    /// The rebuild is not cancelled with the search that started it: a newer keystroke would otherwise discard it
+    /// and start over. Concurrent searches of the same guide wait for the one rebuild.
+    private func ensureProgramText(sourceID: String, binding: String?) async throws {
+        let db = try database()
+        guard try !Self.tableExists(Self.programTextTable(sourceID), database: db),
+              try storedSourceBinding(kind: "guide", sourceID: sourceID, database: db) == binding else { return }
+        let rebuild = programTextRebuilds[sourceID] ?? Task {
+            defer { self.programTextRebuilds[sourceID] = nil }
+            try self.rebuildProgramText(sourceID: sourceID, binding: binding)
+        }
+        programTextRebuilds[sourceID] = rebuild
+        try await rebuild.value
+        try Task.checkCancellation()
+    }
+
+    private func rebuildProgramText(sourceID: String, binding: String?) throws {
+        let db = try database()
+        let table = Self.programTextTable(sourceID)
+        try db.checkFileIdentity()
+        try db.transaction {
+            try db.checkFileIdentity()
+            guard try !Self.tableExists(table, database: db),
+                  try storedSourceBinding(kind: "guide", sourceID: sourceID, database: db) == binding else { return }
+            try db.execute("CREATE VIRTUAL TABLE \(table) USING fts5(\(Self.programTextColumns))")
+            let insert = "INSERT INTO \(table)(rowid,name,details) VALUES(?,?,?)"
+            var after = 0.0
+            while true {
+                let rows = try db.rows(
+                    "SELECT rowid,payload FROM programs WHERE source=? AND rowid>? ORDER BY rowid LIMIT 2048",
+                    [.text(sourceID), .real(after)]
+                )
+                for row in rows {
+                    let rowID = try row.real(0)
+                    after = rowID
+                    // A programme that cannot be opened stays unsearchable; it does not leave the whole guide so.
+                    guard let program = try? open(row.blob(1), as: LiveTVPrototypeProgram.self, binding: binding) else {
+                        continue
+                    }
+                    let text = LiveTVProgramSearchText(program)
+                    try db.execute(insert, [.integer(Int(rowID)), .text(text.name), .text(text.details)])
+                }
+                if rows.count < 2048 { break }
+            }
+            try db.checkFileIdentity()
+        }
+    }
 
     private static func tableExists(_ name: String, database db: LiveTVCacheConnection) throws -> Bool {
         try !db.rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [.text(name)]).isEmpty

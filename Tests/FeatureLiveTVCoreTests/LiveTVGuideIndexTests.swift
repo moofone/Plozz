@@ -102,6 +102,43 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertNil(invalidated, "A requested refresh is not answered from the saved copy.")
     }
 
+    /// "nothing matches anything in searching programs": an account guide saved before programme words were indexed has
+    /// no `program_text_*` table, and an unchanged guide (304, same digest) is never imported again to gain one. Search
+    /// still finds its programmes, from what is saved, without a download.
+    func testSavedGuideFromBeforeWordIndexingIsStillSearched() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let index = LiveTVGuideIndex(cache: fixture.cache, clock: { [now] in now }, updateInterval: { 3_600 })
+        let lineup = [channel("a"), channel("b", guideID: "sport", name: "Sport")]
+        let metadata = try httpMetadata()
+        let saved = XMLTVDownloadedDocument(
+            data: Data("""
+            <tv><channel id="news"><display-name>News</display-name></channel>
+            <programme channel="news" start="19700101000140 +0000" stop="19700101000300 +0000">
+            <title>Cartoon Hour</title><desc>Featuring Pokémon and friends</desc></programme>
+            <channel id="sport"><display-name>Sport</display-name></channel>
+            <programme channel="sport" start="19700101000300 +0000" stop="19700101000500 +0000">
+            <title>Hockey Night</title></programme></tv>
+            """.utf8),
+            expiresAt: metadata.expiresAt, permitsPersistence: metadata.permitsPersistence, cacheMetadata: metadata
+        )
+        _ = try await index.programs(from: url, catalog: lineup, channels: [lineup[0]], range: range) { saved }
+        try fixture.dropProgramTextTables()
+        let window = DateInterval(start: now, duration: 7 * 86_400)
+        func search(_ query: String) async throws -> [LiveTVPrototypeProgram]? {
+            try await index.searchPrograms(
+                from: url, channels: lineup, query: query, range: window, catalogRevision: nil, pinnedCatalog: { lineup }
+            )
+        }
+        let hockey = try await search("hockey")
+        XCTAssertEqual(hockey?.map(\.title), ["Hockey Night"])
+        XCTAssertEqual(hockey?.map(\.channelID), ["b"])
+        let byDescription = try await search("pokemon")
+        XCTAssertEqual(byDescription?.map(\.title), ["Cartoon Hour"])
+        let missing = try await search("purple")
+        XCTAssertEqual(missing, [])
+    }
+
     private let url = URL(string: "https://fixture.test/guide.xml")!
     private let now = Date(timeIntervalSince1970: 100)
     private var range: DateInterval { DateInterval(start: now, duration: 400) }
