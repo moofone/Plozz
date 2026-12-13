@@ -1519,7 +1519,7 @@ final class AetherReleaseIntegrationTests: XCTestCase {
     }
 
     func testResolvedEngineAndSourceCreditIdentifyPinnedReleaseIntegration() throws {
-        XCTAssertEqual(AetherEngine.version, "7.77.0")
+        XCTAssertEqual(AetherEngine.version, "7.78.0")
         XCTAssertTrue(PlozzigenVideoEngine.onDemandLoadOptions().readsContainerAttachmentsAtOpen)
         XCTAssertTrue(PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:]).readsContainerAttachmentsAtOpen)
         let credit = try XCTUnwrap(PlozzAttributions.entries.first { $0.title == "AetherEngine" })
@@ -1547,7 +1547,7 @@ final class AetherReleaseIntegrationTests: XCTestCase {
         let options = LoadOptions()
         XCTAssertEqual(options.stereoPresentation, .automatic)
         XCTAssertEqual(options.objectAudioRendering, .off)
-        // 7.77 turns progressive delivery on by default; Plozz keeps it off unless a request opts in.
+        // AetherEngine turns progressive delivery on by default; Plozz keeps it off unless a request opts in.
         XCTAssertTrue(options.progressiveSegmentDelivery)
         XCTAssertFalse(PlozzigenVideoEngine.onDemandLoadOptions().progressiveSegmentDelivery)
         XCTAssertFalse(options.preferDualLayerDolbyVision)

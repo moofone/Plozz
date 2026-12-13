@@ -1529,8 +1529,8 @@ public final class NativeVideoEngine: VideoEngine {
         audioConfirmationTask = Task { [weak self] in
             let reading = await NativeMediaSelectionReader.shared.read(item: item, group: group)
             guard let self, !Task.isCancelled, self.player?.currentItem === item,
-                  let selection = self.audioSelection else { return }
-            let choice = selection.choices.first { $0.option == reading?.option }
+                  let reading, let selection = self.audioSelection else { return }
+            let choice = selection.choices.first { $0.option == reading.option }
             let idChanged = self.currentAudioTrackID != choice?.track.id
             self.currentAudioTrackID = choice?.track.id
             if selection.choices.count > 1 {

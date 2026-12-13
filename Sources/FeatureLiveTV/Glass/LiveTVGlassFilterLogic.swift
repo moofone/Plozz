@@ -131,6 +131,7 @@ enum LiveTVGlassTagPickerNote: Equatable {
         case .pickTags: "Pick tags — channels must have them all"
         case .duplicate: "Already a Smart Guide"
         case .saveFailed: "Couldn’t save the Smart Guide"
+        case .channels(1): "1 channel"
         case let .channels(count):
             "\(count) channels"
         }
