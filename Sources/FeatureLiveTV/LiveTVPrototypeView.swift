@@ -78,7 +78,10 @@ private struct PrototypeSearchBookmark {
 /// StateObject's lazy initializer runs once per installed view, not on every parent redraw.
 @MainActor
 private final class PrototypeGuideMount: ObservableObject {
-    @Published var awaitingFirstRows: Bool
+    // A cache hit already switches the branch via isInitialCatalogLoading. Remember
+    // that the guide mounted without publishing a second screen update on appearance.
+    var awaitingFirstRows: Bool
+    @Published var loadingDelayElapsed = false
 
     init(imports: LiveTVPrototypeImportModel, loadsCatalog: Bool) {
         awaitingFirstRows = loadsCatalog
@@ -644,26 +647,25 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 #endif
 
                 #if os(tvOS)
-                PrototypePreviewScrim(layout: layout, reduceTransparency: reduceTransparency)
+                // Neither scrim is visible before the first video frame. In particular,
+                // don't mount a second masked app background on an idle guide open.
+                if hasPictureFrame {
+                    Group {
+                        if usesGuideSheet {
+                            PrototypePlayingScrim()
+                        } else {
+                            PrototypePreviewScrim(layout: layout, reduceTransparency: reduceTransparency)
+                        }
+                    }
                     .frame(width: layout.bounds.width, height: layout.bounds.height)
                     .position(
                         x: layoutDirection == .rightToLeft
                             ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
                         y: layout.bounds.midY
                     )
-                    .opacity(expanded || hidesGuideForPopup || model.channels.isEmpty || !hasPictureFrame
-                        || usesGuideSheet ? 0 : 1)
+                    .opacity(expanded || hidesGuideForPopup || model.channels.isEmpty ? 0 : 1)
                     .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
-                // Plozz's own scrims over a playing picture (the guide is on the glass sheet).
-                PrototypePlayingScrim()
-                    .frame(width: layout.bounds.width, height: layout.bounds.height)
-                    .position(
-                        x: layoutDirection == .rightToLeft
-                            ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
-                        y: layout.bounds.midY
-                    )
-                    .opacity(expanded || hidesGuideForPopup || model.channels.isEmpty || !usesGuideSheet ? 0 : 1)
-                    .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
+                }
                 #endif
 
                 guideContent(layout, canvasWidth: geometry.size.width)
@@ -1175,10 +1177,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         Group {
             // Avoid building the full empty guide and immediately replacing it on cache hits.
             // Slow reads still get the normal loading UI, and the catalog task stays mounted.
-            if guideMount.awaitingFirstRows && isInitialCatalogLoading && loadsCatalog {
+            if guideMount.awaitingFirstRows && !guideMount.loadingDelayElapsed && isInitialCatalogLoading && loadsCatalog {
                 Color.clear.task {
                     do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                    guideMount.awaitingFirstRows = false
+                    guideMount.loadingDelayElapsed = true
                 }
             } else {
                 presentedContent.onAppear { guideMount.awaitingFirstRows = false }

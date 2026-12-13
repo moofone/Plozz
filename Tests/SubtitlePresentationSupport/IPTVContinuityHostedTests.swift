@@ -326,21 +326,26 @@ final class IPTVContinuityHostedTests: XCTestCase {
                 capture = (item, output)
             }
             let now = ContinuousClock.now
+            let frame: CVPixelBuffer?
             if let capture, let player = engine.nowPlayingPlayer,
-               capture.1.hasNewPixelBuffer(forItemTime: player.currentTime()),
-               let frame = capture.1.copyPixelBuffer(forItemTime: player.currentTime(), itemTimeForDisplay: nil) {
-                let fingerprint = Self.fingerprint(frame)
-                if fingerprint != lastFingerprint {
-                    if firstFrame == nil {
-                        firstFrame = now
-                        position = engine.liveSnapshot.position
-                        source.observedFirstFrame()
-                    }
-                    else { longestGap = max(longestGap, lastFrame.duration(to: now)) }
-                    lastFrame = now
-                    lastFingerprint = fingerprint
-                    changedFrames += 1
-                }
+               capture.1.hasNewPixelBuffer(forItemTime: player.currentTime()) {
+                frame = capture.1.copyPixelBuffer(forItemTime: player.currentTime(), itemTimeForDisplay: nil)
+            } else if fault == .disconnect, engine.nowPlayingPlayer == nil,
+                      model.hasPresentedFrame, await engine.hasRenderedVideoFrame() {
+                // Raw TS uses software output. Do not arm the outage on decoder pre-roll.
+                frame = engine.previewVideoFrame()
+            } else {
+                frame = nil
+            }
+            if let frame, let fingerprint = Self.fingerprint(frame), fingerprint != lastFingerprint {
+                if firstFrame == nil {
+                    firstFrame = now
+                    position = engine.liveSnapshot.position
+                    source.observedFirstFrame()
+                } else { longestGap = max(longestGap, lastFrame.duration(to: now)) }
+                lastFrame = now
+                lastFingerprint = fingerprint
+                changedFrames += 1
             }
             let nextPosition = engine.liveSnapshot.position
             if firstFrame != nil { advancement += max(0, nextPosition - position) }
@@ -442,16 +447,21 @@ final class IPTVContinuityHostedTests: XCTestCase {
         try await finishRollingSession(session)
     }
 
-    private static func fingerprint(_ buffer: CVPixelBuffer) -> UInt64 {
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    private static func fingerprint(_ buffer: CVPixelBuffer) -> UInt64? {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+        // Sample the same pixel grid in software NV12 luma or native BGRA.
+        let planar = CVPixelBufferIsPlanar(buffer)
+        guard planar || CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA else { return nil }
+        let address = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer)
+        guard let base = address else { return nil }
         let bytes = base.assumingMemoryBound(to: UInt8.self)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+        let pixelStride = planar ? 1 : 4
         var result: UInt64 = 14_695_981_039_346_656_037
         for row in Swift.stride(from: 0, to: CVPixelBufferGetHeight(buffer), by: 8) {
-            for column in Swift.stride(from: 0, to: CVPixelBufferGetWidth(buffer) * 4, by: 32) {
-                result = (result ^ UInt64(bytes[row * stride + column])) &* 1_099_511_628_211
+            for column in Swift.stride(from: 0, to: CVPixelBufferGetWidth(buffer), by: 8) {
+                result = (result ^ UInt64(bytes[row * stride + column * pixelStride])) &* 1_099_511_628_211
             }
         }
         return result

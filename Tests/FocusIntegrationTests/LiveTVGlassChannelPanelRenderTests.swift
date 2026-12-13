@@ -20,7 +20,10 @@ final class LiveTVGlassChannelPanelRenderTests: XCTestCase {
         let mockupUpcoming = upcoming([("Hockey Night in Canada", "7:00"), ("The National", "10:00"), ("CBC News: Toronto", "11:00"), ("Still Standing", "11:30")])
         return [
             ("1-linear-with-listings", Content(
-                channelName: "CBC Toronto", logoURL: logo, numberText: "301", sourceNames: ["cf.q-19.com"],
+                // Keep a dedicated source row in the height fixture. A single short
+                // source fits beside the channel name in the adaptive header.
+                channelName: "CBC Toronto", logoURL: logo, numberText: "301",
+                sourceNames: ["Toronto Cable", "Ontario Television"],
                 now: .init(title: "CBC News: Toronto", meta: "8 min left", progress: 0.7,
                            description: "Saturday's stories from across the city and the GTA."),
                 isFavorite: false, watchTitle: "Watch", upcoming: mockupUpcoming)),

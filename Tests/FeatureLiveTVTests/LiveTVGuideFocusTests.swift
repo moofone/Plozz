@@ -73,7 +73,9 @@ final class LiveTVGuideFocusTests: XCTestCase {
             .environment(\.themePalette, .dark)
             .preferredColorScheme(.dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black)
+            // The glass plate is a 20% white wash, not an opaque native highlight.
+            // Use a dim guide backdrop so we measure both the wash and the visible background.
+            .background(Color(white: 0.2))
         )
         defer { window.isHidden = true; window.rootViewController = nil }
         let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: window))
@@ -226,13 +228,10 @@ final class LiveTVGuideFocusTests: XCTestCase {
             XCTAssertTrue(probe.completed)
             XCTAssertEqual(probe.selectedRow, probe.origin)
             let item = try XCTUnwrap(UIFocusSystem.focusSystem(for: window)?.focusedItem)
-            var environment: (any UIFocusEnvironment)? = item
-            var container: (any UIFocusItemContainer)?
-            while let current = environment, container == nil {
-                container = current.focusItemContainer
-                environment = current.parentFocusEnvironment
-            }
-            let frame = try XCTUnwrap(container).coordinateSpace.convert(item.frame, to: window)
+            // The glass guide uses a native UIView for the whole-row cell. Its frame is
+            // relative to its superview, not necessarily the focus container's coordinate space.
+            let cell = try XCTUnwrap(item as? PrototypeGuideGlassCell)
+            let frame = cell.convert(cell.bounds, to: window)
             let gutter = direction == .leftToRight
                 ? window.bounds.maxX - frame.maxX
                 : frame.minX - window.bounds.minX
