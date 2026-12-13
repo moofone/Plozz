@@ -222,24 +222,32 @@ public actor LiveTVChannelLogoService {
                 }
             }
         }
+        let match = tmdbEnabled ? store.match(for: key, nameKey: nameKey) : nil
         var candidates: [LiveTVLogoCandidate] = []
-        if tmdbEnabled, let candidate = tmdbCandidate(for: key, nameKey: nameKey) { candidates.append(candidate) }
+        if let match, let candidate = tmdbCandidate(for: match) { candidates.append(candidate) }
         if case .logo(_, let file)? = store.wikidataMatch(for: key, nameKey: nameKey),
            let url = WikidataLogoDirectory.imageURL(file: file) {
             candidates.append(LiveTVLogoCandidate(source: .wikidata, url: url, size: Self.isVectorFile(file) ? .vector : nil))
         }
+        // A stored miss is common on the scrolling path. Only competing logos need ranking.
+        guard candidates.count > 1 else { return candidates.first }
         var isNetwork = false
-        if case .network? = store.match(for: key, nameKey: nameKey) { isNetwork = true }
+        if case .network? = match { isNetwork = true }
         return LiveTVLogoQuality.choose(candidates, tmdbIsNetworkMatch: isNetwork, isMonochrome: { colourState.isMonochrome($0) })
     }
 
     private nonisolated func tmdbCandidate(for key: LiveTVChannelLogoKey, nameKey: String?) -> LiveTVLogoCandidate? {
         guard let match = store.match(for: key, nameKey: nameKey) else { return nil }
+        return tmdbCandidate(for: match)
+    }
+
+    private nonisolated func tmdbCandidate(for match: LiveTVChannelLogoMatch) -> LiveTVLogoCandidate? {
         switch match {
         case .network(let id, let path):
             guard let url = TMDbNetworkLogoClient.imageURL(filePath: path) else { return nil }
-            registerNetworkLogo(url, store.network(id: id))
-            return LiveTVLogoCandidate(source: .tmdb, url: url, size: Self.rasterSize(store.network(id: id)))
+            let network = store.network(id: id)
+            registerNetworkLogo(url, network)
+            return LiveTVLogoCandidate(source: .tmdb, url: url, size: Self.rasterSize(network))
         case .show(_, let path):
             return TMDbNetworkLogoClient.imageURL(filePath: path).map { LiveTVLogoCandidate(source: .tmdb, url: $0, size: nil) }
         case .none: return nil

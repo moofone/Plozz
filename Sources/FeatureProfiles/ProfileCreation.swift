@@ -28,8 +28,10 @@ extension ProfilesModel {
             plexHomeUserAvatarURL: draft.plexHomeUserAvatarURL,
             plexHomeUserBindings: draft.plexHomeUserBindings,
             avatarImageURL: draft.avatarImageURL,
+            avatarPhotoSource: draft.avatarPhotoSource,
             avatarEmoji: draft.avatarEmoji,
             avatarEmojiColorIndex: draft.avatarEmojiColorIndex,
+            avatarPhotoDeclined: draft.declinesServerPhoto,
             isAwaitingSetup: true,
             isKidsProfile: isKids ? true : nil
         )

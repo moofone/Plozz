@@ -13,7 +13,9 @@ final class LiveTVGlassFilterLogicTests: XCTestCase {
     func testPageListsNewRowDividerFiltersAndTheHoldHintInTheMockupsOrder() {
         let items = LiveTVGlassFavouriteFiltersPlan.items(rows: rows(["Canada", "Sports · 4K"]))
         XCTAssertEqual(items.map(\.id), [
-            "title-filters-back", "filters-new", "divider-filters", "f0", "f1", "footer-Hold Select to move or delete"])
+            "title-filters-back", "filters-new", "divider-filters", "f0", "f1", "footer"])
+        guard case let .footer(hint) = items.last else { return XCTFail("hold hint") }
+        XCTAssertEqual(hint, "Hold Select to move or delete")
         guard case let .row(first) = items[3], case let .row(new) = items[1] else { return XCTFail("rows") }
         XCTAssertEqual(first.title, "Canada")
         XCTAssertEqual(first.count, "7")

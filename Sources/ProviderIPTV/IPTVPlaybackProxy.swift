@@ -677,28 +677,38 @@ actor IPTVPlaybackProxy {
                             receivedBytes += chunk.count
                         }
                     }
+                    // URLSession can expand an encoded response. Only relay the upstream length
+                    // for identity-encoded, finite children; live roots still stream to EOF.
+                    let encoding = response.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
+                    let length = response.expectedContentLength
+                    let fixedLength = isLive && !isLiveRoot && (encoding == nil || encoding == "identity")
+                        && response.value(forHTTPHeaderField: "Transfer-Encoding") == nil
+                        && length > 0 && length >= prefix.count
+                        && response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) == length
                     diagnosticStage = nil
-                    try await Self.send(connection, data: responseHead(response, chunked: true))
+                    try await Self.send(connection, data: responseHead(response, chunked: !fixedLength))
                     sentResponse = true
                     diagnosticStage = .body
                     if !prefix.isEmpty {
                         activeEvidence.received(receivedBytes)
                         try Task.checkCancellation()
                         diagnosticStage = nil
-                        try await Self.sendChunk(connection, data: prefix)
+                        try await Self.sendBody(connection, data: prefix, chunked: !fixedLength)
                         diagnosticStage = .body
                     }
                     while let chunk = try await stream.nextChunk() {
                         receivedBytes += chunk.count
+                        guard !fixedLength || receivedBytes <= length else { throw AppError.invalidResponse }
                         activeEvidence.received(receivedBytes)
                         try Task.checkCancellation()
                         diagnosticStage = nil
-                        try await Self.sendChunk(connection, data: chunk)
+                        try await Self.sendBody(connection, data: chunk, chunked: !fixedLength)
                         diagnosticStage = .body
                     }
+                    guard !fixedLength || receivedBytes == length else { throw AppError.invalidResponse }
                     activeEvidence.finish(outcome: .complete, receivedBytes: receivedBytes)
                     diagnosticStage = nil
-                    try await Self.send(connection, data: Data("0\r\n\r\n".utf8))
+                    if !fixedLength { try await Self.send(connection, data: Data("0\r\n\r\n".utf8)) }
                 }
             } onCancel: { if !handedOff { stream.cancel() } }
         } catch {
@@ -1283,7 +1293,8 @@ actor IPTVPlaybackProxy {
         }
     }
 
-    private nonisolated static func sendChunk(_ connection: NWConnection, data: Data) async throws {
+    private nonisolated static func sendBody(_ connection: NWConnection, data: Data, chunked: Bool) async throws {
+        guard chunked else { return try await send(connection, data: data) }
         var output = Data((String(data.count, radix: 16) + "\r\n").utf8)
         output.append(data)
         output.append(Data("\r\n".utf8))

@@ -235,6 +235,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 root = Path(os.environ["APPLE_BUILD_INTERLOCK_TEST_ROOT"])
 lib, helper = sys.argv[1:]
@@ -263,17 +264,28 @@ with (root / "coordination.lock").open("r+") as reader:
     releases = [request() for _ in range(8)]
     workers = [subprocess.Popen(cmd) for _, cmd in releases]
     try:
-        import time
         deadline = time.monotonic() + 10
         while sum(w.poll() is None for w in workers) > 1 and time.monotonic() < deadline:
             time.sleep(0.05)
         assert sum(w.poll() is None for w in workers) == 1
         assert all(w.returncode in (None, 0) for w in workers)
         assert all(path.exists() for path, _ in releases)
+        # The elected worker can die after every other finalizer has exited.
+        leader = next(w for w in workers if w.returncode is None)
+        leader.kill()
+        leader.wait(timeout=5)
+        changed, _ = releases.pop()
+        record = json.loads(changed.read_text())
+        record["owner"] = "test/changed"
+        changed.write_text(json.dumps(record))
+        releases.append(request())
+        replacement = subprocess.Popen(releases[-1][1])
+        workers.append(replacement)
         fcntl.flock(reader, fcntl.LOCK_UN)
-        assert all(w.wait(timeout=10) == 0 for w in workers)
+        assert replacement.wait(timeout=10) == 0
         assert all(not path.exists() for path, _ in releases)
         assert untouched.exists()
+        assert changed.exists()
         assert (root / "finalizers.v1").stat().st_size == 0
     finally:
         for worker in workers:

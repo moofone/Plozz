@@ -274,7 +274,7 @@ let package = Package(
         // 7.77.0 + live fast join (`liveFastJoin`) and H.264 hardware decode: the plozz-7.77.0-live-perf pin from upstream #554.
         localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves"]) } ?? .package(
             url: "https://github.com/moofone/AetherEngine",
-            revision: "9d6f493a8ff763fafb8586c9ce0e6e8ec0f7c74a",
+            revision: "b76d5d580a7b02584d1ec3b26523f9e66b56089c",
             traits: ["DolbyVisionFelCurves"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n8.1.x media libraries) and LibDovi (Dolby Vision
@@ -502,8 +502,12 @@ let package = Package(
             dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "FeatureHomeCore", "HeroUI", "MetadataKit", "TopShelfKit", "RatingsService"]
         ),
         .target(
+            name: "OpenSubtitlesService",
+            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore"]
+        ),
+        .target(
             name: "FeaturePlayback",
-            dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "TraktService", "MetadataKit"],
+            dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "TraktService", "MetadataKit", "OpenSubtitlesService"],
             resources: [.process("Resources")],
             linkerSettings: [
                 // Force-link AVKit on tvOS so its `UIWindow (AVAdditions)`
@@ -517,7 +521,7 @@ let package = Package(
         ),
         .target(
             name: "FeatureSearchCore",
-            dependencies: ["CoreModels"]
+            dependencies: ["CoreModels", "CoreNetworking"]
         ),
         .target(
             name: "FeatureSearch",
@@ -534,7 +538,7 @@ let package = Package(
         ),
         .target(
             name: "FeatureSettings",
-            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "PublicMetaDBService", "SeerService", "SchedulesDirectService", "SimklService", "AniListService", "MALService", "LastFmService"]
+            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "PublicMetaDBService", "SeerService", "SchedulesDirectService", "SimklService", "AniListService", "MALService", "LastFmService", "OpenSubtitlesService"]
         ),
         .target(
             name: "FeatureProfiles",
@@ -1048,6 +1052,10 @@ let package = Package(
             dependencies: ["CoreModels", "CoreUI", "TestSupportPerformance"]
         ),
         .testTarget(
+            name: "CoreSecureStoreTests",
+            dependencies: ["CoreSecureStore", "CoreModels"]
+        ),
+        .testTarget(
             name: "CrashReportingTests",
             dependencies: ["CrashReporting", "TestSupportNetworking"]
         ),
@@ -1066,9 +1074,9 @@ let package = Package(
         .testTarget(
             name: "AppRuntimeTests",
             dependencies: [
-                "AppRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore",
+                "AppRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore", "FeatureSearchCore",
                 .target(name: "FeatureHome", condition: .when(platforms: [.tvOS])),
-                "FeatureSyncCloud", "TestSupportPerformance", "TestSupportNetworking"
+                "FeatureSyncCloud", "MediaTransportCore", "ProviderShare", "TestSupportPerformance", "TestSupportNetworking"
             ]
         ),
         .testTarget(
@@ -1098,7 +1106,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ProviderJellyfinTests",
-            dependencies: ["ProviderJellyfin", "ProviderPlex", "CoreModels", "CoreNetworking", "TestSupportPerformance"]
+            dependencies: ["ProviderJellyfin", "ProviderPlex", "CoreModels", "CoreNetworking", "CoreSecureStore", "TestSupportPerformance"]
         ),
         .testTarget(
             name: "ProviderSiloTests",
@@ -1154,7 +1162,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SeerServiceTests",
-            dependencies: ["SeerService", "CoreModels", "CoreNetworking"]
+            dependencies: ["SeerService", "CoreModels", "CoreNetworking", "FeatureSearchCore", "TestSupportPerformance"]
         ),
         .testTarget(
             name: "FeatureAuthTests",
@@ -1198,7 +1206,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FeaturePlaybackTests",
-            dependencies: ["FeaturePlayback", "CoreModels", "CoreUI", "TestSupportPerformance", "TestSupportNetworking"]
+            dependencies: ["FeaturePlayback", "CoreModels", "CoreUI", "CoreNetworking", "CoreSecureStore", "OpenSubtitlesService", "TestSupportPerformance", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "ProviderPlaybackIntegrationTests",
@@ -1297,7 +1305,9 @@ let package = Package(
                 "TestSupportPerformance",
                 .product(name: "AetherEngine", package: "AetherEngine"),
             ],
-            resources: [.copy("Fixtures")],
+            resources: [.copy("Fixtures"),
+                        .copy("../SubtitlePresentationSupport/Fixtures/hevc-empty-sdtp-init.mp4"),
+                        .copy("../SubtitlePresentationSupport/Fixtures/hevc-empty-sdtp-0.m4s")],
             swiftSettings: assEngineSettings
         ),
     ],

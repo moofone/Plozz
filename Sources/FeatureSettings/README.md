@@ -49,9 +49,11 @@ not remove its movies or shows. Rename and removal affect only this profile,
 not the household sign-in or navigation shortcuts. Each saved IPTV playlist
 has its own row even when several share an origin. Website logos use the
 public origin only; playlist addresses stay in secure storage. Xtream sources
-also have a **Live stream format** menu. The choice applies to the next live
-channel this viewer opens from this account. If the server only offers one
-format, Plozz uses it. Ordinary playlists keep their supplied stream URLs.
+also have a **Live stream format** menu. When both formats are advertised,
+MPEG-TS is the default unless this viewer has saved a choice for this account.
+Choose HLS if a provider's raw stream is unreliable or its HLS playlist offers
+a longer seek window. Changes apply to the next tune. If the server offers only
+one supported format, Plozz uses it. Ordinary playlists keep their supplied URLs.
 
 Mobile customization choice groups use the same Settings cards and content
 insets, including contained groups such as Hero content sources. TV row sizing
@@ -212,6 +214,8 @@ explicit time-zone validation. Shared mutation state blocks double submission,
 cancels on exit and prevents immediate retries of uncertain writes.
 
 Settings search opens **Auto-hide controls** in Playback on TV, iPhone, and iPad.
+Apple TV's **Player** group also contains **Show and hide controls by tapping the remote**,
+independent of Seeking. It applies to the on-demand player.
 It defaults to **While playing**. **While playing
 or paused** also clears the paused picture after four idle seconds without
 resuming playback. **Never** leaves dismissal to the viewer. VoiceOver and
@@ -352,8 +356,8 @@ visibility preferences are independent of autoplay and Up Next behavior.
 Playback's **Video upscaling** control is shared by TV and mobile and is
 profile-scoped. Automatic is the default, including profiles saved before the
 setting existed; Off, Standard and Animation are explicit alternatives.
-Only Automatic needs a hint: it chooses Animation for titles identified as anime
-or tagged as animation, otherwise Standard. Keep engine and format limits in the
+Only Automatic needs a hint: it enhances 720p and below, using Animation for
+titles identified as anime or tagged as animation. Keep other format limits in the
 [playback reference](../../docs/playback-engines.md), not in the row.
 
 Movie & show details → Trailers & music is the shared destination for trailer
@@ -766,8 +770,10 @@ The former height-channel switch and **Rendering layout** picker are also remove
 including their Settings search results. Legacy profile flags and device layout
 values cannot enable conversion.
 
-**Remember audio language per series** stores only the selected language, not a
-specific audio track or format. Its label needs no explanatory footer.
+**Remember audio per series** matches a manual pick against each episode's
+language, commentary or audio-description role, track name, channel count and
+codec. Stream numbers never carry between files. An untagged track needs a
+distinguishable match; otherwise playback uses the usual audio defaults.
 **Preferred audio language** keeps generic French, Spanish, Portuguese and
 Chinese, alongside common regional dubs and explicitly identified Mandarin and
 Cantonese. It does not change the app language or subtitle preference.
@@ -778,7 +784,9 @@ them connected, while the section's outer corners retain the standard radius.
 Audio language controls share the first group; Prefer lossless audio occupies
 the second, retaining its device-local preference and helper.
 Autoplay switches share a group, separate from the Up Next card and its
-conditional timing control. These use the existing surfaces and native controls,
+conditional **Show at least** timing control. Credits normally trigger the card;
+the selected time before the end is the latest it can appear when a successor is known.
+These use the existing surfaces and native controls,
 without an enclosing card or changing the independent settings.
 
 **Skip intros, credits & more** uses one profile-scoped master switch on the
@@ -1341,10 +1349,13 @@ watch history and planning-list behavior are documented in
   Pages opened from More use their existing stack's single navigation bar: Back,
   an inline title, and page actions share one row. The outer More bar is hidden
   only while showing a destination and restored on return. Direct tabs keep their
-  normal title styles; deeper pages keep their own back navigation.
-  The bridge resolves destinations from native `UITab` objects when present:
-  newer iOS versions leave the legacy `viewControllers` array empty. More-row
-  interception and destination matching must use the same controller inventory.
+  normal title styles; deeper pages keep their own back navigation. When a
+  navigation edit moves a page out of More, it loses its More Back button
+  even if UIKit's hidden More stack still holds the page.
+  The bridge matches an existing controller to its native `UITab` through
+  `controller.tab`. It identifies direct pages by their visible bar items and
+  attached controllers, without asking tabs to create pages during layout or
+  selection. It uses the legacy controller inventory only when there are no native tabs.
   Downloads composes the shared Back item inside its page toolbar so its actions
   do not displace the shell's root navigation control.
   Library tabs use the same content-kind icons as tvOS and library names without
@@ -1387,6 +1398,8 @@ watch history and planning-list behavior are documented in
   the engine defaults; 10, 20, 30 and 45 seconds trade live delay and potentially
   slower channel changes for buffering resilience. This device-local preference
   is excluded from profile transfer and does not change scheduled library channels.
+- **Local live rewind** in the same group is a profile playback setting, not a
+  device buffer preset. See [Live rewind scrubbing](../FeaturePlayback/README.md#live-rewind-scrubbing).
 - `HeroSettingsControls` — Hero keeps content selection, watched filtering, item
   count, and automatic changes together, shared by TV and mobile. **Ratings** and
   **Trailers** each show their current On/Off state and open their detailed
@@ -1495,7 +1508,13 @@ watch history and planning-list behavior are documented in
   per marker with Movies, TV Shows, and Anime exceptions or **Use default**.
   Subtitles is its own profile category for mode, the shared/Live TV style
   editors, language, downloading and per-series memory; downloading still
-  follows the active profile's provider capabilities.
+  follows the active profile's provider capabilities. On iPhone and iPad the
+  subtitle language picker offers **Device Default** and the same common languages
+  as Apple TV. **More languages** searches by name or code, and previously entered
+  codes remain selected until the viewer changes them. **Downloading subtitles**
+  keeps shared preferences on the parent page. Its **OpenSubtitles** row opens
+  the provider's search permission and optional account settings.
+  See [playback and download allowances](../FeaturePlayback/README.md#opensubtitles-during-playback).
   Both subtitle-style editors deliberately use the full workspace for their large
   live preview; this is the only width exception. The shared
   `SettingsPageStack` retains parents and owns typed routes, local child pages,
@@ -1518,6 +1537,9 @@ watch history and planning-list behavior are documented in
   Live TV and Libraries, then Appearance, Screens & Navigation, Trackers and Language.
   Appearance, Screens & Navigation and Trackers retain concise explanatory subtitles.
   Artwork remains profile-owned; Metadata Providers remains shared under Everyone.
+  Artwork's Metadata Providers row opens a nested page, so Back returns to Artwork and
+  that row; Metadata's Artwork shortcut still replaces the stack, so moving between
+  the two never grows it.
   Kids profiles retain their existing parental authorization and household restrictions.
   About uses the standard uniform panel inset around its version, description,
   release notes and Privacy Policy button. The version row shows Plozzy in blue
@@ -1555,8 +1577,9 @@ watch history and planning-list behavior are documented in
   Illustrated groups use 16pt padding on every side and a 16pt gap without a
   divider between previews and controls, including Theme, Cards and Navigation.
   Ordinary form groups share that 16pt inset and a concentric 12pt focus radius.
-  Illustrated cards derive their outer chrome from the same contained radius and
-  do not scale through the inset on focus; standalone/onboarding cards are unchanged.
+  Illustrated groups wrap the standard 28pt preview card in a 44pt outer corner.
+  Artwork retains its 16pt radius inside the card's 12pt padding. Focus and
+  selection follow the same card outline without scaling through the group inset.
   Group headings, compact labels, toggle/stepper labels, helper copy and ordinary
   separators use one 28pt leading text keyline. Static copy inherits its inset
   from the group; already-padded control labels consume it instead of doubling it.

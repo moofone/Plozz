@@ -309,6 +309,30 @@ final class CinematicDetailTransitionHostedTests: XCTestCase {
         XCTAssertEqual(fixture.model.stages, [.artwork, .logo, .metadata, .controls, .episodes, .complete])
     }
 
+    func testEarlySeriesNavigationRevealsEpisodePixelsDuringControls() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        fixture.model.revealsEpisodesLast = true
+        fixture.model.open(in: fixture.window, usesCard: true)
+        try await waitUntil { fixture.model.session?.stage == .controls }
+        let session = try XCTUnwrap(fixture.model.session)
+        let frame = try XCTUnwrap(fixture.model.frames[.episodes])
+        // Sample the overlap of the translated and final rail. Its centre is initially
+        // outside the moving rail, so a centre probe tests travel as well as opacity.
+        let sample = frame.intersection(frame.offsetBy(dx: 0, dy: DetailEntranceMotion.episodeTravel))
+        XCTAssertFalse(sample.isEmpty)
+        XCTAssertLessThan(try pixel(fixture.window, at: sample)[0], 30)
+        session.releaseNavigation()
+        var red = 0
+        try await waitUntil {
+            guard session.stage == .controls, red <= 30 else { return true }
+            red = (try? self.pixel(fixture.window, at: sample)[0]) ?? 0
+            return red > 30
+        }
+        XCTAssertEqual(session.stage, .controls, "Unlocked navigation must reveal the browser before the next stage.")
+        XCTAssertGreaterThan(red, 30)
+    }
+
     func testCardZoomPauseStagesAndReverseReturnUseTheRealSource() async throws {
         let fixture = try await makeFixture()
         defer { fixture.close() }

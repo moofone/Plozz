@@ -2,8 +2,10 @@
 import CoreModels
 import MetadataKit
 import SwiftUI
-#if os(tvOS)
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 public enum FeaturedCardLayout {
@@ -76,7 +78,7 @@ public struct FeaturedCardArtwork<Video: View>: View {
     private let size: CGSize
     private let spoilerSettings: SpoilerSettings
     private let usesNativeClipping: Bool
-    private let subtitle: String?
+    private let subtitle: LocalizedStringResource?
     private let release: UpcomingRelease?
     private let video: Video
     @State private var resolvedArtwork: ArtworkReference?
@@ -85,6 +87,7 @@ public struct FeaturedCardArtwork<Video: View>: View {
     @Environment(\.plozzShowsContentRatings) private var showsContentRatings
     @Environment(\.plozzMetrics) private var metrics
     #if os(tvOS)
+    @Environment(\.locale) private var locale
     private struct NativeControl {
         let focus: PlozzCardFocus.Binding
         let action: () -> Void
@@ -100,7 +103,7 @@ public struct FeaturedCardArtwork<Video: View>: View {
 
     public init(
         item: MediaItem, size: CGSize, spoilerSettings: SpoilerSettings = .default,
-        usesNativeClipping: Bool = false, subtitle: String? = nil, release: UpcomingRelease? = nil,
+        usesNativeClipping: Bool = false, subtitle: LocalizedStringResource? = nil, release: UpcomingRelease? = nil,
         @ViewBuilder video: () -> Video
     ) {
         self.item = item
@@ -117,12 +120,10 @@ public struct FeaturedCardArtwork<Video: View>: View {
             ? Text(spoilerSettings.maskedTitle(for: item)) : Text(verbatim: item.title)
     }
 
-    private var metadata: String {
-        subtitle ?? metadata(rating: item.ratingBadge.map { ContentRatingPresentation($0.label).text })
-    }
-
-    private var accessibilityMetadata: String {
-        subtitle ?? metadata(rating: item.officialRating)
+    private var metadata: Text? {
+        if let subtitle { return Text(subtitle) }
+        let value = metadata(rating: item.ratingBadge.map { ContentRatingPresentation($0.label).text })
+        return value.isEmpty ? nil : Text(verbatim: value)
     }
 
     private func metadata(rating: String?) -> String {
@@ -152,14 +153,12 @@ public struct FeaturedCardArtwork<Video: View>: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(Text(verbatim: accessibilityMetadata))
+        .accessibilityValue(subtitle.map { Text($0) } ?? Text(verbatim: metadata(rating: item.officialRating)))
     }
 
     private var releasePictureHeight: CGFloat? {
         guard release != nil else { return nil }
-        // Reserve the footer before the wordmark arrives, without growing the rail.
-        let footer = max(size.height * 0.32, metrics.cardTitleFontSize * 2.8 + metrics.resumeChipInset)
-        return max(1, size.height - min(footer, size.height / 2))
+        return max(1, size.height * ContinueWatchingCardShape.mirrorLine)
     }
 
     private var artwork: FallbackAsyncImage<FeaturedCardPicture, MediaArtworkPlaceholder> {
@@ -202,7 +201,8 @@ public struct FeaturedCardArtwork<Video: View>: View {
                 fallbackWidth: size.width,
                 title: spoilerSettings.shouldHideText(for: item)
                     ? .localized(spoilerSettings.maskedTitle(for: item)) : .content(item.title),
-                subtitle: accessibilityMetadata,
+                subtitle: subtitle.map { NativePosterText.localized($0).resolve(locale: locale) }
+                    ?? metadata(rating: item.officialRating),
                 overlay: layers(scrimOutset: 40) {
                     if let image {
                         picture(Image(uiImage: image))
@@ -235,11 +235,12 @@ public struct FeaturedCardArtwork<Video: View>: View {
             Group {
                 if let release {
                     HStack(alignment: .lastTextBaseline, spacing: size.width * 0.04) {
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 12) {
                             FeaturedCardLogo(item: item, title: title, size: size, artwork: resolvedArtwork,
                                              releasePictureHeight: releasePictureHeight)
                             Text(release.cardCue)
-                                .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.9))
+                                .font(.system(size: metrics.resumeChipFontSize, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.9))
                                 .lineLimit(2)
                         }
                         .frame(maxWidth: .infinity, alignment: .bottomLeading)
@@ -251,8 +252,8 @@ public struct FeaturedCardArtwork<Video: View>: View {
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
                         FeaturedCardLogo(item: item, title: title, size: size, artwork: resolvedArtwork)
-                        if !metadata.isEmpty {
-                            FeaturedCardCaptionText(text: Text(verbatim: metadata), role: .metadata)
+                        if let metadata {
+                            FeaturedCardCaptionText(text: metadata, role: .metadata)
                         }
                     }
                     .padding(size.width * 0.065)
@@ -278,8 +279,8 @@ public struct FeaturedCardArtwork<Video: View>: View {
             if let releaseAspect {
                 // Mirror the visible crop, including when the only source is a tall poster.
                 ExtendedArtworkFill(picture: Color.clear.overlay { ArtworkFillImage(image) }.clipped(),
-                                    artworkAspectRatio: releaseAspect, sideCrop: 0,
-                                    progressivelyBlursReflection: !reduceTransparency)
+                                    artworkAspectRatio: releaseAspect, sideCrop: 0)
+                    .softensReflectionFoot(!reduceTransparency)
             } else {
                 ArtworkFillImage(image)
             }
@@ -302,25 +303,14 @@ extension EnvironmentValues {
     @Entry var releaseCardReferenceDate: Date? = nil
 }
 
-private struct ReleaseDateStamp: View {
+struct ReleaseDateStamp: View {
     let date: Date
-    @Environment(\.calendar) private var calendar
     @Environment(\.releaseCardReferenceDate) private var referenceDate
     @Environment(\.plozzMetrics) private var metrics
 
     var body: some View {
-        let thisWeek = calendar.isDate(date, equalTo: referenceDate ?? .now, toGranularity: .weekOfYear)
-        VStack(alignment: .trailing, spacing: 0) {
-            Text(date, format: thisWeek ? .dateTime.weekday(.abbreviated) : .dateTime.month(.abbreviated))
-            Text(date, format: .dateTime.day())
-                .font(.system(size: metrics.cardTitleFontSize * 1.85, weight: .semibold))
-                .monospacedDigit()
-        }
-        .font(.system(size: metrics.cardTitleFontSize * 0.74, weight: .bold))
-        .textCase(.uppercase)
-        .foregroundStyle(.white)
-        .fixedSize()
-        .accessibilityHidden(true)
+        ReleaseDayMark(date: date, referenceDate: referenceDate ?? .now, baseSize: metrics.cardTitleFontSize)
+            .foregroundStyle(.white)
     }
 }
 

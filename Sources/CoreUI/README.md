@@ -795,7 +795,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
 - **Settings form geometry** — `settingsFormRowLayout()` gives links, On/Off
   rows, and compact inline steppers the same content padding and minimum height.
   TV form groups use a uniform 16pt focus inset. The contained focus radius is
-  the 28pt group radius minus that inset (12pt), including illustrated groups.
+  the group radius minus that inset: 12pt for ordinary rows, 28pt for illustrated
+  groups so their 16pt artwork corners stay concentric inside the card's 12pt padding.
   Headings, compact labels, helper copy and ordinary dividers share the control
   text keyline: 16pt group inset plus 12pt row padding. Groups provide
   `settingsFormTextInset`; `settingsFormTextLayout()` consumes it for static
@@ -1007,8 +1008,8 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   binoculars fit the same density-scaled square and corner clearance as the
   watched badge: 21pt on standard touch cards, 42pt on standard TV cards.
   Symbol bounds, not font point sizes, determine their footprint; mobile marks
-  never inherit TV's 36pt minimum. Their existing grey/white treatment and
-  ownership/request meanings are unchanged. In-player credits use the same
+  never inherit TV's 36pt minimum. The clock and plus use white hands or strokes
+  on a single translucent grey disc, with no separate rim. In-player credits use the same
   renderer with their card-width-scaled size.
 - **Theme** — `Theme`, `ThemeOption` (System / Dark / Pure Black / Light) and
   the per-profile theme model, observed at the app root.
@@ -1686,7 +1687,9 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   A resting-only rounded clip preserves their corners while native effects are
   disarmed. It is removed before focus, so it never trims enlargement or tilt;
   stale animation completions cannot restore it during a newer transition.
-  Ordinary native poster artwork and placeholders are opaque rectangles. Pre-rounded alpha
+  Ordinary native poster artwork and placeholders are opaque rectangles. While artwork
+  loads, the image view stretches one shared dark-gray pixel to the card bounds
+  instead of rasterizing a placeholder at each layout size. Pre-rounded alpha
   pixels beneath the focused native mask create
   a second corner silhouette that can separate from the highlight. Transparent
   sources receive the same dark backing as missing artwork.

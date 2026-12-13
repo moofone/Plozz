@@ -203,8 +203,8 @@ final class IPTVContinuityHostedTests: XCTestCase {
     ) async throws -> HostedRollingSession {
         let source = try RollingIPTVSource(
             bundle: Bundle(for: Self.self), fragmented: fragmented, fault: fault,
-            windowSegments: buffer.seconds.map { Int($0 / 2) + 8 },
-            rawStream: rawStream, rawChunkDelay: rawChunkDelay, rawChunkSize: rawChunkSize
+            raw: rawStream, windowSegments: buffer.seconds.map { Int($0 / 2) + 8 },
+            rawChunkDelay: rawChunkDelay, rawChunkSize: rawChunkSize
         )
         let server = try IPTVTestHTTPServer(
             beforeBodyChunk: { try source.interruptConnectionIfNeeded() },
@@ -326,21 +326,26 @@ final class IPTVContinuityHostedTests: XCTestCase {
                 capture = (item, output)
             }
             let now = ContinuousClock.now
+            let frame: CVPixelBuffer?
             if let capture, let player = engine.nowPlayingPlayer,
-               capture.1.hasNewPixelBuffer(forItemTime: player.currentTime()),
-               let frame = capture.1.copyPixelBuffer(forItemTime: player.currentTime(), itemTimeForDisplay: nil) {
-                let fingerprint = Self.fingerprint(frame)
-                if fingerprint != lastFingerprint {
-                    if firstFrame == nil {
-                        firstFrame = now
-                        position = engine.liveSnapshot.position
-                        source.observedFirstFrame()
-                    }
-                    else { longestGap = max(longestGap, lastFrame.duration(to: now)) }
-                    lastFrame = now
-                    lastFingerprint = fingerprint
-                    changedFrames += 1
-                }
+               capture.1.hasNewPixelBuffer(forItemTime: player.currentTime()) {
+                frame = capture.1.copyPixelBuffer(forItemTime: player.currentTime(), itemTimeForDisplay: nil)
+            } else if fault == .disconnect, engine.nowPlayingPlayer == nil,
+                      model.hasPresentedFrame, await engine.hasRenderedVideoFrame() {
+                // Raw TS uses software output. Do not arm the outage on decoder pre-roll.
+                frame = engine.previewVideoFrame()
+            } else {
+                frame = nil
+            }
+            if let frame, let fingerprint = Self.fingerprint(frame), fingerprint != lastFingerprint {
+                if firstFrame == nil {
+                    firstFrame = now
+                    position = engine.liveSnapshot.position
+                    source.observedFirstFrame()
+                } else { longestGap = max(longestGap, lastFrame.duration(to: now)) }
+                lastFrame = now
+                lastFingerprint = fingerprint
+                changedFrames += 1
             }
             let nextPosition = engine.liveSnapshot.position
             if firstFrame != nil { advancement += max(0, nextPosition - position) }
@@ -442,23 +447,28 @@ final class IPTVContinuityHostedTests: XCTestCase {
         try await finishRollingSession(session)
     }
 
-    private static func fingerprint(_ buffer: CVPixelBuffer) -> UInt64 {
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    private static func fingerprint(_ buffer: CVPixelBuffer) -> UInt64? {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+        // Sample the same pixel grid in software NV12 luma or native BGRA.
+        let planar = CVPixelBufferIsPlanar(buffer)
+        guard planar || CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA else { return nil }
+        let address = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer)
+        guard let base = address else { return nil }
         let bytes = base.assumingMemoryBound(to: UInt8.self)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+        let pixelStride = planar ? 1 : 4
         var result: UInt64 = 14_695_981_039_346_656_037
         for row in Swift.stride(from: 0, to: CVPixelBufferGetHeight(buffer), by: 8) {
-            for column in Swift.stride(from: 0, to: CVPixelBufferGetWidth(buffer) * 4, by: 32) {
-                result = (result ^ UInt64(bytes[row * stride + column])) &* 1_099_511_628_211
+            for column in Swift.stride(from: 0, to: CVPixelBufferGetWidth(buffer), by: 8) {
+                result = (result ^ UInt64(bytes[row * stride + column * pixelStride])) &* 1_099_511_628_211
             }
         }
         return result
     }
 }
 
-private final class RollingIPTVSource: @unchecked Sendable {
+final class RollingIPTVSource: @unchecked Sendable {
     enum Fault: String { case none, delayedSegment, expiredSession, guide, disconnect, longSession }
     private let lock = NSLock()
     private let fault: Fault
@@ -471,6 +481,10 @@ private final class RollingIPTVSource: @unchecked Sendable {
     private let segments: [[String]]
     private let rawSegmentOffsets: [Int]
     private let windowSegments: Int
+    private let renditionDelay: Duration?
+    private var renditionReads = 0
+    private var initialRenditionReads: Int?
+    var renditionReadsAtFirstMedia: Int? { lock.withLock { initialRenditionReads } }
     private var publishedEnd = 0
     private var lastRawSegment = 0
     private var base: URL?
@@ -487,13 +501,13 @@ private final class RollingIPTVSource: @unchecked Sendable {
     var rawJoinSegment: Int { lock.withLock { lastRawSegment } }
 
     init(
-        bundle: Bundle, fragmented: Bool, fault: Fault, windowSegments: Int? = nil,
-        rawStream: Bool = false, rawChunkDelay: Duration = .seconds(2), rawChunkSize: Int = 65_536
+        bundle: Bundle, fragmented: Bool, fault: Fault, raw: Bool, windowSegments: Int? = nil,
+        renditionDelay: Duration? = nil, rawChunkDelay: Duration = .seconds(2), rawChunkSize: Int? = nil
     ) throws {
         self.fault = fault
-        self.rawStream = rawStream || fault == .disconnect
+        self.rawStream = raw || fault == .disconnect
+        self.renditionDelay = renditionDelay
         self.rawChunkDelay = rawChunkDelay
-        self.rawChunkSize = rawChunkSize
         self.windowSegments = windowSegments ?? (fault == .longSession ? 8 : 4)
         media = try XCTUnwrap(bundle.url(
             forResource: "live-continuity", withExtension: fragmented ? "mp4" : "ts", subdirectory: "Fixtures"
@@ -506,6 +520,8 @@ private final class RollingIPTVSource: @unchecked Sendable {
         let lines = try String(contentsOf: playlist, encoding: .utf8).components(separatedBy: .newlines)
         map = lines.first { $0.hasPrefix("#EXT-X-MAP:") }
         segments = lines.indices.filter { lines[$0].hasPrefix("#EXTINF:") }.map { Array(lines[$0...($0 + 2)]) }
+        let bytesPerSegment = mediaBytes / max(1, segments.count)
+        self.rawChunkSize = rawChunkSize ?? bytesPerSegment
         rawSegmentOffsets = try self.rawStream ? segments.map { segment in
             let line = try XCTUnwrap(segment.first { $0.hasPrefix("#EXT-X-BYTERANGE:") })
             let offset = try XCTUnwrap(line.split(separator: "@").dropFirst().first)
@@ -574,6 +590,11 @@ private final class RollingIPTVSource: @unchecked Sendable {
             }
             let now = ProcessInfo.processInfo.systemUptime
             if request.contains(".m3u8 ") {
+                if renditionDelay != nil, request.contains("/session-") {
+                    return .init(data: Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=160x90\nrendition.m3u8\n".utf8),
+                                 headers: ["Content-Type": "application/vnd.apple.mpegurl"])
+                }
+                if renditionDelay != nil { renditionReads += 1 }
                 if started == nil { started = now }
                 let elapsed = now - (started ?? now)
                 if fault == .expiredSession, let interruptionAt, now >= interruptionAt,
@@ -599,10 +620,12 @@ private final class RollingIPTVSource: @unchecked Sendable {
                 lines += segments[first..<end].flatMap { $0 }
                 return .init(
                     data: Data((lines.joined(separator: "\n") + "\n").utf8),
-                    headers: ["Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store"]
+                    headers: ["Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store"],
+                    headerDelay: renditionDelay ?? .zero
                 )
             }
             guard request.contains("/live-continuity.") else { return .init(status: 404) }
+            if initialRenditionReads == nil { initialRenditionReads = renditionReads }
             let rangeHeader = request.components(separatedBy: "\r\n")
                 .first { $0.lowercased().hasPrefix("range: bytes=") }
             let numbers = rangeHeader?.split(separator: "=").last?.split(separator: "-", omittingEmptySubsequences: false)

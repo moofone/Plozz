@@ -59,15 +59,19 @@ for a covered page, another item's theme, or a settings preview.
 
 ## Home composition and hero behavior
 
+- **Mobile detail synopsis** — tap a truncated portrait synopsis to read it.
+  The detail context menu belongs to the action row, not the description.
+
 - **Mobile detail back navigation** — detail artwork uses its local layout width,
   not its moving window position during a native push or swipe-back. Native back
   gestures temporarily suspend vertical pull-to-stretch; cancelling the gesture
   restores ordinary scrolling and pull-to-stretch. The observer does not replace
   navigation or gesture delegates. Home's sidebar/reflection layout is unchanged.
 
-- **Mobile detail rails** — Related posters and Cast & Crew portraits use Home's
+- **Mobile detail rails** — Related posters, Cast & Crew portraits, and the
+  filmography shelves on a person's page (including loading placeholders) use Home's
   viewport- and density-aware poster sizing. At standard density, phone widths
-  of at least 375 points show three full items and a partial fourth; wider
+  of at least 375 points show three full items and a quarter of the fourth; wider
   windows add columns. Cast portraits keep their circular shape and match the
   poster artwork width and spacing, including framed-card spacing. Names and
   roles use the same Dynamic Type-aware title and subtitle fonts as poster
@@ -128,6 +132,13 @@ for a covered page, another item's theme, or a settings preview.
   New profiles enable Continue Watching, Recently Added, Random from Library,
   and Watchlist; Collections is opt-in. They include Discovery in the carousel
   only while Seerr is configured.
+  On Apple TV, a cold hero waits for the Home feeds its sources use, not every
+  shelf. If Continue Watching is first, its merged live feed can supply one
+  slide without waiting for other selected shelves or for Random, Discovery,
+  or Collections to respond. The usual artwork, watch-state and metadata checks
+  still run before it appears. This opening slide is not saved to disk.
+  The full lineup keeps it in place if its resume feed is unchanged. A slow
+  higher-priority source is not replaced by a lower-priority title.
   Explicitly toggling Discovery saves that profile's choice, independent of later
   connections or disconnections. Other Hero edits retain the automatic default,
   and temporary Seerr reachability failures do not change it. Existing saved
@@ -154,7 +165,9 @@ for a covered page, another item's theme, or a settings preview.
   visible while the provider resolves the series, on both iPhone and iPad.
   This read-only preview does not start trailers or expose playback actions;
   lookup failures still show the existing error and retry action.
-  The tvOS More Info button is unchanged.
+  On tvOS, More Info on an episode opens its show with Play focused in the hero.
+  Play targets the episode on the slide, even if Continue Watching is empty or
+  points elsewhere. Opening the show does not scroll down to the episode row.
   Mobile Home and detail hero actions share native Liquid Glass buttons on iOS 26+.
   Primary actions use the prominent style with their existing monochrome theme
   tint and contrasting label; secondary actions use untinted glass. The existing

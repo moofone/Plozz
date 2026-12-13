@@ -9,14 +9,18 @@ enum PlozziOSPlaybackEngineComposition {
     static func engineFactory(
         networkFileResolver: any MediaTransportNetworkFileResolving,
         authenticatedHTTPResolver: any AuthenticatedHTTPResourceResolving,
-        playbackPreferences: PlaybackPreferencesStore
+        playbackPreferences: PlaybackPreferencesStore,
+        usesSystemVideoPresentation: Bool = false
     ) -> EngineFactory {
         EngineFactory(
             makeNative: {
                 NativeVideoEngine(
                     style: $0,
                     authenticatedHTTPResolver: authenticatedHTTPResolver,
-                    activePictureAnalyzer: PlozzigenNativePictureAnalyzer()
+                    usesSystemVideoPresentation: usesSystemVideoPresentation,
+                    activePictureAnalyzer: PlozzigenNativePictureAnalyzer(),
+                    playbackPreferences: playbackPreferences, gainReader: PlozzigenNativeGain.read,
+                    makeGainHLSAsset: PlozzigenNativeGain.makeHLSAsset
                 )
             },
             makePlozzigen: {

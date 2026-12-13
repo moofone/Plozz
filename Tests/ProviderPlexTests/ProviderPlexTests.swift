@@ -1964,6 +1964,173 @@ final class PlexProviderMappingTests: XCTestCase {
                        "Plex originalTitle must map to MediaItem.originalTitle")
     }
 
+    func testSearchAdmitsAuthorizedShowDespiteCrowdedMovieAndEpisodeHubs() async throws {
+        let stub = StubHTTPClient()
+        func crowded(_ type: String) -> String {
+            (0..<20).map {
+                #"{"ratingKey":"\#(type)-\#($0)","type":"\#(type)","title":"About Time \#($0)","librarySectionID":1}"#
+            }.joined(separator: ",")
+        }
+        let movies = crowded("movie"), episodes = crowded("episode")
+        let shows = (0..<17).map {
+            #"{"ratingKey":"show-\#($0)","type":"show","title":"A Time Story \#($0)","librarySectionID":2}"#
+        }.joined(separator: ",")
+        stub.stub(pathSuffix: "/hubs/search", json: """
+        {"MediaContainer":{"Hub":[
+          {"type":"actor","Metadata":[{"ratingKey":"actor","type":"actor","title":"Time"}]},
+          {"type":"episode","Metadata":[\(episodes)]},
+          {"type":"movie","Metadata":[\(movies)]},
+          {"type":"show","Directory":[
+            \(shows),
+            {"ratingKey":"hidden","type":"show","title":"Time","librarySectionID":9},
+            {"ratingKey":"unknown","type":"show","title":"Time"},
+            {"ratingKey":"show","type":"show","title":"Time","year":2021,"librarySectionID":2}
+          ]}
+        ]}}
+        """)
+        stub.stub(pathSuffix: "/search", json: #"{"MediaContainer":{"Metadata":[\#(episodes),\#(movies)]}}"#)
+        stub.stub(pathSuffix: "/library/all", json: """
+        {"MediaContainer":{"Metadata":[
+          {"ratingKey":"reserved","type":"movie","title":"Time","librarySectionID":1},
+          {"ratingKey":"hidden-movie","type":"movie","title":"Time","librarySectionID":9},
+          {"ratingKey":"unknown-movie","type":"movie","title":"Time"},
+          {"ratingKey":"wrong-type","type":"show","title":"Time","librarySectionID":2},
+          {"ratingKey":"wrong-title","type":"movie","title":"Time Off","librarySectionID":1}
+        ]}}
+        """)
+        let provider = PlexProvider(session: makeSession(), http: stub)
+
+        let hits = try await provider.search(query: " Time ", limit: 40, excludingLibraries: ["9"])
+        XCTAssertEqual(hits.count, 40)
+        XCTAssertEqual(Set(hits.prefix(2).map(\.id)), ["show", "reserved"])
+        XCTAssertFalse(hits.contains { ["hidden", "unknown", "hidden-movie", "unknown-movie", "wrong-type", "wrong-title"].contains($0.id) })
+        XCTAssertTrue(hits.contains { $0.kind == .episode })
+        XCTAssertEqual(stub.sentPaths, ["/hubs/search", "/library/all"])
+        let query = try XCTUnwrap(stub.queryItems(forPathSuffix: "/hubs/search"))
+        XCTAssertEqual(query.first { $0.name == "query" }?.value, "Time")
+        XCTAssertLessThan(try XCTUnwrap(query.first { $0.name == "limit" }?.value.flatMap(Int.init)), 40)
+        let reserveQuery = try XCTUnwrap(stub.queryItems(forPathSuffix: "/library/all"))
+        XCTAssertEqual(reserveQuery.first { $0.name == "type" }?.value, "1")
+        XCTAssertEqual(reserveQuery.first { $0.name == "title" }?.value, "Time")
+    }
+
+    func testSparseSearchRecoversFranchiseMoviesBeforeTheSeriesAndEpisodes() async throws {
+        let stub = StubHTTPClient()
+        stub.stub(pathSuffix: "/hubs/search", json: """
+        {"MediaContainer":{"Hub":[
+          {"type":"show","Metadata":[{"ratingKey":"series","type":"show","title":"Dune : Prophecy","librarySectionID":2}]},
+          {"type":"episode","Metadata":[{"ratingKey":"episode","type":"episode","title":"La main","librarySectionID":2}]},
+          {"type":"movie","Metadata":[{"ratingKey":"other","type":"movie","title":"Avatar","librarySectionID":1}]}
+        ]}}
+        """)
+        stub.stub(pathSuffix: "/library/all", json: """
+        {"MediaContainer":{"Metadata":[
+          {"ratingKey":"series","type":"show","title":"Dune : Prophecy","librarySectionID":2},
+          {"ratingKey":"sequel","type":"movie","title":"Dune : Deuxième partie","librarySectionID":1},
+          {"ratingKey":"film","type":"movie","title":"Dune","librarySectionID":1},
+          {"ratingKey":"hidden","type":"movie","title":"Dune","librarySectionID":9},
+          {"ratingKey":"unknown","type":"movie","title":"Dune"},
+          {"ratingKey":"substring","type":"movie","title":"Dunedin","librarySectionID":1},
+          {"ratingKey":"wrong","type":"episode","title":"Dune","librarySectionID":2}
+        ]}}
+        """)
+        let provider = PlexProvider(session: makeSession(), http: stub)
+        let page = try await provider.searchIncludingCredits(query: "dune", limit: 40, excludingLibraries: ["9"])
+        XCTAssertEqual(page.items.prefix(3).map(\.id), ["film", "sequel", "series"])
+        XCTAssertEqual(Set(page.items.map(\.id)), ["film", "sequel", "series", "episode", "other"])
+        XCTAssertEqual(stub.sentPaths, ["/hubs/search", "/library/all"])
+        let query = try XCTUnwrap(stub.queryItems(forPathSuffix: "/library/all"))
+        XCTAssertEqual(query.first { $0.name == "type" }?.value, "1,2")
+        XCTAssertEqual(query.first { $0.name == "title" }?.value, "dune")
+    }
+
+    func testSearchUsesLibraryTitleOrderWithoutReplacingRicherHubRecords() async throws {
+        let stub = StubHTTPClient()
+        stub.stub(pathSuffix: "/hubs/search", json: """
+        {"MediaContainer":{"Hub":[
+          {"type":"show","Metadata":[{"ratingKey":"3","type":"show","title":"Dune: Prophecy"}]},
+          {"type":"movie","Metadata":[
+            {"ratingKey":"2","type":"movie","title":"Dune: Part Two"},
+            {"ratingKey":"1","type":"movie","title":"Dune: Part One","Guid":[{"id":"imdb://tt1160419"}]}
+          ]}
+        ]}}
+        """)
+        stub.stub(pathSuffix: "/library/all", json: """
+        {"MediaContainer":{"Metadata":[
+          {"ratingKey":"1","type":"movie","title":"Dune: Part One"},
+          {"ratingKey":"2","type":"movie","title":"Dune: Part Two"},
+          {"ratingKey":"3","type":"show","title":"Dune: Prophecy"}
+        ]}}
+        """)
+        let provider = PlexProvider(session: makeSession(), http: stub)
+        let hits = try await provider.search(query: "dune", limit: 3)
+        XCTAssertEqual(hits.map(\.id), ["1", "2", "3"])
+        XCTAssertEqual(hits.first?.providerIDs["Imdb"], "tt1160419")
+    }
+
+    func testPersonHubUsesRoleSpecificCreditsAndRejectsHiddenAndUnattributedTitles() async throws {
+        let stub = StubHTTPClient()
+        stub.stub(pathSuffix: "/hubs/search", json: """
+        {"MediaContainer":{"Hub":[
+          {"type":"director","Directory":[{"type":"tag","id":42,"tag":"Alex Rivera","thumb":"/photo","tagKey":"global-person"}]},
+          {"type":"movie","Metadata":[{"type":"movie","ratingKey":"1","title":"Alex Rivera","librarySectionID":1}]}
+        ]}}
+        """)
+        stub.stub(pathSuffix: "/library/all", json: """
+        {"MediaContainer":{"Metadata":[
+          {"type":"movie","ratingKey":"2","title":"Sleep Dealer","librarySectionID":1,"Director":[{"tag":"Alex Rivera"}]},
+          {"type":"movie","ratingKey":"3","title":"Hidden","librarySectionID":9},
+          {"type":"movie","ratingKey":"4","title":"Unattributed"}]}}
+        """)
+        let provider = PlexProvider(session: makeSession(), http: stub)
+        let items = try await provider.searchIncludingCredits(query: "Alex Rivera", limit: 10, excludingLibraries: ["9"])
+        XCTAssertEqual(items.items.map(\.id), ["2", "1"])
+        XCTAssertEqual(items.people.map(\.id), ["director:42"], "A name-only title credit must not duplicate the routable hub person")
+        XCTAssertEqual(items.people.first?.externalID, "global-person")
+        XCTAssertEqual(stub.queryItems(forPathSuffix: "/library/all")?.first { $0.name == "includeGuids" }?.value, "1")
+        XCTAssertEqual(stub.queryItems(forPathSuffix: "/library/all")?.first { $0.name == "director" }?.value, "42")
+    }
+
+    func testSearchFallsBackToScopedFlatResultsOnOldPMSButNotOnDeniedAccess() async throws {
+        let stub = StubHTTPClient()
+        stub.stubSequence(pathSuffix: "/hubs/search", responses: [("", 404), ("", 403)])
+        stub.stub(pathSuffix: "/search", json: """
+        {"MediaContainer":{"Metadata":[
+          {"ratingKey":"disabled","type":"movie","title":"Time","librarySectionID":3},
+          {"ratingKey":"unknown","type":"show","title":"Time"},
+          {"ratingKey":"enabled","type":"episode","title":"Time","librarySectionID":1}
+        ]}}
+        """)
+        // A missing movie reserve must not cancel the independently eligible TV lookup.
+        stub.stubSequence(pathSuffix: "/library/all", responses: [
+            ("", 404),
+            (#"{"MediaContainer":{"Metadata":[{"ratingKey":"old-show","type":"show","title":"Time","librarySectionID":2}]}}"#, 200)
+        ])
+        let provider = PlexProvider(session: makeSession(), http: stub)
+        let hits = try await provider.search(query: "time", limit: 2, excludingLibraries: ["3"])
+        XCTAssertEqual(Set(hits.map(\.id)), ["enabled", "old-show"])
+        do {
+            _ = try await provider.search(query: "time", limit: 2, excludingLibraries: ["3"])
+            XCTFail("Denied access is not an unsupported search capability")
+        } catch { XCTAssertEqual(error as? AppError, .unauthorized) }
+        XCTAssertEqual(stub.sentPaths, ["/hubs/search", "/search", "/library/all", "/library/all", "/hubs/search"])
+    }
+
+    func testSearchDoesNotMaskNativeFailureAfterIncompatibleHubResponse() async throws {
+        for (body, status, expected) in [("malformed", 200, AppError.decoding), ("", 500, .invalidResponse)] {
+            let stub = StubHTTPClient()
+            stub.stub(pathSuffix: "/hubs/search", json: #"{"MediaContainer":{"Hub":"unsupported"}}"#)
+            stub.stub(pathSuffix: "/search", json: body, status: status)
+            let provider = PlexProvider(session: makeSession(), http: stub)
+            do {
+                _ = try await provider.search(query: "Time", limit: 40)
+                XCTFail("An unavailable primary feed must not become an empty successful result")
+            } catch { XCTAssertEqual(error as? AppError, expected) }
+            XCTAssertTrue(stub.sentPaths.contains("/search"))
+            XCTAssertFalse(stub.sentPaths.contains("/library/all"))
+        }
+    }
+
     func testChildrenMapSeasons() async throws {
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/library/metadata/9/children", json: """

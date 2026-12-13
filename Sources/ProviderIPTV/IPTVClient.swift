@@ -526,7 +526,6 @@ actor IPTVClient: ApplicationStorageParticipant {
             var copies = IPTVCopySupersession()
             try await withPortalFailover { portal in
                 if attemptedImport {
-                    try self.catalog.checkImport(importID)
                     try self.catalog.execute("DELETE FROM incoming")
                     try self.catalog.execute("DELETE FROM incoming_keep")
                 }
@@ -1436,12 +1435,14 @@ actor IPTVClient: ApplicationStorageParticipant {
         return id?.isEmpty == false ? id : nil
     }
 
-    func guide(channelID: String, from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {
+    func guide(
+        channelID: String, from: Date, to: Date, fillingSavedGuide: Bool = false
+    ) async throws -> [ServerLiveTVProgramme] {
         guard credential.mode == .xtream else { return [] }
         let channel = try await record(channelID)
         guard let nativeID = channel.streamID else { throw AppError.notFound }
         try checkGuideBackoff()
-        let admission = try await acquireRefreshWork(.guide)
+        let admission = try await acquireRefreshWork(.guide, fillingSavedGuide: fillingSavedGuide)
         defer { releaseRefreshWork(admission) }
         let data: IPTVObject
         let responseMetadata = IPTVHTTP.ResponseMetadata()
@@ -1670,7 +1671,7 @@ actor IPTVClient: ApplicationStorageParticipant {
             (bytes, response) = try await withPortalFailover { portal in
                 let target = IPTVPortalPool.rewriting(url, from: self.credential.primaryServerAddress, to: portal) ?? url
                 return try await self.http.bytes(
-                    url: target, headers: self.credential.guideHeaders(for: url), guideRequest: true,
+                    url: target, headers: self.credential.guideHeaders(for: target), guideRequest: true,
                     guideCache: previous,
                     receivedResponse: receivedResponse
                 )
@@ -1801,10 +1802,16 @@ actor IPTVClient: ApplicationStorageParticipant {
 
     /// Catalogue and guide transfers share one provider account. Keep a started
     /// transfer intact; admit queued catalogues before the next guide transfer.
-    private func acquireRefreshWork(_ kind: RefreshWork) async throws -> UUID {
+    private func acquireRefreshWork(_ kind: RefreshWork, fillingSavedGuide: Bool = false) async throws -> UUID {
         try Task.checkCancellation()
         try storageLifecycle.checkAccess()
         guard !isClosed else { throw CancellationError() }
+        // Don't hold saved listings behind a background VOD transfer. The provider
+        // reports partial coverage so a later request can retry the native gaps.
+        if fillingSavedGuide, activeRefreshWork != nil, refreshHasBackgroundOwner,
+           refreshScope == "movies" || refreshScope == "series" {
+            throw LiveTVSourceImportError.temporarilyUnavailable
+        }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
@@ -1941,10 +1948,10 @@ actor IPTVClient: ApplicationStorageParticipant {
     }
 
     private func object(
-        url: URL, receivedResponse: (@Sendable (HTTPURLResponse) -> Void)? = nil
+        url: URL, using httpOverride: IPTVHTTP? = nil, receivedResponse: (@Sendable (HTTPURLResponse) -> Void)? = nil
     ) async throws -> IPTVObject {
         var data = Data()
-        try await read(url: url, receivedResponse: receivedResponse) { bytes in
+        try await read(url: url, using: httpOverride, receivedResponse: receivedResponse) { bytes in
             guard data.count + bytes.count <= 16 * 1_024 * 1_024 else { throw IPTVError.oversizedRecord }
             data.append(bytes)
         }
@@ -1954,9 +1961,10 @@ actor IPTVClient: ApplicationStorageParticipant {
     }
 
     private func read(
-        url: URL, receivedResponse: (@Sendable (HTTPURLResponse) -> Void)? = nil, consume: (Data) throws -> Void
+        url: URL, using httpOverride: IPTVHTTP? = nil, receivedResponse: (@Sendable (HTTPURLResponse) -> Void)? = nil, consume: (Data) throws -> Void
     ) async throws {
-        let (bytes, _) = try await http.bytes(
+        let transport = httpOverride ?? http
+        let (bytes, _) = try await transport.bytes(
             url: url, headers: credential.headers(for: url), receivedResponse: receivedResponse
         )
         defer { bytes.task.cancel() }

@@ -41,21 +41,29 @@ enum LiveTVReminderSetupControl: Hashable, CaseIterable, Sendable {
 
 /// The words of the setup sheet's two choices.
 enum LiveTVReminderText {
-    static func lead(_ lead: LiveTVReminders.Lead) -> String {
+    static func leadResource(_ lead: LiveTVReminders.Lead) -> LocalizedStringResource {
         switch lead {
-        case .atStart: String(localized: "When it starts")
-        case .oneMinute: String(localized: "1 min before")
-        case .twoMinutes: String(localized: "2 min before")
-        case .fiveMinutes: String(localized: "5 min before")
-        case .tenMinutes: String(localized: "10 min before")
+        case .atStart: "When it starts"
+        case .oneMinute: "1 min before"
+        case .twoMinutes: "2 min before"
+        case .fiveMinutes: "5 min before"
+        case .tenMinutes: "10 min before"
         }
     }
 
-    static func action(_ action: LiveTVReminders.Action) -> String {
+    static func actionResource(_ action: LiveTVReminders.Action) -> LocalizedStringResource {
         switch action {
-        case .showBanner: String(localized: "Show a banner")
-        case .switchToChannel: String(localized: "Switch to the channel")
+        case .showBanner: "Show a banner"
+        case .switchToChannel: "Switch to the channel"
         }
+    }
+
+    static func lead(_ lead: LiveTVReminders.Lead) -> String {
+        LiveTVDisplayText.resolve(leadResource(lead), locale: .current)
+    }
+
+    static func action(_ action: LiveTVReminders.Action) -> String {
+        LiveTVDisplayText.resolve(actionResource(action), locale: .current)
     }
 }
 
@@ -88,5 +96,5 @@ struct LiveTVReminderToast: Equatable, Sendable {
     }
 
     /// The same words as a plain string (for a probe or a log).
-    var plainText: String { String(localized: text) }
+    var plainText: String { LiveTVDisplayText.resolve(text, locale: .current) }
 }

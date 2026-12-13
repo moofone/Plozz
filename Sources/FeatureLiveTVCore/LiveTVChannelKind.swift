@@ -163,9 +163,27 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
     public static func showLoopTitle(name: String, groups: [String], includingActors: Bool = false) -> String? {
         // "## 24/7 COMEDY ##" sits in the group "24/7 COMEDY" but labels the run; it is a header, not a show.
         guard !isSectionMarker(name: name, groups: groups) else { return nil }
+        return loopTitle(name: name, groups: groups, includingActors: includingActors, inGroup: isLoopGroup(groups))
+    }
+
+    /// A catalog repeats its group labels across thousands of rows. Cache the group rule
+    /// within the build and keep the ungrouped name split for potential loops only.
+    static func catalogLoopTitle(name: String, groups: [String], loopGroups: inout [String: Bool]) -> String? {
+        let inGroup = groups.contains { group in
+            if let known = loopGroups[group] { return known }
+            let value = isLoopGroup([group])
+            loopGroups[group] = value
+            return value
+        }
+        // Neither ASCII name cleanup nor prefix removal can introduce the slash in 24/7.
+        guard inGroup || name.utf8.contains(where: { $0 == UInt8(ascii: "/") || $0 >= 128 }),
+              !isSectionMarker(name: name, groups: groups) else { return nil }
+        return loopTitle(name: name, groups: groups, includingActors: true, inGroup: inGroup)
+    }
+
+    private static func loopTitle(name: String, groups: [String], includingActors: Bool, inGroup: Bool) -> String? {
         let splitName = IPTVChannelName.split(name).name
         let hasPrefix = namePrefix(name) == "24/7" || startsWithLoopMarker(splitName)
-        let inGroup = isLoopGroup(groups)
         guard hasPrefix || inGroup else { return nil }
         // "24/7 MOVIES/ACTORS" (171 rows) names actors and film genres, not shows: a TV search finds 1% of them.
         if !includingActors, groups.contains(where: { $0.uppercased().contains("MOVIES/ACTORS") }) { return nil }

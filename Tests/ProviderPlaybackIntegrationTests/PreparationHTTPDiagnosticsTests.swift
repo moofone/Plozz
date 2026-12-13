@@ -122,6 +122,8 @@ final class PreparationHTTPDiagnosticsTests: XCTestCase {
             case "/System/Info/Public": return .json(#"{"Id":"\#(serverID)"}"#)
             case "/Users/private-user/Items/private-item":
                 return .json(#"{"Id":"private-item","Name":"private-title","Type":"Movie"}"#)
+            case "/Users/private-user/Items":
+                return .json(#"{"Items":[{"Id":"private-item","Name":"private-title","Type":"Movie"}]}"#)
             case "/Items/private-item/PlaybackInfo": return inventory
             default: return .json("{}", status: 404)
             }

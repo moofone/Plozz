@@ -33,7 +33,7 @@ struct LiveStartTiming {
     }
 
     /// Returns the summary line the first time a frame is presented, otherwise nil.
-    mutating func markFirstFrame(at uptime: TimeInterval, relayRequestFirstByteMilliseconds: Int?) -> String? {
+    mutating func markFirstFrame(at uptime: TimeInterval, relayRequestFirstByteMilliseconds: Int?) -> String? { // l10n:content — LIVE_START log fields, not UI copy.
         guard firstFrameAt == nil else { return nil }
         firstFrameAt = uptime
         let address = min(max(addressAt ?? selectedAt, selectedAt), uptime)
@@ -52,7 +52,7 @@ struct LiveStartTiming {
     }
 
     /// Feeds the buffering state after the first frame. Returns a line when a stall ends.
-    mutating func observeBuffering(_ isBuffering: Bool, at uptime: TimeInterval) -> String? {
+    mutating func observeBuffering(_ isBuffering: Bool, at uptime: TimeInterval) -> String? { // l10n:content — LIVE_STALL log fields, not UI copy.
         guard firstFrameAt != nil else { return nil }
         if isBuffering {
             if stallStartedAt == nil {

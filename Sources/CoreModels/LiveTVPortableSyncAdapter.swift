@@ -829,6 +829,7 @@ public final class LiveTVPortableSyncAdapter: @unchecked Sendable {
             .union(localPreferences.stableChannelNumbers.assignments.keys)
         // Native-ID hints accompany user-authored state, not every downloaded
         // station. A large catalog with no preferences is not a cloud collection.
+        let favoriteOrderUnchanged = observed.favoriteOrder == localPreferences.favoriteOrder
         for id in channelIDs.sorted() {
             let key = key(.channel, id)
             let previousRecord = try records[key.recordName].map { try decodedRecord($0, key: key) }
@@ -844,7 +845,7 @@ public final class LiveTVPortableSyncAdapter: @unchecked Sendable {
                !localPreferences.organization.shownChannelIDs.contains(id),
                !localPreferences.organization.excludedFavoriteIDs.contains(id),
                mapping == nil, hint == nil { continue }
-            let position = observed.favoriteOrder == localPreferences.favoriteOrder
+            let position = favoriteOrderUnchanged
                 ? (previous == nil ? favoritePositions[id] : previous?.favoritePosition)
                 : favoritePositions[id]
             let local = LiveTVPortableRecord(channel: LiveTVPortableChannel(
@@ -2365,6 +2366,6 @@ public final class LiveTVPortableSyncAdapter: @unchecked Sendable {
     }
 
     private static func digest(_ value: Data) -> String {
-        SHA256.hash(data: value).map { String(format: "%02x", $0) }.joined()
+        DigestHex.encode(SHA256.hash(data: value))
     }
 }

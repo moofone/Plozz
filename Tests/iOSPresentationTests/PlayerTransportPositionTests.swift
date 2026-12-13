@@ -48,10 +48,10 @@ final class PlayerTransportPositionTests: XCTestCase {
         controls.subtitle = "S1, E3 · The Crossing"
         controls.currentSeconds = 1_770
         controls.upNextCard.info = .init(
-            episode: .init(id: "next", title: "After Dark", kind: .episode, allowsTitleBasedMetadataMatching: false),
+            item: .init(id: "next", title: "After Dark", kind: .episode, allowsTitleBasedMetadataMatching: false),
             showName: Text(verbatim: "Northbound"), metaLine: "S1 · E4", thumbnailURLs: [], blurThumbnail: false
         )
-        controls.upNextCard.isPresenting = true
+        controls.upNextCard.presentation = .passive
         let keyboard = PlozziOSPlayerKeyboardActions()
         let host = UIHostingController(rootView: PlozziOSPlayerControlsOverlay(
             viewModel: model, keyboardActions: keyboard,
@@ -378,7 +378,7 @@ final class PlayerTransportPositionTests: XCTestCase {
             try await assertCaptionAvoidance(
                 model: tracks.subtitles, layout: tracks.subtitles.controlsLayout,
                 label: hasProgram ? "Live" : "Channel only", supportsDual: false,
-                captions: LiveChannelSubtitleSurface(model: tracks),
+                captions: LiveChannelSubtitleSurface(model: tracks, zoom: tracks.videoZoom.settings),
                 chrome: LiveLayoutFixture(input: input, tracks: tracks, hasProgram: hasProgram)
             )
         }
@@ -884,7 +884,7 @@ final class PlayerTransportPositionTests: XCTestCase {
 }
 
 @MainActor
-private final class BackgroundRecoveryEngine: VideoEngine {
+final class BackgroundRecoveryEngine: VideoEngine {
     let displayName = "background-recovery-fixture"
     var status: VideoEngineStatus = .idle
     var isPaused = false

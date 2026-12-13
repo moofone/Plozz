@@ -242,13 +242,8 @@ private struct LiveTVScanSourceActions: View {
                         icon: "play.circle",
                         title: "Resume scan",
                         trailing: {
-                            if let selectedFilter {
-                                Text("\(selectedFilter.name) · \(uncheckedCount) left")
-                                    .settingsRowSecondary()
-                            } else {
-                                Text("\(uncheckedCount) left")
-                                    .settingsRowSecondary()
-                            }
+                            scanRemainingText(filterName: selectedFilter?.name, count: uncheckedCount)
+                                .settingsRowSecondary()
                         }
                     )
                 }
@@ -303,10 +298,13 @@ private struct LiveTVScanSourceActions: View {
                     title: "Scan results",
                     trailing: {
                         if hiddenCount > 0 {
-                            Text("\(liveCount) live · \(hiddenCount) offline")
-                                .settingsRowSecondary()
+                            Text(
+                                "\(liveCount) live · \(hiddenCount) offline",
+                                comment: "Compact Live TV scan summary. The first count is reachable channels; the second is unavailable channels hidden by the scan. The counts vary independently."
+                            )
+                            .settingsRowSecondary()
                         } else if !rows.isEmpty {
-                            Text("\(rows.count) checked")
+                            Text("\(rows.count) checked", comment: "Number of Live TV channels already checked by a scan.")
                                 .settingsRowSecondary()
                         }
                     }
@@ -331,13 +329,27 @@ private struct LiveTVScanSourceActions: View {
     @ViewBuilder
     private func scanScopeLabel(matchingCount: Int) -> some View {
         if let selectedFilter {
-            Text("\(selectedFilter.name) · \(matchingCount)")
+            scanFilterCountText(filterName: selectedFilter.name, count: matchingCount)
                 .settingsRowSecondary()
         } else if matchingCount > 0 {
-            Text("\(matchingCount)")
+            Text(matchingCount, format: .number)
                 .settingsRowSecondary()
         }
     }
+}
+
+private func scanRemainingText(filterName: String?, count: Int) -> Text {
+    if let filterName {
+        return Text(
+            "\(filterName) · \(count) left",
+            comment: "Resume scan detail: the selected filter name and the number of matching channels still to check."
+        )
+    }
+    return Text("\(count) left", comment: "Resume scan detail: the number of Live TV channels still to check.")
+}
+
+private func scanFilterCountText(filterName: String, count: Int) -> Text {
+    Text(verbatim: filterName) + Text(verbatim: " · ") + Text(count, format: .number)
 }
 
 /// Present only after a successful user import; Skip dismisses this offer, not
@@ -478,11 +490,8 @@ public struct LiveTVScanResultsView: View {
                                 icon: "play.circle",
                                 title: "Resume scan",
                                 trailing: {
-                                    if let selectedFilter {
-                                        Text("\(selectedFilter.name) · \(uncheckedCount) left").settingsRowSecondary()
-                                    } else {
-                                        Text("\(uncheckedCount) left").settingsRowSecondary()
-                                    }
+                                    scanRemainingText(filterName: selectedFilter?.name, count: uncheckedCount)
+                                        .settingsRowSecondary()
                                 }
                             )
                         }
@@ -496,9 +505,10 @@ public struct LiveTVScanResultsView: View {
                             title: checkedCount > 0 && uncheckedCount > 0 ? "Rescan all" : "Rescan channels",
                             trailing: {
                                 if let selectedFilter {
-                                    Text("\(selectedFilter.name) · \(matchingCount)").settingsRowSecondary()
+                                    scanFilterCountText(filterName: selectedFilter.name, count: matchingCount)
+                                        .settingsRowSecondary()
                                 } else if matchingCount > 0 {
-                                    Text("\(matchingCount)").settingsRowSecondary()
+                                    Text(matchingCount, format: .number).settingsRowSecondary()
                                 }
                             }
                         )

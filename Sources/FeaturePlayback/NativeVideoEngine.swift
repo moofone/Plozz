@@ -96,6 +96,10 @@ public final class NativeVideoEngine: VideoEngine {
     /// the player item, and re-applies them live via ``updateSubtitleStyle(_:)``
     /// when the viewer edits the look mid-playback.
     private var style: SubtitleStyle
+    private let boostState: PlaybackVolumeBoost
+    @ObservationIgnored private let gainReader: NativePlaybackGainReader?
+    @ObservationIgnored private let makeGainHLSAsset: (@MainActor (NativeGainAssetSource) -> AVURLAsset?)?
+    private let nativeGain = NativePlaybackGainSession()
 
     // MARK: Private playback state
 
@@ -111,6 +115,7 @@ public final class NativeVideoEngine: VideoEngine {
         (any AuthenticatedHTTPResourceResolving)?
     @ObservationIgnored private let streamingPlaylistClient: (any HTTPClient)?
     @ObservationIgnored private let startsMuted: Bool
+    @ObservationIgnored private let usesSystemVideoPresentation: Bool
     @ObservationIgnored private var timeObserver: (owner: AVPlayer, token: Any)?
     /// Fences reentrant async loads. A newer load or stop invalidates every older
     /// continuation before it can publish or start a stale player.
@@ -172,13 +177,21 @@ public final class NativeVideoEngine: VideoEngine {
         authenticatedHTTPResolver: (any AuthenticatedHTTPResourceResolving)? = nil,
         streamingPlaylistClient: (any HTTPClient)? = nil,
         startsMuted: Bool = false,
-        activePictureAnalyzer: (any NativeVideoActivePictureAnalyzing)? = nil
+        usesSystemVideoPresentation: Bool = false,
+        activePictureAnalyzer: (any NativeVideoActivePictureAnalyzing)? = nil,
+        playbackPreferences: PlaybackPreferencesStore? = nil,
+        gainReader: NativePlaybackGainReader? = nil,
+        makeGainHLSAsset: (@MainActor (NativeGainAssetSource) -> AVURLAsset?)? = nil
     ) {
         self.style = style
         self.authenticatedHTTPResolver = authenticatedHTTPResolver
         self.streamingPlaylistClient = streamingPlaylistClient
         self.startsMuted = startsMuted
+        self.usesSystemVideoPresentation = usesSystemVideoPresentation
         self.activePictureAnalyzer = activePictureAnalyzer
+        self.boostState = PlaybackVolumeBoost(preferences: playbackPreferences)
+        self.gainReader = gainReader
+        self.makeGainHLSAsset = makeGainHLSAsset
         PlaybackInstrumentation.increment(.nativeEngine)
     }
 
@@ -330,7 +343,10 @@ public final class NativeVideoEngine: VideoEngine {
         if let initializationRepair {
             let loader = StreamingInitializationLoader(repair: initializationRepair)
             streamingInitializationLoader = loader
-            asset = loader.makeAsset()
+            let repaired = loader.makeAsset()
+            asset = makeGainHLSAsset?(.repairedPlaylist(repaired, origin: streamURL,
+                playlist: initializationRepair.playlist, initializationURL: initializationRepair.initializationURL,
+                initialization: initializationRepair.initialization)) ?? repaired
             item = AVPlayerItem(asset: asset)
             HandoffDiagnostics.emit("native ASSET route=provider-initialization-repair empty-sdtp-removed=true")
         } else if let audioURL = request.externalAudioURL {
@@ -374,6 +390,11 @@ public final class NativeVideoEngine: VideoEngine {
         player.appliesMediaSelectionCriteriaAutomatically = false
         player.allowsExternalPlayback = true
         self.player = player
+        if let gainReader {
+            let hls = !(item.asset is AVComposition)
+                && (subtitleLoader != nil || request.isManifestStream || EngineSelection.isDownloadedHLSPackage(streamURL))
+            nativeGain.bind(player: player, item: item, isHLS: hls, reader: gainReader) { [weak self] in self?.refreshBoost() }
+        }
         #if os(iOS)
         updateBackgroundPlaybackPolicy()
         #endif
@@ -432,7 +453,8 @@ public final class NativeVideoEngine: VideoEngine {
 
         // Watch for an item that plays audio but renders no video (e.g. an HEVC
         // stream AVPlayer can't display) so we can swap to the on-device engine.
-        monitorForMissingVideo(item: item, request: request)
+        // The system can render on HomeView without supplying decoded pixels on the phone.
+        if !usesSystemVideoPresentation { monitorForMissingVideo(item: item, request: request) }
 
         // Auto-notify when this item plays through to its natural end so the
         // owner can react (e.g. dismiss a finished trailer).
@@ -441,7 +463,9 @@ public final class NativeVideoEngine: VideoEngine {
         // Inspect the *real* container video format as soon as it loads (in
         // parallel — adds no startup delay) so a known AVPlayer-hostile codec can
         // swap to the on-device engine near-instantly, before the no-frames probe.
-        if !inspectsConvertedFormat { inspectVideoFormat(asset: asset, item: item, request: request) }
+        if !inspectsConvertedFormat && !usesSystemVideoPresentation {
+            inspectVideoFormat(asset: asset, item: item, request: request)
+        }
 
         installTimeObserver(on: player)
         status = .ready
@@ -555,7 +579,7 @@ public final class NativeVideoEngine: VideoEngine {
         subtitleLoader = nil
         guard !request.isManifestStream else {
             HandoffDiagnostics.emit("native ASSET route=provider-manifest")
-            return AVURLAsset(url: streamURL)
+            return makeGainHLSAsset?(.playlist(streamURL)) ?? AVURLAsset(url: streamURL)
         }
         guard !streamURL.isFileURL,
               !injectableSubtitles.isEmpty,
@@ -572,7 +596,8 @@ public final class NativeVideoEngine: VideoEngine {
         let loader = SubtitleInjectingResourceLoader(composer: composer)
         subtitleLoader = loader
         HandoffDiagnostics.emit("native ASSET route=subtitle-wrapper")
-        return loader.makeAsset()
+        let asset = loader.makeAsset()
+        return makeGainHLSAsset?(.subtitleWrapper(asset, progressive: streamURL)) ?? asset
     }
 
     /// Builds an `AVURLAsset` that pairs a **video-only** trailer stream with a
@@ -762,7 +787,25 @@ public final class NativeVideoEngine: VideoEngine {
     /// Audio/subtitle delay are not exposed by AVPlayer in a useful way (it
     /// owns the audio mix in the asset graph), so we honestly opt out instead
     /// of pretending — the menu hides those rows for this engine.
-    public var capabilities: PlayerEngineCapabilities { [.playbackSpeed, .videoZoom] }
+    public var capabilities: PlayerEngineCapabilities { nativeGain.route.capabilities.union([.playbackSpeed, .videoZoom]) }
+    public var volumeBoost: PlayerVolumeBoost { boostState.applied }
+    public var spatialBoostPrompt: SpatialBoostPrompt? { boostState.prompt }
+
+    private func refreshBoost() {
+        if boostState.refresh(route: nativeGain.route, apply: nativeGain.set, amplitude: { nativeGain.appliedAmplitude }) {
+            onTracksChanged?()
+        }
+    }
+
+    public func setVolumeBoost(_ boost: PlayerVolumeBoost, replacingSpatialAudio: Bool) {
+        boostState.select(boost, replacingSpatial: replacingSpatialAudio, route: nativeGain.route, apply: nativeGain.set)
+        refreshBoost()
+    }
+
+    public func resolveSpatialBoost(_ prompt: SpatialBoostPrompt, keepOn: Bool) {
+        boostState.resolve(prompt, keepOn: keepOn, route: nativeGain.route)
+        refreshBoost()
+    }
 
     public var supportsActivePictureAnalysis: Bool { activePictureAnalyzer != nil }
     @ObservationIgnored public private(set) var activePictureSourceID: UUID? = UUID()
@@ -837,9 +880,17 @@ public final class NativeVideoEngine: VideoEngine {
 
     private func configureAudioSession() async throws {
         #if !os(macOS)
-        try await Task.detached {
+        try await Task.detached { [usesSystemVideoPresentation] in
             let session = AVAudioSession.sharedInstance()
+            #if os(iOS)
+            if usesSystemVideoPresentation {
+                try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo)
+            } else {
+                try session.setCategory(.playback, mode: .moviePlayback, options: [])
+            }
+            #else
             try session.setCategory(.playback, mode: .moviePlayback, options: [])
+            #endif
             try session.setSupportsMultichannelContent(true)
             try session.setActive(true)
         }.value
@@ -848,22 +899,36 @@ public final class NativeVideoEngine: VideoEngine {
     }
 
     #if !os(macOS)
-    /// Re-asserts the active session when the audio route changes (e.g. an AVR or
-    /// TV is switched mid-playback) so multichannel routing follows the new
-    /// output. Best-effort and crash-safe.
+    /// Logs audio route changes without mutating `AVAudioSession`. Calling
+    /// `setActive(true)` on an already-active session is a no-op off AirPlay,
+    /// and on AirPlay 2 (HomePods) firing it during `.routeConfigurationChange`
+    /// races tvOS's own route renegotiation and can silence playback.
     private func observeAudioRouteChanges(_ session: AVAudioSession) {
         guard routeChangeObserver == nil else { return }
         routeChangeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: session,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                try? AVAudioSession.sharedInstance().setActive(true)
-                PlozzLog.playback.debug("Audio route changed; re-activated session")
+                let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                    .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+                PlozzLog.playback.debug("Audio route changed (reason=\(reason.map { String($0.rawValue) } ?? "unknown"))")
+                #if os(iOS)
+                self.traceSystemVideoRoute()
+                #endif
             }
         }
+    }
+    #endif
+
+    #if os(iOS)
+    private func traceSystemVideoRoute() {
+        guard usesSystemVideoPresentation, let player else { return }
+        let session = AVAudioSession.sharedInstance()
+        let ports = session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
+        HandoffDiagnostics.emit("native SYSTEM_VIDEO external=\(player.isExternalPlaybackActive) policy=\(session.routeSharingPolicy.rawValue) ports=\(ports)")
     }
     #endif
 
@@ -885,6 +950,9 @@ public final class NativeVideoEngine: VideoEngine {
                     self.onFailure?(self.currentPlayerError())
                     return
                 case .readyToPlay:
+                    #if os(iOS)
+                    self.traceSystemVideoRoute()
+                    #endif
                     PlaybackTrace.note("native item readyToPlay in \(Self.ms(since: monitorStart))ms dur=\(String(format: "%.1f", item.duration.seconds))s")
                     return
                 default:
@@ -1139,6 +1207,8 @@ public final class NativeVideoEngine: VideoEngine {
     /// Release media resources even when presentation or diagnostics still retain
     /// the outgoing player. Dropping our reference alone does not stop its item.
     private func teardownPlayer() {
+        nativeGain.stop()
+        boostState.reset()
         stopActivePictureAnalysis()
         activePictureSeeks = 0
         chapterMetadataTask?.cancel()
@@ -1488,8 +1558,8 @@ public final class NativeVideoEngine: VideoEngine {
         audioConfirmationTask = Task { [weak self] in
             let reading = await NativeMediaSelectionReader.shared.read(item: item, group: group)
             guard let self, !Task.isCancelled, self.player?.currentItem === item,
-                  let selection = self.audioSelection else { return }
-            let choice = selection.choices.first { $0.option == reading?.option }
+                  let reading, let selection = self.audioSelection else { return }
+            let choice = selection.choices.first { $0.option == reading.option }
             let idChanged = self.currentAudioTrackID != choice?.track.id
             self.currentAudioTrackID = choice?.track.id
             if selection.choices.count > 1 {

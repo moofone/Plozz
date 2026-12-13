@@ -163,6 +163,10 @@ public struct KeychainStore: SecureStore {
             && (status == errSecMissingEntitlement || status == errSecParam)
     }
 
+    private var cachesReads: Bool {
+        !synchronizable && userIndependent && service != "com.plozz.app.tokens"
+    }
+
     private func cacheKey(for key: String) -> KeychainReadCache.Key {
         KeychainReadCache.Key(
             service: service,
@@ -243,7 +247,7 @@ public struct KeychainStore: SecureStore {
     public func readString(for key: String) throws -> String? {
         let keyForCache = cacheKey(for: key)
         var cacheGeneration: UInt64?
-        if !synchronizable {
+        if cachesReads {
             let cached = KeychainReadCache.shared.lookup(keyForCache)
             if cached.hit {
                 return cached.value

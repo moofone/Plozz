@@ -36,6 +36,7 @@ public protocol AccountPersisting: Sendable {
     func updateMediaShareLibrary(from descriptor: SyncedAccountDescriptor) throws -> Bool
     func updateServerAddresses(expected: Account, alternatives: [URL]) throws
     func updateServerMetadata(expected: Account, server: MediaServer) throws
+    func updateAvatar(expected: Account, url: URL?, homeUserID: String?) throws
     /// Saves the user's backup/failover server addresses in the IPTV account's stored credential.
     func replaceIPTVAlternateAddresses(expected: Account, addresses: [URL]) throws
     /// Saves the user's extra guides in the IPTV account's stored credential, leaving everything else of it as it was.
@@ -58,6 +59,10 @@ public extension AccountPersisting {
     }
 
     func updateServerMetadata(expected: Account, server: MediaServer) throws {
+        throw AccountStoreError.metadataUpdatesUnavailable
+    }
+
+    func updateAvatar(expected: Account, url: URL?, homeUserID: String?) throws {
         throw AccountStoreError.metadataUpdatesUnavailable
     }
 
@@ -593,7 +598,7 @@ public final class AccountStore: AccountPersisting, RotatingCredentialStoring, @
               session.server.id == expected.server.id,
               session.userID == expected.userID,
               !session.accessToken.isEmpty,
-              try persistedAccountsLockedThrowing().first(where: { $0.id == expected.id }) == expected
+              try persistedAccountsLockedThrowing().first(where: { $0.id == expected.id })?.withoutCachedPhotos == expected.withoutCachedPhotos
         else { throw AppError.conflict }
         var account = Account(id: expected.id, from: session, addedAt: expected.addedAt)
         account.server.alternateConnectionURLs = expected.server.alternateConnectionURLs
@@ -638,7 +643,7 @@ public final class AccountStore: AccountPersisting, RotatingCredentialStoring, @
         defer { lock.unlock() }
         var accounts = try persistedAccountsLockedThrowing()
         guard let index = accounts.firstIndex(where: { $0.id == expected.id }),
-              accounts[index] == expected else { throw AppError.conflict }
+              accounts[index].withoutCachedPhotos == expected.withoutCachedPhotos else { throw AppError.conflict }
         accounts[index].server.alternateConnectionURLs = alternatives.isEmpty ? nil : alternatives
         try saveAccountsLocked(accounts)
         invalidateCredentialCacheAfterMutationLocked()
@@ -657,8 +662,21 @@ public final class AccountStore: AccountPersisting, RotatingCredentialStoring, @
         defer { lock.unlock() }
         var accounts = try persistedAccountsLockedThrowing()
         guard let index = accounts.firstIndex(where: { $0.id == expected.id }),
-              accounts[index] == expected else { throw AppError.conflict }
+              accounts[index].withoutCachedPhotos == expected.withoutCachedPhotos else { throw AppError.conflict }
         accounts[index].server = server
+        try saveAccountsLocked(accounts)
+        invalidateCredentialCacheAfterMutationLocked()
+    }
+
+    public func updateAvatar(expected: Account, url: URL?, homeUserID: String?) throws {
+        Self.processMutationLock.lock()
+        defer { Self.processMutationLock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
+        var accounts = try persistedAccountsLockedThrowing()
+        guard let index = accounts.firstIndex(where: { $0.id == expected.id }),
+              accounts[index] == expected else { throw AppError.conflict }
+        accounts[index].setPhoto(url, homeUserID: homeUserID)
         try saveAccountsLocked(accounts)
         invalidateCredentialCacheAfterMutationLocked()
     }

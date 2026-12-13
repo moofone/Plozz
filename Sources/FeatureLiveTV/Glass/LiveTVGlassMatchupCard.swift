@@ -82,7 +82,7 @@ struct LiveTVGlassMatchupCard: View {
             if matchup.isLive {
                 HStack(spacing: 6) {
                     Circle().fill(.red).frame(width: 12, height: 12)
-                    Text("LIVE", comment: "Badge on the sports matchup card while the event is on.").font(.system(size: 18, weight: .heavy)).tracking(2)
+                    Text(LocalizedStringResource("liveTV.matchup.liveBadge", defaultValue: "LIVE", comment: "Badge on the sports matchup card while the event is on.")).font(.system(size: 18, weight: .heavy)).tracking(2)
                 }
             } else if let start = matchup.startText {
                 Text(start).font(.system(size: 20, weight: .semibold))

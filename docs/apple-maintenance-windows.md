@@ -9,14 +9,15 @@ enable global cleanup.
 
 The v1 namespace and record format originate at
 `b1d24c0def3e980a9487d9042420a149298db867` (the protocol base commit).
-The Python helper below also includes batched finalization. Use the listed
-hashes to verify the actual bundle. Older worktrees still start a waiter per
-release until updated. Vendor these four paths byte-for-byte,
-preserving relative layout:
+The bundle with batched finalization is pinned at
+`9c9f47f87e01fc57832cb5ed1af707b93ebe6b4d`. Older worktrees still start a
+waiter per release until updated. To qualify as a wrapped root under the updated
+maintenance policy, vendor these four paths byte-for-byte from the bundle
+commit, preserving relative layout:
 
 | File | SHA-256 |
 | --- | --- |
-| `tools/lib/apple_build_lease.py` | `7a6f19ca758b1c640bb2374348860f2a74f6f2e31cffe1a2dcbc0d05f0443256` |
+| `tools/lib/apple_build_lease.py` | `6f4703a926be73af93cb3b25e7cd9684d492598757b8ce2352451206734b0cc1` |
 | `tools/lib/apple-build-lease.sh` | `bcb0a687d32ffa740953a687c812515d2516bd0ba90ea824c01c21fc6303c705` |
 | `tools/lib/apple_build_lease.rb` | `c7726eaf3470da9dacbacbdf65d86ce353770f47da15882624be4455b7008372` |
 | `tools/with-apple-build-lease.sh` | `dc3d932b08b8056704bd37920694952effca451abb155cce1cf8e356752f1b99` |

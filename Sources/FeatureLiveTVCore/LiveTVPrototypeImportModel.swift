@@ -254,6 +254,14 @@ public final class LiveTVPrototypeImportModel {
     @ObservationIgnored private var sourceChannelIDs: Set<String> = []
     @ObservationIgnored private var publishedChannelInputs: [PublishedChannelInput] = []
     @ObservationIgnored private var lastSeenStore: (any LiveTVLastSeenStoring)?
+    @ObservationIgnored private var lastSeenRead: Task<LiveTVLastSeenSnapshot?, Never>?
+    @ObservationIgnored private var retainedRows: LiveTVLastSeenSnapshot?
+    private struct GuideRestoration {
+        let viewport: LiveTVRestoredGuideViewport?
+        let retained: Bool
+    }
+    private var guideRestoration: GuideRestoration?
+    public var isPresentingRetainedRows: Bool { guideRestoration?.retained == true }
     @ObservationIgnored private var lastSeenSaveTask: Task<Void, Never>?
     @ObservationIgnored private var preparedPublication: (
         inputs: [PublishedChannelInput], channels: [LiveTVPrototypeChannel], channelIDs: Set<String>
@@ -269,7 +277,7 @@ public final class LiveTVPrototypeImportModel {
 
     /// Where the guide was left, once its saved rows are shown and the position is still valid for them.
     /// Dropped when the provider's own lineup replaces those rows.
-    public private(set) var restoredGuideViewport: LiveTVRestoredGuideViewport?
+    public var restoredGuideViewport: LiveTVRestoredGuideViewport? { guideRestoration?.viewport }
     @ObservationIgnored private var observedGuideViewport: (anchorChannelID: String, relativeOffset: Double)?
     @ObservationIgnored private var observedGuideFocusChannelID: String?
 
@@ -334,7 +342,10 @@ public final class LiveTVPrototypeImportModel {
         self.guideClock = guideClock
     }
 
-    deinit { lastSeenSaveTask?.cancel() }
+    deinit {
+        lastSeenRead?.cancel()
+        lastSeenSaveTask?.cancel()
+    }
 
     #if DEBUG
     /// Legacy fixture/prototype initializer. Production must pass explicit profile configuration.
@@ -380,6 +391,7 @@ public final class LiveTVPrototypeImportModel {
         let changedServerIDs = Set(oldServers.keys).union(newServers.keys).filter { oldServers[$0] != newServers[$0] }
         beforeSourceRefresh?(Set(changedSourceIDs).union(changedServerIDs))
         lastSeenSaveTask?.cancel()
+        retainedRows = nil
         reloadGeneration &+= 1
         applyServerConfiguration(configuration.servers)
         let enabledConfiguredIDs = Set(
@@ -523,7 +535,7 @@ public final class LiveTVPrototypeImportModel {
         return .unmatched
     }
 
-    enum ReloadResult: Equatable {
+    public enum ReloadResult: Equatable, Sendable {
         case completed, failed, cancelled
 
         func merging(_ other: Self) -> Self {
@@ -533,8 +545,9 @@ public final class LiveTVPrototypeImportModel {
         }
     }
 
-    public func reload(into model: LiveTVPrototypeModel, forceServerRefresh: Bool = true) async {
-        _ = await reload(into: model, forceServerRefresh: forceServerRefresh, sourceID: nil)
+    @discardableResult
+    public func reload(into model: LiveTVPrototypeModel, forceServerRefresh: Bool = true, warmServerGuides: Bool = true) async -> ReloadResult {
+        await reload(into: model, forceServerRefresh: forceServerRefresh, sourceID: nil, warmServerGuides: warmServerGuides)
     }
 
     public func reloadSource(_ sourceID: String, into model: LiveTVPrototypeModel) async throws {
@@ -550,7 +563,7 @@ public final class LiveTVPrototypeImportModel {
     }
 
     private func reload(
-        into model: LiveTVPrototypeModel, forceServerRefresh: Bool, sourceID: String?
+        into model: LiveTVPrototypeModel, forceServerRefresh: Bool, sourceID: String?, warmServerGuides: Bool = true
     ) async -> ReloadResult {
         openTrace("import.reloadEntry")
         publishedModel = model
@@ -567,8 +580,16 @@ public final class LiveTVPrototypeImportModel {
         beforeSourceRefresh?(Set(refreshedSources))
         reloadGeneration &+= 1
         let request = reloadGeneration
+        let remount = sourceID == nil && model.channels.isEmpty && !cachedServerCatalogs.isEmpty
         if sourceID == nil { await restoreLastSeen(into: model) }
         guard request == reloadGeneration, !Task.isCancelled, ensureCatalogAuthorization(into: model) else { return .cancelled }
+        // Preparing a new presentation can suspend. Recheck all retained sources before
+        // the next publication, including those outside the saved viewport.
+        if remount, retireUnauthorizedCatalogs() {
+            retainedRows = nil
+            do { try publishPlaylists(into: model) }
+            catch { return .failed }
+        }
         // The last-seen rows are a viewport, not the lineup. Promote the committed IPTV
         // catalogue before any guide work or live refresh can delay the full list.
         if sourceID == nil, showsLastSeenRows {
@@ -581,7 +602,7 @@ public final class LiveTVPrototypeImportModel {
             ? await reloadPlaylists(into: model, sourceID: sourceID) : .completed
         guard request == reloadGeneration, !Task.isCancelled, ensureCatalogAuthorization(into: model) else { return .cancelled }
         let serverResult = sourceID == nil || configuration.servers.contains(where: { $0.id == sourceID })
-            ? await reloadServersResult(into: model, forceRefresh: forceServerRefresh, sourceID: sourceID)
+            ? await reloadServersResult(into: model, forceRefresh: forceServerRefresh, sourceID: sourceID, warmGuides: warmServerGuides)
             : .completed
         guard request == reloadGeneration, !Task.isCancelled else { return .cancelled }
         discardLastSeenRows(into: model)
@@ -833,7 +854,7 @@ public final class LiveTVPrototypeImportModel {
         return LiveTVLastSeenSnapshot.Source(
             sourceID: rows.sourceID, accountID: rows.accountID, kind: rows.kind,
             entries: LiveTVLineupFilter.narrow(input.lineup, rows.entries, keepIDs: input.keepIDs),
-            viewerScopeID: rows.viewerScopeID)
+            viewerScopeID: rows.viewerScopeID, programs: rows.programs)
     }
 
     /// Remembers what one source's whole list held and left out (the sheet's counts, Search) and logs how the cut went.
@@ -900,7 +921,13 @@ public final class LiveTVPrototypeImportModel {
         if let prepared, prepared.inputs == inputs {
             (channels, channelIDs) = (prepared.channels, prepared.channelIDs)
         } else {
-            channels = playlists.flatMap { $0.1.channels } + servers.flatMap(\.channels) + generatedChannels
+            // A saved single-server lineup is already in publication order. Keep its
+            // storage for the model's subsequent unchanged-lineup checks.
+            if playlists.isEmpty, servers.count == 1, generatedChannels.isEmpty {
+                channels = servers[0].channels
+            } else {
+                channels = playlists.flatMap { $0.1.channels } + servers.flatMap(\.channels) + generatedChannels
+            }
             channelIDs = Set(channels.map(\.id))
         }
         guard channelIDs.count == channels.count else { throw LiveTVPrototypeDataError.duplicateChannelID }
@@ -916,12 +943,16 @@ public final class LiveTVPrototypeImportModel {
         playlistSourceIDByChannel = Dictionary(uniqueKeysWithValues: playlists.flatMap { sourceID, playlist in
             playlist.channels.map { ($0.id, sourceID) }
         })
-        serverChannelReferences = servers.reduce(into: [:]) { result, catalog in
-            result.merge(catalog.references) { current, _ in current }
+        if servers.count == 1 {
+            serverChannelReferences = servers[0].references
+        } else {
+            serverChannelReferences = servers.reduce(into: [:]) { result, catalog in
+                result.merge(catalog.references) { current, _ in current }
+            }
         }
-        configuredSourceIDByChannel = playlistSourceIDByChannel.merging(
-            serverChannelReferences.mapValues(\.sourceID)
-        ) { current, _ in current }
+        let serverIDs = serverChannelReferences.mapValues(\.sourceID)
+        configuredSourceIDByChannel = playlistSourceIDByChannel.isEmpty ? serverIDs
+            : playlistSourceIDByChannel.merging(serverIDs) { current, _ in current }
         for channel in generatedChannels { configuredSourceIDByChannel[channel.id] = channel.configuredSourceID }
         do {
             try publishGuides(into: model)
@@ -944,21 +975,37 @@ public final class LiveTVPrototypeImportModel {
         serverSources.contains { $0.source.isEnabled && cachedServerCatalogs[$0.id]?.isProvisional == true }
     }
 
+    /// Overlap the sealed file read with mounting the guide. Only restoreLastSeen may admit the result.
+    public func prefetchLastSeen() {
+        guard lastSeenRead == nil, let lastSeenStore, catalogIsAuthorized(),
+              cachedServerCatalogs.isEmpty, cachedPlaylists.isEmpty else { return }
+        lastSeenRead = Task.detached(priority: .userInitiated) { await lastSeenStore.load() }
+    }
+
     /// Shows the rows that were on screen last time, so opening Live TV does not wait for the
     /// lineup. Only an empty guide is seeded; each source's lineup replaces its rows when read.
     private func restoreLastSeen(into model: LiveTVPrototypeModel) async {
-        guard let lastSeenStore, model.channels.isEmpty, cachedServerCatalogs.isEmpty,
-              cachedPlaylists.isEmpty else { return }
+        let read = lastSeenRead
+        lastSeenRead = nil
+        guard let lastSeenStore, model.channels.isEmpty, cachedPlaylists.isEmpty else { return }
+        let remount = !cachedServerCatalogs.isEmpty
+        if remount {
+            guard !showsLastSeenRows, generatedChannels.isEmpty, retainedRows != nil,
+                  sourceChannels.count > LiveTVLastSeenSnapshot.maximumChannels else { return }
+        }
         let started = Date()
         let request = serverRevision
         let authorizations = Dictionary(uniqueKeysWithValues: configuration.servers.filter(\.isEnabled).compactMap { source in
             authorizedContext(for: source).map { (source.id, $0.authorizationID) }
         })
         openTrace("lastSeen.readBegin")
-        let saved = await lastSeenStore.load()
+        let saved: LiveTVLastSeenSnapshot?
+        if remount { saved = retainedRows }
+        else if let read { saved = await read.value }
+        else { saved = await lastSeenStore.load() }
         openTrace("lastSeen.readDone")
         guard let saved, request == serverRevision, !Task.isCancelled, model.channels.isEmpty,
-              cachedServerCatalogs.isEmpty, ensureCatalogAuthorization(into: model) else { return }
+              (remount || cachedServerCatalogs.isEmpty), ensureCatalogAuthorization(into: model) else { return }
         var restored: [String: LiveTVServerCatalog] = [:]
         let lineup = serverLineupInput(model)
         for source in configuration.servers where source.isEnabled {
@@ -968,10 +1015,34 @@ public final class LiveTVPrototypeImportModel {
                   let catalog = LiveTVServerCatalog(
                     lastSeen: narrowingToLineup(savedRows, lineup), source: source, context: context, now: model.now)
             else { continue }
+            if remount {
+                guard let current = cachedServerCatalogs[source.id], current.kind == context.kind,
+                      current.authorizationID == context.authorizationID, current.viewerScopeID == context.viewerScopeID,
+                      catalog.references.keys.allSatisfy({ current.references[$0] != nil }) else { return }
+            }
             restored[source.id] = catalog
         }
         guard !restored.isEmpty else { return }
         openTrace("lastSeen.catalogBuilt")
+        if remount {
+            // The import owner already has the complete lineup and its references. Seed only the
+            // new presentation, without replacing those caches or claiming complete logo coverage.
+            let rows = configuration.servers.compactMap { restored[$0.id] }
+            let channels = rows.flatMap(\.channels)
+            let programs = rows.flatMap(\.programs)
+            beforeCatalogPublication?(configuration, channels)
+            guard ensureCatalogAuthorization(into: model) else { return }
+            do {
+                try model.replaceCatalog(channels: channels, programs: programs, isCompleteLineup: false)
+            } catch { return }
+            model.setKnownGuideChannels(Set(programs.map(\.channelID)))
+            guideRestoration = GuideRestoration(viewport: Self.restorableViewport(saved.viewport, in: model), retained: true)
+            openTrace("lastSeen.published")
+            // The import's unchanged-input shortcut cannot prepare a fresh presentation model.
+            // Build its full indexes while the bounded rows are visible, before playlist publication.
+            await model.prepareCatalog(channels: sourceChannels)
+            return
+        }
         cachedServerCatalogs = restored
         // Aggregate counts lack source/filter/viewer provenance. Derive browsing from
         // the admitted rows under today's filters rather than exposing saved categories.
@@ -982,7 +1053,7 @@ public final class LiveTVPrototypeImportModel {
             return
         }
         openTrace("lastSeen.published")
-        restoredGuideViewport = Self.restorableViewport(saved.viewport, in: model)
+        guideRestoration = GuideRestoration(viewport: Self.restorableViewport(saved.viewport, in: model), retained: false)
         HandoffDiagnostics.emit(
             "LIVE_TV event=lastSeenRows channels=\(model.channels.count) elapsed=\(HandoffDiagnostics.ms(started))")
     }
@@ -1025,7 +1096,7 @@ public final class LiveTVPrototypeImportModel {
     @discardableResult
     public func saveLastSeen(from model: LiveTVPrototypeModel) -> Task<Void, Never>? {
         lastSeenSaveTask?.cancel()
-        guard let lastSeenStore, catalogIsAuthorized(), !showsLastSeenRows else { return nil }
+        guard let lastSeenStore, catalogIsAuthorized(), !showsLastSeenRows, !isPresentingRetainedRows else { return nil }
         let write = lastSeenStore.prepareSave()
         let request = serverRevision
         let configuration = configuration
@@ -1099,6 +1170,7 @@ public final class LiveTVPrototypeImportModel {
                       return current.authorizationID == catalog.authorizationID
                           && current.viewerScopeID == catalog.viewerScopeID
                   }) else { return }
+            self.retainedRows = snapshot
             await write(snapshot)
         }
         lastSeenSaveTask = task
@@ -1200,7 +1272,7 @@ public final class LiveTVPrototypeImportModel {
         )
         #endif
         openTrace("publish.replaced")
-        if !showsLastSeenRows { restoredGuideViewport = nil }
+        if isPresentingRetainedRows || !showsLastSeenRows { guideRestoration = nil }
         model.setProvisionalBrowse(nil)
         let pendingNativeChannels = serverSources.filter {
             $0.source.isEnabled && $0.availability?.supportsGuide == true && $0.guideFailure != .permissionDenied
@@ -1740,6 +1812,10 @@ public final class LiveTVPrototypeImportModel {
     func ensureCatalogAuthorization(into model: LiveTVPrototypeModel) -> Bool {
         guard !catalogIsAuthorized() else { return true }
         lastSeenSaveTask?.cancel()
+        lastSeenRead?.cancel()
+        lastSeenRead = nil
+        retainedRows = nil
+        guideRestoration = nil
         revision &+= 1
         reloadGeneration &+= 1
         windowRevision &+= 1

@@ -414,6 +414,14 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     /// have no single media file.
     public var mediaInfo: MediaSourceMetadata?
 
+    /// A catalog read can omit file choices. Only a matching viewer/item revision
+    /// can reuse previously resolved choices for display, never to authorize Play.
+    public enum FilePresentationEvidence: Codable, Hashable, Sendable {
+        case catalog(String)
+        case resolved(String)
+    }
+    public var filePresentationEvidence: FilePresentationEvidence?
+
     /// The `Account.id` this item was fetched from, stamped by the Home/Search
     /// aggregator when content from several providers is merged into one row.
     ///
@@ -553,7 +561,8 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     /// from a remote/Tailscale library still plays from a same-LAN copy when one
     /// exists. `false` for every non-picked item (Home / Search / auto default).
     public var explicitSourceSelection: Bool
-    /// Transient proof of a manual file choice, separate from a pinned server or edition.
+    /// Transient proof of a manual file choice. For a single-file edition, the
+    /// account and item identify the file without a provider media-source ID.
     public var explicitVersionSelection: Bool = false
     public init(
         id: String,
@@ -745,7 +754,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         case discoverySources
         case discoveryURLs
         case allowsTitleBasedMetadataMatching
-        case artworkSelections, mediaInfo
+        case artworkSelections, mediaInfo, filePresentationEvidence
         case availability, locallyValidatedPlayableSource
         case downloadProgress, hasRequestDownloadActivity
         case sourceAccountID, artworkSourceAccountIDsByURL, artworkMetadataSourcesByURL
@@ -878,6 +887,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         downloadProgress = try container.decodeIfPresent(Double.self, forKey: .downloadProgress)
         hasRequestDownloadActivity = try container.decodeIfPresent(Bool.self, forKey: .hasRequestDownloadActivity)
         mediaInfo = try container.decodeIfPresent(MediaSourceMetadata.self, forKey: .mediaInfo)
+        filePresentationEvidence = try container.decodeIfPresent(FilePresentationEvidence.self, forKey: .filePresentationEvidence)
         sourceAccountID = try container.decodeIfPresent(String.self, forKey: .sourceAccountID)
         artworkLookupSubject = try container.decodeIfPresent(ArtworkLookupSubject.self, forKey: .artworkLookupSubject)
         artworkSourceAccountIDsByURL = try container.decodeIfPresent(
@@ -1322,11 +1332,12 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
                $0.id == versionID || $0.playbackMediaSourceID == versionID
            }) {
             copy.selectedVersionID = selected.playbackMediaSourceID
+            copy.explicitVersionSelection = explicit
             if let metadata = selected.sourceMetadata { copy.mediaInfo = metadata }
         } else {
             copy.selectedVersionID = nil
+            copy.explicitVersionSelection = false
         }
-        copy.explicitVersionSelection = explicit && copy.selectedVersionID != nil
         // Keep proof of an explicit target through the later live-source router,
         // even when the identity index has not learned this physical edition yet.
         if explicit, !copy.sources.contains(where: { $0.id == source.id }) {

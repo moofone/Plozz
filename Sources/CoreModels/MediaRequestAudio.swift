@@ -17,10 +17,10 @@ public enum MediaRequestAudio: String, CaseIterable, Codable, Hashable, Sendable
 
     public var id: String { rawValue }
 
-    /// Menu and settings name.
-    public var title: LocalizedStringResource {
+    /// The audio-format brand shown verbatim, or `nil` for ``bestAvailable``.
+    public var formatName: String? {
         switch self {
-        case .bestAvailable: "Best Available"
+        case .bestAvailable: nil
         case .dolbyAtmos: "Dolby Atmos"
         case .trueHD: "TrueHD"
         case .dtsX: "DTS:X"
@@ -28,16 +28,9 @@ public enum MediaRequestAudio: String, CaseIterable, Codable, Hashable, Sendable
         }
     }
 
-    /// Short form after "Request" / "Requested"; `nil` for ``bestAvailable``,
-    /// which keeps today's plain label.
-    public var shortTitle: LocalizedStringResource? {
-        switch self {
-        case .bestAvailable: nil
-        case .dolbyAtmos: "Atmos"
-        case .trueHD: "TrueHD"
-        case .dtsX: "DTS:X"
-        case .dtsHDMA: "DTS-HD MA"
-        }
+    /// Compact brand name for the action pill and open request status.
+    public var shortFormatName: String? {
+        self == .dolbyAtmos ? "Atmos" : formatName
     }
 
     /// Whether a Radarr quality profile named `profileName` is this format's

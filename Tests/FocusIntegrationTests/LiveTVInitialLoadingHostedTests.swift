@@ -11,6 +11,119 @@ import XCTest
 
 @MainActor
 final class LiveTVInitialLoadingHostedTests: XCTestCase {
+    func testGlassGuideKeepsArtworkAndLogosOutOfTheHeroAndNeverMovesTheText() async throws {
+        let size = CGSize(width: 320, height: 180)
+        func png(_ color: UIColor) throws -> Data {
+            try XCTUnwrap(UIGraphicsImageRenderer(size: size).image { context in
+                color.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }.pngData())
+        }
+        let server = try LibraryArtworkServer(images: ["programme": png(.blue), "logo": png(.red)])
+        defer { server.stop() }
+        let port = try await server.start()
+        let art = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/programme/\(UUID())"))
+        let logo = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/logo/\(UUID())"))
+        for url in [art, logo] {
+            let decoded = await ArtworkImageCache.shared.image(for: url, variant: .original)
+            XCTAssertNotNil(decoded)
+        }
+        let channel = LiveTVPrototypeChannel(id: "city", number: 1, name: "City News", category: "Local",
+                                             symbol: "tv", accent: 0, source: .iptv, tagline: "", logoURL: logo)
+        let layout = PrototypePreviewLayout(size: CGSize(width: 1920, height: 1080))
+        let now = Date()
+        var firstTextBounds: [CGRect]?
+        let glass = PrototypeGlassHeroInputs(headingTitle: "My Channels", headingCount: "1",
+            isHeadingOpen: false, openHeading: {}, isPlaying: false, now: now, isFavorite: false,
+            toggleFavorite: {}, info: {})
+        for url in [art as URL?, nil, logo] {
+            let program = LiveTVPrototypeProgram(id: "news", channelID: channel.id, title: "Evening News", subtitle: "",
+                start: now, end: now.addingTimeInterval(1800), details: .init(artworkURL: url))
+            let hero = PrototypePreviewHero(channel: channel, program: program, layout: layout, watch: {}, glass: glass)
+                .environment(\.themePalette, .dark).environment(\.colorScheme, .dark).background(.black)
+            let image = try XCTUnwrap(ImageRenderer(content: hero).cgImage)
+            // The glass hero leaves the area above the heading clear for the playing picture.
+            let point = CGPoint(x: layout.heroArtworkSize.width / 2, y: layout.heroHeight / 3)
+            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            func sample(_ image: CGImage) throws -> (red: UInt8, blue: UInt8) {
+                let pixel = try XCTUnwrap(image.cropping(to: CGRect(origin: point, size: CGSize(width: 1, height: 1))))
+                context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let rgb = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+                return (rgb[0], rgb[2])
+            }
+            let pixel = try sample(image)
+            XCTAssertLessThan(pixel.red, 10, "A logo must never fill the glass hero.")
+            XCTAssertLessThan(pixel.blue, 10)
+            if url == art {
+                // Positive control: the same programme still renders in the artwork-bearing info bar.
+                let bar = PrototypePreviewHero(channel: channel, program: program, layout: layout, watch: {})
+                    .environment(\.themePalette, .dark).background(.black)
+                let control = try sample(XCTUnwrap(ImageRenderer(content: bar).cgImage))
+                XCTAssertGreaterThan(control.blue, 220)
+            }
+            let request = VNRecognizeTextRequest()
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            let bounds = try XCTUnwrap(request.results).filter { $0.boundingBox.midX > 0.5 }.map(\.boundingBox)
+            XCTAssertFalse(bounds.isEmpty)
+            if let firstTextBounds { XCTAssertEqual(bounds, firstTextBounds) } else { firstTextBounds = bounds }
+            XCTAssertEqual(CGFloat(image.height), layout.heroHeight, accuracy: 1)
+        }
+    }
+
+    func testGuideHeroEndsAtItsLastVisibleLineWithOrWithoutListings() throws {
+        let channel = LiveTVPrototypeChannel(id: "city", number: 1, name: "City News", category: "Local",
+                                             symbol: "tv", accent: 0, source: .iptv, tagline: "")
+        let now = Date()
+        let layout = PrototypePreviewLayout(size: CGSize(width: 1920, height: 1080), glass: .hd1080)
+        let glass = PrototypeGlassHeroInputs(headingTitle: "My Channels", headingCount: "1",
+            isHeadingOpen: false, openHeading: {}, isPlaying: false, now: now, isFavorite: false,
+            toggleFavorite: {}, info: {})
+        func program(_ summary: String?, upcoming: Bool = false) -> LiveTVPrototypeProgram {
+            let start = upcoming ? now.addingTimeInterval(1800) : now
+            return .init(id: "news", channelID: channel.id, title: "Evening News", subtitle: "",
+                         start: start, end: start.addingTimeInterval(1800), details: .init(description: summary))
+        }
+        let longSummary = "The evening edition visits local neighborhoods for a closer look at the stories making news across the city today."
+        for listing in [nil, program(nil), program("News from across the city."), program(longSummary),
+                        program(nil, upcoming: true)] {
+            let hero = PrototypePreviewHero(channel: channel, program: listing, layout: layout, watch: {}, glass: glass)
+                .environment(\.liveTVGlassLayout, layout.glass)
+                .environment(\.themePalette, .dark)
+                .environment(\.colorScheme, .dark)
+                .background(.black)
+            let image = try XCTUnwrap(ImageRenderer(content: hero).cgImage)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.minimumTextHeight = 0.01
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            // Only the right column belongs to the programme; the left heading shares the action row.
+            let lines = try XCTUnwrap(request.results).filter { $0.boundingBox.midX > 0.5 }
+            let text = lines.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            XCTAssertTrue(text.contains(listing?.title ?? "No guide information"), text)
+            if let summary = listing?.details?.description {
+                XCTAssertTrue(text.contains(String(summary.prefix(20))), text)
+            }
+            if let listing {
+                let timing = listing.start > now ? ":" : "30m left"
+                XCTAssertTrue(text.contains(timing), "Programme timing must remain visible: \(text)")
+            }
+            // Vision measures up from the bottom. Watch ends the glass hero; the last metadata
+            // line sits 26 points above its 60-point row, even when the summary wraps.
+            let height = CGFloat(image.height)
+            let watch = try XCTUnwrap(lines.first { $0.topCandidates(1).first?.string.contains("Watch") == true }, text)
+            let rowBottom = PrototypeGlassHero.bottomInset(layout.glass)
+            let rowHeight = layout.glass.ui(PrototypeGlassHero.buttonHeight)
+            XCTAssertLessThan(abs(watch.boundingBox.midY * height - rowBottom - rowHeight / 2), 16, text)
+            let metadata = lines.filter { $0.boundingBox.midY * height > rowBottom + rowHeight }
+            let lastInk = try XCTUnwrap(metadata.map(\.boundingBox.minY).min(), text) * height
+            let gap = lastInk - (rowBottom + rowHeight + layout.glass.ui(26))
+            XCTAssertLessThan(abs(gap), 16, text)
+            XCTAssertEqual(CGFloat(image.height), layout.heroHeight, accuracy: 1,
+                           "Changing metadata must not move the guide underneath.")
+        }
+    }
+
     func testSavedLibraryChannelsNeverShowSetupWhileTheirCatalogIsPending() async throws {
         try await exerciseLoading(pinned: false)
     }
@@ -160,15 +273,19 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
 
         try await cold.load()
         let deadline = ContinuousClock.now + .seconds(5)
+        // Vision sometimes lowercases the initial S on the glass guide's channel plate.
+        func showsSavedChannel(_ text: String) -> Bool {
+            text.localizedCaseInsensitiveContains("Saved movie channel") && text.contains("Fixture movie")
+        }
         var loaded = ""
         while ContinuousClock.now < deadline {
             await Task.yield()
             window.layoutIfNeeded()
             loaded = try text(in: window)
-            if loaded.contains("Saved movie channel") { break }
+            if showsSavedChannel(loaded) { break }
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTAssertTrue(loaded.contains("Saved movie channel"), loaded)
+        XCTAssertTrue(showsSavedChannel(loaded), loaded)
         XCTAssertFalse(loaded.contains("playlist or Xtream"), loaded)
         let content = XCTAttachment(image: DetailTransitionSnapshot.image(of: window))
         content.name = "Live TV loaded layout"
@@ -251,7 +368,7 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]
         try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
     }
 
     private func foregroundScene() async throws -> UIWindowScene {

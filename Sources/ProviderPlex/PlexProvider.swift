@@ -7,7 +7,10 @@ import CoreNetworking
 /// Holds an authenticated `PlexClient` and maps Plex `Metadata`/`Directory`
 /// onto the provider-agnostic `CoreModels` types. Feature modules depend only on
 /// `MediaProvider`; this is the single place Plex specifics live.
-public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProviding, AuthenticatedHTTPOriginProviding, ServerAddressUpdating {
+public struct PlexProvider: DownloadVersionBatchProviding, LibraryCatalogCandidateProviding, AuthenticatedHTTPOriginProviding, ServerAddressUpdating {
+    public func downloadVersionItems(ids: [String]) async throws -> [MediaItem] {
+        try await libraryItems(ids: ids)
+    }
     public let kind: ProviderKind = .plex
     public let session: UserSession
     public let accountID: String
@@ -550,17 +553,19 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
     public func person(named name: String) async throws -> MediaPerson? { nil }
 
     public func items(withPerson personID: String, limit: Int) async throws -> [MediaItem] {
+        guard let (field, tagID) = Self.personFilter(for: personID) else { return [] }
+        return try await client.itemsWithPersonTag(
+            field: field, id: tagID, limit: limit
+        ).map(map(metadata:))
+    }
+
+    private static func personFilter(for personID: String) -> (String, String)? {
         let parts = personID.split(separator: ":", maxSplits: 1)
-        guard parts.count == 2 else { return [] }
+        guard parts.count == 2 else { return nil }
         let field = String(parts[0]).lowercased()
         let tagID = String(parts[1])
-        guard Self.personFilterFields.contains(field) else { return [] }
-        guard !tagID.isEmpty, tagID.allSatisfy(\.isNumber) else { return [] }
-        return try await client.itemsWithPersonTag(
-            field: field,
-            id: tagID,
-            limit: limit
-        ).map(map(metadata:))
+        guard personFilterFields.contains(field), !tagID.isEmpty, tagID.allSatisfy(\.isNumber) else { return nil }
+        return (field, tagID)
     }
 
     /// Plex's per-role filter fields, matching the kinds `map(people:)` emits.
@@ -704,15 +709,19 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
         return await stampExtras(metadata.map { map(metadata: $0) })
     }
 
-    public func libraryCandidates(titles: [String], kind: MediaItemKind) async throws -> [MediaItem] {
-        try Task.checkCancellation()
-        guard !titles.isEmpty else { return [] }
-        guard titles.count <= 20, titles.allSatisfy({ !$0.isEmpty }),
-              kind == .movie || kind == .series,
+    public func libraryCandidates(for items: [MediaItem], kind: MediaItemKind, excludingLibraries: [String]) async throws -> [MediaItem] {
+        guard items.count <= 20, kind == .movie || kind == .series,
               let type = Self.sectionType(forContainerKind: kind) else { throw AppError.invalidResponse }
+        let titles = Set(items.flatMap(\.catalogLookupTitles)).sorted()
         // PMS can report tmdb:// in the record but return nothing for that GUID
         // filter. Its comma-separated title filter finds candidate rating keys.
-        return try await client.libraryCandidates(titles: titles, type: type).map(map(metadata:))
+        var records: [MediaItem] = []
+        for start in stride(from: 0, to: titles.count, by: 20) {
+            try Task.checkCancellation()
+            let batch = Array(titles[start..<min(start + 20, titles.count)])
+            records += try await client.libraryCandidates(titles: batch, types: [type]).map(map(metadata:))
+        }
+        return records.filter { item in item.libraryID.map { !excludingLibraries.contains($0) } ?? true }
     }
 
     public func item(id: String) async throws -> MediaItem {
@@ -1143,24 +1152,174 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryTitleBatchProv
     // MARK: Search
 
     public func search(query: String, limit: Int) async throws -> [MediaItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        return try await client.search(query: trimmed, limit: limit)
-            .map(map(metadata:))
-            .filter { $0.kind == .movie || $0.kind == .series || $0.kind == .episode }
+        try await search(query: query, limit: limit, excludingLibraries: [])
     }
 
-    /// Plex search is global, but each result carries its owning `librarySectionID`
-    /// (mapped to `libraryID`), so app-wide disabled libraries are enforced by a
-    /// cheap post-filter. Results with no resolvable library stay visible
-    /// (fail-open) — no extra requests.
     public func search(query: String, limit: Int, excludingLibraries disabledLibraryIDs: [String]) async throws -> [MediaItem] {
-        let hits = try await search(query: query, limit: limit)
-        guard !disabledLibraryIDs.isEmpty else { return hits }
+        try await search(query: query, limit: limit, excludingLibraries: disabledLibraryIDs, includeCredits: false).items
+    }
+
+    public func searchIncludingCredits(query: String, limit: Int, excludingLibraries disabledLibraryIDs: [String]) async throws -> MediaSearchPage {
+        try await search(query: query, limit: limit, excludingLibraries: disabledLibraryIDs, includeCredits: true)
+    }
+
+    private func search(query: String, limit: Int, excludingLibraries disabledLibraryIDs: [String], includeCredits: Bool) async throws -> MediaSearchPage {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let budget = min(limit, 100)
+        guard !trimmed.isEmpty, budget > 0 else { return .init() }
         let disabled = Set(disabledLibraryIDs)
-        return hits.filter { item in
-            guard let libraryID = item.libraryID else { return true } // fail-open
-            return !disabled.contains(libraryID)
+        func eligible(_ dto: PlexMetadata) -> Bool {
+            guard dto.type == "movie" || dto.type == "show" || dto.type == "episode",
+                  dto.ratingKey?.isEmpty == false else { return false }
+            guard !disabled.isEmpty else { return true }
+            guard let section = dto.librarySectionID, section > 0 else { return false }
+            return !disabled.contains(String(section))
+        }
+
+        func exact(_ row: PlexMetadata) -> Bool {
+            [row.title, row.originalTitle].contains { $0?.caseInsensitiveCompare(trimmed) == .orderedSame }
+        }
+
+        func leadingTitle(_ row: PlexMetadata) -> Bool {
+            [row.title, row.originalTitle].compactMap { $0 }.contains { title in
+                guard let end = title.range(of: trimmed, options: [.anchored, .caseInsensitive, .diacriticInsensitive])?.upperBound
+                else { return false }
+                return end == title.endIndex || (!title[end].isLetter && !title[end].isNumber)
+            }
+        }
+
+        let perHub = min(24, (budget + 1) / 2)
+        var lanes: [[PlexMetadata]] = []
+        var present = Set<String>()
+        var crowded = Set<String>()
+        var truncated = false
+        let term = LibrarySearchQuery(trimmed)
+        var people: [(field: String, id: Int, person: MediaPerson)] = []
+        if let hubs = try await client.searchHubs(query: trimmed, limitPerHub: perHub) {
+            for hub in hubs {
+                if includeCredits, term.canSearchCredits, let type = hub.type, Self.personFilterFields.contains(type) {
+                    for tag in (hub.Directory ?? []).compactMap(\.personTag) {
+                        guard let id = tag.id, id > 0, let name = tag.tag, term.matchesPerson(name) else { continue }
+                        people.append((type, id, MediaPerson(id: "\(type):\(id)", name: name, kind: type,
+                                                             imageURL: personImageURL(tag.thumb), externalID: tag.tagKey)))
+                    }
+                }
+                guard let type = hub.type, ["movie", "show", "episode"].contains(type) else { continue }
+                present.insert(type)
+                var rows = hub.Metadata ?? []
+                var reported = rows.count
+                if type == "show", let directories = hub.Directory {
+                    rows += directories.compactMap(\.show)
+                    reported += directories.count
+                }
+                let accepted = rows.filter { $0.type == type && eligible($0) }
+                let full = hub.more == true || reported >= perHub || (hub.size ?? 0) > reported
+                if full || accepted.count < reported { crowded.insert(type) }
+                truncated = truncated || full
+                lanes.append(accepted)
+            }
+        }
+
+        var seen = Set<String>()
+        var candidates: [PlexMetadata] = []
+        func admit(_ rows: [PlexMetadata]) {
+            for row in rows {
+                if let id = row.ratingKey, seen.insert(id).inserted { candidates.append(row) }
+            }
+        }
+        // Per-type admission order breaks ties; do not cut away a later exact
+        // result before the shared search ranker has seen the whole native pool.
+        admit(HomeContentPager.interleave(lanes))
+        let usesLegacy = candidates.isEmpty
+        var flatMayOmitTitles = false
+        if usesLegacy {
+            // This is the primary response on an older server. Its errors must
+            // reach the caller, not turn into a successful empty search.
+            let flat = try await client.search(query: trimmed, limit: budget * 2)
+            admit(flat.filter(eligible))
+            flatMayOmitTitles = !flat.isEmpty && (flat.count >= budget || flat.count > candidates.count
+                || !candidates.contains(where: exact))
+            for row in candidates where ![row.title, row.originalTitle].contains(where: {
+                $0?.range(of: trimmed, options: [.anchored, .caseInsensitive]) != nil
+            }) {
+                if let type = row.type { crowded.insert(type) }
+            }
+        }
+
+        // A short hub page is not proof of title coverage: PMS can return a
+        // series, its episodes and incidental metadata hits but omit the films.
+        let titleRows = candidates.filter { $0.type == "movie" || $0.type == "show" }
+        let recoverTitleOrder = trimmed.count >= 3 && (!titleRows.contains(where: exact)
+            || (!usesLegacy && titleRows.contains { $0.type == "movie" && leadingTitle($0) }
+                && titleRows.contains { $0.type == "show" && leadingTitle($0) }))
+        let reserveTypes = [("movie", 1), ("show", 2)].filter { type, _ in
+            let atRisk = crowded.contains(type) || (!present.contains(type) && !crowded.isEmpty) || flatMayOmitTitles
+            return recoverTitleOrder || (atRisk && !titleRows.contains { $0.type == type && exact($0) })
+        }
+        // Share one title page on sparse modern responses. Keep separate budgets
+        // on crowded or legacy feeds so one type cannot hide the other.
+        let pages = !usesLegacy && crowded.isEmpty ? [reserveTypes] : reserveTypes.map { [$0] }
+        var titleOrder: [String: Int] = [:]
+        for types in pages where !types.isEmpty {
+            guard let reserve = try await optionalSearchPage({
+                try await client.libraryCandidates(titles: [trimmed], types: types.map(\.1))
+            }) else { continue }
+            // Some servers broaden/ignore filters (including comma-separated
+            // titles). Never accept the request parameters as proof of a hit.
+            for (type, _) in types {
+                let matches = reserve.filter { $0.type == type && eligible($0) && (recoverTitleOrder ? leadingTitle($0) : exact($0)) }
+                if recoverTitleOrder {
+                    for row in matches {
+                        if let id = row.ratingKey, titleOrder[id] == nil { titleOrder[id] = titleOrder.count }
+                    }
+                }
+                admit(matches)
+            }
+        }
+        if !usesLegacy, truncated, candidates.count < budget {
+            if let flat = try await optionalSearchPage({ try await client.search(query: trimmed, limit: budget * 2) }) {
+                admit(flat.filter(eligible))
+            }
+        }
+        try Task.checkCancellation()
+        if !titleOrder.isEmpty {
+            // Keep the richer hub record for a duplicate, but use title-page
+            // order rather than hub interleaving to break equal-strength ties.
+            candidates.sort { (titleOrder[$0.ratingKey ?? ""] ?? .max) < (titleOrder[$1.ratingKey ?? ""] ?? .max) }
+        }
+        var items = candidates.map(map(metadata:))
+        for (field, id, person) in people.prefix(4) {
+            try Task.checkCancellation()
+            guard let credits = try await optionalSearchPage({
+                try await client.itemsWithPersonTag(field: field, id: String(id), limit: budget)
+            }) else { continue }
+            for dto in credits where eligible(dto) {
+                var item = map(metadata: dto)
+                if !item.people.contains(where: { $0.id == person.id }) { item.people.append(person) }
+                if let index = items.firstIndex(where: { $0.id == item.id }) {
+                    if !items[index].people.contains(where: { $0.id == person.id }) { items[index].people.append(person) }
+                    items[index].providerIDs.merge(item.providerIDs) { first, _ in first }
+                } else { items.append(item) }
+            }
+        }
+        if includeCredits {
+            var page = MediaSearchPage(candidates: items, query: term, limit: budget, personRecords: people.map(\.person))
+            // A title's name-only Role is a display credit, not a second navigable person.
+            page.people.removeAll { Self.personFilter(for: $0.id) == nil }
+            return page
+        }
+        return .init(items: Array(term.ranked(items).prefix(budget)))
+    }
+
+    /// Once the native read succeeds, an unavailable optional capability may
+    /// reduce recall, not erase native results. Access, rate limits and
+    /// cancellation still stop the entire request.
+    private func optionalSearchPage(_ load: () async throws -> [PlexMetadata]) async throws -> [PlexMetadata]? {
+        do {
+            return try await load()
+        } catch AppError.notFound, AppError.invalidResponse, AppError.decoding, AppError.serverUnreachable {
+            try Task.checkCancellation()
+            return nil
         }
     }
 

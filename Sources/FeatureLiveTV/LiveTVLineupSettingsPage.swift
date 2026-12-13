@@ -20,7 +20,7 @@ public struct LiveTVLineupSettingsLink: View {
     public var body: some View {
         SettingsSectionGroup("My Channels") {
             Button { isPresented = true } label: {
-                SettingsRowLabel(icon: "slider.horizontal.3", title: Text(verbatim: LiveTVFilterOption.setUp.title), secondary: {
+                SettingsRowLabel(icon: "slider.horizontal.3", title: Text(LiveTVFilterOption.setUp.title), secondary: {
                     LiveTVLineupSummary(lineup: lineup)
                 }, trailing: {
                     LiveTVSourceChevron()
@@ -42,24 +42,24 @@ public struct LiveTVLineupSettingsLink: View {
 /// "Canada, United States, France +2 more · 13,204 channels": the countries that are on, as many as fit on one line.
 struct LiveTVLineupSummary: View {
     let lineup: LiveTVLineupState
+    @Environment(\.locale) private var locale
 
     var body: some View {
         let countries = lineup.sections().first { $0.kind == .countries }?.chips.filter(\.isOn).map(\.title) ?? []
-        let channels = String(localized: "\(lineup.draftCount) channels")
+        let channels = LiveTVDisplayText.resolve("\(lineup.draftCount) channels", locale: locale)
+        let lines = Self.candidates(countries: countries, channels: channels, locale: locale)
         ViewThatFits(in: .horizontal) {
-            ForEach(Self.candidates(countries: countries, channels: channels), id: \.self) { line in
-                Text(verbatim: line).lineLimit(1)
+            ForEach(lines.indices, id: \.self) { index in
+                Text(verbatim: lines[index]).lineLimit(1)
             }
         }
     }
 
     /// Every country first, then one fewer each time with "+N more", down to the channel count alone.
-    static func candidates(countries: [String], channels: String) -> [String] {
-        guard !countries.isEmpty else { return [channels] }
-        return (1...countries.count).reversed().map { shown in
-            let rest = countries.count - shown
-            let names = countries.prefix(shown).formatted(.list(type: .and, width: .narrow))
-            let more = rest > 0 ? " " + String(localized: "+\(rest) more") : ""
+    static func candidates(countries: [String], channels: String, locale: Locale = .current) -> [String] {
+        countries.indices.map { omitted in
+            let names = countries.dropLast(omitted).formatted(.list(type: .and, width: .narrow).locale(locale))
+            let more = omitted > 0 ? " " + LiveTVDisplayText.resolve("+\(omitted) more", locale: locale) : ""
             return "\(names)\(more) · \(channels)"
         } + [channels]
     }

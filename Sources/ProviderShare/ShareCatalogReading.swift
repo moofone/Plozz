@@ -20,6 +20,9 @@ public protocol ShareCatalogReading: Sendable {
 
     /// Indexed search over catalog titles.
     func search(query: String, limit: Int) async -> [MediaItem]
+    func search(query: String, limit: Int, in libraries: [CatalogLibrary]) async -> [MediaItem]
+    func movieStudios(matching query: String) async throws -> [LibraryStudio]
+    func studioMovies(_ studio: LibraryStudio, page: PageRequest) async throws -> MediaPage
 
     /// One page of movies for the Movies grid.
     func movies(offset: Int, limit: Int) async -> [MediaItem]
@@ -72,6 +75,7 @@ public protocol ShareCatalogReading: Sendable {
     /// Defaulted, so a conformer with no cast to search (test doubles, readers
     /// built before this existed) reports none rather than failing to compile.
     func itemsWithPerson(id personID: String?, name: String, limit: Int) async -> [MediaItem]
+    func searchCreditTitles(query: String, limit: Int, libraries: [CatalogLibrary]) async -> [MediaItem]
 
     /// The default playable file rel-path for a logical movie key.
     func defaultMovieRelPath(forKey key: String) async -> String?
@@ -110,6 +114,16 @@ public protocol ShareCatalogReading: Sendable {
 extension ShareCatalogStore: ShareCatalogReading {}
 
 public extension ShareCatalogReading {
+    func movieStudios(matching query: String) async throws -> [LibraryStudio] { [] }
+    func studioMovies(_ studio: LibraryStudio, page: PageRequest) async throws -> MediaPage {
+        MediaPage(items: [], startIndex: page.startIndex, totalCount: 0)
+    }
+
+    func search(query: String, limit: Int, in libraries: [CatalogLibrary]) async -> [MediaItem] {
+        let enabled = Set(libraries.map(ShareCatalogID.library))
+        return await search(query: query, limit: limit).filter { $0.libraryID.map(enabled.contains) == true }
+    }
+
     func libraryQueryFacets(in library: CatalogLibrary) async throws -> LibraryQueryFacets { throw AppError.notFound }
     func libraryQueryEpisodes(in library: CatalogLibrary, offset: Int, limit: Int) async throws -> MediaPage { throw AppError.notFound }
     func movies(
@@ -131,6 +145,7 @@ public extension ShareCatalogReading {
 
     /// Default: no searchable cast.
     func itemsWithPerson(id personID: String?, name: String, limit: Int) async -> [MediaItem] { [] }
+    func searchCreditTitles(query: String, limit: Int, libraries: [CatalogLibrary]) async -> [MediaItem] { [] }
 
     func extras(ownerID: String) async -> [MediaExtra] { [] }
     func extra(fileID: String) async -> MediaExtra? { nil }

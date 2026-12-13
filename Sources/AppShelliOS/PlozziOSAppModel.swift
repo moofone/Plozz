@@ -44,6 +44,7 @@ final class PlozziOSAppModel {
     @ObservationIgnored private let detailCacheFactory = DetailSnapshotCacheFactory()
     @ObservationIgnored private var recentDetailArtwork: (scope: String, replay: ArtworkBitmapReplay)?
     let detailSchedules = PlozziOSDetailScheduleReplay()
+    let homeWidgets: PlozziOSHomeWidgetPublisher
 
     /// The cache for the active profile and its current servers. Switching profile
     /// or Plex Home user switches scope, so one household member never restores
@@ -838,8 +839,10 @@ final class PlozziOSAppModel {
         profileSetupCheckpoints: ProfileSetupCheckpointStore = .init(),
         seerService suppliedSeerService: SeerService? = nil,
         appLanguage: AppLanguageSettingsModel? = nil,
+        homeWidgetStore: HomeWidgetStore? = .shared,
         runtimeFeatureFlags: RuntimeFeatureFlags = .buildDefault
     ) {
+        self.homeWidgets = PlozziOSHomeWidgetPublisher(store: homeWidgetStore)
         self.profileSetupCheckpoints = profileSetupCheckpoints
         let offlineAvailable = runtimeFeatureFlags.isEnabled(.offlineMode) && OfflineMode.shared.isAvailable
         let offline = offlineAvailable && UserDefaults.standard.bool(forKey: OfflineMode.preferenceKey)
@@ -1100,6 +1103,7 @@ final class PlozziOSAppModel {
         }
         // Self-heal any stale server names (shared path with tvOS).
         accountsProviders.refreshServerNames()
+        accountsProviders.refreshProfilePhotos()
         if canEnterApp,
            !profiles.firstRunProfileSetupComplete {
             pendingFirstRunStep = .confirmProfile
@@ -1210,6 +1214,7 @@ final class PlozziOSAppModel {
         applyCrashReportingPreference()
         if !enabled {
             accountsProviders.refreshServerNames()
+            accountsProviders.refreshProfilePhotos()
             identityIndex.warmIdentityIndex()
             await ensureTrackersScopedToActiveProfile()
             retryWatchOutboxIfAllowed()
@@ -1815,6 +1820,7 @@ final class PlozziOSAppModel {
               !activeProfileNeedsUnlock, parentalSwitch == nil, lockedSwitch == nil,
               profileOnboardingStep == nil, profileOnboardingID == nil,
               pendingFirstRunStep == nil, plexHomeUsers.pendingPlexUserSelection == nil,
+              plexHomeUsers.pendingPlexPINRequest == nil,
               pendingLibrarySelection == nil else { return }
         let checkpoint = profileSetupCheckpoints.firstUnfinished(for: profiles.activeProfileID)
         guard profiles.activeProfile.needsSetup || checkpoint != nil || manualICloudSetup else { return }
@@ -2237,6 +2243,7 @@ final class PlozziOSAppModel {
     func refreshActiveProfileSettings() {
         settings = PlozziOSSettingsModel(
             namespace: profiles.activeNamespace,
+            retainingLocalSettingsFrom: settings,
             allowsDiscovery: { [profiles] in !profiles.activeProfile.isKids },
             isSeerrConfigured: { [seerService] in seerService.isConfigured }
         )
@@ -2851,7 +2858,6 @@ final class PlozziOSAppModel {
                 PlozzLog.app.error("iOS durable watch outbox write failed")
             },
             onServerStateApplied: { [weak self] mutation in
-                guard let refresh = MediaItemMutation(confirmedWatchMutation: mutation) else { return }
                 Task { @MainActor in
                     guard let self, self.profiles.activeProfileID == profileID else { return }
                     if let scope = mutation.serverScope {
@@ -2861,7 +2867,7 @@ final class PlozziOSAppModel {
                             )
                         } catch { return }
                     }
-                    refresh.post()
+                    mutation.postConfirmedWatchRefresh()
                 }
             },
             automaticRetryAllowed: { [weak self] in
@@ -3217,9 +3223,7 @@ final class PlozziOSAppModel {
         profile.name = name
         profile.avatarSymbol = draft.avatarSymbol
         profile.colorIndex = draft.colorIndex
-        profile.avatarImageURL = draft.avatarImageURL
-        profile.avatarEmoji = draft.avatarEmoji
-        profile.avatarEmojiColorIndex = draft.avatarEmojiColorIndex
+        draft.applyAvatar(to: &profile)
     }
 
     /// Creates or updates a profile from a shared `ProfileEditorView` draft —
@@ -3447,11 +3451,7 @@ final class PlozziOSAppModel {
                         guideAccountIDs.append(account.id)
                     }
                 }
-                if account.server.provider == .plex {
-                    if try isConnectingFirstProfileSource || accountsProviders.needsPlexConnectionDecision(for: account.id) {
-                        addedAccounts.append(account)
-                    }
-                } else {
+                if !addedAccounts.contains(where: { $0.id == account.id }) {
                     addedAccounts.append(account)
                 }
             }
@@ -3470,7 +3470,8 @@ final class PlozziOSAppModel {
             if isFirstRun, let account = addedAccounts.first, account.server.provider != .plex {
                 profiles.seedDefaultProfileIdentity(
                     name: account.userName,
-                    avatarImageURL: account.avatarURL?.absoluteString
+                    avatarImageURL: account.avatarURL?.absoluteString,
+                    photoSource: account.server.provider.suppliesProfilePhoto ? .init(accountID: account.id) : nil
                 )
             }
             if !completesAdditionalIdentity {
@@ -3497,7 +3498,9 @@ final class PlozziOSAppModel {
     }
 
     @discardableResult
-    func selectPlexUserDuringOnboarding(_ user: PlexHomeUser, addAllProfiles: Bool) -> Bool {
+    func selectPlexUserDuringOnboarding(
+        _ user: PlexHomeUser, addAllProfiles: Bool, profileChoices: [String: String] = [:]
+    ) -> Bool {
         let setupOwner = profileSetupOwnsSourcePresentation ? profileOnboardingID : nil
         guard let pending = plexHomeUsers.pendingPlexUserSelection else { return false }
         if isConnectingFirstProfileSource, let setupOwner {
@@ -3506,7 +3509,7 @@ final class PlozziOSAppModel {
                   Set(plexHomeUsers.stagedSetupAccounts(matching: refs, for: setupOwner).map(\.id)) == Set(pending.applyToAccountIDs)
             else { return false }
         }
-        guard plexHomeUsers.selectOnboardingUser(user, addAllProfiles: addAllProfiles),
+        guard plexHomeUsers.selectOnboardingUser(user, addAllProfiles: addAllProfiles, profileChoices: profileChoices),
               let profileID = plexHomeUsers.importedOnboardingProfileID(for: user) else { return false }
         selectProfileForPlexOnboarding(profileID) { [weak self] in
             guard let self, plexHomeUsers.pendingPlexUserSelection?.id == pending.id,
@@ -3517,8 +3520,8 @@ final class PlozziOSAppModel {
         return true
     }
 
-    func importPlexHomeProfilesDuringOnboarding() -> PlexHomeProfileImportResult {
-        plexHomeUsers.importOnboardingProfiles()
+    func importPlexHomeProfilesDuringOnboarding(profileChoices: [String: String] = [:]) -> PlexHomeProfileImportResult {
+        plexHomeUsers.importOnboardingProfiles(profileChoices: profileChoices)
     }
 
     private func finishPlexUserOnboarding(_ pending: PlexHomeUsersModel.PendingPlexUserSelection) {
@@ -3636,7 +3639,9 @@ final class PlozziOSAppModel {
             )
             return
         }
-        let request = plexHomeUsers.beginOnboarding(accountIDs: plexAccounts.map(\.id), forNewProfile: isConnectingFirstProfileSource)
+        let intent: PlexHomeUsersModel.OnboardingIntent = isConnectingFirstProfileSource ? .profileSetup
+            : isManagedServerPresentationActive ? .addSource : .restoreConnections
+        let request = plexHomeUsers.beginOnboarding(accountIDs: plexAccounts.map(\.id), intent: intent)
         Task {
             do {
                 let route = try await plexHomeUsers.prepareOnboarding(
@@ -3662,7 +3667,8 @@ final class PlozziOSAppModel {
                 case .libraries(let ids):
                     if let setupOwner { profileSetupCheckpoints.clearStagedPlexAccounts(for: setupOwner) }
                     if beginsFirstRun {
-                        profiles.seedDefaultProfileIdentity(name: first.userName, avatarImageURL: first.avatarURL?.absoluteString)
+                        profiles.seedDefaultProfileIdentity(name: first.userName, avatarImageURL: first.avatarURL?.absoluteString,
+                                                            photoSource: .init(accountID: first.id))
                     }
                     scheduleLibrarySelection(accountIDs: ids, beginsFirstRun: beginsFirstRun)
                 }

@@ -26,6 +26,39 @@ final class SettingsInteractionTests: XCTestCase {
         verifyNavigationRetention(directPresentation: false)
     }
 
+    func testReselectingSearchFocusesTheExistingField() {
+        for opaque in [false, true] {
+            launchNavigation(arguments: ["--navigation-scroll-fixture"] + (opaque ? ["--opaque-navigation"] : []))
+            let search = app.buttons.matching(NSPredicate(format: "label == %@", "Search")).firstMatch
+            XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+            search.tap()
+            let field = app.textFields["Search your libraries"]
+            XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            search.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+            field.typeText("navigation")
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: 40)).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+            search.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(field.value as? String, "navigation")
+            // The system keyboard covers the compact native tab bar.
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: 40)).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+            app.buttons.matching(NSPredicate(format: "label == %@", "Downloads")).firstMatch.tap()
+            XCTAssertTrue(app.buttons["Download Settings"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+            search.tap()
+            XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            XCTAssertEqual(field.value as? String, "navigation")
+            app.terminate()
+        }
+    }
+
     func testRetappingNavigationScrollsThePageToTopWithoutResettingOtherTabs() throws {
         for opaque in [false, true] {
             launchNavigation(arguments: ["--navigation-scroll-fixture"] + (opaque ? ["--opaque-navigation"] : []))
@@ -65,6 +98,9 @@ final class SettingsInteractionTests: XCTestCase {
             XCTAssertEqual(searchFirst.frame.minY, searchY, accuracy: 2)
             XCTAssertEqual(field.value as? String, "navigation")
 
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: 40)).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
             movies.tap()
             let restored = app.staticTexts[retainedLabel].firstMatch
             XCTAssertTrue(restored.wait(for: \.isHittable, toEqual: true, timeout: 5))
@@ -813,13 +849,16 @@ final class SettingsInteractionTests: XCTestCase {
                 innerBack.tap()
                 XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
             } else {
-                let bar = app.navigationBars[title]
-                let heading = bar.staticTexts[title]
-                let avatar = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settings for ")).firstMatch
-                XCTAssertTrue(heading.exists && avatar.isHittable, app.debugDescription)
-                XCTAssertEqual(heading.frame.midY, back.frame.midY, accuracy: 6)
-                XCTAssertEqual(avatar.frame.midY, back.frame.midY, accuracy: 6)
-                XCTAssertFalse(app.buttons["search-settings-avatar"].exists)
+                let heading = app.staticTexts[title].firstMatch
+                let field = app.textFields["Search your libraries"]
+                XCTAssertTrue(heading.isHittable && field.isHittable, app.debugDescription)
+                XCTAssertGreaterThan(heading.frame.midY, back.frame.midY)
+                XCTAssertLessThan(heading.frame.maxY, field.frame.minY)
+                XCTAssertFalse(app.keyboards.firstMatch.exists)
+                field.tap()
+                field.typeText("Orbit")
+                XCTAssertTrue(app.buttons["search-result-account:navigation-library:orbit"].waitForExistence(timeout: 8),
+                              "A query typed inside More must reach the provider and display its matching movie.")
             }
             back.tap()
             XCTAssertTrue(app.navigationBars["More"].waitForExistence(timeout: 5), app.debugDescription)
@@ -964,6 +1003,42 @@ final class SettingsInteractionTests: XCTestCase {
         capture("five-explicit-pages")
     }
 
+    func testSearchLosesMoreBackButtonWhenSixTabsBecomeFive() throws {
+        launchNavigation(arguments: ["--libraries-in-more"])
+        try XCTSkipIf(app.windows.firstMatch.frame.width >= 600, "Requires compact More navigation.")
+        let more = app.tabBars.buttons["More"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5), app.debugDescription)
+        more.tap()
+        app.tables.cells.containing(.staticText, identifier: "Search").firstMatch.tap()
+        let back = app.buttons["more-navigation-back"]
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
+
+        app.tabBars.buttons["Downloads"].tap()
+        app.buttons["downloads-settings-avatar"].tap()
+        let screens = categoryButton("Screens & Navigation")
+        reveal(screens, settingsMenu: true)
+        screens.tap()
+        let navigation = button("App navigation")
+        reveal(navigation)
+        navigation.tap()
+        let liveTV = app.tables.cells.containing(.staticText, identifier: "Live TV").firstMatch
+        reveal(liveTV, fullyVisible: true)
+        liveTV.press(forDuration: 1)
+        app.buttons["Hide"].firstMatch.tap()
+        for title in ["App navigation", "Screens & Navigation"] {
+            app.navigationBars[title].buttons["BackButton"].tap()
+        }
+        app.buttons["Close"].tap()
+
+        let search = app.tabBars.buttons["Search"]
+        XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        XCTAssertFalse(more.exists)
+        if !search.isSelected { search.tap() }
+        XCTAssertTrue(app.textFields["Search your libraries"].waitForExistence(timeout: 5))
+        XCTAssertTrue(back.waitForNonExistence(timeout: 3), "Direct Search has no More list to return to.")
+        XCTAssertFalse(app.navigationBars.buttons["BackButton"].exists, "Search is the root of its own stack.")
+    }
+
     func testLibraryFromMoreKeepsItsTitleAndProfileBesideBack() throws {
         launchNavigation(arguments: ["--libraries-in-more"])
         try XCTSkipIf(app.windows.firstMatch.frame.width >= 600, "Regular-width iPad has direct tabs.")
@@ -1055,7 +1130,7 @@ final class SettingsInteractionTests: XCTestCase {
             let clear = app.buttons["Clear search"]
             XCTAssertTrue(clear.isHittable)
             clear.tap()
-            XCTAssertEqual(field.value as? String, "Movies, shows, and episodes")
+            XCTAssertEqual(field.value as? String, "Movies, shows, people, and studios")
             XCTAssertFalse(clear.exists)
         }
     }
@@ -1470,10 +1545,10 @@ final class SettingsInteractionTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["App navigation"].waitForExistence(timeout: 3))
         assertInlineTitle("App navigation")
         let rows = app.tables.firstMatch
-        let hidden = rows.staticTexts["Hidden"]
+        let hidden = rows.staticTexts["HIDDEN"]
         let search = rows.cells.containing(.staticText, identifier: "Search").firstMatch
-        let discover = rows.staticTexts["Discover"]
-        XCTAssertGreaterThan(hidden.frame.minY - search.frame.maxY, discover.frame.minY - hidden.frame.maxY)
+        XCTAssertFalse(rows.staticTexts["Discover"].exists)
+        XCTAssertGreaterThan(hidden.frame.minY, search.frame.maxY)
         capture("app-navigation-page")
         let reset = app.buttons["Reset Navigation"]
         reveal(reset, fullyVisible: true)
@@ -1481,14 +1556,27 @@ final class SettingsInteractionTests: XCTestCase {
         let card = app.collectionViews.cells.containing(.button, identifier: "Reset Navigation").firstMatch
         XCTAssertGreaterThanOrEqual(reset.frame.height, 44)
         XCTAssertGreaterThanOrEqual(card.frame.maxY - reset.frame.maxY, 12)
-        reveal(discover, fullyVisible: true)
-        discover.press(forDuration: 1)
-        app.buttons["Show"].tap()
-        XCTAssertLessThan(discover.frame.maxY, hidden.frame.minY)
+        let discover = app.switches["Show Discover in Search"]
+        XCTAssertFalse(discover.exists)
+        let back = app.navigationBars["App navigation"].buttons["BackButton"]
+        back.tap()
+        let searchSettings = app.buttons["screens-search"]
+        reveal(searchSettings, fullyVisible: true)
+        searchSettings.tap()
+        XCTAssertTrue(discover.waitForExistence(timeout: 3))
+        let previous = discover.value as? String
+        tapNativeSwitch(discover)
+        let choice = discover.value as? String
+        XCTAssertNotEqual(choice, previous)
+        app.navigationBars["Search"].buttons["BackButton"].tap()
+        navigation.tap()
         reveal(reset, fullyVisible: true)
         reset.tap()
-        XCTAssertGreaterThan(discover.frame.minY, hidden.frame.maxY)
-        app.navigationBars["App navigation"].buttons["BackButton"].tap()
+        back.tap()
+        searchSettings.tap()
+        XCTAssertTrue(discover.waitForExistence(timeout: 3))
+        XCTAssertEqual(discover.value as? String, choice)
+        app.navigationBars["Search"].buttons["BackButton"].tap()
         XCTAssertTrue(app.navigationBars["Screens & Navigation"].waitForExistence(timeout: 3))
         XCTAssertTrue(navigation.isHittable)
     }
@@ -2404,8 +2492,8 @@ final class SettingsInteractionTests: XCTestCase {
 
     func testPlaybackIntervalMenusChangeOnlyTheirOwnSelection() {
         openSettingsPage("Playback")
-        let backward = button("Skip backward")
-        let forward = button("Skip forward")
+        let backward = button("Jump back")
+        let forward = button("Jump forward")
         let rewind = button("Rewind on resume")
         reveal(rewind, fullyVisible: true)
         let rewindBefore = rewind.label
@@ -2441,8 +2529,8 @@ final class SettingsInteractionTests: XCTestCase {
         let seek = app.switches["Seek without pausing"].firstMatch
         reveal(seek, fullyVisible: true)
         let seeking = app.cells.containing(.switch, identifier: "Seek without pausing").firstMatch
-        XCTAssertTrue(seeking.staticTexts["Skip backward"].exists)
-        XCTAssertTrue(seeking.staticTexts["Skip forward"].exists)
+        XCTAssertTrue(seeking.staticTexts["Jump back"].exists)
+        XCTAssertTrue(seeking.staticTexts["Jump forward"].exists)
 
         let tabs = app.buttons["playback-player-tabs"]
         reveal(tabs, fullyVisible: true)
@@ -2467,7 +2555,7 @@ final class SettingsInteractionTests: XCTestCase {
         let background = app.switches["Background Audio"].firstMatch
         reveal(background, fullyVisible: true)
         let audio = app.cells.containing(.switch, identifier: "Background Audio").firstMatch
-        XCTAssertTrue(audio.switches["Remember audio language per series"].exists)
+        XCTAssertTrue(audio.switches["Remember audio per series"].exists)
         XCTAssertTrue(audio.switches["lossless-surround-toggle"].exists)
         XCTAssertTrue(audio.switches["Identify songs"].exists)
         XCTAssertFalse(audio.switches["Remember subtitles per series"].exists)
@@ -2824,6 +2912,20 @@ final class SettingsInteractionTests: XCTestCase {
         tapNativeSwitch(protection)
         XCTAssertFalse(treatment.isEnabled)
         XCTAssertEqual(ratings.value as? String, "1")
+    }
+
+    func testSubtitleLanguagePickerSelectsAPresetAndRestoresDeviceDefault() {
+        openSettingsPage("Subtitles", verifyTitleLayout: false)
+        let language = button("Subtitle language")
+        reveal(language, fullyVisible: true)
+        XCTAssertEqual(language.value as? String, "Device Default")
+        language.tap()
+        app.buttons["Spanish"].tap()
+        XCTAssertEqual(language.value as? String, "Spanish")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        language.tap()
+        app.buttons["Device Default"].tap()
+        XCTAssertEqual(language.value as? String, "Device Default")
     }
 
     func testSubtitleToggleInsertsOnlyItsOwnNavigationRow() {

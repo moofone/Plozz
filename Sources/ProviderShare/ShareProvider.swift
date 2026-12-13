@@ -18,7 +18,7 @@ import os
 /// watch-state stamping/writes through `ShareWatchStateService`, and playback
 /// file access (locator, sidecar subtitles, stream probe) through
 /// `SharePlaybackSourceService`. It keeps only browse/playback orchestration.
-public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, ExternalPlaybackProviding, MediaLinkFileProviding, HomeLatestSnapshotProviding, HomeRowInventoryProviding {
+public struct ShareProvider: MediaLibraryQueryProviding, LibraryStudioProviding, MediaFileBrowsing, ExternalPlaybackProviding, MediaLinkFileProviding, HomeLatestSnapshotProviding, HomeRowInventoryProviding {
     public let kind: ProviderKind = .mediaShare
     public let session: UserSession
     public let localMediaContext: LocalMediaContext
@@ -28,7 +28,7 @@ public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, Exte
     /// Resolves the read-only catalog capability for this share on demand (the
     /// injected coordinator outlives transient provider values). A test override
     /// short-circuits to a supplied reader.
-    private let catalogAccessor: @Sendable () async -> any ShareCatalogReading
+    private let catalogAccessor: @Sendable (_ scheduleScan: Bool) async -> any ShareCatalogReading
     let watchState: ShareWatchStateService
     private let playbackSource: SharePlaybackSourceService
     /// Injected engine-side network-file header prober. It uses the same typed
@@ -135,13 +135,14 @@ public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, Exte
         let displayName = session.server.name
         // Capture the coordinator + fixed context (not `self`, which is still being
         // initialised) so the accessor can resolve the read capability lazily.
-        let accessor: @Sendable () async -> any ShareCatalogReading = {
+        let accessor: @Sendable (Bool) async -> any ShareCatalogReading = { scheduleScan in
             if let catalogStore { return catalogStore }
             return await catalogCoordinator.catalogReader(
                 accountKey: accountID,
                 displayName: displayName,
                 credentialRevision: credentialRevision,
                 libraryConfiguration: configuration,
+                scheduleScan: scheduleScan,
                 sessionFactory: sessionFactory
             )
         }
@@ -150,7 +151,7 @@ public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, Exte
             watchStore: watchStore,
             accountID: accountID,
             usesCatalogClassification: configuration?.contentType != .personalVideos,
-            catalog: accessor
+            catalog: { await accessor(false) }
         )
         self.playbackSource = SharePlaybackSourceService(
             store: libraryStore,
@@ -188,7 +189,7 @@ public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, Exte
     /// `ShareScanner`), resolved through the injected read capability so the
     /// concrete store never leaks into the facade.
     var catalog: any ShareCatalogReading {
-        get async { await catalogAccessor() }
+        get async { await catalogAccessor(true) }
     }
 
     /// Force a fresh scan + enrichment of this share now (Settings "Scan now").
@@ -197,6 +198,20 @@ public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, Exte
     public func rescan() async {
         _ = await catalog
         await catalogCoordinator.rescan(accountKey: localMediaContext.accountID)
+    }
+
+    private var catalogMovieLibrary: MediaLibrary {
+        if libraryConfiguration?.contentType == .movies {
+            return MediaLibrary(id: ShareCatalogID.moviesLibrary, title: libraryConfiguration?.name ?? session.server.name,
+                                kind: .movie)
+        }
+        return MediaLibrary(id: ShareCatalogID.moviesLibrary, title: "Movies", kind: .movie, synthesizedName: .movies)
+    }
+
+    public func studioLibraries() async throws -> [MediaLibrary] {
+        // The studio query itself establishes membership. Don't count unrelated series
+        // or kick the background scanner merely to obtain the one possible movie scope.
+        offersMovieStudios(in: ShareCatalogID.moviesLibrary) ? [catalogMovieLibrary] : []
     }
 
     public func libraries() async throws -> [MediaLibrary] {
@@ -211,11 +226,7 @@ public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, Exte
         var result: [MediaLibrary] = []
         switch libraryConfiguration?.contentType {
         case .movies:
-            result.append(MediaLibrary(
-                id: ShareCatalogID.moviesLibrary,
-                title: libraryConfiguration?.name ?? session.server.name,
-                kind: .movie
-            ))
+            result.append(catalogMovieLibrary)
         case .tvShows:
             result.append(MediaLibrary(
                 id: libraryConfiguration?.usesAnimeMetadata == true
@@ -226,8 +237,7 @@ public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, Exte
             ))
         case .automatic, .anime, nil:
             if counts.movies > 0 {
-                result.append(MediaLibrary(id: ShareCatalogID.moviesLibrary, title: "Movies", kind: .movie,
-                                           synthesizedName: .movies))
+                result.append(catalogMovieLibrary)
             }
             if counts.tvSeries > 0 {
                 result.append(MediaLibrary(id: ShareCatalogID.tvLibrary, title: "TV Shows", kind: .series,
@@ -798,10 +808,57 @@ public struct ShareProvider: MediaLibraryQueryProviding, MediaFileBrowsing, Exte
 
     // MARK: Search
 
+    public var searchesOnDevice: Bool { true }
+
+    private func offersMovieStudios(in libraryID: String) -> Bool {
+        libraryID == ShareCatalogID.moviesLibrary
+            && libraryConfiguration?.contentType != .personalVideos
+            && libraryConfiguration?.contentType != .tvShows
+    }
+
+    public func movieStudios(matching query: String, in libraryID: String) async throws -> [LibraryStudio] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard offersMovieStudios(in: libraryID), !term.isEmpty else { return [] }
+        return try await catalogAccessor(false).movieStudios(matching: term)
+    }
+
+    public func studioMovies(_ studio: LibraryStudio, in libraryID: String, page: PageRequest) async throws -> MediaPage {
+        guard offersMovieStudios(in: libraryID) else {
+            return MediaPage(items: [], startIndex: page.startIndex, totalCount: 0)
+        }
+        var result = try await catalogAccessor(false).studioMovies(studio, page: page)
+        result.items = await watchState.stamp(result.items)
+        try Task.checkCancellation()
+        return result
+    }
+
     public func search(query: String, limit: Int) async throws -> [MediaItem] {
         guard libraryConfiguration?.contentType != .personalVideos else { return [] }
         // Indexed search over the catalog; empty until the first scan populates.
-        return await watchState.stamp(await catalog.search(query: query, limit: limit))
+        return await watchState.stamp(await catalogAccessor(false).search(query: query, limit: limit))
+    }
+
+    public func search(query: String, limit: Int, excludingLibraries disabled: [String]) async throws -> [MediaItem] {
+        guard !disabled.isEmpty else { return try await search(query: query, limit: limit) }
+        let enabled = CatalogLibrary.allCases.filter { !disabled.contains(ShareCatalogID.library($0)) }
+        guard !enabled.isEmpty, libraryConfiguration?.contentType != .personalVideos else { return [] }
+        return await watchState.stamp(await catalogAccessor(false).search(query: query, limit: limit, in: enabled))
+    }
+
+    public func searchIncludingCredits(query: String, limit: Int, excludingLibraries disabled: [String]) async throws -> MediaSearchPage {
+        let titles = try await search(query: query, limit: limit, excludingLibraries: disabled)
+        let term = LibrarySearchQuery(query)
+        let enabled = CatalogLibrary.allCases.filter { !disabled.contains(ShareCatalogID.library($0)) }
+        guard term.canSearchCredits, limit > 0, libraryConfiguration?.contentType != .personalVideos,
+              !enabled.isEmpty else { return .init(items: titles) }
+        try Task.checkCancellation()
+        let credits = await catalogAccessor(false).searchCreditTitles(query: term.text, limit: limit, libraries: enabled)
+        try Task.checkCancellation()
+        let stamped = await watchState.stamp(credits)
+        let enriched = Dictionary(stamped.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        let candidates = (titles.map { enriched[$0.id] ?? $0 } + stamped).filter { seen.insert($0.id).inserted }
+        return .init(candidates: candidates, query: term, limit: limit)
     }
 
     // MARK: Playback

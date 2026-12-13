@@ -60,8 +60,7 @@ public enum TVBackDiagnostics {
     }
 
     /// What the focus engine has focused right now (class, accessibility label, frame in the window), for the Back log.
-    @MainActor
-    public static func focusSummary() -> String {
+    @MainActor public static func focusSummary() -> String { // l10n:content — DEBUG log snapshot, not UI or accessibility copy.
         #if DEBUG && canImport(UIKit)
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         guard let window = windows.first(where: \.isKeyWindow) ?? windows.first,

@@ -339,7 +339,8 @@ def _validate_record_shape(payload: Any, path: Path) -> dict[str, Any]:
 def read_record(path: Path) -> dict[str, Any]:
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | nofollow)
+        # Inspect the type before reading, without blocking the registry on a FIFO.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | nofollow)
     except OSError as exc:
         fail(f"cannot open lease record {path}: {exc}")
     try:
@@ -698,6 +699,11 @@ def _release_ticket(record: dict[str, Any]) -> bytes:
     return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest().encode() + b"\n"
 
 
+def _validate_queue(fd: int, path: Path) -> None:
+    if validate_fd_path(fd, path, private=True).st_nlink != 1:
+        fail("finalizer queue must not be hard-linked")
+
+
 def finalize_release(args: argparse.Namespace) -> None:
     # Finalizers may outlive their launching shell while descendants retain the
     # shared lock. They must not keep terminal/pipeline descriptors alive.
@@ -728,9 +734,7 @@ def finalize_release(args: argparse.Namespace) -> None:
                 identity = (lock_st.st_dev, lock_st.st_ino)
                 if (record["lock_dev"], record["lock_ino"]) != identity:
                     fail("release finalizer opened a replacement coordination lock")
-                validate_fd_path(queue_fd, queue_path, private=True)
-                if os.fstat(queue_fd).st_nlink != 1:
-                    fail("finalizer queue must not be hard-linked")
+                _validate_queue(queue_fd, queue_path)
                 ticket = _release_ticket(record)
                 if queue.write(ticket) != len(ticket):
                     fail("incomplete release ticket")
@@ -746,7 +750,7 @@ def finalize_release(args: argparse.Namespace) -> None:
             registry_fd = open_registry_lock()
             try:
                 validate_fd_path(lock_fd, p["lock"], private=True)
-                validate_fd_path(queue_fd, queue_path, private=True)
+                _validate_queue(queue_fd, queue_path)
                 queue.seek(0)
                 tickets = set(queue.read().splitlines(keepends=True))
                 if ticket not in tickets or any(

@@ -7,6 +7,26 @@ import AVKit
 import CoreModels
 import CoreUI
 
+struct SpatialBoostAlert: ViewModifier {
+    let prompt: SpatialBoostPrompt?
+    let resolve: (SpatialBoostPrompt, Bool) -> Void
+    @State private var isPresented = false
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: prompt, initial: true) { _, prompt in isPresented = prompt != nil }
+            .alert("Volume Boost and spatial audio", isPresented: $isPresented, presenting: prompt) { request in
+                Button("Use Volume Boost") { resolve(request, true) }
+                    #if os(iOS)
+                    .keyboardShortcut(.defaultAction)
+                    #endif
+                Button("Use spatial audio") { resolve(request, false) }
+            } message: { _ in
+                Text("To boost spatial audio tracks, Plozz converts them to surround sound. Do you want to keep spatial audio for these tracks instead?")
+            }
+    }
+}
+
 /// A stable loading owner, including the mobile shell's pre-model resolution.
 public struct PlayerLoadingOverlay: View {
     private let viewModel: PlayerViewModel?
@@ -111,6 +131,9 @@ public struct PlayerView: View {
     public var body: some View {
         configuredPlayerStack
         .sonosPlayback(sonos, kind: sonosKind, transportVisible: false, hostsToast: false)
+        .onChange(of: viewModel.controls.selectedAudioBadges, initial: true) { _, badges in
+            sonos.contentBadges = badges
+        }
         #if canImport(UIKit)
         .transientStatusOverlay(presenter: discStatus, palette: themePalette)
         .onChange(of: discNotice, initial: true) { _, notice in
@@ -398,6 +421,7 @@ public struct PlayerView: View {
                         ?? StreamingPlaybackFailure(kind: .unknown).userMessage,
                     report: viewModel.playbackFailureReport,
                     showsForcedTranscodingHint: viewModel.showsForcedTranscodingFailureHint,
+                    onRetryOriginal: viewModel.canRetryOriginalQuality ? { viewModel.retryOriginalQuality() } : nil,
                     onRetry: { viewModel.retryPlayback() },
                     onDismiss: { dismissPlayer() }
                 )
@@ -431,7 +455,7 @@ public struct PlayerView: View {
                 setDolbyVisionFELConversion: { viewModel.setDolbyVisionFELConversion($0) },
                 setVideoUpscaling: { viewModel.setVideoUpscaling($0) },
                 setAudioDelay: { viewModel.setAudioDelay($0) },
-                setVolumeBoost: { viewModel.setVolumeBoost($0) },
+                setVolumeBoost: { viewModel.setVolumeBoost($0, replacingSpatialAudio: $1) },
                 setAudioDelayLive: { viewModel.setAudioDelayLive($0) },
                 setSubtitleDelay: { viewModel.setSubtitleDelay($0) },
                 setDialogEnhance: { viewModel.setDialogEnhanceEnabled($0) },
@@ -445,7 +469,7 @@ public struct PlayerView: View {
                 skipSegment: { viewModel.skipActiveSegment() },
                 autoSkipSegment: { viewModel.autoSkipActiveSegment() },
                 dismissSkip: { viewModel.dismissActiveSkipSegment() },
-                playUpNext: { viewModel.playNextEpisode() },
+                playUpNext: { viewModel.selectUpNextCard() },
                 dismissUpNext: { viewModel.dismissUpNextCard() },
                 dismiss: { dismissSmoothly() }
             ),
@@ -630,6 +654,7 @@ public struct PlayerView: View {
 /// finishes, so the HDR veil can fade back in exactly when the panel has settled.
 /// A no-op on platforms without `AVDisplayManager` (e.g. macOS test builds).
 struct DisplaySettleObserver: ViewModifier {
+    var onSwitchStart: (() -> Void)? = nil
     let onSettle: () -> Void
 
     func body(content: Content) -> some View {
@@ -638,6 +663,9 @@ struct DisplaySettleObserver: ViewModifier {
             NotificationCenter.default.publisher(for: .AVDisplayManagerModeSwitchEnd)
         ) { _ in
             onSettle()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVDisplayManagerModeSwitchStart)) { _ in
+            onSwitchStart?()
         }
         #else
         content

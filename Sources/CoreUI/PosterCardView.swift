@@ -82,9 +82,11 @@ public struct PosterCardView: View {
 
     private struct ArtworkOnlyConfiguration {
         let cornerRadius: CGFloat
+        let cornerStyle: RoundedCornerStyle
         let playbackTextSize: CGFloat
         let playbackInset: CGFloat
         let showsPlaybackIndicators: Bool
+        let showsCornerStatus: Bool
     }
 
     @PlozzCardFocus private var isFocused: Bool
@@ -264,13 +266,14 @@ public struct PosterCardView: View {
     /// Reuses Home's artwork and playback chrome inside a caller-owned button,
     /// without installing a second focus target, context menu, or detail transition.
     public func artworkOnly(
-        cornerRadius: CGFloat, playbackTextSize: CGFloat, playbackInset: CGFloat,
-        showsPlaybackIndicators: Bool = true
+        cornerRadius: CGFloat, cornerStyle: RoundedCornerStyle = .continuous, playbackTextSize: CGFloat, playbackInset: CGFloat,
+        showsPlaybackIndicators: Bool = true, showsCornerStatus: Bool = true
     ) -> Self {
         var result = self
         result.artworkOnlyConfiguration = ArtworkOnlyConfiguration(
-            cornerRadius: cornerRadius, playbackTextSize: playbackTextSize,
-            playbackInset: playbackInset, showsPlaybackIndicators: showsPlaybackIndicators
+            cornerRadius: cornerRadius, cornerStyle: cornerStyle, playbackTextSize: playbackTextSize,
+            playbackInset: playbackInset, showsPlaybackIndicators: showsPlaybackIndicators,
+            showsCornerStatus: showsCornerStatus
         )
         return result
     }
@@ -433,15 +436,14 @@ public struct PosterCardView: View {
                     fallbackWidth: size.width,
                     title: nativePosterTitle,
                     subtitle: cardAccessibilityValue,
-                    overlay: nativePosterOverlay(
-                        hasArtwork: image != nil, unavailable: nativeArtworkReady && image == nil && identity != nil
-                    ),
+                    overlay: nativePosterOverlay(hasArtwork: image != nil, unavailable: unavailable(image, identity)),
                     indicators: hidesPlaybackStatus ? nil : .media(nativePlaybackIndicators.statusOnly),
                     artworkBackground: NativePosterArtworkBackground(
                         dimming: usesLogoArtwork && !suppressesSeriesLogo ? nativeArtworkDimming : 0,
                         scrim: showsResumeChip ? resumeChipOverlay.artworkScrim
                             : nativePlaybackIndicators.withoutStatus.artworkScrim
                     ),
+                    overlayContentToken: nativeOverlayContentToken(unavailable: unavailable(image, identity)),
                     focus: $isFocused,
                     source: detailTransitionSource,
                     action: selectCard
@@ -464,6 +466,68 @@ public struct PosterCardView: View {
     }
 
     private var nativeArtworkReady: Bool { !usesLogoArtwork || textlessAnswerReady }
+
+    private func unavailable(_ image: UIImage?, _ identity: String?) -> Bool {
+        nativeArtworkReady && image == nil && identity != nil
+    }
+
+    /// Everything ``nativePosterOverlay(hasArtwork:unavailable:)`` draws from
+    /// beyond the inputs ``NativePosterOverlayKey`` already compares. Focus is
+    /// deliberately absent for real artwork: the overlay reads it live through
+    /// ``PosterFocusReader``, so a focus move never needs to re-host it.
+    private struct NativeOverlayInputs: Equatable {
+        let item: MediaItem
+        let style: Style
+        let artworkPolicy: CardArtworkPolicy
+        let presentationPolicy: ArtworkPresentationPolicy
+        let spoilerSettings: SpoilerSettings
+        let showsSeriesArtwork: Bool
+        let showsResumeChip: Bool
+        let downloadState: MediaDownloadBadgeState?
+        let showsActionsMenu: Bool
+        let isPendingRemoval: Bool
+        let usesLogoArtwork: Bool
+        let suppressesSeriesLogo: Bool
+        let seriesArtworkReferences: [ArtworkReference]
+        let logoScope: String?
+        let captionsHidden: Bool
+        let playbackHeight: CGFloat
+        let showsUnwatchedEpisodeCount: Bool
+        let playbackDetails: ContinueWatchingPlaybackDetails
+        let landscapeTitleLogo: LandscapeTitleLogo
+        let unavailable: Bool
+        /// The placeholder's caption colors follow the drawn focus outline.
+        let placeholderFocused: Bool
+    }
+
+    /// `nil` when the overlay draws something that can't be compared (a
+    /// caller-built status cue), which keeps re-hosting it on every update.
+    private func nativeOverlayContentToken(unavailable: Bool) -> NativePosterOverlayContentToken? {
+        guard statusCueText == nil else { return nil }
+        return NativePosterOverlayContentToken(NativeOverlayInputs(
+            item: item,
+            style: style,
+            artworkPolicy: artworkPolicy,
+            presentationPolicy: inheritedArtworkPolicy,
+            spoilerSettings: spoilerSettings,
+            showsSeriesArtwork: showsSeriesArtwork,
+            showsResumeChip: showsResumeChip,
+            downloadState: downloadState,
+            showsActionsMenu: showsActionsMenu,
+            isPendingRemoval: isPendingRemoval,
+            usesLogoArtwork: usesLogoArtwork,
+            suppressesSeriesLogo: usesLogoArtwork && suppressesSeriesLogo,
+            seriesArtworkReferences: usesLogoArtwork ? seriesArtworkReferences : [],
+            logoScope: usesLogoArtwork ? continueWatchingLogoScope : nil,
+            captionsHidden: captionsHidden,
+            playbackHeight: artworkOnlyPlaybackHeight,
+            showsUnwatchedEpisodeCount: showsUnwatchedEpisodeCount,
+            playbackDetails: playbackDetails,
+            landscapeTitleLogo: landscapeTitleLogo,
+            unavailable: unavailable,
+            placeholderFocused: unavailable && !focusStyle.usesSystemEffect && surfaceFocused
+        ))
+    }
 
     private func nativePosterOverlay(hasArtwork: Bool, unavailable: Bool) -> some View {
         PosterFocusReader(focus: $isFocused) { focused in
@@ -512,13 +576,14 @@ public struct PosterCardView: View {
         cornerRadius: CGFloat, badgeInset: CGFloat, progressInset: CGFloat,
         showsIndicators: Bool = true
     ) -> some View {
-        Color.clear
+        let cornerStyle = artworkOnlyConfiguration?.cornerStyle ?? .continuous
+        return Color.clear
             .overlay { artwork }
             .overlay(alignment: .topLeading) { statusCue(inset: badgeInset) }
             .overlay {
                 if showsIndicators {
                     MediaCardPlaybackIndicators(
-                        item: item, hidesStatus: hidesPlaybackStatus,
+                        item: item, hidesStatus: hidesPlaybackStatus || artworkOnlyConfiguration?.showsCornerStatus == false,
                         showsProgressBar: !showsResumeChip && showsProgressBars,
                         badgeInset: badgeInset, progressHeight: metrics.progressBarHeight,
                         progressHorizontalInset: progressInset, progressBottomInset: progressInset,
@@ -529,9 +594,9 @@ public struct PosterCardView: View {
             }
             .overlay { if showsIndicators { resumeChip } }
             .overlay { pendingRemovalOverlay }
-            .plozzCardArtworkClip(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .plozzCardArtworkClip(RoundedRectangle(cornerRadius: cornerRadius, style: cornerStyle))
             .plozzMediaEdge(
-                cornerRadius: cornerRadius,
+                cornerRadius: cornerRadius, cornerStyle: cornerStyle,
                 isEnabled: MediaArtworkPlaceholder.Symbol(for: item) == .playback
             )
     }
@@ -1210,7 +1275,8 @@ public struct PosterCardView: View {
             ? (style == .poster ? metrics.posterArtworkCornerRadius : metrics.landscapeArtworkCornerRadius)
             : borderlessCornerRadius
         return MediaArtworkPlaceholder(
-            tint: subtitleColor, symbol: .init(for: item), cornerRadius: radius,
+            tint: subtitleColor, symbol: .init(for: item), cornerRadius: artworkOnlyConfiguration?.cornerRadius ?? radius,
+            cornerStyle: artworkOnlyConfiguration?.cornerStyle ?? .continuous,
             title: placeholderTitle, titleColor: titleColor
         )
     }
@@ -1814,17 +1880,24 @@ public extension MediaItem {
         return Text(verbatim: title)
     }
 
+    /// For cards with the series as their heading. Don't repeat the episode's
+    /// name when it's already the heading, or expose it when spoilers are hidden.
+    func episodeCaptionDetail(spoilers: SpoilerSettings) -> String? {  // l10n:content — provider episode title and formatted season/episode code
+        guard kind == .episode else { return nil }
+        let code = seasonEpisodeLabel
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !spoilers.shouldHideText(for: self), let parentTitle, !parentTitle.isEmpty,
+              !name.isEmpty, name != parentTitle, name != code else { return code }
+        return [code, name].compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// Shared provider metadata for SwiftUI cards and native library cells.
     func posterCaptionSubtitle(showsSubtitle: Bool = true, showsRuntime: Bool = true, // l10n:content — joins provider metadata and locale-resolved remaining time for native captions
                                continueWatchingSpoilers: SpoilerSettings? = nil, locale: Locale = .current) -> String? {
         var parts: [String] = []
-        if showsSubtitle, let spoilers = continueWatchingSpoilers, kind == .episode, let code = seasonEpisodeLabel {
-            parts.append(code)
-            let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !spoilers.shouldHideText(for: self), let parentTitle, !parentTitle.isEmpty,
-               !name.isEmpty, name != parentTitle, name != code {
-                parts.append(name)
-            }
+        if showsSubtitle, let spoilers = continueWatchingSpoilers, seasonEpisodeLabel != nil,
+           let episode = episodeCaptionDetail(spoilers: spoilers) {
+            parts.append(episode)
         } else if showsSubtitle, let subtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !subtitle.isEmpty {
             parts.append(subtitle)
         }

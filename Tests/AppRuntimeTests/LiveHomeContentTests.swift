@@ -1,11 +1,13 @@
 import CoreModels
 import CoreNetworking
-import FeatureHomeCore
+@testable import FeatureHomeCore
 import Foundation
+import MetadataKit
 import ProviderJellyfin
 import ProviderPlex
 import ProviderSilo
 import XCTest
+@testable import AppRuntime
 @testable import TestSupportPerformance
 
 private actor LiveQueryPages {
@@ -210,6 +212,186 @@ private actor LiveInventoryProjection {
 
 /// Read-only production-provider checks using a private, ephemeral credential broker.
 final class LiveHomeContentTests: XCTestCase {
+    @MainActor func testLiveJellyfinViewAll() async throws { try await verifyViewAll(.jellyfin) }
+    @MainActor func testLiveEmbyViewAll() async throws { try await verifyViewAll(.emby) }
+    @MainActor func testLivePlexViewAll() async throws { try await verifyViewAll(.plex) }
+    @MainActor func testLiveSiloViewAll() async throws { try await verifyViewAll(.silo) }
+
+    @MainActor
+    func testLiveMixedViewAllKeepsBothProviderInventories() async throws {
+        let http = LiveRowReads()
+        var accounts: [ResolvedAccount] = []
+        var libraries: [AggregatedLibrary] = []
+        var groups: [[MediaItem]] = []
+        var hidden: Set<String> = []
+        for kind in [ProviderKind.jellyfin, .plex] {
+            let provider = try await provider(kind, http: http, brokerKey: "PLOZZ_LIVE_VIEW_ALL_BROKER")
+            let accountID = "live-\(kind.rawValue)"
+            accounts.append(.init(account: .init(id: accountID, from: provider.session), provider: provider))
+            let inventory = try await provider.libraries()
+            let (tv, _) = try await sampleTVShelf(inventory, provider: provider)
+            libraries += inventory.map { .init(accountID: accountID, accountName: "Viewer", serverName: "Server",
+                                               providerKind: kind, library: $0) }
+            hidden.formUnion(inventory.filter { $0.id != tv.id }.map { "\(accountID):\($0.id)" })
+            let items: [MediaItem]
+            if let native = provider as? any HomeLatestSnapshotProviding {
+                items = try await native.latestSnapshot(inLibraries: [tv.id])
+            } else {
+                var paged: [MediaItem] = []
+                var offset: Int? = 0
+                while let start = offset {
+                    guard start < 20_000 else { throw AppError.invalidResponse }
+                    let page = try await provider.homeRowPage(.latest(libraryIDs: [tv.id]), startIndex: start, limit: 60)
+                    guard page.nextOffset.map({ $0 > start }) ?? true else { throw AppError.invalidResponse }
+                    paged += page.items.filter { $0.libraryID == tv.id }
+                    offset = page.nextOffset
+                }
+                items = paged
+            }
+            XCTAssertFalse(items.isEmpty)
+            groups.append(items.map { $0.taggingSource(accountID) })
+        }
+        let info = accounts.sourceServerInfo()
+        let native = MediaItemMerger.merge(HomeAggregator.interleave(groups), serverInfo: { info[$0] })
+        XCTAssertTrue(native.contains(where: \.hasMultipleSources), "The mixed-server fixture must exercise actual shared titles")
+        let choice = try XCTUnwrap(HomeRowChoice.shared.first { $0.id == .global(.recentlyAdded) })
+        var visibility = HomeLibraryVisibility(rowCustomization: .init(defaults: .custom, order: [choice.id], shown: [choice.id]))
+        visibility.disabledKeys = hidden
+        visibility.hideWatchedRecentlyAdded = false
+        let model = HomeRowBrowseFactory.make(
+            .init(choice: choice, source: .home(.init(kind: .recentlyAdded, items: Array(native.prefix(20))))),
+            accounts: accounts, visibility: visibility, libraries: libraries, isCurrent: { true }
+        )
+        await model.load()
+        XCTAssertNil(model.error)
+        model.query.sort = .init(field: .name, direction: .ascending)
+        await model.load()
+        let sorted = await http.requests
+        for direction in [SortDirection.ascending, .descending] {
+            model.query.sort = .init(field: .name, direction: direction)
+            await model.load()
+            XCTAssertNil(model.error)
+            XCTAssertFalse(model.hasMore)
+            XCTAssertTrue(model.items.map(\.stablePresentationID) == model.query.applying(to: native).map(\.stablePresentationID))
+        }
+        model.query = .init()
+        await model.load()
+        XCTAssertTrue(model.items.map(\.stablePresentationID) == native.map(\.stablePresentationID))
+        let last = await http.requests
+        XCTAssertEqual(last, sorted)
+        print("Live View All: mixed Jellyfin/Plex cards=\(native.count) shared=\(native.filter(\.hasMultipleSources).count) warmGETs=\(last-sorted)")
+    }
+
+    @MainActor
+    private func verifyViewAll(_ kind: ProviderKind) async throws {
+        let http = LiveRowReads()
+        let provider = try await provider(kind, http: http, brokerKey: "PLOZZ_LIVE_VIEW_ALL_BROKER")
+        let accountID = "live-\(kind.rawValue)"
+        let account = ResolvedAccount(account: .init(id: accountID, from: provider.session), provider: provider)
+        let libraries = try await provider.libraries()
+        let (tv, preview) = try await sampleTVShelf(libraries, provider: provider)
+        let library = AggregatedLibrary(accountID: accountID, accountName: "Viewer", serverName: "Server",
+                                        providerKind: kind, library: tv)
+        let shelf = LibrarySection(id: "recentlyAdded", title: "Latest", items: preview.items.map { $0.taggingSource(accountID) })
+        let libraryRow = HomePresentationRow(choice: HomeRowChoice(section: shelf, library: library),
+                                             source: .library(.init(section: shelf, isLoading: false, failure: nil)))
+        let native: [MediaItem]
+        if kind.usesMediaBrowserAPI {
+            let page = try await provider.libraryRecentlyAddedPage(in: tv.id, kind: .series, startIndex: 0, limit: 6_000)
+            XCTAssertNil(page.nextOffset, "The reference shelf must fit in the bounded native request")
+            native = page.items
+        } else {
+            native = try await readReference { start in
+                try await provider.libraryRecentlyAddedPage(in: tv.id, kind: .series, startIndex: start, limit: 60)
+            }
+        }
+        try await check(libraryRow, native: native, grouped: kind.usesMediaBrowserAPI, label: "library")
+
+        let layout = try await provider.serverHomeLayout()
+        let sections = try XCTUnwrap(layout).sections.filter { $0.kind == .recentlyAdded }
+        let section = try XCTUnwrap(sections.first { $0.libraryID == tv.id } ?? sections.first)
+        let result = await provider.serverHomeContent(sections: [section], limit: 20, excludingLibraryIDs: [])
+        let content = try XCTUnwrap(result[section.id]).get()
+        let definition = HomeServerRowDefinition(accountID: accountID, serverName: "Server", providerKind: kind, section: section)
+        let serverRow = HomeServerRow(definition: definition, items: content.items.map { $0.taggingSource(accountID) },
+                                      browseID: content.browseID)
+        let feed = HomeRowFeed.server(section, excludedLibraryIDs: [], anchorIDs: content.items.map(\.id), browseID: content.browseID)
+        let web = kind.usesMediaBrowserAPI && section.id.hasPrefix("web:") && section.libraryID != nil
+        let reference: [MediaItem]
+        if web, section.libraryID == tv.id {
+            reference = native
+        } else {
+            reference = try await readReference { try await provider.homeRowPage(feed, startIndex: $0, limit: 60) }
+        }
+        try await check(.init(choice: .init(serverRow: definition), source: .library(serverRow.row)),
+                        native: reference, grouped: web, label: "server")
+
+        func readReference(_ page: (Int) async throws -> HomeRowPage) async throws -> [MediaItem] {
+            var items: [MediaItem] = []
+            var offset = 0
+            for _ in 0..<100 {
+                let result = try await page(offset)
+                items += result.items
+                guard let next = result.nextOffset else { return items }
+                guard next > offset else { throw AppError.invalidResponse }
+                offset = next
+            }
+            throw AppError.invalidResponse
+        }
+
+        func check(_ row: HomePresentationRow, native: [MediaItem], grouped: Bool, label: String) async throws {
+            var visibility = HomeLibraryVisibility(rowCustomization: .init(
+                defaults: .custom, order: [row.id], shown: [row.id], serverRows: row.choice.serverRow.map { [$0] } ?? []
+            ))
+            visibility.hideWatchedRecentlyAdded = false
+            let model = HomeRowBrowseFactory.make(row, accounts: [account], visibility: visibility, isCurrent: { true })
+            let rail = model.items.map(\.id)
+            XCTAssertFalse(rail.isEmpty, "A live preview is required")
+            let start = await http.requests
+            await model.load()
+            XCTAssertNil(model.error)
+            let opening = model.items.map(\.id)
+            let present = Set(opening)
+            XCTAssertTrue(opening.starts(with: rail.filter(present.contains)), "Opening reordered the visible rail")
+            XCTAssertLessThanOrEqual(opening.count, PageRequest.defaultLimit)
+            let opened = await http.requests
+            model.query.sort = .init(field: .name, direction: .ascending)
+            await model.load()
+            let sorted = await http.requests
+            if grouped { XCTAssertEqual(sorted - opened, 2, "Expected count hint and one terminal Latest response") }
+            let ids = Set(native.map(\.id))
+            XCTAssertFalse(ids.isEmpty)
+            for direction in [SortDirection.ascending, .descending] {
+                model.query.sort = .init(field: .name, direction: direction)
+                await model.load()
+                XCTAssertNil(model.error)
+                XCTAssertFalse(model.hasMore)
+                XCTAssertTrue(model.items.map(\.id) == model.query.applying(to: native).map(\.id),
+                              "Sorted grid must match the complete native shelf")
+                XCTAssertTrue(model.items.allSatisfy { $0.sourceAccountID == accountID })
+            }
+            model.query = .init()
+            await model.load()
+            let previewIDs = Set(rail)
+            let expected = rail.filter(ids.contains) + native.map(\.id).filter { !previewIDs.contains($0) }
+            XCTAssertTrue(model.items.map(\.id) == expected, "Source order must restore the rail followed by native order")
+            let end = await http.requests
+            XCTAssertEqual(end, sorted, "Changing direction or restoring source order must not fetch again")
+            print("Live View All: provider=\(kind.rawValue) path=\(label) preview=\(rail.count) cards=\(ids.count) openingGETs=\(opened-start) sortGETs=\(sorted-opened) warmGETs=\(end-sorted)")
+        }
+    }
+
+    private func sampleTVShelf(
+        _ libraries: [MediaLibrary], provider: any MediaProvider
+    ) async throws -> (MediaLibrary, HomeRowPage) {
+        for library in libraries.filter({ $0.kind == .series }).prefix(4) {
+            let preview = try await provider.libraryRecentlyAddedPage(in: library.id, kind: .series, startIndex: 0, limit: 20)
+            if preview.items.count == 20 { return (library, preview) }
+        }
+        XCTFail("No populated 20-card TV shelf among the first four authorized TV libraries")
+        throw AppError.notFound
+    }
+
     @MainActor
     func testPerformanceJellyfinShowcaseSeries() async throws {
         try PerformanceProbe.requireEnabled()
@@ -941,18 +1123,9 @@ final class LiveHomeContentTests: XCTestCase {
 
     private enum ConfigurationError: Error { case invalid, unexpectedCredentialRotation }
 
-    private func provider(_ kind: ProviderKind, http: any HTTPClient = URLSessionHTTPClient()) async throws -> any MediaProvider {
-        guard let input = ProcessInfo.processInfo.environment["PLOZZ_LIVE_HOME_BROKER"] else {
-            throw XCTSkip("Set PLOZZ_LIVE_HOME_BROKER for dedicated internal read-only Home checks.")
-        }
-        guard let broker = URL(string: input), broker.scheme == "http", broker.host == "127.0.0.1",
-              broker.user == nil, broker.password == nil, broker.query == nil else {
-            throw ConfigurationError.invalid
-        }
-        let (data, response) = try await URLSession.shared.data(for: URLRequest(
-            url: broker.appendingPathComponent(kind.rawValue), timeoutInterval: 10
-        ))
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ConfigurationError.invalid }
+    func provider(_ kind: ProviderKind, http: any HTTPClient = URLSessionHTTPClient(),
+                          brokerKey: String = "PLOZZ_LIVE_HOME_BROKER") async throws -> any MediaProvider {
+        let data = try await liveBrokerData(brokerKey, path: kind.rawValue)
         let config = try JSONDecoder().decode(Configuration.self, from: data)
         guard !config.token.isEmpty, ["http", "https"].contains(config.baseURL.scheme),
               config.baseURL.host != nil, config.baseURL.user == nil,
@@ -982,6 +1155,79 @@ final class LiveHomeContentTests: XCTestCase {
             return PlexProvider(session: session, http: http)
         }
         return JellyfinProvider(session: session, http: http, playbackRequests: .init())
+    }
+
+    @MainActor
+    func testLiveDiscoverTrendingAcrossVideoServers() async throws {
+        let key = "PLOZZ_LIVE_DISCOVER_BROKER"
+        let data = try await liveBrokerData(key, path: "catalog")
+        let token = try JSONDecoder().decode(String.self, from: data)
+        let page = try await TMDbDiscoveryProvider(access: .directToken(token)).browse(.trending)
+        let catalog = page.items
+        XCTAssertGreaterThan(catalog.count, 4)
+        guard catalog.count > 4 else { return }
+        var accounts: [ResolvedAccount] = []
+        for kind in [ProviderKind.plex, .emby, .jellyfin, .silo] {
+            let provider = try await provider(kind, brokerKey: key)
+            let account = ResolvedAccount(account: .init(id: "live-\(kind.rawValue)", from: provider.session),
+                                          provider: provider)
+            let libraries = try await provider.libraries()
+            let library = try XCTUnwrap(libraries.first { $0.kind == .movie && !$0.isMusic })
+            let sample = try await provider.items(in: library.id, kind: .movie, page: .init(limit: 16))
+            let known = try XCTUnwrap(sample.items.first { $0.providerID(.tmdb) != nil })
+            let external = MediaItem(id: "external:positive", title: known.title, kind: .movie,
+                                     productionYear: known.productionYear, providerIDs: known.providerIDs,
+                                     locallyValidatedPlayableSource: false)
+            let index = IdentityIndex()
+            await index.ingest([known], accountID: account.account.id, libraryID: library.id)
+            let snapshot = await index.snapshot()
+            let visible = await DiscoverRuntime.resolveLibrarySources(
+                [external], accounts: [account], identitySources: { snapshot.sourceRefs(for: $0) },
+                visibility: .default, isCurrent: { true }
+            )
+            XCTAssertTrue(visible.first?.hasPlayableLibraryTarget() == true, "\(kind): indexed positive")
+            let hidden = await DiscoverRuntime.resolveLibrarySources(
+                [external], accounts: [account], identitySources: { snapshot.sourceRefs(for: $0) },
+                visibility: .init(disabledKeys: Set(libraries.map { "\(account.account.id):\($0.id)" })),
+                isCurrent: { true }
+            )
+            XCTAssertFalse(hidden.contains { $0.hasPlayableLibraryTarget() }, "\(kind): hidden roots")
+            let cold = await DiscoverRuntime.resolveLibrarySources(
+                [external], accounts: [account], identitySources: { _ in [] }, visibility: .default, isCurrent: { true }
+            )
+            XCTAssertEqual(cold.first?.hasPlayableLibraryTarget(), kind != .silo, "\(kind): cold index")
+            accounts.append(account)
+        }
+        let mixed = accounts
+        for selection in accounts.map({ [$0] }) + [mixed] {
+            let kinds = selection.map(\.provider.kind.rawValue).joined(separator: "+")
+            let allowed = Set(selection.map(\.account.id))
+            var reference: [MediaItem]?
+            for split in [false, true, true, false, false, true] {
+                let start = ContinuousClock.now
+                func resolve(_ items: [MediaItem]) async -> [MediaItem] {
+                    await DiscoverRuntime.resolveLibrarySources(
+                        items, accounts: selection, identitySources: { _ in [] },
+                        visibility: .default, isCurrent: { true }
+                    )
+                }
+                let first = await resolve(split ? Array(catalog.prefix(4)) : catalog)
+                let firstMS = Self.nanoseconds(start.duration(to: .now)) / 1_000_000
+                let rest = split ? await resolve(Array(catalog.dropFirst(4))) : []
+                let result = first + rest
+                let pageMS = Self.nanoseconds(start.duration(to: .now)) / 1_000_000
+                XCTAssertEqual(result.map { $0.providerID(.tmdb) }, catalog.map { $0.providerID(.tmdb) })
+                func identities(_ rows: [MediaItem]) -> [Set<MediaSourceRef>] { rows.map { Set($0.sources) } }
+                if let reference {
+                    XCTAssertTrue(identities(result) == identities(reference), "\(kinds): scoped source set changed")
+                    XCTAssertTrue(result.map(\.id) == reference.map(\.id), "\(kinds): navigation target changed")
+                } else { reference = result }
+                let owned = result.filter(DiscoverFilters(availableNow: true).includes)
+                XCTAssertTrue(owned.allSatisfy { $0.hasPlayableLibraryTarget() && !$0.sources.isEmpty })
+                XCTAssertTrue(result.flatMap(\.sources).allSatisfy { allowed.contains($0.accountID) })
+                print("DiscoverLive providers=\(kinds) split=\(split) count=\(result.count) owned=\(owned.count) firstMS=\(firstMS) pageMS=\(pageMS)")
+            }
+        }
     }
 
     private func verify(_ kind: ProviderKind) async throws {

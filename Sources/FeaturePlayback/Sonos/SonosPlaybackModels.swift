@@ -55,13 +55,32 @@ struct SonosProfileLayer: Equatable {
     }
 }
 
+/// Slider values are relative to the speaker's output ceiling, including the Night tick.
+struct SonosBarScale {
+    let maximum: Double
+
+    init(_ percent: Int?) {
+        maximum = percent.flatMap { (1..<100).contains($0) ? Double($0) / 100 : nil } ?? 1
+    }
+
+    func position(_ level: Int) -> Double {
+        maximum * (Double(min(100, max(0, level))) / 100)
+    }
+}
+
 /// What the on-screen toast shows. Pure data: the view turns it into text.
 public enum SonosToast: Sendable, Equatable {
-    /// The speaker's level, with the format underneath when the user asked for it.
+    /// Only the selected audio track can describe the content, not the speaker input signal.
     case volume(
-        room: String, level: Int, isMuted: Bool, format: String?,
+        room: String, level: Int, isMuted: Bool, badges: [MediaBadge],
         nightLimit: Int?, nightUntil: String?
     )
     /// Night was switched on, and what it changed.
     case nightOn(until: String, nightSound: Bool, subLevel: Int?, volumeLimit: Int?)
 }
+
+#if canImport(UIKit)
+extension PlayerControlsModel {
+    var selectedAudioBadges: [MediaBadge] { audioOptions.first(where: \.isSelected)?.badges ?? [] }
+}
+#endif

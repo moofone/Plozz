@@ -26,10 +26,23 @@ It participates alongside the other
 
 ## Invariants
 
-- Discover checks missing index entries against the active Plex viewer's
-  library in batches of titles. A title hit only identifies a candidate rating
-  key: the live local record must still match the catalog ID, media kind and
-  library visibility before the card loses its Add mark or enters Available Now.
+- Search uses local PMS movie, show and episode hubs, including show directories.
+  When those hubs are unavailable it uses the native mixed search page. A
+  sparse hub response with missing or competing titles can recover movies and
+  shows from a single bounded `/library/all` title page. Candidates must match
+  the title or original title at a word boundary from the start; a title-page
+  duplicate keeps its richer native hub record. Crowded and legacy sources
+  use separate type-specific title pages. All
+  lanes enforce explicit section exclusions before the shared ranker cuts the
+  candidate page; a mixed result without section provenance is not eligible
+  under exclusions.
+  A title can return cast names without tag IDs. They remain display credits;
+  only role tags that can open a native filmography become Search person rows.
+
+- When the index has no verified copy, Discover checks the active Plex
+  viewer's library in batches of titles. A title hit only identifies a candidate
+  rating key: the live local record must still match the catalog ID, media kind
+  and library visibility before the binoculars disappear or Available now includes it.
 
 - On-demand episode subtitle search keeps Plex's item-specific ranking, excluding
   release names that identify another series or episode. When that leaves no
@@ -81,6 +94,18 @@ It participates alongside the other
   account and effective credential revision. Sharing verification uses that
   Home-user token, never the server-scoped token, and rechecks identity after
   the cloud response before publishing an empty inventory.
+
+## Studio search
+
+The local server advertises `studio` as a string filter. Search the section's
+`/studio` facet with `type=1` and its **begins with** operator (query item
+`studio<`); `studio*` is not a supported filter. Use the facet's literal
+`title`, not its encoded `key`, with the **is** operator (`studio=` as the
+query item name) on the section's `/all` endpoint. A suggestion requires an
+actual movie from the signed-in user's server session with that exact credit
+and section. Both routes use `X-Plex-Container-Start` and
+`X-Plex-Container-Size` headers. A mismatched movie is never displayed or
+counted toward further pages.
 
 ## Related card batches
 

@@ -582,9 +582,9 @@ public struct PlexClient: Sendable {
         ).MediaContainer.Metadata ?? []
     }
 
-    func libraryCandidates(titles: [String], type: Int) async throws -> [PlexMetadata] {
+    func libraryCandidates(titles: [String], types: [Int]) async throws -> [PlexMetadata] {
         let query = containerQuery(start: 0, size: 100) + [
-            URLQueryItem(name: "type", value: String(type)),
+            URLQueryItem(name: "type", value: types.map(String.init).joined(separator: ",")),
             URLQueryItem(name: "title", value: titles.joined(separator: ","))
         ]
         return try await decode(PlexMediaContainerResponse.self,
@@ -603,6 +603,7 @@ public struct PlexClient: Sendable {
     func itemsWithPersonTag(field: String, id: String, limit: Int) async throws -> [PlexMetadata] {
         let query = [
             URLQueryItem(name: field, value: id),
+            URLQueryItem(name: "includeGuids", value: "1"),
             URLQueryItem(name: "type", value: "1,2"),
             URLQueryItem(name: "X-Plex-Container-Start", value: "0"),
             URLQueryItem(name: "X-Plex-Container-Size", value: String(max(0, limit))),
@@ -833,6 +834,24 @@ public struct PlexClient: Sendable {
             PlexMediaContainerResponse.self,
             Endpoint(path: "/library/sections/\(sectionID)/\(field)", queryItems: query, headers: headers)
         ).MediaContainer.Directory ?? []
+    }
+
+    func studioPage(sectionID: String, value: String, prefix: Bool, start: Int, limit: Int,
+                    sort: CoreModels.SortDescriptor = .default) async throws -> PlexMediaContainer {
+        var pageHeaders = headers
+        pageHeaders["X-Plex-Container-Start"] = String(start)
+        pageHeaders["X-Plex-Container-Size"] = String(limit)
+        // PMS advertises string operators `<=` (begins with) and `==` (is).
+        // The last `=` is the query separator, not part of the query item name.
+        var query: [URLQueryItem] = [.init(name: "type", value: "1"),
+                                     .init(name: prefix ? "studio<" : "studio=", value: value)]
+        if !prefix {
+            query += [.init(name: "sort", value: try Self.sortQuery(for: sort) + ",id:asc"),
+                      .init(name: "includeCollections", value: "0"), .init(name: "includeGuids", value: "1")]
+        }
+        let endpoint = Endpoint(path: "/library/sections/\(sectionID)/\(prefix ? "studio" : "all")",
+                                queryItems: query, headers: pageHeaders)
+        return try await decode(PlexMediaContainerResponse.self, endpoint).MediaContainer
     }
 
     /// `GET /hubs/sections/{id}` — the library's promoted "hubs" (Recently Added,
@@ -1212,8 +1231,26 @@ public struct PlexClient: Sendable {
             .MediaContainer.Directory ?? []
     }
 
-    /// `GET /search?query=…` — global server search across libraries. Returns a
-    /// flat `Metadata` list of matching movies/shows/episodes.
+    /// PMS `/hubs/search` uses `limit` (not the Home hubs' `count`) per result type.
+    /// `sectionId` is a relevance hint, not an authorization boundary.
+    func searchHubs(query: String, limitPerHub: Int) async throws -> [PlexHub]? {
+        do {
+            return try await decodeStreamEnriched(
+                PlexMediaContainerResponse.self,
+                path: "/hubs/search",
+                query: [
+                    URLQueryItem(name: "query", value: query),
+                    URLQueryItem(name: "limit", value: String(limitPerHub)),
+                    URLQueryItem(name: "includeGuids", value: "1")
+                ]
+            ).MediaContainer.Hub
+        } catch AppError.notFound, AppError.invalidResponse, AppError.decoding {
+            try Task.checkCancellation()
+            return nil
+        }
+    }
+
+    /// Older PMS versions provide only the flat, mixed-kind search page.
     func search(query: String, limit: Int) async throws -> [PlexMetadata] {
         var items = containerQuery(start: 0, size: limit)
         items.append(URLQueryItem(name: "query", value: query))
@@ -1426,8 +1463,7 @@ public struct PlexClient: Sendable {
     /// surface it — an unwatched next episode being the usual reason — so it comes
     /// back looking untouched.
     ///
-    /// Undocumented but long-standing, and used by Plex's own clients. Treated as
-    /// best-effort by the caller for exactly that reason.
+    /// Propagate refusal rather than acknowledging a position reset as a dismissal.
     func removeFromContinueWatching(ratingKey: String) async throws {
         let endpoint = Endpoint(
             method: .put,

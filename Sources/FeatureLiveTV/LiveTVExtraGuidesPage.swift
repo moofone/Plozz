@@ -64,7 +64,10 @@ struct LiveTVExtraGuidesPage: View {
             Text("Couldn't load")
         } else if let date = entry.loadedAt {
             if let count = entry.channelCount {
-                Text("Loaded \(date, format: .dateTime.month().day().hour().minute()) · \(count) channels")
+                Text(
+                    "Loaded \(date, format: .dateTime.month().day().hour().minute()) · \(count) channels",
+                    comment: "Status of a supplemental XMLTV guide. The first argument is when the guide last loaded, followed by the number of channels it contained."
+                )
             } else {
                 Text("Loaded \(date, format: .dateTime.month().day().hour().minute())")
             }

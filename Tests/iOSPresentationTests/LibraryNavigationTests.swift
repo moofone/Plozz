@@ -12,23 +12,167 @@ import XCTest
 
 @MainActor
 final class LibraryNavigationTests: XCTestCase {
+    func testFirstWidgetPublicationEnrichesLaterRowsWhenFirstTwoThumbnailsAreWarm() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = HomeWidgetStore(directory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try makeApp(homeWidgetStore: store)
+        let scope = try XCTUnwrap(app.homeWidgetScope)
+        app.homeWidgets.authorize(scope)
+        let bytes = UIGraphicsImageRenderer(size: .init(width: 16, height: 9)).pngData { ctx in
+            UIColor.purple.setFill()
+            ctx.fill(.init(x: 0, y: 0, width: 16, height: 9))
+        }
+        let films = try (0..<5).map { index in
+            MediaItem(id: "film-\(index)", title: "Film \(index)", kind: .movie, posterURL: try cacheWidgetImageResponse(bytes))
+        }
+        for film in films.prefix(2) {
+            let image = await ArtworkImageCache.shared.image(for: try XCTUnwrap(film.posterURL), variant: .landscapeCard)
+            XCTAssertNotNil(image)
+        }
+        let warm = await PlozziOSHomeWidgetCards.make(watching: films, upcoming: [], appModel: app, allowsArtworkFetch: false)
+        XCTAssertEqual(warm.watching.map { $0.artwork != nil }, [true, true, false, false, false])
+        await app.homeWidgets.publish(.init(scope: scope, watching: films, upcoming: nil, language: "en"), appModel: app)
+        let saved = try XCTUnwrap(store.loadCurrent())
+        XCTAssertEqual(saved.watching.map(\.title), films.map(\.title))
+        XCTAssertTrue(saved.watching.allSatisfy { $0.artwork != nil })
+    }
+
+    func testWidgetPublishesAdmittedProfileDespiteUnrelatedPINsAndRevokesForActivePIN() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = HomeWidgetStore(directory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try makeApp(homeWidgetStore: store)
+        let profile = app.profiles.activeProfile
+        let binding = PlexHomeUserBinding(homeUserID: "other", name: "Other", requiresPIN: true)
+        app.profiles.update(profile.settingHomeUserBinding(binding, forPlexAccount: "inactive-plex"))
+        app.profiles.setParentalPIN(try XCTUnwrap(ParentalPIN.make(pin: "1234", iterations: 1)))
+        let scope = try XCTUnwrap(app.homeWidgetScope)
+        app.homeWidgets.authorize(scope)
+        let film = MediaItem(id: "film", title: "From my library", kind: .movie, sourceAccountID: "jellyfin")
+        await app.homeWidgets.publish(.init(scope: scope, watching: [film], upcoming: nil, language: "en"), appModel: app)
+        let before = try XCTUnwrap(store.loadCurrent())
+        let picker = ShelfProvider(shelf: .watching)
+        XCTAssertEqual(picker.entry(snapshot: before, now: .now, family: .systemMedium).items.first?.title, film.title)
+
+        app.profiles.update(profile.settingHomeUserBinding(binding, forPlexAccount: "plex"))
+        XCTAssertNil(app.homeWidgetScope)
+        app.homeWidgets.authorize(app.homeWidgetScope)
+        XCTAssertTrue(picker.entry(snapshot: store.loadCurrent(), now: .now, family: .systemMedium).items.isEmpty)
+    }
+
+    func testWidgetWithholdsHistoryWhileLeavingAKidsProfileNeedsParentalApproval() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = try makeApp(homeWidgetStore: HomeWidgetStore(directory: directory))
+        let adult = app.profiles.activeProfile
+        let kid = app.profiles.add(name: "Kids", activeAccountIDs: ["jellyfin"], isAwaitingSetup: false, isKidsProfile: true)
+        app.profiles.setParentalPIN(try XCTUnwrap(ParentalPIN.make(pin: "1234", iterations: 1)))
+        app.profiles.select(kid.id)
+        app.accountsProviders.reloadAccounts()
+        XCTAssertNotNil(app.homeWidgetScope)
+        app.selectProfile(adult.id)
+        XCTAssertNotNil(app.parentalSwitch)
+        XCTAssertNil(app.homeWidgetScope)
+    }
+
+    func testWidgetPublisherReplacesCatalogOnlyReleaseAndRevokesItWhenSpoilerPolicyChanges() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = HomeWidgetStore(directory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try makeApp(homeWidgetStore: store)
+        let scope = try XCTUnwrap(app.homeWidgetScope)
+        app.homeWidgets.authorize(scope)
+        let announced = MediaItem(id: "announcement", title: "Winter Tide", kind: .movie,
+                                  locallyValidatedPlayableSource: false)
+        let release = UpcomingRelease(id: "winter", titleKey: "winter", item: announced,
+                                      date: .now.addingTimeInterval(86_400), datePrecision: .dateOnly,
+                                      kind: .digital, interests: [.watchlist])
+        await app.homeWidgets.publish(.init(scope: scope, watching: [], upcoming: [release], language: "en"), appModel: app)
+        let snapshot = try XCTUnwrap(store.loadCurrent())
+        let entry = try XCTUnwrap(ShelfProvider(shelf: .upcoming)
+            .timeline(snapshot: snapshot, now: .now, family: .systemMedium).entries.first?.items.first)
+        let tap = try XCTUnwrap(entry.link)
+        XCTAssertEqual(snapshot.route(for: tap, authorizedScope: app.homeWidgetScope),
+                       .upcoming(PlozziOSHomeWidgetCards.upcomingID(release)))
+        XCTAssertNil(snapshot.upcoming.first?.destination)
+        await app.homeWidgets.publish(.init(scope: scope, watching: nil, upcoming: [], language: "en"), appModel: app)
+        XCTAssertEqual(store.loadCurrent()?.upcoming, [])
+        XCTAssertNil(store.loadCurrent()?.route(for: tap, authorizedScope: scope))
+
+        let original = app.settings.spoilers.settings
+        defer { app.settings.spoilers.settings = original }
+        app.settings.spoilers.settings.isEnabled.toggle()
+        XCTAssertNotEqual(scope, app.homeWidgetScope)
+        app.homeWidgets.authorize(app.homeWidgetScope)
+        XCTAssertNil(store.loadCurrent())
+        XCTAssertNil(snapshot.route(for: tap, authorizedScope: app.homeWidgetScope))
+    }
+
+    func testWidgetTapRequiresItsPublishingViewerAndOpensAuthorizedDetail() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = HomeWidgetStore(directory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try makeApp(homeWidgetStore: store)
+        let scope = try XCTUnwrap(app.homeWidgetScope)
+        let account = try XCTUnwrap(app.accountsProviders.resolvedActiveAccounts.first { $0.account.id == "plex" })
+        let url = try XCTUnwrap(MediaDeepLink.itemURL(accountID: account.account.mediaLinkSourceID, itemID: "4242"))
+        let tap = try XCTUnwrap(HomeWidgetStore.link(scope: scope, cardID: "watching-film"))
+        let card = HomeWidgetCard(id: "watching-film", title: "Lighthouse", destination: url)
+        app.homeWidgets.authorize(scope)
+        let old = HomeWidgetSnapshot(scope: scope, updatedAt: .now, watching: [card], upcoming: [])
+        XCTAssertTrue(try store.install(store.stage(old), scope: scope))
+        let fresh = try XCTUnwrap(store.loadCurrent())
+        XCTAssertEqual(fresh.route(for: tap, authorizedScope: app.homeWidgetScope), .watching(url))
+        try await assertLinkShowsDetail(XCTUnwrap(MediaDeepLink.parse(url)), app: app, expectedTitle: "Lighthouse")
+
+        let pending = try store.stage(old)
+        defer { try? FileManager.default.removeItem(at: pending) }
+        app.homeWidgets.authorize(nil)
+        XCTAssertNil(store.loadCurrent())
+        XCTAssertFalse(try store.install(pending, scope: scope))
+        XCTAssertNil(fresh.route(for: tap, authorizedScope: nil))
+        XCTAssertNil(fresh.route(for: tap, authorizedScope: "different-viewer"))
+        XCTAssertNil(fresh.route(for: tap, authorizedScope: scope, now: fresh.expiresAt))
+    }
+
     func testItemLinkWaitsForAdmissionThenShowsTheChosenServersDetail() async throws {
         let fixture = LibraryNavigationFixture()
         let app = try makeApp(fixture: fixture)
         let accounts = app.accountsProviders.resolvedActiveAccounts.map(\.account)
         let owner = try XCTUnwrap(accounts.first { $0.id == "plex" })
         let url = try XCTUnwrap(MediaDeepLink.itemURL(accountID: owner.mediaLinkSourceID, itemID: "4242"))
-        try await assertLinkShowsDetail(url, app: app, expectedTitle: "Lighthouse")
+        try await assertLinkShowsDetail(XCTUnwrap(MediaDeepLink.parse(url)), app: app, expectedTitle: "Lighthouse")
     }
 
     func testTMDBEpisodeLinkOpensEpisodeAsTheSubjectWithoutLeavingSearch() async throws {
         let app = try makeApp(fixture: .init(hasLinkedShow: true))
         let url = try XCTUnwrap(URL(string: "plozz://tmdb/tv/42-2-3"))
-        try await assertLinkShowsDetail(url, app: app, expectedTitle: "Moonrise")
+        try await assertLinkShowsDetail(XCTUnwrap(MediaDeepLink.parse(url)), app: app, expectedTitle: "Moonrise")
     }
 
-    private func assertLinkShowsDetail(_ url: URL, app: PlozziOSAppModel, expectedTitle: String) async throws {
-        let link = try XCTUnwrap(MediaDeepLink.parse(url))
+    func testSpokenSeasonReviewResolvesTheShowBeforeCheckingSeerr() async throws {
+        let app = try makeApp(fixture: .init(hasLinkedShow: true))
+        try await assertLinkShowsDetail(.spokenTitle("Night Sky", action: .reviewMissingSeasons), app: app,
+                                       expectedTitle: "Connect Seerr in Settings")
+    }
+
+    func testClosingSiriPlayerReturnsToTitleDetailWithoutReplaying() async throws {
+        let fixture = LibraryNavigationFixture()
+        let app = try makeApp(fixture: fixture)
+        try await assertLinkShowsDetail(.spokenTitle("Lighthouse 2026", action: .play), app: app,
+                                       expectedTitle: "Lighthouse", closePlayer: { player in
+            let replay = self.expectation(description: "Siri lookup repeated after closing player")
+            replay.isInverted = true
+            await fixture.observeSearch(replay)
+            player.orientation.close()
+            await self.fulfillment(of: [replay], timeout: 1.5)
+        })
+    }
+
+    private func assertLinkShowsDetail(
+        _ link: MediaDeepLink, app: PlozziOSAppModel, expectedTitle: String,
+        closePlayer: ((PlozziOSOrientationHostingController) async -> Void)? = nil
+    ) async throws {
         var inbox = PlozziOSMediaLinkInbox()
         let cold = PlozziOSMediaLinkInbox.Context(viewer: "viewer", scope: nil, ready: false)
         inbox.receive(link, context: cold)
@@ -76,7 +220,18 @@ final class LibraryNavigationTests: XCTestCase {
         XCTAssertEqual(tabs.selectedTab?.title ?? tabs.selectedViewController?.tabBarItem.title, "Search")
         route.request = request
         try await waitUntil(window: window, timeout: .seconds(25)) { host.presentedViewController?.viewIfLoaded?.window != nil }
-        let cover = try XCTUnwrap(host.presentedViewController?.view)
+        let destination = try XCTUnwrap(host.presentedViewController)
+        if let closePlayer {
+            try await waitUntil(window: window, timeout: .seconds(15)) {
+                destination.presentedViewController is PlozziOSOrientationHostingController
+            }
+            let player = try XCTUnwrap(destination.presentedViewController as? PlozziOSOrientationHostingController)
+            await closePlayer(player)
+            try await waitUntil(window: window) { destination.presentedViewController == nil }
+            XCTAssertIdentical(route.request, request)
+            XCTAssertIdentical(host.presentedViewController, destination)
+        }
+        let cover = try XCTUnwrap(destination.viewIfLoaded)
         let deadline = ContinuousClock.now + .seconds(12)
         var visibleText: [String] = []
         repeat {
@@ -682,7 +837,8 @@ final class LibraryNavigationTests: XCTestCase {
     private func makeApp(
         fixture: LibraryNavigationFixture = LibraryNavigationFixture(),
         usesDuplicateLibraryNames: Bool = false,
-        extraServers: Int = 0
+        extraServers: Int = 0,
+        homeWidgetStore: HomeWidgetStore? = nil
     ) throws -> PlozziOSAppModel {
         let suite = "LibraryNavigationTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -691,7 +847,7 @@ final class LibraryNavigationTests: XCTestCase {
         let profiles = ProfileStore(defaults: defaults)
         let app = PlozziOSAppModel(
             appAdmissionStore: AppAdmissionStore(defaults: defaults),
-            accountStore: store, profileStore: profiles
+            accountStore: store, profileStore: profiles, homeWidgetStore: homeWidgetStore
         )
         let profile = app.profiles.add(name: "Libraries fixture", isAwaitingSetup: false)
         app.profiles.select(profile.id)
@@ -812,7 +968,8 @@ private struct LibraryNavigationProvider: MediaProvider {
             return item
         }
         guard session.server.id == "plex", id == "4242" else { throw AppError.notFound }
-        return MediaItem(id: id, title: "Lighthouse", kind: .movie, allowsTitleBasedMetadataMatching: false, libraryID: library.id)
+        return MediaItem(id: id, title: "Lighthouse", kind: .movie, productionYear: 2026,
+                         allowsTitleBasedMetadataMatching: false, libraryID: library.id)
     }
     private var linkedItems: [MediaItem] {
         [
@@ -836,7 +993,14 @@ private struct LibraryNavigationProvider: MediaProvider {
         }
         return .init(items: [], startIndex: 0, totalCount: 0)
     }
-    func search(query: String, limit: Int) async throws -> [MediaItem] { [] }
+    func search(query: String, limit: Int) async throws -> [MediaItem] {
+        if query == "Night Sky", fixture.hasLinkedShow, session.server.id == "jellyfin" {
+            return linkedItems.filter { $0.kind == .series }
+        }
+        guard query == "Lighthouse 2026", session.server.id == "plex" else { return [] }
+        await fixture.recordSearch()
+        return [try await item(id: "4242")]
+    }
     func playbackInfo(for itemID: String) async throws -> PlaybackRequest { throw AppError.notFound }
     func reportPlayback(_ progress: PlaybackProgress, event: PlaybackEvent) async throws {}
     func imageURL(itemID: String, kind: ImageKind, maxWidth: Int?) -> URL? { nil }
@@ -851,6 +1015,9 @@ private actor LibraryNavigationFixture {
     private var allPaused = false
     private var allContinuations: [CheckedContinuation<Void, Never>] = []
     private(set) var browseRequests: [String] = []
+    private var onSearch: XCTestExpectation?
+    func observeSearch(_ expectation: XCTestExpectation) { onSearch = expectation }
+    func recordSearch() { onSearch?.fulfill(); onSearch = nil }
 
     init(libraryCount: Int = 1, hasLinkedShow: Bool = false) {
         self.libraryCount = libraryCount

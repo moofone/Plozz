@@ -101,6 +101,15 @@ SCENARIOS = {
         "description": "Restore and revalidate 4,000 unchanged titles across twenty Plex/Jellyfin accounts; require complete membership and every catalog request.",
         "counters": ["accounts", "items", "providerRequests", "publications"],
     },
+    "guide-first-visible-mobile": {
+        "suite": "ui", "platforms": ["iOS"],
+        "test": "LiveTVGuideFirstVisibleTests/testPerformanceFirstVisibleLargeAccountGuide",
+        "file": "Tests/iOSPresentationTests/LiveTVGuideFirstVisibleTests.swift",
+        "description": "Hosted production guide with 28,000 channels across two real IPTV providers and XMLTV indexes; cold open, source switch and warm component reopen while native gap HTTP remains held. Not full app navigation or first-pixel timing.",
+        "counters": ["channels", "sources", "xmltvProgrammes",
+                     *[phase + stage + "Us" for phase in ("cold", "switch", "warm")
+                       for stage in ("Provider", "Index", "Preview", "Published", "Model", "Visible")]],
+    },
     "mobile-home-startup-diagnostics": {
         "suite": "ui", "platforms": ["iOS"],
         "test": "HomeMultiServerLoadingTests/testPerformanceScrollingWhileTwentyServersLoadWithDiagnostics",
@@ -174,6 +183,20 @@ SCENARIOS = {
         "file": "Tests/AppRuntimeTests/LiveHomeContentTests.swift",
         "description": "Authorized live Jellyfin: compare prior and fixed Showcase enrichment of the same series, alternating order.",
         "counters": ["priorCalls", "fixedCalls", "priorBytes", "fixedBytes", "priorMicroseconds", "fixedMicroseconds"],
+    },
+    "seerr-title-details-live": {
+        "suite": "network", "target": "SeerServiceTests", "explicitOnly": True,
+        "test": "SeerLiveTitlePerformanceTests/testPerformanceLiveTitleDetails",
+        "file": "Tests/SeerServiceTests/SeerLiveTitlePerformanceTests.swift",
+        "description": "Authorized read-only Seerr: compare rolling and fixed batches on first-touch and repeated real title details.",
+        "counters": ["personalItems", "personalMicroseconds", "firstTouchTitles", "repeatTitles"] + [
+            f"{mode}{limit}{metric}" for mode in ("full", "conditional") for limit in (4, 6)
+            for metric in ("Microseconds", "Bytes", "NotModified")
+        ] + [
+            f"{schedule}{phase}Microseconds"
+            for schedule in ("serial", "rolling2", "rolling4", "batch4", "rolling6", "rolling8")
+            for phase in ("First", "Repeat")
+        ],
     },
     "home-jellyfin-live": {
         "suite": "network", "target": "FeatureHomeCoreTests", "explicitOnly": True,
@@ -258,6 +281,15 @@ SCENARIOS = {
                      "projectionBuilds", "nonemptySourceQueries", "guideDownloads", "guideImports",
                      "firstWindowNanoseconds", "warmWindowsNanoseconds"],
     },
+    "guide-first-viewport": {
+        "suite": "network", "target": "ProviderIPTVTests",
+        "test": "IPTVPerformanceProbeTests/testPerformanceFirstGuideViewport",
+        "file": "Tests/ProviderIPTVTests/IPTVPerformanceProbeTests.swift",
+        "description": "Time to real listings for the first 12 stations and the next 12, using a pinned Xtream-style lineup and a 48,000-programme guide.",
+        "counters": ["guideBytes", "httpRequests", "downloadedBytes", "parseInvocations",
+                     "retainedRows", "requestedChannels", "coldBatchNanoseconds", "warmBatchNanoseconds",
+                     "indexedChannels"],
+    },
     "guide-large-batches": {
         "suite": "network", "target": "ProviderIPTVTests",
         "test": "IPTVPerformanceProbeTests/testPerformanceLargeGuideBatches",
@@ -287,6 +319,13 @@ SCENARIOS = {
         "file": "Tests/ProviderJellyfinTests/JellyfinRecommendationPerformanceTests.swift",
         "description": "Production recommendation decoding/mapping across Home, picker, preview and two-shelf browsing; 5-ms synthetic transport, exact ordered contents.",
         "counters": ["requests", "bytes", "items"],
+    },
+    "series-cached-watch-update": {
+        "suite": "core", "target": "FeatureHomeCoreTests",
+        "test": "SeriesWatchPerformanceTests/testWatchChangesAcrossCachedSeasons",
+        "file": "Tests/FeatureHomeCoreTests/SeriesWatchPerformanceTests.swift",
+        "description": "Mark a series watched and unwatched with 24 populated season caches; verify every episode after each change.",
+        "counters": ["cachedSeasons", "cachedEpisodes"],
     },
     "home-single-collection-row": {
         "suite": "core", "target": "FeatureHomeCoreTests",
@@ -1038,7 +1077,7 @@ def configure_scheme(tree):
         action.remove(old)
     variables = ET.SubElement(action, "EnvironmentVariables")
     ET.SubElement(variables, "EnvironmentVariable", key="PLOZZ_PERFORMANCE", value="1", isEnabled="YES")
-    for name in ("PLOZZ_JELLYFIN_HOME_BROKER", "PLOZZ_MUSIC_BROKER", "PLOZZ_LIVE_HOME_BROKER"):
+    for name in ("PLOZZ_JELLYFIN_HOME_BROKER", "PLOZZ_MUSIC_BROKER", "PLOZZ_LIVE_HOME_BROKER", "PLOZZ_SEERR_BROKER"):
         broker = os.environ.get(name)
         if not broker:
             continue

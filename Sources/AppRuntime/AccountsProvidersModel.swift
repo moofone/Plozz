@@ -84,6 +84,22 @@ public final class AccountsProvidersModel {
     /// media-share local-media context.
     @ObservationIgnored
     private let profilesModel: ProfilesModel
+    @ObservationIgnored private let serverPhotos = ServerPhotoRefresh()
+
+    public func refreshProfilePhotos() {
+        serverPhotos.schedule(hub: self, profiles: profilesModel, foreground: true)
+    }
+
+    func applyAccountPhoto(_ url: URL?, homeUserID: String?, expected: Account) throws {
+        guard let index = accounts.firstIndex(where: { $0.id == expected.id }),
+              accounts[index].credentialRevision == expected.credentialRevision else { throw AppError.conflict }
+        let current = accounts[index]
+        var updated = current
+        updated.setPhoto(url, homeUserID: homeUserID)
+        guard updated != current else { return }
+        try accountStore.updateAvatar(expected: current, url: url, homeUserID: homeUserID)
+        accounts[index] = updated
+    }
     @ObservationIgnored
     private var liveTVAuthorizationCache: [String: (fingerprint: String, digest: String)] = [:]
     @ObservationIgnored private var sourceDiagnosticObserver: ObservationLease?
@@ -602,7 +618,7 @@ public final class AccountsProvidersModel {
         for account: Account,
         token: String
     ) -> ProviderResolutionContext {
-        let localMediaContext = [.mediaShare, .iptv, .plex].contains(account.server.provider)
+        let localMediaContext = [.mediaShare, .iptv, .plex, .jellyfin].contains(account.server.provider)
             ? LocalMediaContext(
                 accountID: account.id,
                 profileID: profilesModel.activeProfileID,
@@ -842,13 +858,14 @@ public final class AccountsProvidersModel {
             registry.updateServerAddresses(accountID: addressAccountID,
                                            alternatives: account.server.alternateConnectionURLs ?? [])
         } else {
-            // Silo locators refer to grants owned by the instance that negotiated
-            // them. An unchanged login must survive refreshes on either side of start.
+            // Silo grants, IPTV relays and active share views depend on provider identity.
             let retained = updated.compactMap { account -> ProviderResolutionContext? in
-                guard account.server.provider == .silo, viewer == lastReloadedViewer,
+                let isMediaShare = account.server.provider == .mediaShare
+                guard [.mediaShare, .silo, .iptv].contains(account.server.provider), viewer == lastReloadedViewer,
                       localProviders == nil, !accountSelectionIsUnavailable,
                       activeAccountIDs.contains(account.id), selectedIDs.contains(account.id),
-                      let token = tokenResolver(account.id), !token.isEmpty else { return nil }
+                      // Guest shares expose a confirmed, empty credential.
+                      let token = tokenResolver(account.id), isMediaShare || !token.isEmpty else { return nil }
                 return providerResolutionContext(for: account, token: token)
             }
             registry.invalidateCache(preserving: retained)
@@ -882,6 +899,7 @@ public final class AccountsProvidersModel {
             && profilesModel.storedActiveAccountIDs(for: profilesModel.activeProfileID) != nil
         recordLiveTVAccountState(.accountsReloaded)
         onActiveAccountsChanged(resolved, accounts)
+        serverPhotos.schedule(hub: self, profiles: profilesModel, foreground: false)
     }
 
     private func recordLiveTVAccountState(_ event: LiveTVSourceDiagnostics.Event) {

@@ -71,6 +71,7 @@ struct DetailHeroView: View, Equatable {
             && (lhs.onSelectRequestVideo == nil) == (rhs.onSelectRequestVideo == nil)
             && (lhs.onSwitchToBestAvailable == nil) == (rhs.onSwitchToBestAvailable == nil)
             // Presence, not identity — see above.
+            && lhs.upgradeItem == rhs.upgradeItem
             && (lhs.onPlay == nil) == (rhs.onPlay == nil)
             && (lhs.onPlayDisc == nil) == (rhs.onPlayDisc == nil)
             && (lhs.onPlayExternal == nil) == (rhs.onPlayExternal == nil)
@@ -150,6 +151,8 @@ struct DetailHeroView: View, Equatable {
     /// its focusable placeholder visible before a target has resolved.
     let playTitle: LocalizedStringResource?
     let onPlay: (() -> Void)?
+    /// The owned movie or exact episode that the Play row fronts, not its artwork subject.
+    var upgradeItem: MediaItem? = nil
     var onPlayDisc: ((DiscPlaybackBehavior) -> Void)? = nil
     var onPlayExternal: ((ExternalPlayer) -> Void)? = nil
     var showsPlayPlaceholder: Bool = false
@@ -292,7 +295,7 @@ struct DetailHeroView: View, Equatable {
     /// to the hero top" correction (see ``onHeroActionFocused``); the per-button
     /// bool focus states above still own their local colour/behaviour tweaks.
     private enum HeroRowAction: Hashable {
-        case play, trailer, watchlist, watched, refresh, more, request, parent
+        case play, upgrade, trailer, watchlist, watched, refresh, more, request, parent
     }
 
     /// The action-row control that currently holds focus, or `nil` when focus is
@@ -548,7 +551,9 @@ struct DetailHeroView: View, Equatable {
     }
 
     private var heroContextMenuActions: [MediaItemAction] {
-        heroMenuActions.filter { !$0.isPrimaryDetailAction && $0 != heroParentNavigationAction }
+        heroMenuActions.filter {
+            !$0.isPrimaryDetailAction && $0 != heroParentNavigationAction && $0 != .searchForUpgrade
+        }
     }
 
     /// The navigation action shown as its own button in the action row, so an
@@ -715,37 +720,8 @@ struct DetailHeroView: View, Equatable {
     /// wrapping facts row. The content-rating certificate is rendered separately
     /// beside the genres.
     private var featureBadges: [MediaBadge] {
-        // When the user has picked a non-default version from the picker,
-        // prefer that version's own resolution/HDR/audio badges so the hero
-        // row reflects what Play will actually target (e.g. switching from a
-        // 4K HDR Atmos remux to a 720p SDR WEB-DL flips Dolby Vision / HDR10
-        // / 7.1 off and shows the 720p file's facts). Falls through to the
-        // focused item's own tech badges, then to the series-derived fallback
-        // for a series/season hero whose episode mediaInfo hasn't loaded.
-        //
-        // We ALSO use the selected version when there's only one but it carries
-        // authoritative `sourceMetadata` (a synthesised cross-server version):
-        // for a title merged across servers the loaded `item.mediaInfo` can be a
-        // sparse/low-quality copy (e.g. a 720p SDR stereo file from whichever
-        // server the page opened against) while the effective source's version
-        // holds the real 4K HDR10/Atmos facts. Without this the hero rendered
-        // the sparse item facts even though Play targeted the rich source.
-        // Intrinsic single versions (no `sourceMetadata`) still defer to
-        // `item.technicalBadges`, which is authoritative for a direct full fetch
-        // and can be richer than the version's flattened fields.
-        if let selected = versions.first(where: { $0.id == selectedVersionID }) ?? versions.first,
-           versions.count > 1 || selected.sourceMetadata != nil {
-            // Reflect ONLY the selected version's own facts. If it carries none of
-            // its own (e.g. an SMB file whose header hasn't been probed yet), show
-            // nothing rather than falling back to `item.technicalBadges` — that's
-            // the merged/representative set borrowed from a DIFFERENT source or
-            // version of this title (a Plex/Jellyfin copy), which mislabels the
-            // selected file (e.g. a Dolby Vision file showing the 1080p SDR copy's
-            // "SDR"). Better to show nothing than the wrong thing.
-            return selected.technicalBadges
-        }
-        let ownTech = item.technicalBadges
-        return ownTech.isEmpty ? fallbackTechnicalBadges : ownTech
+        HeroContentPolicy.fileBadges(versions: versions, selectedID: selectedVersionID, itemBadges: item.technicalBadges)
+            ?? fallbackTechnicalBadges
     }
 
     /// The content-rating certificate badge (e.g. `TV-14`). When the focused
@@ -1037,6 +1013,10 @@ struct DetailHeroView: View, Equatable {
                     } else {
                     if (playTitle != nil && onPlay != nil) || showsPlayPlaceholder {
                         playButton(title: playTitle ?? "Play", action: onPlay)
+                        if onPlay != nil, let upgradeItem,
+                           actionHandler?.canRequestBetterVersion(for: upgradeItem) == true {
+                            requestBetterVersionButton(for: upgradeItem)
+                        }
                     }
                     if onPlayTrailer != nil {
                         Button { trailerFullscreenButtonRequest &+= 1 } label: {
@@ -1213,9 +1193,9 @@ struct DetailHeroView: View, Equatable {
                     onSelectRequestAudio?(audio)
                 } label: {
                     if audio == requestAudio?.selected {
-                        Label { Text(audio.title) } icon: { Image(systemName: "checkmark") }
+                        Label { audio.displayTitle } icon: { Image(systemName: "checkmark") }
                     } else {
-                        Text(audio.title)
+                        audio.displayTitle
                     }
                 }
             }
@@ -1229,10 +1209,11 @@ struct DetailHeroView: View, Equatable {
                     isPresentingVideoChooser = false
                     onSelectRequestVideo?(video)
                 } label: {
+                    let title = video.displayTitle(defaultVideo: requestAudio?.bestAvailableVideo)
                     if video == requestAudio?.selectedVideo {
-                        Label { requestVideoTitle(video) } icon: { Image(systemName: "checkmark") }
+                        Label { title } icon: { Image(systemName: "checkmark") }
                     } else {
-                        requestVideoTitle(video)
+                        title
                     }
                 }
             }
@@ -1579,12 +1560,20 @@ struct DetailHeroView: View, Equatable {
         }
     }
 
-    /// The single request/status pill shown in place of the library action row for
-    /// a not-in-library discovery (Seerr) title. Mirrors the Home hero's CTA:
-    /// a prominent, actionable **Request** button when the title is requestable, or
-    /// an informational **Requested** / **Downloading n%** status pill for a request
-    /// that's already in flight. Whichever pill renders is the action row's
-    /// preferred default focus so entering the row lands on it.
+    /// Keep this secondary action out of the Play focus and activation path.
+    private func requestBetterVersionButton(for item: MediaItem) -> some View {
+        let action = MediaItemAction.searchForUpgrade
+        return Button {
+            actionHandler?.perform(action, on: item, context: actionContext)
+        } label: {
+            Label(action.title, systemImage: action.systemImage)
+        }
+        .modifier(HeroActionButtonStyle(prominent: false))
+        .focused($heroActionRowFocus, equals: .upgrade)
+        .accessibilityIdentifier("detail-hero-upgrade")
+    }
+
+    /// The request/status control in place of Play for an unowned discovery title.
     @ViewBuilder
     private func requestPill() -> some View {
         if item.kind == .series {
@@ -1613,22 +1602,6 @@ struct DetailHeroView: View, Equatable {
             .accessibilityValue(Text(requestAudio.effectiveVideo.title))
             .accessibilityHint(Text("Choose the resolution to request"))
         }
-    }
-
-    /// A video choice's name; Best Available names its resolution when known.
-    private func requestVideoTitle(_ video: MediaRequestVideo) -> Text {
-        if video == .bestAvailable, let best = requestAudio?.bestAvailableVideo {
-            return Text("\(Text(video.title)) (\(Text(best.shortTitle ?? best.title)))")
-        }
-        return Text(video.title)
-    }
-
-    /// "4K · Atmos": the open request's resolution and audio format, when named.
-    private var requestedQualityText: Text? {
-        let parts = [requestAudio?.requestedVideo?.shortTitle, requestAudio?.requested?.shortTitle]
-            .compactMap { $0 }.map { Text($0) }
-        guard let first = parts.first else { return nil }
-        return parts.dropFirst().reduce(first) { Text("\($0) · \($1)") }
     }
 
     private func seriesRequestPill() -> some View {
@@ -1710,14 +1683,14 @@ struct DetailHeroView: View, Equatable {
             if let requestAudio, requestAudio.offersChoice, onSelectRequestAudio != nil {
                 Button { isPresentingAudioChooser = true } label: {
                     Label {
-                        Text(requestAudio.selected.title)
+                        requestAudio.selected.displayTitle
                     } icon: {
                         Image(systemName: "speaker.wave.2")
                     }
                 }
                 .modifier(HeroActionButtonStyle(prominent: false))
                 .accessibilityLabel(Text("Audio"))
-                .accessibilityValue(Text(requestAudio.selected.title))
+                .accessibilityValue(requestAudio.selected.displayTitle)
                 .accessibilityHint(Text("Choose the audio to request"))
             }
         case let .downloading(progress):
@@ -1736,11 +1709,11 @@ struct DetailHeroView: View, Equatable {
             .accessibilityLabel("Downloading \(percent) percent")
         case .requested, .awaitingRelease:
             // Names the quality even once approved; only a pending request can still switch.
-            let waitingFor = requestedQualityText
+            let waitingFor = requestAudio?.requestedQualityText
             Button {} label: {
                 Label {
                     if let waitingFor {
-                        Text("\(Text(requestCTA.requestStatusTitle)) · \(waitingFor)")
+                        Text(requestCTA.requestStatusTitle) + Text(verbatim: " · ") + waitingFor
                     } else {
                         Text(requestCTA.requestStatusTitle)
                     }

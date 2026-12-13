@@ -497,7 +497,10 @@ struct PrototypeChannelSearchResults: View {
                 }
                 if channels.count > Self.limit {
                     Button(action: showAll) {
-                        Text("Show all \(channels.count) channels in the guide")
+                        Text(
+                            "Show all \(channels.count) channels in the guide",
+                            comment: "Search results action that opens the Live TV guide filtered to every matching channel, not just the matches previewed here."
+                        )
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(SettingsFocusButtonStyle(size: .contained))

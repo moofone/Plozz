@@ -55,6 +55,7 @@ struct LiveTVShellDestination: View {
 
     @Environment(ProfilesModel.self) private var profiles
     @Environment(PlaybackSettingsModel.self) private var playbackSettings: PlaybackSettingsModel?
+    @Environment(NightShiftSettingsModel.self) private var circadian: NightShiftSettingsModel?
     @Environment(LiveTVGuidePreparationModel.self) private var guidePreparation: LiveTVGuidePreparationModel?
     @Environment(LiveTVAlternateAddressesModel.self) private var liveTVAlternateAddresses: LiveTVAlternateAddressesModel?
     @Environment(LiveTVExtraGuidesModel.self) private var extraGuides: LiveTVExtraGuidesModel?
@@ -118,6 +119,7 @@ struct LiveTVShellDestination: View {
             navigationContent
                 .environment(profiles)
                 .environment(playbackSettings)
+                .environment(circadian)
                 .environment(guidePreparation)
                 .environment(liveTVAlternateAddresses)
                 .environment(extraGuides)
@@ -209,8 +211,7 @@ struct LiveTVShellDestination: View {
                             },
                             videoUpscalingPreference: { [preferencesNamespace] in
                                 PlaybackSettingsStore(namespace: preferencesNamespace).load().videoUpscaling
-                            },
-                            playbackPreferences: PlaybackPreferencesStore(namespace: preferencesNamespace)
+                            }
                         ),
                         onCompleted: completeLibraryChannelPlayback
                     )

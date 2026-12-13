@@ -1,9 +1,36 @@
 import XCTest
+import notify
 
 @MainActor
 final class PlayerPresentationBackRemoteTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
+    }
+
+    func testSpatialBoostPromptResolvesBothChoicesWithoutReloadingThePlayer() {
+        for keepOn in [true, false] {
+            let app = launch(extra: ["--player-spatial-boost"])
+            defer { app.terminate() }
+            let alert = app.alerts["Volume Boost and spatial audio"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 10))
+            let keep = alert.buttons.matching(identifier: "Use Volume Boost").firstMatch
+            let disable = alert.buttons.matching(identifier: "Use spatial audio").firstMatch
+            waitUntil("The native alert must own remote focus") { keep.exists && disable.exists && keep.hasFocus }
+            if keepOn {
+                let screenshot = XCTAttachment(screenshot: app.screenshot())
+                screenshot.name = "Volume Boost on Apple TV"
+                screenshot.lifetime = .keepAlways
+                add(screenshot)
+            }
+            if !keepOn {
+                XCUIRemote.shared.press(.down)
+                waitUntil("Disable must be reachable with the remote") { disable.hasFocus }
+            }
+            XCUIRemote.shared.press(.select)
+            expect(app, "player-spatial-boost-decision", String(keepOn))
+            XCTAssertFalse(alert.exists)
+            expect(app, "player-back-load-count", "1")
+        }
     }
 
     func testPlexSelectToFirstFrame() throws {
@@ -141,12 +168,66 @@ final class PlayerPresentationBackRemoteTests: XCTestCase {
         waitForLoadedSurface(app)
     }
 
+    func testPlaylistMovieCardReturnsFromVersionChoiceAndPlaysSelectedFile() {
+        let app = launch(extra: ["--player-up-next-versions", "--playlist-up-next"])
+        defer { app.terminate() }
+        let card = app.buttons["player-up-next"]
+        waitUntil("The next movie must receive focus") { card.exists && card.hasFocus }
+        XCUIRemote.shared.press(.select)
+        let high = app.buttons["version-choice-high"]
+        waitUntil("The version picker owns focus") { high.exists && high.hasFocus }
+        XCUIRemote.shared.press(.menu)
+        waitUntil("Back keeps the current playlist slot") { !high.exists && card.exists && card.hasFocus }
+        expect(app, "player-back-stop-count", "0")
+        XCUIRemote.shared.press(.select)
+        waitUntil("The same movie can be selected again") { high.exists && high.hasFocus }
+        XCUIRemote.shared.press(.select)
+        expect(app, "player-back-selected-version", "high")
+        expect(app, "player-back-make-count", "2")
+        waitForLoadedSurface(app)
+        XCTAssertFalse(card.exists)
+    }
+
+    func testSkipCreditsAndUpNextAreSeparatelyReachable() {
+        let app = launch(extra: ["--player-up-next-versions", "--up-next-with-preview"])
+        defer { app.terminate() }
+        let card = app.buttons["player-up-next"]
+        let skip = app.buttons["Skip Credits"]
+        waitUntil("Both controls must appear") { card.exists && skip.exists }
+        XCTAssertFalse(card.frame.intersects(skip.frame))
+        if skip.hasFocus { XCUIRemote.shared.press(.right) }
+        waitUntil("Play Next must be reachable") { card.hasFocus }
+        XCUIRemote.shared.press(.left)
+        waitUntil("Skip Credits must be reachable without dismissing the card") { skip.hasFocus && card.exists }
+        XCUIRemote.shared.press(.select)
+        waitUntil("Skipping to the preview must leave Play Next available") { !skip.exists && card.exists }
+        expect(app, "player-back-make-count", "1")
+        XCTAssertFalse(app.buttons["version-choice-high"].exists)
+    }
+
+    func testEpisodeEndingUnderUpNextHandsFocusToVersions() {
+        let signal = "com.thatcube.Plozz.up-next.end.\(UUID().uuidString)"
+        let app = launch(extra: ["--player-up-next-versions", "--player-up-next-ends"],
+                         environment: ["PLOZZ_UP_NEXT_END_NOTIFICATION": signal])
+        defer { app.terminate() }
+        let next = app.buttons["player-up-next"]
+        waitUntil("Up Next must receive native focus") { next.exists && next.hasFocus }
+        XCTAssertEqual(notify_post(signal), UInt32(NOTIFY_STATUS_OK))
+        let high = app.buttons["version-choice-high"]
+        waitUntil("Autoplay at the end must move focus from Up Next to the versions") { high.exists && high.hasFocus }
+        XCUIRemote.shared.press(.down)
+        let low = app.buttons["version-choice-low"]
+        waitUntil("Down must stay inside the version choices") { low.exists && low.hasFocus }
+        XCUIRemote.shared.press(.select)
+        expect(app, "player-back-selected-version", "low")
+        waitForLoadedSurface(app)
+    }
+
     func testBackFromUpNextVersionsReturnsToTheCurrentPlayer() {
         let app = launch(extra: ["--player-up-next-versions", "--remember-720p"])
         defer { app.terminate() }
         let next = app.buttons["player-up-next"]
         waitUntil("Up Next must receive native focus") { next.exists && next.hasFocus }
-        expect(app, "player-up-next-countdown", "true")
         XCUIRemote.shared.press(.select)
         let version = app.buttons["version-choice-low"]
         waitUntil("The remembered second row must own focus before Back") { version.exists && version.hasFocus }
@@ -156,7 +237,6 @@ final class PlayerPresentationBackRemoteTests: XCTestCase {
         }
         expect(app, "player-back-make-count", "1")
         expect(app, "player-back-stop-count", "0")
-        expect(app, "player-up-next-countdown", "false")
         XCUIRemote.shared.press(.select)
         waitUntil("The same episode's picker can be reopened") { version.exists && version.hasFocus }
     }
@@ -207,9 +287,10 @@ final class PlayerPresentationBackRemoteTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["player-back-dismissed"].exists)
     }
 
-    private func launch(extra: [String] = []) -> XCUIApplication {
+    private func launch(extra: [String] = [], environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.FocusHost")
         app.launchArguments = ["--player-presentation-back-fixture"] + extra
+        app.launchEnvironment.merge(environment) { _, new in new }
         app.launch()
         return app
     }

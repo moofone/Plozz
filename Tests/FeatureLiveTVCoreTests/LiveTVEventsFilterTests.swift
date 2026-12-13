@@ -130,7 +130,8 @@ final class LiveTVEventsFilterTests: XCTestCase {
     /// The stamps are upcoming (an ended event leaves the catalog); the title's `ET` clock agrees with the stamp in Eastern time.
     func testEachSourceReadsItsStampsInItsOwnInferredZone() throws {
         let eastern = TimeZone(identifier: "America/New_York")!
-        let game = LiveTVEventStamp.upcoming(in: eastern, seconds: 15)
+        // The same wall clock must still be upcoming when interpreted in the viewer's zone.
+        let game = LiveTVEventStamp.upcoming(hoursAhead: 24, in: eastern, seconds: 15)
         var channels = (1...5).map {
             sourceChannel("east-\($0)", $0, "(A 00\($0)) | Game \($0) \(game.clock) ET (\(game.stamp))", source: "east")
         }
@@ -144,7 +145,7 @@ final class LiveTVEventsFilterTests: XCTestCase {
     }
 
     func testSourceWithTooFewZoneNamesUsesTheViewersZone() throws {
-        let game = LiveTVEventStamp.upcoming(in: TimeZone(identifier: "America/New_York")!, seconds: 15)
+        let game = LiveTVEventStamp.upcoming(hoursAhead: 24, in: TimeZone(identifier: "America/New_York")!, seconds: 15)
         let channels = (1...4).map {
             sourceChannel("e\($0)", $0, "(A 00\($0)) | Game \($0) \(game.clock) ET (\(game.stamp))", source: "few")
         }

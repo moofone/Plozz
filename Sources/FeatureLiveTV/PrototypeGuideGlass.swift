@@ -142,9 +142,9 @@ enum PrototypeGuideReminderMark: Equatable {
     }
 
     /// What the cell says about the reminder to VoiceOver.
-    static func accessibilityValue(tone: PrototypeGuideTone, isSet: Bool) -> String? {
+    static func accessibilityValue(tone: PrototypeGuideTone, isSet: Bool) -> LocalizedStringResource? {
         guard tone == .upcoming, isSet else { return nil }
-        return String(localized: "Reminder set")
+        return "Reminder set"
     }
 }
 
@@ -312,7 +312,7 @@ struct PrototypeGuideCellTitle: View {
             ? Text(verbatim: LiveTVPrototypeProgram.loopTag)
             : Text("\(program.start, format: .dateTime.hour().minute()) to \(program.end, format: .dateTime.hour().minute())")
         guard let reminder, let words = PrototypeGuideReminderMark.accessibilityValue(tone: tone, isSet: reminder.isSet) else { return times }
-        return Text("\(times), \(words)")
+        return times + Text(verbatim: ", ") + Text(words)
     }
 
     /// The playing bars, the title and a 24/7 loop's tag. `truncates` lets the title give up its tail; otherwise it is measured whole

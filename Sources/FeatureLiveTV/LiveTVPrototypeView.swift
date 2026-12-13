@@ -75,7 +75,22 @@ private struct PrototypeSearchBookmark {
     let timelineOffset: CGFloat
 }
 
+/// StateObject's lazy initializer runs once per installed view, not on every parent redraw.
+@MainActor
+private final class PrototypeGuideMount: ObservableObject {
+    // A cache hit already switches the branch via isInitialCatalogLoading. Remember
+    // that the guide mounted without publishing a second screen update on appearance.
+    var awaitingFirstRows: Bool
+    @Published var loadingDelayElapsed = false
+
+    init(imports: LiveTVPrototypeImportModel, loadsCatalog: Bool) {
+        awaitingFirstRows = loadsCatalog
+        if loadsCatalog { imports.prefetchLastSeen() }
+    }
+}
+
 public struct LiveTVPrototypeView<PlayerContent: View>: View {
+    @StateObject private var guideMount: PrototypeGuideMount
     @State private var model: LiveTVPrototypeModel
     @State private var preview: LiveTVPreviewController
     @State private var imports: LiveTVPrototypeImportModel
@@ -149,6 +164,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #endif
     @State private var toolbarFocusRequest = 0
     @State private var loadedRequest: Int?
+    @State private var interruptedRequest: Int?
     @State private var guideOffset: TimeInterval = 0
     @State private var timelineOffset: CGFloat = 0
     @State private var timeAnchor = LiveTVGuideClock.windowStart(for: Date())
@@ -243,6 +259,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private let isActive: Bool
     /// Reads the lineup while the destination is mounted but not yet shown.
     private let preloadsCatalog: Bool
+    private let catalogStorageAvailable: Bool
     private let profileID: String
     private let allowsPlayback: Bool
     private let playbackUnavailableReason: LocalizedStringResource?
@@ -275,6 +292,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     public init(
         isActive: Bool = true,
         preloadsCatalog: Bool = false,
+        catalogStorageAvailable: Bool = true,
         usesNativeFullscreen: Bool = false,
         preferencesStore: (any LiveTVPreferencesStoring)? = nil,
         viewSettingsStore: (any LiveTVViewSettingsStoring)? = nil,
@@ -313,6 +331,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     ) {
         self.isActive = isActive
         self.preloadsCatalog = preloadsCatalog
+        self.catalogStorageAvailable = catalogStorageAvailable
         self.profileID = profileID
         _portableIdentityHold = State(initialValue: LiveTVPlaybackIdentityHold(profileID: profileID))
         self.allowsPlayback = allowsPlayback
@@ -365,6 +384,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             serverProviderResolver: currentResolver, cache: catalogCache, lastSeen: lastSeenStore
         )
         _imports = State(initialValue: imports)
+        _guideMount = StateObject(wrappedValue: PrototypeGuideMount(
+            imports: imports, loadsCatalog: (isActive || preloadsCatalog) && isProfileAuthorized()
+        ))
         let lineup = LiveTVLineupState(store: preferencesStore == nil ? nil : LiveTVLineupStore(namespace: preferencesNamespace))
         _lineup = State(initialValue: lineup)
         self.allowsManagingChannels = allowsManagingChannels
@@ -629,26 +651,25 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 #endif
 
                 #if os(tvOS)
-                PrototypePreviewScrim(layout: layout, reduceTransparency: reduceTransparency)
+                // Neither scrim is visible before the first video frame. In particular,
+                // don't mount a second masked app background on an idle guide open.
+                if hasPictureFrame {
+                    Group {
+                        if usesGuideSheet {
+                            PrototypePlayingScrim()
+                        } else {
+                            PrototypePreviewScrim(layout: layout, reduceTransparency: reduceTransparency)
+                        }
+                    }
                     .frame(width: layout.bounds.width, height: layout.bounds.height)
                     .position(
                         x: layoutDirection == .rightToLeft
                             ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
                         y: layout.bounds.midY
                     )
-                    .opacity(expanded || hidesGuideForPopup || model.channels.isEmpty || !hasPictureFrame
-                        || usesGuideSheet ? 0 : 1)
+                    .opacity(expanded || hidesGuideForPopup || model.channels.isEmpty ? 0 : 1)
                     .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
-                // Plozz's own scrims over a playing picture (the guide is on the glass sheet).
-                PrototypePlayingScrim()
-                    .frame(width: layout.bounds.width, height: layout.bounds.height)
-                    .position(
-                        x: layoutDirection == .rightToLeft
-                            ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
-                        y: layout.bounds.midY
-                    )
-                    .opacity(expanded || hidesGuideForPopup || model.channels.isEmpty || !usesGuideSheet ? 0 : 1)
-                    .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
+                }
                 #endif
 
                 guideContent(layout, canvasWidth: geometry.size.width)
@@ -669,7 +690,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         GeometryReader { proxy in
                             PrototypeGuideBacking(
                                 glass: glassLayout, canvas: layout.bounds.size, origin: layout.bounds.origin,
-                                rowsBottom: list.map { proxy[$0].maxY - layout.bounds.minY }, isGlass: usesGuideSheet)
+                                rowsBottom: list.map { proxy[$0].maxY - layout.bounds.minY }, isGlass: usesGuideSheet || showsIdleBackdrop)
                         }
                         .opacity(expanded || hidesGuideForPopup ? 0 : 1)
                         .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
@@ -729,6 +750,18 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
             }
             #if os(tvOS)
+            .background {
+                if showsIdleBackdrop {
+                    IdleGuideBackdrop()
+                        .frame(width: layout.bounds.width, height: layout.bounds.height)
+                        .position(x: layoutDirection == .rightToLeft
+                            ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
+                                  y: layout.bounds.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.identity)
+                }
+            }
             .settingsPageBackground()
             .environment(\.videoCardFocusMemory, multiviewFocusMemory)
             #elseif os(iOS)
@@ -979,6 +1012,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             libraryNavigationIssue = .authorizationChanged
             return
         }
+        relinquishPlayback()
+        onOpenTitle(item.navigationSubject)
+    }
+
+    private func relinquishPlayback() {
         pendingTuneID = nil
         externalPlayback = nil
         multiviewSelection = nil
@@ -986,7 +1024,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         multiview.stop()
         playback.stop()
         onExpandedChange(false)
-        onOpenTitle(item.navigationSubject)
     }
 
     private func countsAsWatching(paneID: UUID) -> Bool {
@@ -1145,7 +1182,18 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private var loadingContent: some View {
-        presentedContent
+        Group {
+            // Avoid building the full empty guide and immediately replacing it on cache hits.
+            // Slow reads still get the normal loading UI, and the catalog task stays mounted.
+            if guideMount.awaitingFirstRows && !guideMount.loadingDelayElapsed && isInitialCatalogLoading && loadsCatalog {
+                Color.clear.task {
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    guideMount.loadingDelayElapsed = true
+                }
+            } else {
+                presentedContent.onAppear { guideMount.awaitingFirstRows = false }
+            }
+        }
         .onChange(of: isInitialCatalogLoading, initial: true) { _, loading in
             recordSourceDiagnostics(.guideState)
             HandoffDiagnostics.emit("LIVE_TV event=guideLoading loading=\(loading) channels=\(model.channels.count)")
@@ -1373,6 +1421,14 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var playbackObservedContent: some View {
         playerStateObservedContent
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: HomeViewPlaybackHandoff.requested)) { notification in
+            guard let handoff = notification.object as? HomeViewPlaybackHandoff else { return }
+            relinquishPlayback()
+            handoff.retainCleanup(playback.preparation.pendingCleanup())
+            handoff.retainCleanup(multiview.pendingCleanup())
+        }
+        #endif
         .onChange(of: sources?.mutationRevision) { _, _ in
             guard applySourceConfiguration() else { return }
             loadedRequest = nil
@@ -1832,6 +1888,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var isInitialCatalogLoading: Bool {
         guard model.channels.isEmpty else { return false }
+        if interruptedRequest == reloadRequest, catalogStorageAvailable { return false }
         // An empty saved source list is not final while enrollment or library
         // hydration/publication can still supply channels.
         if loadedRequest != reloadRequest || imports.catalogPhase == .loading
@@ -1919,7 +1976,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var catalogActivation: LiveTVCatalogActivation {
         LiveTVCatalogActivation(
             isActive: isActive, hasBeenActive: hasBeenActive,
-            preloadsCatalog: preloadsCatalog, isAuthorized: isProfileAuthorized()
+            preloadsCatalog: preloadsCatalog, isAuthorized: isProfileAuthorized(),
+            storageAvailable: catalogStorageAvailable
         )
     }
 
@@ -1934,6 +1992,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         guard loadsCatalog, isProfileAuthorized(), loadedRequest != reloadRequest else { return }
         installCatalogHooks()
         let request = reloadRequest
+        interruptedRequest = nil
         if let sources {
             sources.reload()
             guard sources.hasLoaded, applySourceConfiguration() else {
@@ -1942,13 +2001,16 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             }
         }
         async let enrolled = enrollAuthorizedServers()
-        await imports.reload(into: model, forceServerRefresh: pendingServerRefresh)
+        let result = await imports.reload(into: model, forceServerRefresh: pendingServerRefresh)
         let added = await enrolled
         guard !Task.isCancelled, request == reloadRequest, isProfileAuthorized() else { return }
+        guard result != .cancelled else { interruptedRequest = request; return }
         if !added.isEmpty, let sources {
             sources.reload()
             guard sources.hasLoaded, applySourceConfiguration() else { return }
-            await imports.reloadServers(into: model, forceRefresh: false)
+            let result = await imports.reloadServers(into: model, forceRefresh: false)
+            guard !Task.isCancelled, request == reloadRequest, isProfileAuthorized() else { return }
+            guard result != .cancelled else { interruptedRequest = request; return }
         }
         if !Task.isCancelled, request == reloadRequest {
             loadedRequest = request
@@ -2052,7 +2114,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         ) {
             browsingHeader(layout)
         } sidebar: {
-            browsingSidebar
+            // The glass guide never reveals the category pane. Avoid mounting its menus,
+            // focus controls and category list; a temporarily collapsed pane still stays live.
+            if !Self.hidesCategorySidebar {
+                browsingSidebar
+            }
         } guide: {
             VStack(spacing: PrototypeLayout.toolbarGuideGap) {
                 #if os(tvOS)
@@ -2191,7 +2257,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     ) -> some View {
         PrototypeBrowser(
             model: model, imports: imports,
-            lineupNotice: model.favoriteFilters.selectedFilter.flatMap { lineup.missingCountryNotice(forTagIDs: $0.tagIDs) },
+            lineupNotice: model.favoriteFilters.selectedFilter.flatMap { lineup.missingCountryNoticeResource(forTagIDs: $0.tagIDs) },
             selection: heroSelection,
             railActive: $controlsActive, hasFocus: $guideHasFocus,
             topRequest: topRequest, topRequestMovesFocus: topRequestMovesFocus, nowRequest: nowRequest, guideOffset: $guideOffset,
@@ -2234,7 +2300,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
             },
             isLoading: isInitialCatalogLoading,
-            loadFailed: imports.catalogPhase == .failed || libraryIssue != nil || libraryGuideIssue != nil,
+            loadFailed: interruptedRequest == reloadRequest || imports.catalogPhase == .failed || libraryIssue != nil || libraryGuideIssue != nil,
             reload: { reloadLibrary?(); requestCatalogRefresh() },
             openChannelManagement: { sheet = .organization },
             hideChannel: hideChannel,
@@ -2665,6 +2731,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             increasedContrast: colorContrast == .increased, sdkHasLiquidGlass: sdkHasLiquidGlass)
     }
 
+    private var showsIdleBackdrop: Bool {
+        PrototypePlayingGlass.showsIdleBackdrop(
+            guideVisible: isGuidePresented && showsGuideFrost && !isSearching && !model.guideRowIDs.isEmpty,
+            hasMountedPicture: hasMountedPicture,
+            retainingPicture: multiview.panes.contains { $0.preparation.retainedForReplacement != nil })
+    }
+
     /// The rows sit on the frosted sheet, with or without a picture (see `PrototypePlayingGlass.showsGuideFrost`).
     private var showsGuideFrost: Bool {
         PrototypePlayingGlass.showsGuideFrost(
@@ -3004,7 +3077,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var glassQuickMenuLayout: LiveTVGlassQuickMenuLayout {
         LiveTVGlassQuickMenuLayout(
             entries: glassQuickMenuEntries, headingWidth: glassQuickMenuHeadingWidth,
-            caption: LiveTVGlassQuickMenuCaption.updated(imports.lastGuideRefresh))
+            caption: LiveTVGlassQuickMenuCaption.updated(imports.lastGuideRefresh, locale: locale))
     }
 
     /// L1: My Channels, the saved Smart Guides (1 to 50, scrolling), New Smart Guide, Set Up My Channels, then Search. A Kids
@@ -3023,7 +3096,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     .filter { $0.name != LiveTVEventSlotClassifier.filterName }
                     .map { LiveTVFilterListGroup(name: $0.name, channelCount: $0.channelCount) }
                 : nil,
-            selectedCategory: model.category)
+            selectedCategory: model.category, locale: locale)
     }
 
     /// The list, and beside it the held row's options (OPTIONS) or its move mode (MOVE). Laid out at 1080p and drawn scaled
@@ -3077,7 +3150,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private func filterOptionsContent(_ row: LiveTVFilterListRow) -> LiveTVGlassFilterHoldMenu.Content {
         if filterOptionsConfirmsDelete, case let .filter(id) = row,
            let filter = model.favoriteFilterList.first(where: { $0.id == id }) {
-            return LiveTVGlassFilterHoldMenu.confirmation(name: model.favoriteFilterName(filter))
+            return LiveTVGlassFilterHoldMenu.confirmation(name: model.favoriteFilterName(filter), locale: locale)
         }
         let options = LiveTVFilterOptions.options(for: row, allowsManaging: allowsManagingChannels)
         return .init(title: nil, entries: options.map(\.entry), initialFocusID: options.first?.rawValue ?? "")
@@ -3225,9 +3298,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     /// "Starts 6:00", and "Starts 6:00 · Reminder set" once the viewer has asked to be reminded.
     private func startsMeta(_ program: LiveTVPrototypeProgram) -> String {
-        let starts = String(localized: "Starts \(LiveTVGlassFormatting.clock(program.start))")
+        let starts = LiveTVDisplayText.resolve("Starts \(LiveTVGlassFormatting.clock(program.start))", locale: locale)
         guard model.reminders.contains(channelID: program.channelID, programID: program.id) else { return starts }
-        return "\(starts) · \(String(localized: "Reminder set"))"
+        return "\(starts) · \(LiveTVDisplayText.resolve("Reminder set", locale: locale))"
     }
 
     private func glassChannelPanelContent(_ channelID: String) -> LiveTVGlassChannelPanelContent? {
@@ -3246,7 +3319,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 meta: !isAiring ? startsMeta(program)
                     : program.isContinuousLoop ? LiveTVPrototypeProgram.loopTag
                     : LiveTVGlassFormatting.leftLong(remaining: program.end.timeIntervalSince(now))
-                        .map { String(localized: $0) } ?? "",
+                        .map { LiveTVDisplayText.resolve($0, locale: locale) } ?? "",
                 progress: isAiring && program.end > program.start && !program.isContinuousLoop
                     ? now.timeIntervalSince(program.start) / program.end.timeIntervalSince(program.start) : nil,
                 description: program.details?.description)
@@ -3277,8 +3350,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             reminder: headlineIsLater ? split.headline.map {
                 .init(isSet: model.reminders.contains(channelID: channelID, programID: $0.id))
             } : nil,
-            watchTitle: headlineIsLater ? String(localized: "Watch Live")
-                : channelID == model.playingChannelID ? String(localized: "Resume") : String(localized: "Watch"),
+            watchTitle: headlineIsLater ? "Watch Live" : channelID == model.playingChannelID ? "Resume" : "Watch",
             canWatch: channel.eventSlot?.isIdle != true,
             upcoming: LiveTVGlassChannelPanelLayout.mergingConsecutiveTitles(split.later.map { program in
                 LiveTVGlassUpcomingProgram(
@@ -3325,15 +3397,16 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     /// The guide's heading: the category (or My Channels) and the filters in effect.
     private var glassHeadingTitle: String {
-        var parts = [model.showsEvents ? String(localized: "Events")
-                     : model.favoriteFilterHeadingTitle ?? model.category ?? String(localized: "My Channels")]
+        // Width measurement and VoiceOver use the same joined heading as the visible label.
+        var parts = [model.showsEvents ? LiveTVDisplayText.resolve("Events", locale: locale)
+                     : model.favoriteFilterHeadingTitle ?? model.category ?? LiveTVDisplayText.resolve("My Channels", locale: locale)]
         if let source = model.source {
             switch source {
             case .iptv: parts.append("IPTV")
             case .jellyfin: parts.append("Jellyfin")
             case .plex: parts.append("Plex")
             case .emby: parts.append("Emby")
-            case .plozz: parts.append(String(localized: "Plozz channels"))
+            case .plozz: parts.append(LiveTVDisplayText.resolve("Plozz channels", locale: locale))
             }
         }
         if let language = model.language { parts.append(language) }

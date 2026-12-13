@@ -14,6 +14,32 @@ struct LiveChannelSessionReporting {
 }
 
 #if os(iOS)
+/// Drives the phone's live player without installing a second video-output view.
+/// The system presentation owns transport UI; server reporting and recovery stay in the normal player.
+@MainActor
+public final class LiveChannelSystemSession {
+    private let model: LiveChannelPlayerModel
+    public var canPause: Bool { model.canPause }
+    public var paused: Bool { model.phase == .paused }
+    public var isComplete: Bool { model.phase == .completed }
+
+    public init(engine: any LiveChannelEngine, channelID: String, input: LiveChannelInput,
+                trackPreferences: LiveChannelTrackPreferences, reportID: UUID,
+                update: @escaping @MainActor (LiveTVPlaybackUpdate) -> Void,
+                failed: @escaping @MainActor (LiveChannelFailureReport) -> Void) {
+        model = LiveChannelPlayerModel(engine: engine, channelID: channelID, input: input,
+                                       isAudible: false, allowsDisplayMatching: false, allowsFastJoin: true,
+                                       trackPreferences: trackPreferences)
+        model.setSessionReporting(.init(id: reportID, update: update, failed: failed))
+        model.setWatching(false)
+    }
+
+    public func start() async { await model.start() }
+    public func beginWatching() { model.setWatching(true) }
+    public func togglePause() { model.togglePlayPause() }
+    public func stop() { model.stop() }
+}
+
 public struct LiveChannelRotationTarget: Equatable {
     public let id: UUID
     public let canExpand: Bool
@@ -67,6 +93,7 @@ public extension View {
 public struct LiveChannelPlayerView: View {
     @Environment(PlaybackSettingsModel.self) private var playbackSettingsModel: PlaybackSettingsModel?
     private let channelID: String
+    @Environment(\.liveTVIsCornerPreview) private var isCornerPreview
     @Environment(\.liveTVShowsActivityInHeader) private var showsActivityInHeader
     private let title: String // l10n:content — provider-supplied channel name
     private let input: LiveChannelInput
@@ -393,28 +420,42 @@ public struct LiveChannelPlayerView: View {
         )
     }
 
+    private var radioSurface: some View {
+        LiveChannelRadioSurface(
+            station: title, program: program, logoURL: logoURL,
+            showsCaption: !hasInteractiveControls || !controlsVisible, expanded: isExpanded && !isMultiview
+        )
+        .id(channelID)
+        .allowsHitTesting(false)
+    }
+
     private var playerSurface: some View {
-        ZStack {
+        let corner = isCornerPreview && !isExpanded && !isMultiview
+        let ignoredEdges: Edge.Set = hasInlineControls || isMultiview || corner ? [] : .all
+        return ZStack {
             (hasInlineControls || isMultiview ? Color.clear : Color.black)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea(.all, edges: hasInlineControls || isMultiview ? [] : .all)
+                .ignoresSafeArea(.all, edges: ignoredEdges)
 
             if let model {
                 let sourceMatches = model.matchesSource(
                     channelID: channelID,
                     input: input
                 )
+                // Fit only the corner presentation; keep the user's zoom for expansion.
+                let surfaceZoom = corner ? PlayerVideoZoom(mode: .fit) : model.videoZoom.settings
+                let showsRadio = sourceMatches && model.isPlayingAudioOnly && isActive && isAuthorized
                 let showsReflection = hasInlineControls && !reduceTransparency && isActive
                     && scenePhase == .active && !model.continuesExternally
                 #if os(tvOS)
-                let showsAudioGlow = videoCardFocus?.audible == true && sourceMatches && model.hasPresentedFrame
+                let showsAudioGlow = videoCardFocus?.audible == true && sourceMatches && model.hasStartedPlayback
                     && isActive && isAuthorized && scenePhase == .active && !reduceTransparency
                     && (videoCardFocus?.cornerRadius ?? 0) > 0 && !model.continuesExternally
                     && model.interruption == nil && model.networkBlock == nil
                 #endif
                 ZStack {
                     VideoSurfaceContainer(
-                        engine: model.engine, zoom: model.videoZoom.settings,
+                        engine: model.engine, zoom: surfaceZoom,
                         aspectRatio: model.videoAspectRatio,
                         subtitleViewport: liveSubtitleViewport,
                         needsPictureSubtitles: model.selectedSubtitleID != nil && model.subtitles.style.positionReference == .picture,
@@ -424,16 +465,21 @@ public struct LiveChannelPlayerView: View {
                         trailingReflectionWidth: showsReflection ? previewTrailingReflectionWidth : 0,
                         previewCornerRadius: hasInlineControls ? PlozzTheme.Metrics.Radius.content : 0,
                         reflectionIsActive: sourceMatches && model.hasPresentedFrame
-                            && model.interruption == nil && model.networkBlock == nil
+                            && model.interruption == nil && model.networkBlock == nil,
+                        ambientMode: isExpanded && !isMultiview && !isCornerPreview && sourceMatches
+                            && isActive && isAuthorized && !showsRadio && !model.continuesExternally
+                            && model.interruption == nil && networkBlock == nil && model.networkBlock == nil
+                            && model.hasPresentedFrame && model.videoZoom.profileSettings?.settings.ambientMode == true
                     )
 
                     if sourceMatches, model.networkBlock == nil, !model.continuesExternally {
-                        LiveChannelSubtitleSurface(model: model, viewport: liveSubtitleViewport)
+                        LiveChannelSubtitleSurface(model: model, viewport: liveSubtitleViewport, zoom: surfaceZoom)
                             .allowsHitTesting(false)
                     }
 
+                    if isMultiview, showsRadio { radioSurface }
                     if isMultiview,
-                       !sourceMatches || !model.hasPresentedFrame || model.interruption != nil {
+                       !sourceMatches || !model.hasStartedPlayback || model.interruption != nil {
                         VideoLoadingPlaceholder(isLoading: !sourceMatches || (
                             model.interruption == nil && model.networkBlock == nil && model.phase != .paused
                         ))
@@ -458,7 +504,7 @@ public struct LiveChannelPlayerView: View {
                 .transition(isMultiview && !reduceMotion
                     ? .scale(scale: 0.94).combined(with: .opacity) : .identity)
                 #endif
-                .ignoresSafeArea(.all, edges: hasInlineControls || isMultiview ? [] : .all)
+                .ignoresSafeArea(.all, edges: ignoredEdges)
 
                 #if os(iOS)
                 if hasInlineControls {
@@ -473,8 +519,20 @@ public struct LiveChannelPlayerView: View {
                 }
                 #endif
 
+                if !isMultiview, showsRadio {
+                    radioSurface
+                        .ignoresSafeArea(.all, edges: ignoredEdges)
+                } else if !isMultiview,
+                   !sourceMatches || !model.hasPresentedFrame || (!isExpanded && model.interruption != nil) {
+                    Rectangle()
+                        .fill(.black)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea(.all, edges: ignoredEdges)
+                        .allowsHitTesting(false)
+                }
+
                 #if os(tvOS)
-                if isExpanded, diagnosticsEnabled, sourceMatches, model.hasPresentedFrame {
+                if isExpanded, diagnosticsEnabled, sourceMatches, model.hasStartedPlayback {
                     PlaybackDiagnosticsOverlay(
                         diagnostics: diagnosticsSampler.latest,
                         televisionControlsLayout: model.subtitles.controlsLayout
@@ -486,15 +544,6 @@ public struct LiveChannelPlayerView: View {
                         .transition(.opacity)
                 }
                 #endif
-
-                if !isMultiview,
-                   !sourceMatches || !model.hasPresentedFrame || (!isExpanded && model.interruption != nil) {
-                    Rectangle()
-                        .fill(.black)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .ignoresSafeArea(.all, edges: hasInlineControls || isMultiview ? [] : .all)
-                        .allowsHitTesting(false)
-                }
 
                 if let networkBlock = model.networkBlock {
                     LiveChannelNetworkStatus(block: networkBlock)
@@ -584,10 +633,10 @@ public struct LiveChannelPlayerView: View {
                         icon: interruption.icon,
                         title: interruption.title
                     )
-                } else if !model.hasPresentedFrame, model.phase == .paused {
+                } else if !model.hasStartedPlayback, model.phase == .paused {
                     LiveChannelCompactStatusView(icon: "pause.fill", title: "Paused")
                 } else if (!sourceMatches || model.showsActivityIndicator),
-                          !isMultiview || (sourceMatches && model.hasPresentedFrame) {
+                          !isMultiview || (sourceMatches && model.hasStartedPlayback) {
                     previewActivity((sourceMatches ? model.phase : .loading).activityLabel)
                 }
                 if let presentationControls {
@@ -749,7 +798,9 @@ public struct LiveChannelPlayerView: View {
             #endif
             .onChange(of: isExpanded) { _, expanded in
                 expansionChanged(expanded)
+                updateLiveDisplayMode()
             }
+            .onChange(of: model?.sourceFrameRate) { _, _ in updateLiveDisplayMode() }
             .onChange(of: playPauseRequest) { _, _ in
                 guard !isExpanded else { return }
                 model?.togglePlayPause()
@@ -816,6 +867,7 @@ public struct LiveChannelPlayerView: View {
             updateDisplayTransition()
         }
         .onChange(of: model?.sourceDynamicRange) { _, _ in
+            updateLiveDisplayMode()
             updateDisplayTransition()
         }
         .onChange(of: model?.hasPresentedFrame) { _, _ in
@@ -863,6 +915,12 @@ public struct LiveChannelPlayerView: View {
     private func playbackPhaseChanged(_ phase: LiveChannelPlaybackPhase?) {
         autoHideRevision &+= 1
         guard let phase else { return }
+        if phase == .completed {
+            if isActive, isAuthorized, sourceMatchesCurrentModel, model?.sessionReportingID == reportingID {
+                dismissPlayer()
+            }
+            return
+        }
         if phase.isInterrupted { touchGestures.cancel() }
         if phase != .playing, !touchGestures.isActive { controlsVisible = true }
         if isExpanded, phase.isInterrupted { focusInterruptionAction() }
@@ -1100,7 +1158,7 @@ public struct LiveChannelPlayerView: View {
     /// typed startup timeout, so the error UI replaces "Loading channel…" instead of an endless spinner.
     private func armStartWatchdog() {
         startWatchdog?.cancel()
-        guard !sourceMatchesCurrentModel || model?.hasPresentedFrame == false else { return }
+        guard !sourceMatchesCurrentModel || model?.hasStartedPlayback == false else { return }
         let expected = source
         startWatchdog = Task { @MainActor in
             try? await Task.sleep(for: .seconds(LiveChannelPlayerModel.startWatchdogSeconds))
@@ -1148,6 +1206,10 @@ public struct LiveChannelPlayerView: View {
 
     private func updateDisplayTransition() {
         guard let model, sourceMatchesCurrentModel else { return }
+        if model.isPlayingAudioOnly {
+            if !displayTransition.isExiting { displayTransition.reset() }
+            return
+        }
         displayTransition.update(
             range: model.sourceDynamicRange,
             hasPresentedFrame: model.hasPresentedFrame && model.engine.hasPresentedVideoFrame
@@ -1162,6 +1224,17 @@ public struct LiveChannelPlayerView: View {
         reportingID.map {
             LiveChannelSessionReporting(id: $0, update: onPlaybackUpdate, failed: onPlaybackFailed)
         }
+    }
+
+    /// tvOS: a full-screen channel asks Live TV's one display request for the mode it needs (50 Hz or HDR). Previews and
+    /// Multiview never do, and Back keeps whatever full screen chose, so moving between the guide and the picture does not
+    /// blank the TV.
+    private func updateLiveDisplayMode() {
+        #if os(tvOS)
+        guard isExpanded, !isMultiview, isActive, isAuthorized, sourceMatchesCurrentModel,
+              let model, let outputGroup else { return }
+        outputGroup.displayMode.fullScreenChannel(range: model.sourceDynamicRange, frameRate: model.sourceFrameRate)
+        #endif
     }
 
     private var sourceMatchesCurrentModel: Bool {
@@ -1197,7 +1270,8 @@ public struct LiveChannelPlayerView: View {
             sourceMatches: sourceMatchesCurrentModel,
             isExpanded: countsAsWatching,
             phase: model.phase,
-            hasPresentedFrame: model.hasPresentedFrame
+            hasPresentedFrame: model.hasPresentedFrame,
+            isPlayingAudioOnly: model.isPlayingAudioOnly
         )
     }
 
@@ -1498,7 +1572,7 @@ public struct LiveChannelPlayerView: View {
             dismissImmediately()
             return
         }
-        let kind = model.allowsDisplayMatching
+        let kind = model.allowsDisplayMatching && !model.isPlayingAudioOnly
             ? LiveChannelDisplayTransition.exitKind(
                 range: model.sourceDynamicRange, settings: displayTransitionSettings())
             : nil
@@ -1551,12 +1625,13 @@ struct LiveChannelPlaybackStartPolicy<Source: Equatable> {
         sourceMatches: Bool,
         isExpanded: Bool,
         phase: LiveChannelPlaybackPhase,
-        hasPresentedFrame: Bool
+        hasPresentedFrame: Bool,
+        isPlayingAudioOnly: Bool = false
     ) -> Source? {
         guard sourceMatches,
               isExpanded,
               phase == .playing,
-              hasPresentedFrame else {
+              hasPresentedFrame || isPlayingAudioOnly else {
             return nil
         }
         return source
@@ -1814,7 +1889,8 @@ private struct LiveChannelInterruptionView: View {
 @Observable
 private final class LiveChannelPlayerPlaybackState {
     var phase: LiveChannelPlaybackPhase = .loading
-    var hasPresentedFrame = false
+    enum Output { case none, audioOnly, video }
+    var output: Output = .none
     var videoAspectRatio: Double?
     var seekableWindow: LiveSeekableWindow?
     var isAtLiveEdge = true
@@ -1959,7 +2035,10 @@ enum LiveChannelSeekRequest: Equatable {
 @Observable
 final class LiveChannelPlayerModel {
     let engine: any LiveChannelEngine
-    private(set) var sourceDynamicRange: SourceDynamicRange?
+    /// The playing source's probed range and frame rate; together they decide Live TV's display mode.
+    private(set) var sourceVideo: (range: SourceDynamicRange, frameRate: Double?)?
+    var sourceDynamicRange: SourceDynamicRange? { sourceVideo?.range }
+    var sourceFrameRate: Double? { sourceVideo?.frameRate }
     private(set) var failureReport: LiveChannelFailureReport?
     let videoZoom = PlayerVideoZoomModel()
     private let outputGroup: LiveChannelOutputGroup?
@@ -1972,10 +2051,9 @@ final class LiveChannelPlayerModel {
         get { playbackState.phase }
         set { playbackState.phase = newValue }
     }
-    private(set) var hasPresentedFrame: Bool {
-        get { playbackState.hasPresentedFrame }
-        set { playbackState.hasPresentedFrame = newValue }
-    }
+    var hasPresentedFrame: Bool { playbackState.output == .video }
+    var isPlayingAudioOnly: Bool { playbackState.output == .audioOnly }
+    var hasStartedPlayback: Bool { playbackState.output != .none }
     private(set) var videoAspectRatio: Double? {
         get { playbackState.videoAspectRatio }
         set { playbackState.videoAspectRatio = newValue }
@@ -2104,7 +2182,7 @@ final class LiveChannelPlayerModel {
     private static let maximumManualRetries = 2
 
     var sessionReportingID: UUID? { sessionReporting?.id }
-    var intendsPlayback: Bool { !userPaused && hasPresentedFrame && !phase.isInterrupted }
+    var intendsPlayback: Bool { !userPaused && hasStartedPlayback && !phase.isTerminal }
 
     init(
         engine: any LiveChannelEngine,
@@ -2222,7 +2300,7 @@ final class LiveChannelPlayerModel {
     var canPause: Bool {
         // Resuming a deliberately paused replacement must not require the
         // first frame or seekable range that playback itself will produce.
-        networkBlock == nil && !phase.isInterrupted && (userPaused || phase == .paused
+        networkBlock == nil && !phase.isTerminal && (userPaused || phase == .paused
             || (hasPresentedFrame && supportsTimeShift))
     }
 
@@ -2254,7 +2332,7 @@ final class LiveChannelPlayerModel {
     /// The stream's own rewind window can be seeked through: a live HLS
     /// playlist that keeps more than its last few segments.
     var canSeekWindow: Bool {
-        guard !isScheduledSource, networkBlock == nil, !phase.isInterrupted, !isLoading,
+        guard !isScheduledSource, networkBlock == nil, !phase.isTerminal, !isLoading,
               !isSuspended, hasPresentedFrame, let seekableWindow else { return false }
         return seekableWindow.duration >= Self.minimumSeekWindow
     }
@@ -2330,7 +2408,7 @@ final class LiveChannelPlayerModel {
         activeSeekID = owner
         defer { if activeSeekID == owner { activeSeekID = nil } }
         while let request = pendingSeekRequest {
-            guard !stopped, !isSuspended, !phase.isInterrupted else {
+            guard !stopped, !isSuspended, !phase.isTerminal else {
                 pendingSeekRequest = nil
                 return
             }
@@ -2346,7 +2424,7 @@ final class LiveChannelPlayerModel {
             }
             guard generation == attemptGeneration, activeSeekID == owner else { return }
             diagnostics.event(.seekCompleted, attempt: attemptCount)
-            guard !stopped, !isSuspended, !phase.isInterrupted else { return }
+            guard !stopped, !isSuspended, !phase.isTerminal else { return }
             if pendingSeekRequest == request { pendingSeekRequest = nil }
             if !userPaused { engine.play() }
             refreshFromEngine()
@@ -2418,7 +2496,7 @@ final class LiveChannelPlayerModel {
             isLoading = false
             needsForegroundLoad = true
             engine.stop()
-            hasPresentedFrame = false
+            playbackState.output = .none
             subtitles.clear()
             phase = .paused
             idleSleepGuard.allowSleep()
@@ -2441,14 +2519,14 @@ final class LiveChannelPlayerModel {
         trackState.setSubtitleStyle(style, engine: engine)
     }
 
-    func setVolumeBoost(_ boost: PlayerVolumeBoost) {
-        engine.setVolumeBoost(boost)
+    func setVolumeBoost(_ boost: PlayerVolumeBoost, replacingSpatialAudio: Bool = false) {
+        engine.setVolumeBoost(boost, replacingSpatialAudio: replacingSpatialAudio)
         volumeBoost = engine.volumeBoost
     }
 
     private func refreshTracks() {
         volumeBoost = engine.volumeBoost
-        trackState.refresh(engine: engine, isReady: !isLoading && hasPresentedFrame)
+        trackState.refresh(engine: engine, isReady: !isLoading && hasStartedPlayback)
     }
 
     func matchesSource(
@@ -2474,7 +2552,7 @@ final class LiveChannelPlayerModel {
             )
         case .ended:
             return .ended
-        case .loading, .buffering, .seeking, .reconnecting, .playing, .paused:
+        case .loading, .buffering, .seeking, .reconnecting, .playing, .paused, .completed:
             return nil
         }
     }
@@ -2512,7 +2590,7 @@ final class LiveChannelPlayerModel {
                                          supportsActivePicture: engine.supportsActivePictureAnalysis)
         }
         source = nextSource
-        sourceDynamicRange = nil
+        sourceVideo = nil
         resetProgrammeTracks()
         isRecoveringProgramme = false
         attemptGeneration += 1
@@ -2526,7 +2604,7 @@ final class LiveChannelPlayerModel {
         attemptCount = 0
         isLoading = false
         phase = .loading
-        hasPresentedFrame = false
+        playbackState.output = .none
         seekableWindow = nil
         isAtLiveEdge = true
         timeShifted = false
@@ -2581,7 +2659,7 @@ final class LiveChannelPlayerModel {
     }
 
     func togglePlayPause() {
-        guard !phase.isInterrupted else { return }
+        guard !phase.isTerminal else { return }
         if userPaused || phase == .paused {
             userPaused = false
             diagnostics.event(.resume, attempt: attemptCount)
@@ -2628,7 +2706,7 @@ final class LiveChannelPlayerModel {
             guard isSuspended, !stopped else { return }
             diagnostics.event(.foreground, attempt: attemptCount)
             isSuspended = false
-            guard !userPaused, !phase.isInterrupted || isRecoveringProgramme else { return }
+            guard !userPaused, !phase.isTerminal || isRecoveringProgramme else { return }
             resumeActivePlayback()
         case .inactive, .background:
             guard !stopped else { return }
@@ -2732,7 +2810,7 @@ final class LiveChannelPlayerModel {
         failureReport = nil
         isLoading = true
         phase = .loading
-        hasPresentedFrame = false
+        playbackState.output = .none
         seekableWindow = nil
         isAtLiveEdge = true
         timeShifted = false
@@ -2763,7 +2841,7 @@ final class LiveChannelPlayerModel {
             }
             return
         }
-        guard generation == attemptGeneration, !stopped, !phase.isInterrupted else { return }
+        guard generation == attemptGeneration, !stopped, !phase.isTerminal else { return }
         recordPlaybackDiagnostic(.loaded)
         isLoading = false
         if isSuspended || userPaused {
@@ -2788,7 +2866,7 @@ final class LiveChannelPlayerModel {
             guard let self, !self.stopped, self.networkBlock == nil, self.attemptGeneration == generation else { return }
             self.resetProgrammeTracks()
             self.isRecoveringProgramme = false
-            self.hasPresentedFrame = false
+            self.playbackState.output = .none
             self.seekableWindow = nil
             self.manualRetryCount = 0
             self.attemptStartedAt = self.uptime()
@@ -2806,9 +2884,9 @@ final class LiveChannelPlayerModel {
             self.subtitles.updateLiveCues(cues)
         }
         engine.onLiveOutputReadinessChanged = { [weak self] in
-            guard let self, !self.stopped, !self.isLoading, !self.hasPresentedFrame,
+            guard let self, !self.stopped, !self.isLoading, !self.hasStartedPlayback,
                   self.attemptGeneration == generation,
-                  self.engine.liveSnapshot.firstFrameReady else { return }
+                  self.engine.liveSnapshot.firstFrameReady || self.engine.isAudioOnlyPlaybackReady else { return }
             self.refreshFromEngine()
         }
         trackState.refreshStyle(engine: engine)
@@ -2831,7 +2909,7 @@ final class LiveChannelPlayerModel {
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
                 // Poll quickly until the first frame is playing so transitions publish promptly, then settle.
-                let interval = (self?.hasPresentedFrame == true && self?.phase == .playing)
+                let interval = (self?.hasStartedPlayback == true && self?.phase == .playing)
                     ? Self.steadyMonitorInterval : Self.firstFrameMonitorInterval
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
@@ -2841,7 +2919,11 @@ final class LiveChannelPlayerModel {
     }
 
     func refreshFromEngine() {
-        if let range = engine.probedSourceFacts?.range { sourceDynamicRange = range }
+        if let facts = engine.probedSourceFacts, let range = facts.range {
+            if sourceVideo?.range != range || sourceVideo?.frameRate != facts.videoFrameRate {
+                sourceVideo = (range, facts.videoFrameRate)
+            }
+        }
         var healthyPosition: TimeInterval?
         defer {
             if let healthyPosition {
@@ -2853,7 +2935,7 @@ final class LiveChannelPlayerModel {
         refreshExternalContinuation()
         trackState.refreshStyle(engine: engine)
         guard networkBlock == nil else { return }
-        guard !stopped, !phase.isInterrupted || isRecoveringProgramme else {
+        guard !stopped, !phase.isTerminal || isRecoveringProgramme else {
             idleSleepGuard.allowSleep()
             return
         }
@@ -2925,9 +3007,10 @@ final class LiveChannelPlayerModel {
             isAtLiveEdge = true
             behindLiveSeconds = 0
         }
-        let hadPresentedFrame = hasPresentedFrame
-        hasPresentedFrame = hasPresentedFrame || snapshot.firstFrameReady
-        if !hadPresentedFrame, hasPresentedFrame {
+        // Fast join can play audio before video. Only confirmed radio may start without a frame.
+        let audioReady = !hasPresentedFrame && engine.isAudioOnlyPlaybackReady
+        if !hasPresentedFrame, snapshot.firstFrameReady {
+            playbackState.output = .video
             recordPlaybackDiagnostic(.firstFrame)
             tuneToFirstFrameSeconds = max(0, uptime() - firstFrameTimingStartedAt)
             if let line = startTiming.markFirstFrame(at: uptime(), relayRequestFirstByteMilliseconds: relayRequestFirstByteMilliseconds) {
@@ -2940,18 +3023,21 @@ final class LiveChannelPlayerModel {
                 startedAt: firstFrameTimingStartedAt,
                 firstFrameAt: uptime()
             )
+        } else if !hasStartedPlayback, audioReady, snapshot.phase == .playing {
+            playbackState.output = .audioOnly
+            refreshTracks()
         }
-        if !hasPresentedFrame, !userPaused, !isScheduledSource, respondToUndecodedVideo(snapshot) { return }
+        if !hasStartedPlayback, !userPaused, !isScheduledSource, respondToUndecodedVideo(snapshot) { return }
         if userPaused {
             phase = .paused
         } else if pendingSourceReset || recoveryTask != nil {
             phase = .reconnecting
-        } else if !hasPresentedFrame {
+        } else if !hasStartedPlayback {
             phase = .loading
         } else {
             switch snapshot.phase {
             case .idle, .loading: phase = .loading
-            case .playing: phase = snapshot.firstFrameReady ? .playing : .buffering
+            case .playing: phase = snapshot.firstFrameReady || audioReady ? .playing : .buffering
             case .paused: phase = .paused
             case .seeking: phase = .seeking
             case .rebuffering: phase = .buffering
@@ -2969,7 +3055,7 @@ final class LiveChannelPlayerModel {
         }
         if hasPresentedFrame { feedBufferAdaptation() }
         if !userPaused, phase != .paused, !isScheduledSource {
-            if hasPresentedFrame {
+            if hasStartedPlayback {
                 enforceBufferingTimeout()
             } else {
                 enforceStartupTimeout()
@@ -2977,7 +3063,7 @@ final class LiveChannelPlayerModel {
         }
         idleSleepGuard.keepAwake(phase == .playing && isVisible && sceneIsActive && !continuesExternally)
         reportSessionActivity(position: snapshot.position)
-        if phase == .playing, snapshot.firstFrameReady,
+        if phase == .playing, snapshot.firstFrameReady || audioReady,
            activeSeekID == nil, pendingSeekRequest == nil {
             healthyPosition = snapshot.position
         }
@@ -3017,7 +3103,7 @@ final class LiveChannelPlayerModel {
         isLoading = false
         failureReport = .init(failure: .library(issue), diagnostic: engine.livePlaybackFailureDiagnostic)
         phase = .failed(.library(issue))
-        hasPresentedFrame = false
+        playbackState.output = .none
         seekableWindow = nil
         bufferingStartedAt = nil
         idleSleepGuard.allowSleep()
@@ -3025,7 +3111,7 @@ final class LiveChannelPlayerModel {
     }
 
     private func reportSessionActivity(position: TimeInterval) {
-        guard let sessionReporting, hasPresentedFrame, !phase.isInterrupted, !isSuspended, !stopped else { return }
+        guard let sessionReporting, hasStartedPlayback, !phase.isTerminal, !isSuspended, !stopped else { return }
         let state: LiveTVPlaybackUpdate.State = phase == .paused ? .paused : .playing
         let now = uptime()
         if !reportedSessionStart {
@@ -3058,7 +3144,7 @@ final class LiveChannelPlayerModel {
         let shape: PlaybackDiagnosticJournal.Source
         switch source.input {
         case .libraryChannel: shape = .libraryChannel
-        case .stream(let url, _):
+        case .stream(let url, _), .archive(let url, _, _):
             shape = url.pathExtension.lowercased() == "m3u8" ? .serverHLS : .serverFile
         }
         playbackJournal.record(
@@ -3090,7 +3176,7 @@ final class LiveChannelPlayerModel {
 
     private func sourceNeedsRetune(generation: Int? = nil) {
         guard generation.map({ $0 == attemptGeneration }) ?? true,
-              !stopped, !phase.isInterrupted else { return }
+              !stopped, !phase.isTerminal else { return }
         retuneBudget.interruptHealthyPlayback()
         if !pendingSourceReset {
             diagnostics.event(.sourceReset, attempt: attemptCount)
@@ -3101,7 +3187,7 @@ final class LiveChannelPlayerModel {
 
     @discardableResult
     func requestRetune() -> Task<Void, Never>? {
-        guard pendingSourceReset, !stopped, !phase.isInterrupted,
+        guard pendingSourceReset, !stopped, !phase.isTerminal,
               !isSuspended, !userPaused, !isLoading else { return nil }
         if let recoveryTask { return recoveryTask }
         guard !retuneBudget.isExhausted else {
@@ -3163,7 +3249,7 @@ final class LiveChannelPlayerModel {
         generation: Int? = nil
     ) {
         guard generation.map({ $0 == attemptGeneration }) ?? true,
-              !stopped, !phase.isInterrupted || isRecoveringProgramme else { return }
+              !stopped, !phase.isTerminal || isRecoveringProgramme else { return }
         if showRecoverableProgrammeIssue() { return }
         switch failure {
         case .input, .library, .ended, .initializationFailed:
@@ -3198,15 +3284,24 @@ final class LiveChannelPlayerModel {
 
     private func streamEnded(generation: Int? = nil) {
         guard generation.map({ $0 == attemptGeneration }) ?? true,
-              !stopped, !phase.isInterrupted || isRecoveringProgramme else { return }
+              !stopped, !phase.isTerminal || isRecoveringProgramme else { return }
         isRecoveringProgramme = false
         diagnostics.event(.ended, attempt: attemptCount)
-        phase = .ended
+        phase = source.input.isArchive ? .completed : .ended
         attemptGeneration += 1
         isLoading = false
         cancelRecovery()
         foregroundTask?.cancel()
         foregroundTask = nil
+        cancelPendingSeek()
+        if source.input.isArchive {
+            recordPlaybackDiagnostic(.ended)
+            engine.stop()
+            onPresentationInvalidated?()
+            setPermitsExternalPresentation(false)
+            idleSleepGuard.allowSleep()
+            return
+        }
         let report = LiveChannelFailureReport(
             failure: .ended, diagnostic: engine.livePlaybackFailureDiagnostic, delivery: engine.liveDeliveryEvidence
         )
@@ -3227,12 +3322,15 @@ enum LiveChannelPlaybackPhase: Equatable {
     case paused
     case failed(LiveChannelPlaybackFailure)
     case ended
+    case completed
+
+    var isTerminal: Bool { self == .completed || isInterrupted }
 
     var isInterrupted: Bool {
         switch self {
         case .failed, .ended:
             return true
-        case .loading, .buffering, .seeking, .reconnecting, .playing, .paused:
+        case .loading, .buffering, .seeking, .reconnecting, .playing, .paused, .completed:
             return false
         }
     }
@@ -3254,7 +3352,7 @@ enum LiveChannelPlaybackPhase: Equatable {
             return "PAUSED"
         case .failed:
             return "PLAYBACK ERROR"
-        case .ended:
+        case .ended, .completed:
             return "PLAYBACK ENDED"
         }
     }
@@ -3267,7 +3365,7 @@ enum LiveChannelPlaybackPhase: Equatable {
             return .red
         case .paused:
             return .yellow
-        case .loading, .buffering, .seeking, .reconnecting, .playing:
+        case .loading, .buffering, .seeking, .reconnecting, .playing, .completed:
             return .white.opacity(0.82)
         }
     }

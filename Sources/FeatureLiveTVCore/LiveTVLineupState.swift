@@ -180,7 +180,7 @@ public final class LiveTVLineupState {
     /// The sections for a search text, as the mockup's `lineupLayout`: countries and regions sorted by count, then (without a
     /// search) the groups without a country, then Adult. Adult is shown but cannot be switched on: no Parental PIN prompt is
     /// wired into this page yet, and Adult stays off (see `isAdultAvailable`).
-    public func sections(query: String = "") -> [LiveTVLineupSection] {
+    public func sections(query: String = "", locale: Locale = .current) -> [LiveTVLineupSection] {
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
         func matches(_ title: String) -> Bool { needle.isEmpty || title.lowercased().contains(needle) }
         let countries = inventory.codeCounts.map { (code: $0.key, count: $0.value, title: LiveTVLineupPlace.title(ofCode: $0.key)) }
@@ -192,8 +192,9 @@ public final class LiveTVLineupState {
             guard count > 0, matches(region.title) else { return nil }
             return LiveTVLineupChip(id: region.id, kind: .place, title: region.title, count: count, isOn: draft.placeIDs.contains(region.id))
         }.sorted { ($0.count, $1.title) > ($1.count, $0.title) }
-        let groups = needle.isEmpty ? inventory.groups.map {
-            LiveTVLineupChip(id: $0.id, kind: .group, title: $0.id.isEmpty ? String(localized: "Everything Else") : $0.title, count: $0.count, isOn: draft.keepsGroup($0.id))
+        let groups: [LiveTVLineupChip] = needle.isEmpty ? inventory.groups.map {
+            let title = $0.id.isEmpty ? Self.displayString("Everything Else", locale: locale) : $0.title
+            return LiveTVLineupChip(id: $0.id, kind: .group, title: title, count: $0.count, isOn: draft.keepsGroup($0.id))
         } : []
         let adult = needle.isEmpty && inventory.adultCount > 0 ? [
             LiveTVLineupChip(id: "adult", kind: .adult, title: "Adult", count: inventory.adultCount, isOn: draft.includesAdult)
@@ -269,11 +270,21 @@ public final class LiveTVLineupState {
 
     /// A saved Smart Guide whose country is no longer in the lineup, as the mockup words it.
     public func missingCountryNotice(forTagIDs tagIDs: [String]) -> String? {
+        missingCountryNoticeResource(forTagIDs: tagIDs).map { Self.displayString($0, locale: .current) }
+    }
+
+    public func missingCountryNoticeResource(forTagIDs tagIDs: [String]) -> LocalizedStringResource? {
         for id in tagIDs {
             guard let code = Self.countryCode(forTagID: id), !applied.keeps(code: code) else { continue }
-            return String(localized: "\(LiveTVLineupPlace.shortTitle(ofCode: code)) isn’t in My Channels — add it with Set Up My Channels")
+            return "\(LiveTVLineupPlace.shortTitle(ofCode: code)) isn’t in My Channels — add it with Set Up My Channels"
         }
         return nil
+    }
+
+    private static func displayString(_ resource: LocalizedStringResource, locale: Locale) -> String {
+        var resource = resource
+        resource.locale = locale
+        return String(localized: resource) // l10n:content — lineup chip highlighting / plain-text notice compatibility
     }
 
     private static func countryCode(forTagID id: String) -> String? {

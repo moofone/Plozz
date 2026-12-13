@@ -72,12 +72,14 @@ enum LiveTVFilterList {
     static func entries(
         allowsManaging: Bool, myChannelsCount: Int, mergedTotal: Int, showsTotal: Bool,
         filters: [LiveTVFilterListFilter], selectedFilterID: String?, categoryIsSelected: Bool,
-        providerGroups: [LiveTVFilterListGroup]? = nil, selectedCategory: String? = nil
+        providerGroups: [LiveTVFilterListGroup]? = nil, selectedCategory: String? = nil, locale: Locale = .current
     ) -> [LiveTVGlassQuickMenuEntry] {
+        // The quick menu measures the same titles it draws.
+        func title(_ copy: LocalizedStringResource) -> String { LiveTVDisplayText.resolve(copy, locale: locale) }
         var entries: [LiveTVGlassQuickMenuEntry]
         if allowsManaging {
             entries = [LiveTVGlassQuickMenuEntry.myChannels(
-                id: LiveTVFilterListRow.myChannelsID, title: String(localized: "My Channels"), count: myChannelsCount,
+                id: LiveTVFilterListRow.myChannelsID, title: title("My Channels"), count: myChannelsCount,
                 mergedTotal: mergedTotal, showsTotal: showsTotal,
                 isSelected: !categoryIsSelected && selectedFilterID == nil)]
             if let providerGroups {
@@ -94,18 +96,18 @@ enum LiveTVFilterList {
                         count: LiveTVGlassFormatting.shortCount(filter.channelCount), isSelected: filter.id == selectedFilterID)
                 }
                 entries.append(.init(
-                    id: LiveTVFilterListRow.newFilterID, kind: .newFilter, title: String(localized: "New Smart Guide"),
+                    id: LiveTVFilterListRow.newFilterID, kind: .newFilter, title: title("New Smart Guide"),
                     glyph: .plus))
             }
             entries.append(.init(
-                id: LiveTVFilterListRow.setUpMyChannelsID, kind: .setUpMyChannels, title: LiveTVFilterOption.setUp.title,
+                id: LiveTVFilterListRow.setUpMyChannelsID, kind: .setUpMyChannels, title: title(LiveTVFilterOption.setUp.title),
                 glyph: .sliders))
         } else {
             entries = [LiveTVGlassQuickMenuEntry(
-                id: LiveTVFilterListRow.myChannelsID, kind: .myChannels, title: String(localized: "Kids' Channels"),
+                id: LiveTVFilterListRow.myChannelsID, kind: .myChannels, title: title("Kids' Channels"),
                 count: LiveTVGlassFormatting.shortCount(myChannelsCount), isSelected: true)]
         }
-        entries.append(.init(id: LiveTVFilterListRow.searchID, kind: .search, title: String(localized: "Search"), glyph: .search))
+        entries.append(.init(id: LiveTVFilterListRow.searchID, kind: .search, title: title("Search"), glyph: .search))
         return entries
     }
 
@@ -132,12 +134,12 @@ enum LiveTVFilterOption: String, Equatable {
     /// My Channels' only option: the existing lineup sheet.
     case setUp
 
-    var title: String {
+    var title: LocalizedStringResource {
         switch self {
-        case .edit: String(localized: "Edit")
-        case .move: String(localized: "Move")
-        case .delete: String(localized: "Delete")
-        case .setUp: String(localized: "Set Up My Channels")
+        case .edit: "Edit"
+        case .move: "Move"
+        case .delete: "Delete"
+        case .setUp: "Set Up My Channels"
         }
     }
 

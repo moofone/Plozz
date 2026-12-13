@@ -45,9 +45,12 @@ public enum LiveTVGlassFormatting {
         guard let total = minutesLeft(remaining) else { return nil }
         let hours = total / 60, minutes = total % 60
         switch (hours, minutes) {
-        case (0, _): return "\(minutes)m left"
-        case (_, 0): return "\(hours)h left"
-        default: return "\(hours)h \(minutes)m left"
+        case (0, _):
+            return LocalizedStringResource("\(minutes)m left", comment: "Very compact guide label for whole minutes remaining in the current program; keep the unit short.")
+        case (_, 0):
+            return LocalizedStringResource("\(hours)h left", comment: "Very compact guide label for whole hours remaining in the current program; keep the unit short.")
+        default:
+            return LocalizedStringResource("\(hours)h \(minutes)m left", comment: "Very compact guide label for the current program. The first count is hours remaining, the second is additional minutes. Both units need short forms.")
         }
     }
 
@@ -56,9 +59,12 @@ public enum LiveTVGlassFormatting {
         guard let total = minutesLeft(remaining) else { return nil }
         let hours = total / 60, minutes = total % 60
         switch (hours, minutes) {
-        case (0, _): return "\(minutes) min left"
-        case (_, 0): return "\(hours) hr left"
-        default: return "\(hours) hr \(minutes) min left"
+        case (0, _):
+            return LocalizedStringResource("\(minutes) min left", comment: "Live TV channel panel. Whole minutes remaining in the current program, with an abbreviated unit.")
+        case (_, 0):
+            return LocalizedStringResource("\(hours) hr left", comment: "Live TV channel panel. Whole hours remaining in the current program, with an abbreviated unit.")
+        default:
+            return LocalizedStringResource("\(hours) hr \(minutes) min left", comment: "Live TV channel panel. The first count is hours remaining in the current program, the second is additional minutes. Both units are abbreviated.")
         }
     }
 }

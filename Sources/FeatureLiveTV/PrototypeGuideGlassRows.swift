@@ -236,7 +236,9 @@ final class PrototypeGuideGlassRow {
     }
 
     private func wholeRowWidth(_ model: PrototypeGuideGlassRowModel) -> CGFloat {
-        max(1, model.width - model.stationWidth - PrototypeLayout.columnGap - PrototypeLayout.cellGap)
+        // A whole-row cell ends at the guide edge, where the scaled cell gap can be too small.
+        let trailing = max(PrototypeLayout.cellGap, PrototypeLayout.guideTrailingInset)
+        return max(1, model.width - model.stationWidth - PrototypeLayout.columnGap - trailing)
     }
 
     /// Called whenever the owning cell lays out: the timeline may have moved.
@@ -619,16 +621,22 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
     /// How much of the cell is cut from its leading side (it began before the visible edge): its content keeps its
     /// own geometry (the elapsed track, `showsTitle`) as if the whole cell were there.
     private var leadingCut: CGFloat = 0
-    private let track = UIView()
+    private var track: UIView?
     private let title = UILabel()
     private var loopTag: UILabel?
     private var bars: PrototypeGuideGlassEqBars?
     private var reminder: PrototypeGuideGlassReminder?
     /// The card's black copy of the title, shown only where the list's focus card passes under the cell.
     private let inkClip = UIView()
-    private let inkTitle = UILabel()
-    /// The card's black copy of the loop tag ("24/7"); the white tag would vanish under the white card.
-    private let inkTag = UILabel()
+    // Keep the clip as the stacking anchor, but don't build duplicate labels for
+    // every programme in the buffered window before the card ever moves.
+    private lazy var inkTitle: UILabel = {
+        let label = UILabel()
+        label.lineBreakMode = .byTruncatingTail
+        inkClip.addSubview(label)
+        return label
+    }()
+    private var inkTag: UILabel?
     private var inkRect: CGRect?
     /// Where the focused look lays the title and tag out (semibold, so wider than the resting title): the ink is drawn
     /// there, so the text neither truncates under the moving card nor shifts when the cell takes over the look.
@@ -648,9 +656,6 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         layer.cornerCurve = .continuous
         layer.cornerRadius = PrototypeLayout.programRadius
         layer.borderColor = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
-        track.isUserInteractionEnabled = false
-        track.backgroundColor = UIColor.black.withAlphaComponent(PrototypePlayingGlass.focusedTrackOpacity)
-        addSubview(track)
         title.isUserInteractionEnabled = false
         title.numberOfLines = 1
         title.lineBreakMode = .byTruncatingTail
@@ -658,12 +663,6 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         inkClip.isUserInteractionEnabled = false
         inkClip.clipsToBounds = true
         inkClip.isHidden = true
-        inkTitle.numberOfLines = 1
-        inkTitle.lineBreakMode = .byTruncatingTail
-        inkClip.addSubview(inkTitle)
-        inkTag.numberOfLines = 1
-        inkTag.isHidden = true
-        inkClip.addSubview(inkTag)
         addSubview(inkClip)
         isAccessibilityElement = true
         hold.install(on: self)
@@ -712,7 +711,6 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         guard redraws else { return }
         if title.numberOfLines != model.titleLines {
             title.numberOfLines = model.titleLines
-            inkTitle.numberOfLines = model.titleLines
         }
         // Every cell is rounded on all sides, a programme that began before the window too: the focus card that
         // glides between rows is rounded, so a flat leading side would change shape as the cell takes the look over.
@@ -823,7 +821,18 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         let rim = UIColor.white.withAlphaComponent(
             matched ? PrototypeSearchGuideMark.rimOpacity : PrototypePlayingGlass.cellRimOpacity).cgColor
         if layer.borderColor != rim { layer.borderColor = rim }
-        track.isHidden = !(lit && tone == .onNow)
+        if lit && tone == .onNow {
+            if track == nil {
+                let fill = UIView()
+                fill.isUserInteractionEnabled = false
+                fill.backgroundColor = UIColor.black.withAlphaComponent(PrototypePlayingGlass.focusedTrackOpacity)
+                insertSubview(fill, belowSubview: title)
+                track = fill
+            }
+            track?.isHidden = false
+        } else {
+            track?.isHidden = true
+        }
         let weight: UIFont.Weight = lit && isProgram ? .semibold : .medium
         Self.setFont(Self.font(model.fontSize, weight), on: title)
         let ink = Self.ink(tone: tone, lit: lit, idleEvent: !isProgram && model.isIdleEvent)
@@ -841,7 +850,8 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             } else {
                 let view = reminder ?? makeReminder()
                 view.isHidden = false
-                view.configure(mark, fontSize: model.fontSize, ink: ink, isFocused: lit)
+                view.configure(mark, caption: model.text(mark.isSet ? "Reminder Set" : "Remind Me"),
+                               fontSize: model.fontSize, ink: ink, isFocused: lit)
             }
         } else {
             reminder?.isHidden = true
@@ -878,18 +888,25 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
     private func prepareInk() {
         guard inkStale, let model else { return }
         inkStale = false
+        if inkTitle.numberOfLines != title.numberOfLines { inkTitle.numberOfLines = title.numberOfLines }
         if inkTitle.text != title.text { inkTitle.text = title.text }
         if inkTitle.textAlignment != title.textAlignment { inkTitle.textAlignment = title.textAlignment }
         Self.setFont(Self.font(model.fontSize, isProgram ? .semibold : .medium), on: inkTitle)
         let litInk = Self.ink(tone: tone, lit: true)
         if inkTitle.textColor != litInk { inkTitle.textColor = litInk }
         if let loopTag, case .program(let program, _, _, _) = content, program.isContinuousLoop {
+            let inkTag = self.inkTag ?? {
+                let label = UILabel()
+                inkClip.addSubview(label)
+                self.inkTag = label
+                return label
+            }()
             inkTag.text = loopTag.text
             Self.setFont(loopTag.font, on: inkTag)
             inkTag.textColor = litInk.withAlphaComponent(litInk.cgColor.alpha * 0.7)
             inkTag.isHidden = false
         } else {
-            inkTag.isHidden = true
+            inkTag?.isHidden = true
         }
     }
 
@@ -928,7 +945,7 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         let rtl = model.isRightToLeft
         let width = bounds.width, height = bounds.height
         func place(_ x: CGFloat, _ w: CGFloat) -> CGFloat { rtl ? width - x - w : x }
-        if case .program(_, let elapsed, let cellWidth, _) = content {
+        if let track, !track.isHidden, case .program(_, let elapsed, let cellWidth, _) = content {
             let fill = max(0, PrototypeGuideCellMetrics.elapsedFillWidth(elapsed: elapsed, cellWidth: cellWidth) - leadingCut)
             track.frame = CGRect(x: place(0, fill), y: 0, width: fill, height: height)
         }
@@ -1019,7 +1036,7 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         prepareInk()
         layOutInk()
         inkTitle.frame = inkTitleFrame.offsetBy(dx: -rect.minX, dy: -rect.minY)
-        inkTag.frame = inkTagFrame.offsetBy(dx: -rect.minX, dy: -rect.minY)
+        inkTag?.frame = inkTagFrame.offsetBy(dx: -rect.minX, dy: -rect.minY)
     }
 
     // MARK: Accessibility
@@ -1047,7 +1064,7 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
                 guard model.offersReminders,
                       let words = PrototypeGuideReminderMark.accessibilityValue(
                         tone: tone, isSet: model.reminders.contains(program.id)) else { return times }
-                return "\(times), \(words)"
+                return "\(times), \(model.text(words))"
             case .gap:
                 return model.gapState.flatMap {
                     $0 == .loading || $0 == .unrequested || $0 == .failed ? nil : model.text($0.title)
@@ -1250,14 +1267,14 @@ final class PrototypeGuideGlassReminder: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(_ mark: PrototypeGuideReminderMark, fontSize: CGFloat, ink: UIColor, isFocused: Bool) {
+    func configure(_ mark: PrototypeGuideReminderMark, caption: String, fontSize: CGFloat, ink: UIColor, isFocused: Bool) {
         self.fontSize = fontSize
         showsFocusedLook = isFocused
         let config = UIImage.SymbolConfiguration(pointSize: fontSize * 0.8, weight: .semibold)
         bell.image = UIImage(systemName: mark.isSet ? "bell.fill" : "bell", withConfiguration: config)
         bell.tintColor = ink
         if case .capsule = mark { allowsLabel = true } else { allowsLabel = false }
-        label.text = String(localized: mark.isSet ? "Reminder Set" : "Remind Me")
+        label.text = caption
         label.font = .systemFont(ofSize: fontSize * 0.8, weight: .semibold)
         label.textColor = ink
         backgroundColor = isFocused ? UIColor.black.withAlphaComponent(0.08) : .clear

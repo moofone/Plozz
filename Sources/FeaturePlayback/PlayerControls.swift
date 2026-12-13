@@ -18,7 +18,7 @@ struct PlayerOptionsActions {
     var setDolbyVisionFELConversion: (Bool) -> Void = { _ in }
     var setVideoUpscaling: (VideoUpscaling) -> Void = { _ in }
     var setAudioDelay: (TimeInterval) -> Void = { _ in }
-    var setVolumeBoost: (PlayerVolumeBoost) -> Void = { _ in }
+    var setVolumeBoost: (PlayerVolumeBoost, Bool) -> Void = { _, _ in }
     var setAudioDelayLive: (TimeInterval) -> Bool = { _ in false }
     var setSubtitleDelay: (TimeInterval) -> Void = { _ in }
     var setDialogEnhance: (Bool) -> Void = { _ in }
@@ -42,7 +42,7 @@ struct PlayerOptionsActions {
 ///  * **Options panel slot** — the now-playing title, which cross-fades to an open
 ///    options panel. It sits ABOVE the track-control row, so a menu always opens
 ///    over its own buttons rather than under them.
-///  * **Track controls** — Audio · Subtitles · current speed · More above the scrub bar.
+///  * **Track controls** — Audio · Subtitles · More above the scrub bar.
 ///    Reached by pressing **Up** from the scrub surface; Menu (or the idle
 ///    auto-hide) returns to the video, since nothing sits above them.
 ///  * **Scrub bar** — buffered/played fill + floating trickplay thumbnail.
@@ -71,7 +71,7 @@ struct PlayerControls: View {
     var sonos: SonosPlaybackHolder? = nil
 
     enum Category: Hashable {
-        case subtitles, audio, speed, playback, sync, info, cast, chapters, episodes, playlist, version
+        case subtitles, audio, playback, sync, info, cast, chapters, episodes, playlist, version
         case continueWatching
 
         var title: LocalizedStringResource {
@@ -90,7 +90,6 @@ struct PlayerControls: View {
                     defaultValue: "Audio",
                     comment: "Tab in the in-player options panel listing audio tracks."
                 )
-            case .speed: return "Playback Speed"
             case .playback: return "More"
             case .sync:
                 return LocalizedStringResource(
@@ -147,7 +146,6 @@ struct PlayerControls: View {
             case .version: return "rectangle.stack"
             case .subtitles: return "captions.bubble"
             case .audio: return "waveform"
-            case .speed: return "speedometer"
             case .playback:
                 #if os(tvOS)
                 return "ellipsis"
@@ -233,9 +231,9 @@ struct PlayerControls: View {
     }
 
     enum PlaybackScreen: Equatable {
-        case options, zoom, upscaling, version
+        case options, zoom, circadian, circadianLocation, upscaling, version
 
-        var parent: Self { .options }
+        var parent: Self { self == .circadianLocation ? .circadian : .options }
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -361,7 +359,6 @@ struct PlayerControls: View {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 bottomCluster
-                    .opacity(model.controlsVisible ? 1 : 0)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.controlsVisible)
             .animation(.easeInOut(duration: 0.3), value: styleEditing)
@@ -689,7 +686,10 @@ struct PlayerControls: View {
     // MARK: Bottom cluster (title / options panel + scrubber + tab row + Info card)
 
     private var bottomCluster: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let timelineVisible = model.controlsVisible || model.showsJumpTimeline
+        // A jump fades only the timeline. Fading the stack against its children
+        // briefly exposes the other controls on both edges of the animation.
+        return VStack(alignment: .leading, spacing: 18) {
             // The context slot directly above the scrub bar: normally the now-playing
             // title/description; when an options panel opens it cross-fades to the
             // panel (the title/description are repetitive with it, so they fade out).
@@ -704,15 +704,16 @@ struct PlayerControls: View {
             // and the panel simply never appeared.
             VStack(alignment: .leading, spacing: 18) {
                 titleAndControlsRow
+                    .opacity(model.controlsVisible ? 1 : 0)
                 scrubberRow
                     .reportSubtitleControlsFrame(
                         in: model.subtitleLayout, region: .timeline,
-                        isVisible: model.controlsVisible && !chromeHidden && !infoMode
+                        isVisible: timelineVisible && !chromeHidden && !infoMode
                     )
                     // The transport steps aside for the Info card: faded in
                     // place rather than removed, so the tab and its card never
                     // shift as it goes.
-                    .opacity(infoMode ? 0 : 1)
+                    .opacity(timelineVisible && !infoMode ? 1 : 0)
                     // The scrub bar does NOT fade for the card. It travels.
                     //
                     // It used to fade out as the card opened, which meant that on
@@ -733,7 +734,7 @@ struct PlayerControls: View {
                     .opacity(chromeHidden ? 0 : 1)
                     .animation(.easeInOut(duration: 0.3), value: chromeHidden)
                 tabRow
-                    .opacity(chromeHidden ? 0 : 1)
+                    .opacity(model.controlsVisible && !chromeHidden ? 1 : 0)
                     .animation(.easeInOut(duration: 0.3), value: chromeHidden)
             }
             .reportSubtitleControlsFrame(
@@ -760,6 +761,7 @@ struct PlayerControls: View {
             // reflows, so no part can arrive on its own clock. (Same approach as the
             // series-detail hero/browser reveal; see SeriesEpisodeBrowserLayout.)
             infoCard
+                .opacity(model.controlsVisible ? 1 : 0)
                 .reportSubtitleControlsFrame(
                     in: model.subtitleLayout, region: .card,
                     isVisible: model.controlsVisible && !chromeHidden && infoMode
@@ -928,18 +930,8 @@ struct PlayerControls: View {
                 if category == .audio, let session = sonos?.session {
                     sonosNightButton(session)
                 }
-                Group {
-                    if category == .speed {
-                        let rate = Self.speedLabel(model.playbackSpeed)
-                        Button { toggle(category) } label: { Text(verbatim: rate).monospacedDigit() }
-                            .playerGlassButton(prominent: openPanel == category)
-                            .accessibilityLabel(Text(category.title))
-                            .accessibilityValue(Text(verbatim: rate))
-                    } else {
-                        PlayerControlButton(category.title, systemImage: category.icon, prominent: openPanel == category) {
-                            toggle(category)
-                        }
-                    }
+                PlayerControlButton(category.title, systemImage: category.icon, prominent: openPanel == category) {
+                    toggle(category)
                 }
                 .accessibilityIdentifier("player-control-\(category.icon)")
                 .focused($focus, equals: .button(category))
@@ -1263,7 +1255,7 @@ struct PlayerControls: View {
         visibleCardTabs.contains(tab)
     }
 
-    /// The floating options menu (Speed · Audio · Subtitles), including the Subtitle
+    /// The floating options menu (Audio · Subtitles · More), including the Subtitle
     /// Style editor it morphs into.
     ///
     /// ONE panel whose position flips between two anchors — not two panels swapping
@@ -1815,8 +1807,7 @@ extension PlayerControlsModel {
         if hasSelectableSubtitles || subtitleDownload.canSearch {
             result.append(.subtitles)
         }
-        if engineCapabilities.contains(.playbackSpeed) { result.append(.speed) }
-        if engineCapabilities.contains(.videoZoom) || upscaling.isAvailable || felConversion.isAvailable
+        if !engineCapabilities.intersection([.videoZoom, .playbackSpeed]).isEmpty || upscaling.isAvailable || felConversion.isAvailable
             || versions.isAvailable || controlBar.hasDiscActions { result.append(.playback) }
         return result
     }

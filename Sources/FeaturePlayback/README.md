@@ -4,6 +4,29 @@ Aether-primary playback coordination, engine-agnostic playback surface, resume
 reporting back to the server, caption style rules, trickplay scrubbing,
 and the diagnostics overlay.
 
+### OpenSubtitles during playback
+
+**Use OpenSubtitles**, under **Subtitles → Downloading subtitles → OpenSubtitles**, lets the active profile search for a
+different subtitle in the player, including on media shares. Guest access uses
+the app's consumer key; a viewer can sign in to use their own allowance. Only
+the login token and its API host are stored in the profile's device-local Keychain
+entry, not the password. Builds without a consumer key retain server search.
+
+Automatic downloading is a separate opt-in. It runs after a movie or episode
+shows its first frame, not while browsing or preparing Up Next. Embedded,
+adjacent, server-provided and cached tracks take priority. If a subtitle is
+missing, Plozz checks the server first; a direct download requires a matching
+release filename and language. This is not a content hash or a guarantee of sync.
+For movies searched by title, Plozz filters out fuzzy results for other titles
+and checks the release year when it is known.
+
+Search doesn't spend a download. For an uncached direct selection, Plozz requests
+one download ticket, then fetches the SRT without credentials. It caches the file
+on this device for this profile and edition, without writing to the source.
+Replay can reuse that file while the cache is retained. An uncertain automatic
+ticket isn't retried automatically; manually choosing a different file can use
+another download.
+
 The optional tracker-playback callback carries actual engine-clock evidence at
 bounded checkpoints and final stop, independently of server progress reports.
 It retains one viewing identity across engine/request recovery, ignores metadata
@@ -42,8 +65,10 @@ for the initial compatibility and track-selection limits.
 Automatic video upscaling uses the shared metadata classifier before engine
 load. An episode without animation hints may query its exact series through
 the current provider, with a two-second cooperative timeout and source-account validation.
-Unavailable or unrelated metadata is logged and selects Standard; cancellation
+Unavailable or unrelated metadata is logged and selects the general-purpose scaler; cancellation
 does not continue loading. Explicit Standard/Animation/Off skip this lookup.
+Automatic keeps a 1280x720 source ceiling even when series metadata selects the
+animation scaler. Only explicit Standard or Animation opts in through 1080p.
 Native playback is unchanged. The engine still owns decoded-format, resolution,
 display and route eligibility; metadata never enables HDR or 4K enhancement.
 
@@ -378,12 +403,12 @@ software-frame access only for its current, ready source; direct-decoder tests
 alone do not cover this Live TV integration boundary.
 Pictures with space on both horizontal sides use the shared content corner radius.
 The glow follows the page theme independently of dark player controls. Dark pages
-retain their original reflection treatment without sampling, fading its surrounding
-mask in and out over 0.6 seconds without changing the playing picture's opacity.
+retain their original reflection treatment without sampling. Only the surrounding
+mask fades; the playing picture's opacity does not change.
 Both appearances keep reflection bounds during channel changes and retarget
-interrupted fades from the currently displayed state. Glow colors fade
-in, out, and between palettes over 0.6 seconds, retargeting from their currently
-displayed colors if interrupted. Channel changes stop sampling immediately but
+interrupted fades from the currently displayed state. Both start their three-second
+fade-in without a dwell delay and fade out over 0.6 seconds. Sampled colors
+crossfade over 0.6 seconds without restarting the reveal. Channel changes stop sampling immediately but
 keep the light-mode glow's bounds while its old colors fade out; no decoded
 frame is retained for the fade. Reduce Motion disables these color animations.
 Leaving the visible inline presentation clears its colors and animations immediately.
@@ -398,11 +423,10 @@ the unchanged outer blur keeps a similarly broad, gradual tail into the surround
 black without changing picture size.
 It reuses the same 2 Hz, 24-by-14-pixel color sampler
 and native/software frame access. Neutral footage uses a faint neutral glow.
-The indicator waits for one second of continuous activation before fading in.
-Moving away cancels that pending activation and starts fading the old glow out
-immediately. Fade-in takes three seconds; fade-out and palette changes retain
+The indicator starts fading in as soon as the video becomes audible and fades out
+when another video takes over. Fade-in takes three seconds; fade-out and palette changes retain
 their 1.5-second duration, retargeting from their displayed state without resizing
-or replacing the renderer. Audio changes immediately; only the glow waits.
+or replacing the renderer.
 Moving focus to the toolbar leaves it
 on the audible video.
 When the video is not visibly focused, a rim uses a brighter tint of
@@ -453,6 +477,35 @@ watchdog, periodic reload or engine-phase inference is added. See
 [Live TV reliability](../../docs/live-tv-reliability.md).
 
 ## Player appearance
+
+**Ambient Mode**, next to Zoom in the player, softly lights the black bars with
+colors from the video. It is off by default and remembered per profile on Apple
+TV, iPhone, and iPad. It applies to local fullscreen playback, including live
+channels, without changing picture framing, subtitles, or the existing Live TV
+preview and multiview effects. The glow falls off over a distance relative to the
+screen, not the width of each bar: narrow bars stay lit to the edge, while wider
+bars have room to darken gradually. The player uses its displayed video bounds and,
+on supported engines, its existing active-picture detector for bars encoded in
+the video. No color sampler runs when the picture fills the player. The first
+sampled color starts the same three-second fade-in as Live TV, with no dwell delay;
+later colors change without restarting it. Reduce Transparency disables the
+effect; Reduce Motion shows the sampled colors without animation.
+
+**Circadian Mode** sits beside Ambient Mode in the player's More menu. On and
+Off are listed in that order, with a checkmark on the active profile's selection.
+Each profile keeps its own settings on each device; neither iCloud sync nor
+device setup transfers them. A settings refresh for the same profile keeps the
+player and the visible tint connected to the same Circadian settings model.
+On reveals the schedule, warmth and dimness below a divider. On Apple TV, this
+inset line uses the same HDR-aware stroke as the menu header. Off hides the
+settings without resetting them. On follows the schedule; it does not mean
+the picture is tinted outside the scheduled hours. On iPhone and iPad, the
+Warmth and Dimness menus stay open as you select levels to compare the picture.
+Auto shows the sunset-to-sunrise hours for the selected location;
+Manual lets you edit both times. On iPhone and iPad, the player's native menu
+stays over the video while you adjust either clock by hours, quarter-hours or
+single minutes. Choose Always On to apply the tint regardless
+of the hour. Editing a schedule doesn't change the fade duration.
 
 **Continue Watching** uses Home's visible row and profile-scoped artwork, label,
 and playback-detail preferences. Artwork + logo, thumbnails and portrait posters
@@ -590,16 +643,35 @@ compatibility and App Review risk. This system-preference bridge is tvOS-only.
 
 **Volume Boost** defaults to Off. The Audio menu remembers the last selection,
 including Off, for this profile on this device. On Apple TV, focus its Audio
-row and press left or right; on iPhone
-and iPad, choose a percentage in Audio. Percentages are added signal amplitude
-(100% doubles it), not device volume. Plozzigen applies gain before its peak
-limiter, and turns shaping off at Off. Rapid presses settle into one adjustment.
-Boost is offered only where the engine can rebuild at the playhead. It is
-hidden for player-managed audio and on remuxed titles with any E-AC-3 track:
-the track can carry spatial audio even when its metadata doesn't say so.
-Unsupported videos play unboosted without clearing the selection. If boosting
-drops audio, that video falls back to unboosted playback; the next eligible
-video, live channel, or disc clip uses the saved level.
+row and press left or right; on iPhone and iPad, choose a percentage in Audio.
+Percentages are added signal amplitude
+(100% doubles it), not device volume. Gain changes ramp in the running audio
+output. Peak limiting uses the same gain for every speaker, including height
+channels; Off leaves the original samples alone. Decoded soundtracks can use Boost even on
+non-seekable sources. Audio-only channels use the same setting without reopening the station:
+progressive native playback amplifies the selected audio track, and software playback
+amplifies the decoded samples. On
+iOS/tvOS 27, HLS playback can feed boosted samples alongside the original
+picture. The selected soundtrack determines eligibility; alternate tracks need
+not have the same format. Native audio stays on until boosted audio covers the
+playhead, and resumes if the boosted queue runs low. UI work does not feed that queue.
+On older systems, on-demand and live remuxes decode their cached fragments;
+direct HLS decodes the rendition selected by AVPlayer. Changing Boost never
+reloads the video or changes device volume. Protected or receiver-owned audio
+stays native, as does playback when the selected rendition cannot be identified.
+OS-managed offline HLS downloads need iOS 27 for Boost; ordinary files do not.
+On an eligible native spatial track, the first conflict with a nonzero boost
+prompts the viewer. Spatial audio stays intact until they choose **Use Volume Boost**.
+This applies the saved boost in multichannel surround on this and future
+eligible spatial tracks. **Use spatial audio** preserves the original mix.
+Switching to an ordinary track, including a 5.1 dub in the same video, restores
+the saved boost without a prompt. The decision is remembered for
+this profile on this device. After declining, explicitly choosing a percentage
+on a spatial track offers the choice again. The menu shows Off until gain is
+actually applied. Choosing Off on a spatial track restores native audio and
+disables boost for spatial audio only. Receiver-owned playback, protected native
+assets, shared-audio previews, and routes without an eligible audio output
+keep their original audio.
 
 On iPhone and iPad, VOD and Live TV share adaptive native `PlayerMoreMenuButton`
 controls. Portrait uses one ellipsis. Landscape shows Audio, Subtitles, the
@@ -712,6 +784,17 @@ requested variant ahead of other tracks in the same language; subtitle
 preferences and selection IDs are independent. Locale extensions such as calendar
 preferences are not track-language details. This preserves metadata actually
 supplied by the provider/engine, not distinctions missing from that metadata.
+With **Remember audio per series** enabled, a manual selection also carries its
+role (regular, commentary, or audio description), name, channel count, and codec.
+Each episode matches its own tracks, including during autoplay. A named dub
+must match by name; channel count and codec can distinguish versions of the
+same dub. If the dub is missing or the best candidates tie, the episode uses
+normal audio selection without replacing the saved choice. Only a manual pick
+changes what later episodes remember. If another server supplies the preference
+during startup or playback, it supersedes the older local choice. The player
+waits for an identifiable match rather than switching to another dub of the same
+language.
+
 Primary and secondary subtitle menus retain these distinctions together with
 localized Forced, SDH, Commentary, and auto-detection qualifiers and bitmap format
 hints. For example, two forced French tracks titled `French (VFF)` and
@@ -769,7 +852,16 @@ programme boundaries and live-clock reconciliation close the same gate; decoder
 playback continues underneath it. Readiness changes are pushed immediately, not
 delayed until the watch-reporting timer. Readiness never overrides the requested mute,
 pause intent, or multiview audio owner. Confirmed audio-only output uses its own
-readiness signal; external playback retains the engine's receiver-readiness
+readiness signal. A playing radio station clears the startup indicator and
+fullscreen fade without emitting a video first-frame event. Native HLS also
+requires an enabled audio track on the current ready item, no video track and
+no variant advertising video. Retrying native HLS through the audio decoder does
+not turn missing video into radio; a video stream without a picture still times out.
+For confirmed local radio, the picture area shows a square cover over the music
+player's artwork gradient. Programme art takes precedence over the station logo;
+if neither loads, a radio symbol remains. When the transport hides, the programme
+and station names stay on screen. These are guide listings, not song metadata.
+External playback retains the engine's receiver-readiness
 contract rather than waiting for a local video layer.
 
 On tvOS, opening a fullscreen HDR channel uses the same probe-aware fade as
@@ -780,14 +872,20 @@ engages the root display veil before restoring fixed-output preview playback.
 The retained preview clears its local exit veil after collapse. Profile
 dynamic-range and frame-rate fade preferences apply; guide channel browsing,
 secondary multiview panes, and mobile playback do not acquire an HDMI veil.
-Ready SDR preview/fullscreen transitions still use the in-place engine path.
-Known SDR entry and exit use only the existing **Frame rate** fade preference,
+Opening the same SDR channel already playing behind the guide keeps its renderer
+on screen while the guide slides down. Selecting a channel that is still loading
+uses the same guide movement without delaying the load. The window holds a
+playing renderer until the native fullscreen host can display it; expansion alone does not raise a black
+veil. The **Frame rate** veil can cover an observed tvOS mode
+switch, but returning to the guide without one does not start an exit fade.
+Other known SDR entries and exits use only the **Frame rate** fade preference,
 not the **HDR & Dolby Vision** preference, unless replacing HDR output. Both
 preferences retain their existing defaults; neither changes the Apple TV's
 system Match Content settings. Frame-rate entry has a two-second safety cap.
-Unknown incoming sources retain the conservative dynamic-range veil; an old
-channel's SDR range is not evidence about the new channel. Engine correction of
-an SDR hint to HDR can still protect the actual range switch.
+With only dynamic-range fading enabled, an unknown channel starts in the
+guide's fixed output mode. Once its own probe reports SDR, matching is enabled
+without a fade; for HDR or Dolby Vision the veil reaches black first. A
+previously matched HDR channel still covers teardown when changing stations.
 Live loads publish generation-fenced source range after probing and when native
 HLS discovers its video description later. The native mount's provisional SDR
 default is not evidence; confirmed source facts and display-settle notifications
@@ -920,8 +1018,8 @@ choices remain exceptions. **Use default** removes a selected exception without
 changing other content rules, so subsequent shared-default edits reach it again.
 Disabled categories do not present skip buttons, skip automatically, or request
 community markers. Server markers can still load for the independently enabled
-Up Next card. Each automatic marker uses its configured immediate or 1–30-second
-delay, including the credits-based Up Next countdown when autoplay is enabled.
+Up Next card. Each automatic marker skip uses its configured immediate or 1–30-second
+delay and seeks only to that marker's end.
 Countdown deadlines and rings share that duration and remain tied to playback
 time, preserving pause, seek-entry, dismissal and focus behavior.
 
@@ -934,7 +1032,7 @@ Every marker passes one coverage policy before it can drive the player
 (`SegmentPlausibility`, shared by server and community lists): a segment may
 cover at most half the known runtime, only an opening (`intro`, `recap`) may sit
 inside the opening, and an opening may not reach the final frame. A marker that
-fails is absent entirely — no button, no automatic skip and no Up Next window —
+fails cannot trigger a button, an automatic skip, or an early credits-based offer,
 so a server outro running from an intro's end to EOF cannot turn Skip into a jump
 through the episode. Contiguous same-kind pieces are coalesced (a server can split
 an intro at a chapter boundary), while exact duplicates collapse and windows with
@@ -954,11 +1052,18 @@ dismisses to the video instead. None of these dismissals pause playback or
 leave a pending automatic skip.
 
 Separate credits windows remain separate: a mid-credits scene is not a duplicate
-marker. Up Next owns only a credits window that reaches the known playback
-duration, including an end reported at the whole second containing fractional
-EOF. A known following scene, chapter or marker prevents that rounding.
+marker. With **Show Up Next card** enabled and another video queued, the card
+appears when the last marked credits start or the configured time before the
+end is reached, whichever comes first (30 seconds by default). Ignoring or
+dismissing the card does not advance playback, even during a post-credits preview.
+In a playlist the card offers the next entry in playlist order, including repeated
+videos, without opening a stream for it. Outside a playlist it offers the next
+episode, if there is one. Standalone movies and final playlist entries have no card.
 Advancing to the queued successor during terminal credits completes the outgoing
 episode even if its credits begin before the usual watched-percentage cutoff.
+Dismissing Skip Credits does not change that result or mark an ordinary exit as watched.
+A whole-second marker end can match fractional EOF, but never across a known
+following scene, chapter or marker.
 A finite earlier window retains its normal Skip Credits behavior and
 lands at its own end; neither a short unmarked tail nor a missing scene marker
 justifies skipping to the next item. Natural EOF still follows episode/playlist
@@ -991,11 +1096,75 @@ and its paused/live-edge indicators. tvOS retains its playhead and segmentation.
 
 ## Live rewind scrubbing
 
+**Local live rewind** is on by default in each profile's Playback settings.
+On Apple TV, iPhone, and iPad, the expanded single-channel player asks Aether
+for up to 30 minutes of footage received since tuning. It uses the playback
+connection, not a second recorder. Guide previews and all Multiview panes
+(including the audible or enlarged pane) do not request local history. With
+rewind enabled, a tvOS guide preview chooses the HLS route it will need for
+watching. Short, clear TS playlists use fast-join ingest without a DVR window;
+Select grants the running segment cache a bounded history allowance. Returning
+to the guide withdraws that allowance without replacing the player. A native-only
+or sufficiently long provider playlist keeps using its own window. Software
+playback prepares a bounded packet cushion regardless of the incoming format.
+Select expands retention in place; Back withdraws optional history, keeping
+the feeder alive for the next Select. A fixed live delay keeps its cushion
+in both roles. A role change reloads only when the running route cannot adopt
+the requested policy.
+Changing channels, stopping, or tearing down playback on backgrounding releases
+the session; there is no recent-channel recording or persistent archive.
+
+Raw transport streams use Aether's local segment cache or software packet ring.
+For watched HLS, a bounded manifest read checks the media playlist (the highest
+bandwidth variant for a master). A clear rolling TS playlist uses local retention
+unless it offers at least **30 minutes of history before its live holdback**.
+A provider that meets or exceeds that horizon stays native, preserving footage
+from before tune-in, even beyond 30 minutes. Expanding a preview that already
+exposes the full window keeps the same stream open. A native HLS preview also
+keeps playing if its relay's fresh root media playlist confirms fragmented MP4,
+encryption, or an end marker: reopening would not extend its history.
+Fragmented MP4, encrypted media, EVENT
+playlists, masters with separate audio playlists, and unknown carriage stay
+native rather than sacrificing playback.
+These native routes offer only the provider's actual seekable range; turning
+local rewind off does not disable provider rewind. Scheduled library channels
+use their schedule cursor, and guide replay opens a separate finite asset.
+
+The duration is a ceiling, not reserved space. Aether sizes retention against
+unclaimed free volume capacity (normally a quarter, capped at 2 GiB; the
+software route retains a minimum playback budget). Its segment cache must
+also retain a working playback window. High bitrates and storage pressure
+shorten history. Controls follow the actual resident range, not the requested
+duration. Seeking opens as soon as the range has a reachable point outside
+the live-edge tolerance and oldest-segment safety margin; there is no one-minute wait.
+Managed-route thumbnails read
+resident media and do not reopen the channel.
+
 The live timeline previews a pending seek without moving playback. On tvOS,
-horizontal Siri Remote swipes move the pending position; Select confirms it,
-while Back, focus loss, or five seconds without input cancels it. iPhone/iPad
-drags seek on release. Channel/source changes and overlay teardown cancel pending
-preview work and discard outgoing frames.
+horizontal Siri Remote swipes seek on release, without a Select press. Rapid
+flicks join into one seek. Turning off **Seek without pausing** requires pausing
+first; releasing a scrub while paused does not resume playback. Small swipes
+back from Live rewind from the picture, not from the playlist's newer edge.
+iPhone/iPad drags also seek on release. The timeline keeps the chosen position while the
+engine's playhead and live-delay readings catch up. After landing, the picture
+clock drives the bar; publishing a whole HLS segment changes the seek limit,
+not the picture position. Channel/source changes and overlay teardown cancel
+pending preview work and discard outgoing frames.
+
+With guide data, the live bar shows the programme's scheduled time span; without
+it, Live is at the right edge. Neither position measures time since tuning in.
+On Apple TV, a seekable timeline shows at least three minutes of context and keeps
+the same number of seconds per point while the controls are open. Only actual
+history is highlighted. Swipes are finer with less than 30 seconds available;
+this does not change button skips or delay rewind. New segments and programme
+changes update the rewind limit without zooming the bar. Seeking beyond either visible end scrolls it
+without changing scale. The playhead, fill and time label follow a swipe
+directly; discrete skips animate together unless Reduce Motion is enabled.
+Drawing intermediate positions does not send additional seeks. A short tick
+marks the earliest reachable point when it is in view.
+The duration beside the live status shows the available history, not the
+configured recording limit, and excludes the oldest segment's eviction margin.
+Live-only streams and finite guide replays do not show a rewind window.
 
 Native HLS previews use bounded segment prefixes, not a second persistent player.
 Relative playlist URLs resolve against the final serving URL after redirects.
@@ -1094,7 +1263,7 @@ The separate device-local `LivePlaybackBuffer` defaults to Automatic and offers
 `liveEdgeCushionSeconds` requests a minimum safe distance behind live; it never
 moves playback closer than the source's normal holdback. Automatic preserves
 the existing route policy. The option works across native HLS, loopback and
-software routes without enabling DVR or changing on-demand read-ahead.
+software routes independently of local rewind and on-demand read-ahead.
 
 A raw transport stream can take real time to fill the cushion. HLS with retained
 segments can fill at source speed. More buffering therefore trades broadcast
@@ -1127,7 +1296,9 @@ On tvOS, stationary touchpad taps cycle through controls with playback times,
 current local time at the scrubber and estimated finish time on the right, then
 hidden controls. Clock values replace the two existing numbers in place without
 adding a label or row; the current time keeps following the scrubber.
-Physical clicks retain their transport actions, and swipes begin seeking without waiting for tap
+Turning off the remote tap setting leaves both visible and hidden controls alone
+on a light tap. A center click then reveals hidden controls without pausing.
+Otherwise physical clicks retain their transport actions, and swipes begin seeking without waiting for tap
 recognition. Moving, held, cancelled, or clicked contacts cannot toggle the clock.
 iPhone and iPad use native buttons on the two time labels instead of changing
 the video-tap or scrubber gestures.
@@ -1176,7 +1347,15 @@ profile-scoped persistence and transfer path.
 The player opens immediately in the saved orientation, before version loading or
 stream preparation. The first-use question and initial version picker use the
 shared chooser directly inside that player, not a second sheet that can rotate
-during presentation or dismissal. There is no extra browsing-screen loading overlay.
+during presentation or dismissal. The exception is an upright iPhone opening a
+movie or episode that is not known to have a single version when the profile asks
+each time (or has not answered the first-use question) and the saved orientation
+is a landscape one: the player opens in portrait so the chooser stays upright,
+fades to black once a version is chosen, then rotates to the saved orientation.
+A title known to have one version opens landscape at once. If an unknown inventory
+needs no chooser (one server version or an offline file), the loading screen
+rotates as soon as preparation finishes. Episode/version handoffs and in-player
+version switching never change orientation. There is no extra browsing-screen loading overlay.
 No stream or engine opens while a version choice is pending. Cancelling the choice
 closes the player; profile/server session checks still gate playback. Episode/version
 handoffs retain the preference. Loading and ready controls share the same top-leading
@@ -1260,10 +1439,10 @@ through loading and engine handoffs; the visible overlay supplies its current
 actions. Left/Right and Space have been confirmed on a physical iPad; simulated
 full-player key delivery remains an unresolved interaction-test limitation.
 
-Mobile Up Next uses a tappable episode card with spoiler-aware artwork, the show
-name and episode metadata, plus a separate dismiss control. There is no separate
-Play button; selecting the card advances to the next episode. Its countdown still
-follows playback time. With playback controls hidden, the card rests at the
+Mobile Up Next uses a tappable card with spoiler-aware artwork, the series or video
+title and available metadata, plus a separate dismiss control. There is no separate
+Play button; selecting the card advances to the next video. With playback
+controls hidden, the card rests at the
 bottom trailing corner with equal space to both player edges, clear of the
 camera and home indicator. Revealing the controls lifts the same card
 above the title and timeline; hiding them lowers it again. Play/pause and both
@@ -1271,9 +1450,11 @@ skip buttons sit above the card when visible. On Apple TV the card likewise
 lifts for the transport overlay; its focus effect grows inward to keep both
 resting margins equal. It still yields to menus that take remote
 focus. When Up Next opens a version picker on Apple TV, the preferred file
-receives remote focus. Back before the current episode ends returns to its
-paused player with Up Next focused and no automatic countdown; Select reopens
-the picker. Back from an initial version choice still closes the player.
+receives remote focus, including when the episode ends while the card is
+focused and autoplay advances. Cancelling the card's version choice before the
+current episode ends returns to the paused player on both platforms. On Apple TV,
+Up Next regains focus and Select reopens the picker. Cancelling an initial
+version choice still closes the player.
 Both platforms change position without sliding when Reduce Motion is on.
 The mobile thumbnail fills its content row, preserving equal outer insets even
 when the adjacent title wraps. Open player menus, expanded information cards
@@ -1379,15 +1560,17 @@ authoritative `playbackItem(id:)` inventory, even for a cached one-version seed.
 Both shells await the existing bounded cross-server discovery rather than relying
 on the detail page's speculative background pass. Same-account edition sources
 are refreshed before presenting their files; partial lists and failed
-remote discovery cannot fall through into playback. On iPhone/iPad, a usable
-download bypasses server inventory and version prompts, including when another
-server or version is selected. Playback prefers that version only among usable
-local copies, then tries the other matching downloads in the active profile.
+remote discovery cannot fall through into playback. On iPhone/iPad, ordinary
+Play prefers a usable download and skips server inventory and version prompts.
+If the viewer explicitly chooses a server file, only a downloaded original of
+that same account, item, and file can replace the stream. For editions stored
+as separate single-file items, the selected item identifies the file. A reduced-quality
+download still plays from Downloads or when selected in Offline Mode.
 Incomplete or missing copies cannot hide a completed file. Matching uses captured
 provider identities or account-scoped source references, never a bare server item
 ID; media kind and episode ordinals remain boundaries. Local subtitles and metadata
 follow the chosen file. Episode prefetch resolves the incoming episode locally,
-and a newly available download supersedes an already-prefetched server stream.
+and a newly available eligible download supersedes an already-prefetched server stream.
 tvOS shows a loading indicator during its server inventory wait.
 Cached automatic recommendations are recomputed against the complete inventory;
 deliberate selections keep their precedence.
@@ -1396,6 +1579,12 @@ choice is routed, so selecting one file cannot collapse the remaining choices.
 Preparation failures retain their typed message on both platforms and record a
 safe stage/error code in the playback journal; raw server descriptions and URLs
 are not shown.
+When Jellyfin or Emby explicitly refuses conversion but advertises direct play
+for an identified version, the managed player offers **Try original quality**.
+Only that action lifts the current selection's limit. It renegotiates the same
+version. Even after an automatic codec retry, another version or the next item
+uses the original quality limit; profile defaults do not change. A generic
+incompatibility or authorization failure does not offer this action.
 
 **Remember series version choices** is an independent, default-on profile setting,
 not a first-use question. It controls reads and writes of episode/series version
@@ -1688,11 +1877,11 @@ path. None of these diagnostics change the audio selection policy.
 
 ## Playback options and zoom
 
-The tvOS Playback control replaces the standalone Speed control. Its two rows
-stay fixed: Playback Speed adjusts inline (0.25–2x, in 0.05 steps), while Zoom
-Mode opens a normal submenu. Normal, Crop, and Stretch apply and return; Custom
+On Apple TV, open **More (…) → Speed** during on-demand playback. Press Left or
+Right to adjust the rate inline (0.25–2×, in 0.05 steps). Speed has no separate
+transport button. Zoom Mode opens a submenu. Normal, Crop, and Stretch apply and return; Custom
 adjusts directly on its row (50–200%, in 1% steps), including values below 100%
-for zooming out. Back returns to Playback and restores the Zoom Mode row.
+for zooming out. Back returns to More and restores the Zoom Mode row.
 The rows and native input scope are shared with subtitle appearance. All screens
 retain one native input host and menu width. The host forwards presentation
 environment values explicitly, not the outer SwiftUI graph's focus environment,
@@ -2446,6 +2635,10 @@ Server decision codes, HTTP failures, native player errors, and startup timeouts
 remain distinct. Only allowlisted error domains and numeric codes enter the UI
 and playback journal; raw server messages and authenticated URLs do not.
 Transport failures and explicit authorization errors are not treated as codec incompatibility.
+If a remote Plex original movie or episode file returns HTTP 500 before its first
+frame, the player can ask the same server for one authorized HLS rendition of
+the selected version, without changing the saved quality. This does not retry
+access denials, rate limits, or a failed server rendition.
 Ordinary original-quality playback retains the same structured failure evidence
 as quality-limited playback on both platforms. Plozzigen uses the pinned engine's
 typed `errorInfo`, never message parsing. Confirmed expired/missing streams, rate
@@ -2694,9 +2887,20 @@ position while leaving UIKit in charge of input and menu focus. The tvOS app
 declares both remote profiles and separate micro gamepads in `project.yml`;
 newer directional remotes keep their native press behavior.
 
+On resume, the normal transport starts fading two seconds after Play, or one
+second after playback is confirmed moving, whichever is later. Other control
+interactions keep their four-second idle timer; Info and Episodes retain
+their longer reading times.
+
 On-demand tvOS playback distinguishes short directional clicks from a 0.4-second
-hold. Short clicks retain the profile's skip intervals; holding Left/Right (or a
-first-generation touchpad edge) starts continuous preview scanning. Releasing
+hold. Short clicks use the profile's jump intervals. **Playback → Seeking → Jump
+without showing controls** is on by default. With controls hidden, a jump shows
+only the regular player timeline and its usual jump indicator. Both start
+fading 0.55 seconds after the last jump. The title, track
+buttons, and tabs stay hidden throughout the fade in and out. Turning the setting
+off reveals the full controls on a jump. Visible controls, scrubbing, and Skip Intro
+are unchanged. Holding Left/Right (or a first-generation touchpad edge) starts
+continuous preview scanning. Releasing
 does not stop it. Further same-direction clicks increase the scan level through
 8, 24, 48, 96, 192, 384, 768 and 1536 content-seconds per second. Opposite clicks
 reduce the level, then reverse at level 1 without discarding the preview position.
@@ -2893,6 +3097,18 @@ kept out of the focus order unless its card is open, and an entry narrows the or
 the single control the pressed direction targets.
 
 ## Live channel transport
+
+Guide replay uses the selected programme's finite IPTV resource, not the live
+channel or its local rewind buffer. It starts at zero, uses the decoder's elapsed
+time and duration, and returns to the guide at natural EOF without recording
+library watch history or retrying the broadcast. Opening an archive preserves
+its request headers. The decoder must confirm seeking is available before replay
+offers scrubbing or skipping; a forward-only recording can still show its
+duration and elapsed time. When an HTTP recording ignores a small byte range,
+the decoder reads recognized MP4 or transport-stream data sequentially, using the
+finite interval actually requested from the provider (not the full scheduled
+slot). Seekable recordings and HLS keep their own timelines. The player never
+shifts the provider's archive URL to emulate seeking.
 
 `LiveChannelTransport.swift` is the expanded live player's chrome, assembled from
 the VOD transport's parts rather than drawn separately: the title block and

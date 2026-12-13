@@ -180,6 +180,10 @@ struct LiveChannelOverlay: View {
     var onExpandPreview: (() -> Void)?
     var onCollapsePreview: (() -> Void)?
     var previewStatus: LocalizedStringResource?
+    #if DEBUG && os(tvOS)
+    /// Give hosted tests the mounted button action, with its live scrub state.
+    var onTimelineSelectReady: ((@escaping () -> Void) -> Void)?
+    #endif
 
     @Environment(\.playerCardMetrics) private var metrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -198,6 +202,7 @@ struct LiveChannelOverlay: View {
     /// Subtitles screen it shows, its remembered heights, the Menu press that
     /// steps it back, and the focus inside it.
     @State private var trackOptions = PlayerControlsModel(audioDelayRange: PlayerAudioSyncAdjustment.liveRange)
+    @Environment(NightShiftSettingsModel.self) private var circadian: NightShiftSettingsModel?
     @State private var subtitleScreen: PlayerControls.SubtitleScreen = .tracks
     @State private var playbackScreen: PlayerControls.PlaybackScreen = .options
     @State private var audioScreen: PlayerControls.AudioScreen = .options
@@ -293,6 +298,9 @@ struct LiveChannelOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: openMenu)
         .animation(.easeInOut(duration: 0.3), value: styleEditing)
         .onChange(of: trackOptionsSource, initial: true) { _, source in syncTrackOptions(source) }
+        .onChange(of: circadian.map(ObjectIdentifier.init), initial: true) { trackOptions.circadian = circadian }
+        .onChange(of: sonos.map(ObjectIdentifier.init), initial: true) { sonos?.contentBadges = trackOptions.selectedAudioBadges }
+        .onChange(of: trackOptions.selectedAudioBadges) { _, badges in sonos?.contentBadges = badges }
         .onChange(of: locale.identifier) { syncTrackOptions(trackOptionsSource) }
         .onChange(of: focus) { _, control in focusChanged(control) }
         .onChange(of: openMenu != nil || cardOpen || mobileOptionsBusy) { _, pinned in
@@ -659,9 +667,11 @@ struct LiveChannelOverlay: View {
 
     private var menuCapabilities: PlayerEngineCapabilities {
         #if os(tvOS)
-        if tracks.continuesExternally { return tracks.engine.capabilities.subtracting(.videoZoom) }
-        #endif
+        let capabilities = tracks.engine.capabilities.subtracting(.playbackSpeed)
+        return tracks.continuesExternally ? capabilities.subtracting(.videoZoom) : capabilities
+        #else
         return tracks.engine.capabilities
+        #endif
     }
 
     /// The channel's tracks as the VOD menus list them (`TrackMenuBuilder`: the
@@ -702,10 +712,10 @@ struct LiveChannelOverlay: View {
             )
         }
         actions.setSubtitleStyle = { tracks.setSubtitleStyle($0) }
-        actions.setVolumeBoost = { boost in
+        actions.setVolumeBoost = { boost, replacingSpatialAudio in
             guard tracks.matchesSource(channelID: channelID, input: input),
                   tracks.engine.capabilities.contains(.volumeBoost) else { return }
-            tracks.setVolumeBoost(boost)
+            tracks.setVolumeBoost(boost, replacingSpatialAudio: replacingSpatialAudio)
             trackOptions.volumeBoost = tracks.volumeBoost
         }
         actions.setAudioDelay = { value in
@@ -1033,6 +1043,9 @@ struct LiveChannelOverlay: View {
                 if focused { leftTabRow() } else { resetScrub() }
             })
             .background(timelineScrubPan)
+            #if DEBUG
+            .onAppear { onTimelineSelectReady?(timelineSelected) }
+            #endif
             // VOD's left/right skip, through the stream's own rewind window.
             .onMoveCommand { direction in
                 // tvOS's own search finds no tab below the lifted cluster, so Down would do nothing:
@@ -2011,8 +2024,8 @@ extension LiveChannelOverlay {
             trackOptions.dialogEnhanceEnabled = enabled
             onControlActivity()
         }
-        actions.setVolumeBoost = { boost in
-            trackActions.setVolumeBoost(boost)
+        actions.setVolumeBoost = { boost, replacingSpatialAudio in
+            trackActions.setVolumeBoost(boost, replacingSpatialAudio)
             onControlActivity()
         }
         return actions
@@ -2414,7 +2427,7 @@ private struct LiveChannelProgramTiming: View {
 /// fill (and tvOS playhead) is what is on screen, which trails it while paused or
 /// time-shifted. The label riding the playhead is the clock time of the picture
 /// on screen. Without guide data the bar is simply full at the live edge.
-private struct LiveChannelTimeline: View {
+struct LiveChannelTimeline: View {
     let program: LiveChannelProgramInfo?
     /// Programmes before `program`, for a rewind window that reaches past its start.
     let earlierPrograms: [LiveChannelProgramInfo]

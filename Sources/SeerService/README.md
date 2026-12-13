@@ -121,6 +121,18 @@ same `SeerConnectionsView` and authentication implementation.
   secure store; expiration requires sign-in, never fallback to an administrator key.
   Uninitialized servers must be configured in Seerr itself.
 
+## Season episode lists
+
+Season episode lists use the metadata source selected in Seerr. Its TVDB adapter
+can put the episode count in the season header; Plozz recognizes that response
+only when the episode rows corroborate the requested series and season. TVDB
+episode IDs match TVDB IDs from the library, not TMDb IDs. A conflicting roster
+does not replace the server's own episodes or establish missing-episode counts.
+
+When a season is deleted or no longer tracked, a completed Seerr request does
+not prevent requesting it again. Current season availability and other requests
+for the same season and quality still apply. Re-requesting does not remove history.
+
 ## Defaults and authorization
 
 The secure ledger is keyed by Plozz profile ID. Legacy API-key settings migrate
@@ -141,6 +153,10 @@ live identity are rechecked before a request is sent. Profile or credential
 changes invalidate pending authentication, selection, and request results.
 Results from another destination must not become availability overrides for
 the server currently being browsed.
+
+The following request presets were adapted from [moofone/Plozz#26](https://github.com/moofone/Plozz/pull/26),
+merged as `0864f5ed6b3a5f97b4856db58ec750aeba63edc3` (moofone).
+
 Request options are explicit. `requestDestinations(for:)` lists the non-4K
 Radarr or Sonarr servers, their quality profiles and root folders only for an
 account whose fresh `/auth/me` permissions include Admin, Manage Requests or
@@ -182,9 +198,45 @@ Seerr's separate 4K servers (`is4k`) stay unused.
 
 Upcoming uses the selected connection's server-bound request identity for both
 loading and cache ownership, including after changing an API-key request user.
+It validates the personal request list before fetching title details, then reads
+up to four details at a time without changing their order. For up to 128 titles
+it keeps a decoded summary and the server's ETag in memory, scoped to the
+connection, viewer, and language. Every refresh still checks Seerr: only a
+`304 Not Modified` reuses a summary. Changed or untagged titles use the full
+response; errors never return stale data. A permission check
+or an unchanged conflict does not refresh Upcoming. A successful mutation or an
+uncertain result after sending one still triggers a refresh.
 It includes pending and approved personal movie and TV requests, deduplicating
 season requests by media type and TMDB ID. Title details may omit `mediaType`;
 the requested endpoint supplies it, while an explicit conflicting type is rejected.
+
+## Upgrade searches for existing files
+
+Under **Settings → Seerr → Upgrade Searches**, an authorized non-Kids profile
+can save a separate Radarr or Sonarr base address and API key. These keys give
+that profile direct access to the configured manager. They are per profile,
+kept in this device’s Keychain, never transferred or inferred from a Seerr
+connection. Use HTTPS, especially outside a trusted LAN. Saving a connection
+makes no network request.
+
+On Apple TV, **Request Better Version** sits beside Play/Resume on Home and
+movie/episode/series details when an owned file is known to fall short of the
+profile’s request-quality preference and no known accessible copy meets it.
+It is also available in eligible item menus. Series Play/Resume compares the
+actual episode it will play. A generic or unknown Best Available target and
+missing file metadata do not imply a mismatch. If Seerr isn’t connected, set a
+video comparison preference under **Upgrade Comparison** after saving a manager.
+
+Radarr must match the movie’s TMDB ID; Sonarr must match the parent
+series’ TVDB ID and the exact episode’s TVDB ID and season/episode number.
+Both paths require one unambiguous existing record with a file. No title or
+series-wide search, add, or profile/monitoring change is made. Only the resolved
+movie or episode ID goes into the manager’s v3 command, using its existing
+upgrade policy, not the comparison preference. A queued search is not a
+promise of a replacement. If delivery is uncertain, check the manager rather
+than immediately retrying. The client suppresses simultaneous submissions and
+repeats within a minute of an accepted or unconfirmed command on that manager. The upgrade
+search never creates, retries or updates a Seerr request.
 
 ## Device transfer
 

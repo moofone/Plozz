@@ -565,6 +565,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         provider.playbackItemHandler = { _ in
             var resolved = item
             resolved.versions = [.init(id: "hd"), .init(id: "4k")]
+            resolved.mediaInfo = .init(video: .init(videoRangeType: "HDR10"))
             return resolved
         }
         let passive = Task { await vm.enrichEpisodeBadgesIfNeeded(item) }
@@ -573,7 +574,41 @@ final class ItemDetailViewModelTests: XCTestCase {
         release.open()
         _ = await passive.value
         XCTAssertEqual(vm.episodeWithEnrichedBadges(item).versions.map(\.id), ["hd", "4k"])
+        XCTAssertEqual(vm.episodeWithEnrichedBadges(item).technicalBadges.map(\.label), ["HDR10"])
         vm.suspendEnrichment()
+    }
+
+    func testReopenedHeroKeepsOnlyMatchingResolvedFileFactsWhileRefreshingProgress() async throws {
+        var known = MediaItem(id: "movie", title: "Movie", kind: .movie, sourceAccountID: "account")
+        known.mediaInfo = .init(video: .init(videoRangeType: "HDR10"))
+        known.versions = [.init(id: "hdr", videoRange: "HDR10"), .init(id: "sdr", videoRange: "SDR"), .init(id: "unknown")]
+        known.filePresentationEvidence = .resolved("viewer-revision")
+        for match in [true, false] {
+            var fresh = known
+            fresh.versions = []
+            fresh.mediaInfo = nil
+            fresh.filePresentationEvidence = .catalog(match ? "viewer-revision" : "different-revision")
+            fresh.resumePosition = 75
+            let provider = FakeMediaProvider(allItems: [fresh], kind: .jellyfin)
+            let vm = ItemDetailViewModel(provider: provider, itemID: fresh.id, initialItem: known,
+                                         sourceAccountID: "account", onlineTrailerResolver: { _ in [] })
+            await vm.load()
+            let item = try XCTUnwrap(vm.state.value?.item)
+            XCTAssertEqual(item.resumePosition, 75)
+            XCTAssertEqual(item.versions.map(\.id), match ? ["hdr", "sdr", "unknown"] : [])
+            if match {
+                let hero = HeroPresentation(item: item, artworkStyle: .landscape, surface: .detail)
+                for (id, labels) in [("sdr", ["SDR"]), ("hdr", ["HDR10"]), ("unknown", [])] {
+                    let chosen = try XCTUnwrap(PlayerVersionSelection.selecting(id, in: item))
+                    XCTAssertEqual(chosen.selectedVersionID, id)
+                    let badges = HeroContentPolicy.fileBadges(
+                        versions: item.versions, selectedID: id, itemBadges: item.technicalBadges
+                    )
+                    XCTAssertEqual(HeroContentPolicy.technicalBadges(focused: hero, root: hero, override: badges).map(\.label), labels)
+                }
+            }
+            vm.suspendEnrichment()
+        }
     }
 
     func testAllProvidersFillDetailGapsAfterHydrationWithoutReplacingServerCrew() async {
@@ -3600,6 +3635,55 @@ final class ItemDetailViewModelTests: XCTestCase {
         }
     }
 
+    func testShareSeasonRailFillsOnlyMissingEpisodePlotsAfterListingIsReady() async throws {
+        let series = MediaItem(id: "series", title: "Series", kind: .series, overview: "Show plot", providerIDs: ["Tmdb": "42"])
+        let season = MediaItem(id: "season", title: "Season", kind: .season, seasonNumber: 1)
+        var episodes = (1...4).map { n in
+            MediaItem(id: "file-\(n)", title: "Episode \(n)", kind: .episode,
+                      seasonNumber: 1, episodeNumber: n, seriesID: series.id, seasonID: season.id)
+        }
+        episodes[1].overview = "Local plot"
+        episodes[2].episodeNumberEnd = 4
+        episodes[3].episodeOrdering = .dvd
+        let provider = FakeMediaProvider(allItems: [series, season] + episodes, kind: .mediaShare)
+        provider.childrenByParent = [series.id: [season], season.id: episodes]
+        let vm = ItemDetailViewModel(
+            provider: provider, itemID: series.id, metadataLanguage: "fr", sourceAccountID: "share",
+            seasonOverviewLoader: { parent, number, missing, language in
+                XCTAssertEqual(parent.id, series.id)
+                XCTAssertEqual(number, 1)
+                XCTAssertEqual(missing, [1])
+                XCTAssertTrue(["fr", "en"].contains(language))
+                return [1: .init(value: language == "fr" ? "Premier épisode" : "First episode", source: .tmdb),
+                        2: .init(value: "Online plot", source: .tmdb)]
+            }
+        )
+        defer { vm.suspendEnrichment() }
+        await vm.load()
+        await vm.loadEpisodes(for: season.id)
+        XCTAssertNil(vm.episodes(for: season.id)?.first?.overview)
+        let request = try XCTUnwrap(vm.seasonOverviewRequest(for: season.id))
+        await vm.fillSeasonOverviews(request)
+        let rail = try XCTUnwrap(vm.episodes(for: season.id))
+        XCTAssertEqual(rail.map(\.id), episodes.map(\.id))
+        XCTAssertEqual(rail.map(\.overview), ["Premier épisode", "Local plot", nil, nil])
+        XCTAssertEqual(rail[0].metadataProvenance[.overview]?.source, .tmdb)
+        XCTAssertEqual(EpisodeColumnPresentation(item: rail[0], spoilerSettings: .init()).visibleOverview, "Premier épisode")
+        XCTAssertEqual(vm.state.value?.item.overview, "Show plot")
+
+        vm.updateMetadataLanguage("en")
+        vm.resumeEnrichmentIfNeeded()
+        let retained = try XCTUnwrap(vm.episodes(for: season.id))
+        XCTAssertEqual(retained.map(\.id), episodes.map(\.id))
+        XCTAssertEqual(retained.map(\.overview), [nil, "Local plot", nil, nil])
+        XCTAssertNil(retained[0].metadataProvenance[.overview])
+        await vm.fillSeasonOverviews(request)
+        XCTAssertNil(vm.episodes(for: season.id)?.first?.overview)
+        let english = try XCTUnwrap(vm.seasonOverviewRequest(for: season.id))
+        await vm.fillSeasonOverviews(english)
+        XCTAssertEqual(vm.episodes(for: season.id)?.map(\.overview), ["First episode", "Local plot", nil, nil])
+    }
+
     func testSeriesWatchMutationCascadesToLoadedEpisodes() async {
         let series = MediaItem(id: "series", title: "Series", kind: .series)
         let season = MediaItem(id: "season", title: "Season 1", kind: .season)
@@ -4400,6 +4484,10 @@ final class ItemDetailViewModelTests: XCTestCase {
         )
 
         await vm.load()
+        XCTAssertTrue(vm.extrasDeferred)
+        XCTAssertEqual(vm.extrasState, .idle)
+
+        await vm.retryExtras()
 
         let extras = try? XCTUnwrap(vm.extrasState.value)
         XCTAssertEqual(extras?.map(\.item.id), ["season-extra", "show-extra"])
@@ -4433,6 +4521,10 @@ final class ItemDetailViewModelTests: XCTestCase {
         )
 
         await vm.load()
+        XCTAssertTrue(vm.extrasDeferred)
+        vm.setActiveSeason("s1")
+        await vm.loadEpisodes(for: "s1")
+        await vm.waitForDeferredExtras()
 
         XCTAssertEqual(vm.extrasState.value?.map(\.item.id), ["season-extra"])
     }
@@ -5298,6 +5390,8 @@ final class ItemDetailViewModelTests: XCTestCase {
         await vm.load()
         XCTAssertEqual(vm.state.value?.item.id, "showA")
         XCTAssertEqual(vm.state.value?.children.map(\.id), ["a-s1"])
+        XCTAssertTrue(vm.extrasDeferred)
+        await vm.retryExtras()
         XCTAssertEqual(vm.extrasState.value?.map(\.item.id), ["a-extra"])
 
         await vm.switchToSource(accountID: "plex")
@@ -5306,13 +5400,16 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.state.value?.children.map(\.id), ["b-s1"], "Reloads the new server's seasons")
         XCTAssertEqual(vm.state.value?.item.sourceAccountID, "plex", "Hero tagged with the new active account")
         XCTAssertEqual(Set(vm.sources.map(\.accountID)), ["jelly", "plex"], "Cross-server picker stays intact")
-        XCTAssertEqual(vm.extrasState.value?.map(\.item.id), ["b-extra"])
+        XCTAssertTrue(vm.extrasDeferred)
 
         await vm.loadEpisodes(for: "a-s1")
         XCTAssertNil(provider.childrenCallCount["a-s1"], "An obsolete season id must not reach the replacement source")
 
+        vm.setActiveSeason("b-s1")
         await vm.loadEpisodes(for: "b-s1")
+        await vm.waitForDeferredExtras()
         XCTAssertEqual(vm.episodes(for: "b-s1")?.map(\.id), ["b-e1"], "Episodes come from the new server")
+        XCTAssertEqual(vm.extrasState.value?.map(\.item.id), ["b-extra"])
     }
 
     func testInitialLoadCannotOverwriteAnExplicitSourceSwitch() async {

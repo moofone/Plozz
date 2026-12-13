@@ -86,9 +86,10 @@ final class PlaybackSettingsHostedTests: XCTestCase {
         let zoomValue = try visibleText(in: window, attachment: nil, crop: zoomFrame)
         XCTAssertTrue(zoomValue.localizedCaseInsensitiveContains("Normal"), zoomValue)
         XCTAssertTrue(initial.contains("Auto-hide controls"), initial)
+        XCTAssertTrue(initial.contains("Show and hide controls by tapping the remote"), initial)
         XCTAssertTrue(initial.contains("Player tabs"), initial)
         XCTAssertFalse(initial.contains("Chapters"), initial)
-        XCTAssertEqual(nativeFocusItems(in: window).count, 3)
+        XCTAssertEqual(nativeFocusItems(in: window).count, 4)
         playback.settings.videoZoom.television = .init(mode: .custom, customPercent: 117)
         try await Task.sleep(for: .milliseconds(350))
         let custom = try visibleText(in: window, attachment: nil)
@@ -193,14 +194,14 @@ final class PlaybackSettingsHostedTests: XCTestCase {
         let initial = try visibleText(in: window, attachment: "Video-upscaling-default-TV")
         XCTAssertTrue(initial.contains("Video upscaling"), initial)
         XCTAssertTrue(initial.contains("Automatic"), initial)
-        XCTAssertTrue(initial.contains("Uses Animation"), initial)
+        XCTAssertTrue(initial.contains("720p or below"), initial)
         XCTAssertEqual(profileFocusFrames(in: window).count, 1)
         XCTAssertNotNil(UIFocusSystem.focusSystem(for: window)?.focusedItem)
         playback.settings.videoUpscaling = .off
         try await Task.sleep(for: .milliseconds(250))
         let disabled = try visibleText(in: window, attachment: "Video-upscaling-off-TV")
         XCTAssertTrue(disabled.localizedCaseInsensitiveContains("Off"), disabled)
-        XCTAssertFalse(disabled.contains("Uses Animation"), disabled)
+        XCTAssertFalse(disabled.contains("720p or below"), disabled)
         XCTAssertNotNil(UIFocusSystem.focusSystem(for: window)?.focusedItem)
         XCTAssertEqual(store.load().videoUpscaling, .off)
     }
@@ -458,7 +459,7 @@ final class PlaybackSettingsHostedTests: XCTestCase {
         XCTAssertTrue(page.videoGroup.hasGroupedContent)
         XCTAssertEqual(page.pictureRows.map(\.id), ["video-upscaling"]
             + (AppReleaseChannel.current.isBeta ? ["dolby-vision-fel"] : []))
-        XCTAssertEqual(page.bufferRows.map(\.id), ["read-ahead", "live-buffer"])
+        XCTAssertEqual(page.bufferRows.map(\.id), ["read-ahead", "live-buffer", "local-live-rewind"])
         let outputRow = try XCTUnwrap(page.audioRows.first { $0.id == "lossless-surround" })
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
@@ -715,15 +716,15 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             selection.includedIDs = included
             try await Task.sleep(for: .milliseconds(200))
             let text = try visibleText(in: window, attachment: "settings-library-sources-\(included.count)")
-            XCTAssertTrue(text.contains("Libraries"), text)
+            XCTAssertTrue(text.contains("Sources"), text)
             let visibleNames = Array(fixtures.filter { included.contains($0.0) }.prefix(3)).map(\.1)
             for (_, name, _) in fixtures {
                 XCTAssertEqual(text.contains(name), visibleNames.contains(name), text)
             }
             XCTAssertEqual(text.replacingOccurrences(of: " ", with: "").contains("+2more"),
                            included.count == 5, text)
-            XCTAssertEqual(text.contains("Choose what to watch"), included.isEmpty, text)
-            XCTAssertEqual(rootRenders, initialRenders, "Source selection must update only the Libraries row.")
+            XCTAssertEqual(text.contains("No sources yet"), included.isEmpty, text)
+            XCTAssertEqual(rootRenders, initialRenders, "Source selection must update only the Sources row.")
         }
     }
 
@@ -810,9 +811,9 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             for label in [
                 "Version selection", "Choose on first play",
                 "Remember series version choices",
-                "Remember audio language per series",
+                "Remember audio per series",
                 "Autoplay next episode", "Autoplay next playlist item",
-                "Show Up Next card", "Time before the end",
+                "Show Up Next card", "Show at least", "Show and hide controls by tapping the remote",
                 "Skip intros, credits & more",
                 "Video buffer", "Live TV buffer", "Automatic", "temporary storage",
                 "adds live delay"
@@ -852,7 +853,7 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             let text = try await allPageText(in: window, attachment: "Playback-Up-Next-card-\(showCard)-autoplay-off")
             XCTAssertTrue(text.contains("Autoplay next episode"), text)
             XCTAssertTrue(text.contains("Show Up Next card"), text)
-            XCTAssertEqual(text.contains("Time before the end"), showCard, text)
+            XCTAssertEqual(text.contains("Show at least"), showCard, text)
             XCTAssertFalse(playback.settings.autoPlayNextEpisode, "Showing the card must not enable autoplay.")
         }
     }

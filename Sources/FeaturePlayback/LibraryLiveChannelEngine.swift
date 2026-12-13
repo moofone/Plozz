@@ -137,6 +137,9 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
                 installCallbacks(stamp: stamp, scheduled: false)
                 applyOutputPolicy()
                 await underlyingEngine.loadLive(url: url, httpHeaders: headers)
+            case .archive(let url, let headers, let duration):
+                installCallbacks(stamp: stamp, scheduled: false)
+                try await underlyingEngine.loadArchive(url: url, httpHeaders: headers, requestedDuration: duration)
             case .libraryChannel(let id, let authorizationID):
                 guard !authorizationID.isEmpty else { throw LibraryChannelError.authorizationChanged }
                 guard let librarySessionFactory else { throw LiveChannelInputError.unsupportedSource }
@@ -613,7 +616,13 @@ public final class LibraryLiveChannelEngine: LiveChannelEngine {
     public func setAudioDelay(_ seconds: TimeInterval) { underlyingEngine.setAudioDelay(seconds) }
     public var audioDelaySeconds: TimeInterval { underlyingEngine.audioDelaySeconds }
     public var volumeBoost: PlayerVolumeBoost { underlyingEngine.volumeBoost }
-    public func setVolumeBoost(_ boost: PlayerVolumeBoost) { underlyingEngine.setVolumeBoost(boost) }
+    public var spatialBoostPrompt: SpatialBoostPrompt? { underlyingEngine.spatialBoostPrompt }
+    public func resolveSpatialBoost(_ prompt: SpatialBoostPrompt, keepOn: Bool) {
+        underlyingEngine.resolveSpatialBoost(prompt, keepOn: keepOn)
+    }
+    public func setVolumeBoost(_ boost: PlayerVolumeBoost, replacingSpatialAudio: Bool) {
+        underlyingEngine.setVolumeBoost(boost, replacingSpatialAudio: replacingSpatialAudio)
+    }
     public func setAudioDelayLive(_ seconds: TimeInterval) -> Bool { underlyingEngine.setAudioDelayLive(seconds) }
     public func setSubtitleDelay(_ seconds: TimeInterval) { underlyingEngine.setSubtitleDelay(seconds) }
     public func updateSubtitleStyle(_ style: SubtitleStyle) { underlyingEngine.updateSubtitleStyle(style) }

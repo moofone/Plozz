@@ -495,6 +495,7 @@ private func makePlayerViewModel(
     subtitlePolicy: SubtitlePolicy,
     audioPolicy: AudioPolicy,
     seriesTrackStore: any SeriesTrackPreferenceStoring,
+    subtitleProfileID: String,
     scrobbler: any TraktScrobbling,
     watchBridge: WatchOutboxBridge,
     identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
@@ -585,6 +586,7 @@ private func makePlayerViewModel(
         spoilerSettings: spoilerSettings,
         seriesTrackStore: seriesTrackStore,
         seriesAccountFallbackID: primaryAccountID,
+        subtitleProfileID: subtitleProfileID,
         startPosition: request.startPosition,
         scrobbler: scrobbler,
         engineFactory: HybridPlayback.engineFactory(
@@ -762,11 +764,13 @@ extension View {
         behavior: SubtitleBehavior,
         style: SubtitleStyle,
         playbackSettingsModel: PlaybackSettingsModel,
+        circadian: NightShiftSettingsModel,
         playbackPreferences: PlaybackPreferencesStore,
         spoilerSettings: SpoilerSettings,
         subtitlePolicy: SubtitlePolicy,
         audioPolicy: AudioPolicy,
         seriesTrackStore: any SeriesTrackPreferenceStoring,
+        subtitleProfileID: String,
         versionPreferences: any VersionPreferenceStoring,
         scrobbler: any TraktScrobbling,
         watchBridge: WatchOutboxBridge,
@@ -816,6 +820,7 @@ extension View {
                         subtitlePolicy: subtitlePolicy,
                         audioPolicy: audioPolicy,
                         seriesTrackStore: seriesTrackStore,
+                        subtitleProfileID: subtitleProfileID,
                         scrobbler: scrobbler,
                         watchBridge: watchBridge,
                         identitySources: identitySources,
@@ -825,6 +830,7 @@ extension View {
                         versionPreferences: versionPreferences
                     )
                     model.controls.videoZoom.bindAutoCropFraming(to: playbackSettingsModel, platform: .current)
+                    model.controls.circadian = circadian
                     // Set here rather than inside the factory: leaving the film
                     // is a navigation concern, and navigation lives with the
                     // shell that presented the player, not with the code that

@@ -50,13 +50,17 @@ struct PresentationHostApp: App {
         let model: PlozziOSAppModel
         let musicNavigation = ProcessInfo.processInfo.arguments.contains("--music-navigation-fixture")
         if musicNavigation || ProcessInfo.processInfo.arguments.contains("--libraries-in-more")
+            || ProcessInfo.processInfo.arguments.contains("--content-in-more")
             || ProcessInfo.processInfo.arguments.contains("--navigation-scroll-fixture")
             || ProcessInfo.processInfo.arguments.contains("--streaming-settings-source") {
             let accounts = AccountStore(secureStore: InMemorySecureStore())
+            let posterRail = ProcessInfo.processInfo.arguments.contains("--search-poster-rail")
+            if posterRail { SearchFixtureHTTP.seedPoster() }
             let provider = CollectionSettingsProvider(
                 includesAllLibrariesFixture: ProcessInfo.processInfo.arguments.contains("--all-libraries-fixture"),
                 includesNavigationScrollFixture: ProcessInfo.processInfo.arguments.contains("--navigation-scroll-fixture"),
-                includesMusic: musicNavigation
+                includesMusic: musicNavigation,
+                searchPoster: posterRail ? SearchFixtureHTTP.posterURL : nil
             )
             let account = Account(id: "navigation-library", from: provider.session)
             let defaults = UserDefaults(suiteName: "MoreNavigationFixture.\(UUID().uuidString)")!
@@ -499,10 +503,11 @@ private struct CollectionSettingsInteractionFixture: View {
     }
 }
 
-private struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, StreamingQualityProviding, MusicProvider {
+struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, StreamingQualityProviding, MusicProvider {
     var includesAllLibrariesFixture = false
     var includesNavigationScrollFixture = false
     var includesMusic = false
+    var searchPoster: URL?
     let kind: ProviderKind = .plex
     let capabilities: ProviderCapability = [.libraryCollections]
     let session = UserSession(
@@ -529,8 +534,9 @@ private struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, S
         ], startIndex: 0, totalCount: 2)
     }
     func collectionMembers(of collectionID: String, page: PageRequest) async throws -> MediaPage {
-        .init(items: [.init(id: "orbit", title: "Orbit", kind: .movie)], startIndex: 0, totalCount: 1)
+        .init(items: [collectionMovie], startIndex: 0, totalCount: 1)
     }
+    private let collectionMovie = MediaItem(id: "orbit", title: "Orbit", kind: .movie)
     func continueWatching(limit: Int) async throws -> [MediaItem] { [] }
     func latest(limit: Int) async throws -> [MediaItem] { [] }
     func items(in containerID: String, kind: MediaItemKind, page: PageRequest) async throws -> MediaPage {
@@ -553,10 +559,13 @@ private struct CollectionSettingsProvider: MediaProvider, CapabilityReporting, S
     func item(id: String) async throws -> MediaItem { throw AppError.notFound }
     func children(of itemID: String) async throws -> [MediaItem] { [] }
     func search(query: String, limit: Int) async throws -> [MediaItem] {
-        guard includesNavigationScrollFixture else { return [] }
+        guard includesNavigationScrollFixture else {
+            return limit > 0 && collectionMovie.title.localizedCaseInsensitiveContains(query) ? [collectionMovie] : []
+        }
         return navigationScrollItems.prefix(limit).map {
             var item = $0
             item.title = "Search \(item.title)"
+            item.posterURL = searchPoster
             return item
         }
     }

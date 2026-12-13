@@ -51,7 +51,7 @@ public enum SettingsSearchSubtitlePage: String, CaseIterable, Sendable {
 
 public enum SettingsSearchPage: String, CaseIterable, Sendable {
     case playback, subtitles, subtitleStyle, theme, cards, artwork, circadian
-    case allScreens, navigation, home, hero, detail, liveTV, language
+    case allScreens, navigation, searchScreen, home, hero, detail, liveTV, language
     case heroContent, heroRatings, heroTrailers, heroDiscovery, heroLibraries, heroCollections
     case homeRows, homeRowStyle, homeFiltering, homeLabels, continueWatching, libraries, cardLabels
     case externalPlayer, skipMarkers, liveSubtitleStyle, musicPlayer, topShelf
@@ -92,6 +92,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .circadian: ["Appearance", "Circadian Mode"]
         case .allScreens: ["Screens & Navigation", "All screens"]
         case .navigation: ["Screens & Navigation", "App navigation"]
+        case .searchScreen: ["Screens & Navigation", "Search"]
         case .home: ["Screens & Navigation", "Home"]
         case .hero: ["Screens & Navigation", "Home", "Hero"]
         case .heroContent: ["Screens & Navigation", "Home", "Hero", "Hero content sources"]
@@ -148,6 +149,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
             "rectangle.3.group"
         case .liveTV, .liveTVSources, .liveTVGuide, .liveTVVisibility: "antenna.radiowaves.left.and.right"
         case .language: "globe"
+        case .searchScreen: "magnifyingglass"
         case .downloads: "arrow.down.circle"
         case .profiles, .profileAppearance, .profileSettings: "person.2"
         case .sync: "icloud"
@@ -161,7 +163,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
 
     public var requiresAdultProfile: Bool {
         switch self {
-        case .downloads, .profiles, .sync, .metadata, .metadataDiagnostics, .topShelf, .seerr: true
+        case .downloads, .profiles, .sync, .metadata, .metadataDiagnostics, .topShelf, .seerr, .searchScreen: true
         default: false
         }
     }
@@ -421,12 +423,17 @@ public enum SettingsSearchCatalog {
               keywords: "continue watching restart beginning prompt confirmation resume playback"),
         .init("resume-rewind", page: .playback, title: "Rewind on resume",
               keywords: "resume rewind go back a few seconds recap where I left off"),
-        .init("skip-backward", page: .playback, title: "Skip backward",
+        .init("skip-backward", page: .playback, title: "Jump back",
               keywords: "rewind jump back seconds interval backward skip steps"),
-        .init("skip-forward", page: .playback, title: "Skip forward",
+        .init("skip-forward", page: .playback, title: "Jump forward",
               keywords: "fast forward jump ahead seconds interval forward skip steps"),
+        .init("jump-without-showing-controls", page: .playback, title: "Jump without showing controls",
+              keywords: "left right remote skip interval hide overlay transport", platform: .television),
         .init("auto-hide-controls", page: .playback, title: "Auto-hide controls",
-              keywords: "hide player controls fade keep visible while playing paused"),
+              keywords: "hide player controls fade keep visible while playing paused",
+              preferredQueries: ["hide player controls"]),
+        .init("show-controls-on-tap", page: .playback, title: "Show and hide controls by tapping the remote",
+              keywords: "show controls on tap touch surface touchpad transport overlay click", platform: .television),
         .init("version-selection", page: .playback, title: "Version selection",
               keywords: "choose select version edition video file quality ask automatically multiple versions"),
         .init("remember-series-version", page: .playback, title: "Remember series version choices",
@@ -446,11 +453,11 @@ public enum SettingsSearchCatalog {
         .init("continue-watching-in-player", page: .playerTabs, title: .localized(PlayerOptionalTab.continueWatching.title),
               keywords: "player tabs show hide continue watching switch title resume another movie show"),
         .init("show-up-next-card", page: .playback, title: "Show Up Next card",
-              keywords: "next episode popup countdown end credits"),
+              keywords: "next video episode playlist popup end credits"),
         .init("audio-language", page: .playback, title: "Preferred audio language",
               keywords: "spoken language original dubbed dubbing voices movies anime"),
-        .init("remember-audio", page: .playback, title: "Remember audio language per series",
-              keywords: "remember sound track language episodes"),
+        .init("remember-audio", page: .playback, title: "Remember audio per series",
+              keywords: "remember sound track language episodes commentary mix surround stereo"),
         .init("lossless-audio", page: .playback, title: "Prefer lossless audio",
               keywords: "sound surround compressed HDMI ARC receiver audio compatibility"),
         .init("identify-songs", page: .playback, title: "Identify songs",
@@ -461,6 +468,8 @@ public enum SettingsSearchCatalog {
               keywords: "picture resolution SDR automatic standard animation anime4k super resolution metalfx"),
         .init("live-buffer", page: .playback, title: "Live TV buffer",
               keywords: "live channel buffering cache ahead slow network memory"),
+        .init("local-live-rewind", page: .playback, title: "Local live rewind",
+              keywords: "iptv channel pause rewind timeshift dvr temporary storage"),
         .init("skip-intros", page: .playback, title: "Skip intros, credits & more",
               keywords: "opening ending credits recap automatically skip intro markers"),
         .init("seek-without-pausing", page: .playback, title: "Seek without pausing",
@@ -530,6 +539,8 @@ public enum SettingsSearchCatalog {
               keywords: "navigation tabs sidebar top bar rail menu layout", platform: .television),
         .init("navigation-order", page: .navigation, title: "Hide or Reorder Navigation",
               keywords: "move rearrange tabs libraries navigation menu order hide"),
+        .init("discover-in-search", page: .searchScreen, title: "Show Discover in Search",
+              keywords: "discover trending popular upcoming browse search hide"),
         .init("hero-enabled", page: .hero, title: "Show hero",
               keywords: "home hero carousel spotlight banner featured showcase enable disable turn on off hide",
               preferredQueries: ["hero", "home banner", "spotlight"]),

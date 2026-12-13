@@ -127,6 +127,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
     private final class FakeCatalogCoordinator: ShareCatalogCoordinating, @unchecked Sendable {
         let reader: FakeCatalogReader
         private(set) var catalogReaderRequests: [String] = []
+        private(set) var catalogScanRequests: [Bool] = []
         private(set) var rescans: [String] = []
         private(set) var enrichCalls: [String] = []
         private(set) var activityCalls: [String] = []
@@ -138,9 +139,11 @@ final class ShareProviderCapabilityTests: XCTestCase {
             displayName: String,
             credentialRevision: CredentialRevision,
             libraryConfiguration: MediaShareLibraryConfiguration?,
+            scheduleScan: Bool,
             sessionFactory: @escaping ShareTransportSessionFactory
         ) async -> any ShareCatalogReading {
             catalogReaderRequests.append(accountKey)
+            catalogScanRequests.append(scheduleScan)
             return reader
         }
         func rescan(accountKey: String) async { rescans.append(accountKey) }
@@ -199,6 +202,28 @@ final class ShareProviderCapabilityTests: XCTestCase {
         XCTAssertTrue(libraries.contains { $0.id == ShareCatalogID.moviesLibrary && $0.kind == .movie })
         XCTAssertTrue(libraries.contains { $0.id == ShareCatalogID.animeLibrary && $0.kind == .series })
         XCTAssertFalse(libraries.contains { $0.id == ShareCatalogID.tvLibrary })
+    }
+
+    func testStudioLookupNeverStartsScanOrReadsHiddenMovieCatalog() async throws {
+        let coordinator = FakeCatalogCoordinator(reader: FakeCatalogReader())
+        let movies = ShareCatalogID.moviesLibrary
+        let studio = LibraryStudio(id: "Pixar", name: "Pixar")
+        for type: MediaShareLibraryConfiguration.ContentType in [.tvShows, .personalVideos, .movies] {
+            let provider = ShareProvider(session: makeSession(configuration: .init(name: "NAS", contentType: type)),
+                                         catalogCoordinator: coordinator)
+            let scope = type == .movies ? ShareCatalogID.tvLibrary : movies
+            let studios = try await provider.movieStudios(matching: "Pix", in: scope)
+            let page = try await provider.studioMovies(studio, in: scope, page: .init(startIndex: 2))
+            XCTAssertTrue(studios.isEmpty)
+            XCTAssertEqual(page, MediaPage(items: [], startIndex: 2, totalCount: 0))
+        }
+        XCTAssertTrue(coordinator.catalogReaderRequests.isEmpty)
+        let provider = ShareProvider(session: makeSession(configuration: .init(name: "NAS", contentType: .movies)),
+                                     catalogCoordinator: coordinator)
+        let available = try await provider.studioLibraries()
+        XCTAssertEqual(available.map(\.id), [movies])
+        _ = try await provider.movieStudios(matching: "Pix", in: movies)
+        XCTAssertEqual(coordinator.catalogScanRequests, [false])
     }
 
     func testAnimeWorkScopeRequiresAnEnabledMovieOrAnimeLibrary() {
@@ -956,6 +981,7 @@ final class ShareProviderCapabilityTests: XCTestCase {
         let coordinator = FakeCatalogCoordinator(reader: reader)
         let fileSystem = CapabilityFakeFileSystem(entries: [
             try RemoteFileEntry(relativePath: "Birthday 2026.mkv", kind: .file),
+            try RemoteFileEntry(relativePath: "Trip SE2.EP03 [tmdb-1998].mov", kind: .file),
         ])
         let provider = ShareProvider(
             session: makeSession(
@@ -973,9 +999,10 @@ final class ShareProviderCapabilityTests: XCTestCase {
         let items = try await provider.children(of: ShareLibraryStore.rootLibraryID)
 
         XCTAssertTrue(reader.browseInputs.isEmpty)
-        XCTAssertEqual(items.map(\.id), ["f:Birthday 2026.mkv"])
-        XCTAssertEqual(items.map(\.kind), [.video])
-        XCTAssertEqual(items.map(\.allowsTitleBasedMetadataMatching), [false])
+        XCTAssertEqual(items.map(\.id), ["f:Birthday 2026.mkv", "f:Trip SE2.EP03 [tmdb-1998].mov"])
+        XCTAssertEqual(items.map(\.title), ["Birthday 2026", "Trip SE2.EP03 [tmdb-1998]"])
+        XCTAssertEqual(items.map(\.kind), [.video, .video])
+        XCTAssertEqual(items.map(\.allowsTitleBasedMetadataMatching), [false, false])
     }
 
     func testPersonalVideoItemIgnoresStaleCatalogMatch() async throws {
@@ -1165,6 +1192,8 @@ final class ShareProviderCapabilityTests: XCTestCase {
         let hits = try await provider.search(query: "gam", limit: 5)
 
         XCTAssertEqual(hits.map(\.title), ["Gamma"])
+        XCTAssertFalse(coordinator.catalogScanRequests.isEmpty)
+        XCTAssertFalse(coordinator.catalogScanRequests.contains(true), "Typing must not schedule a share scan.")
     }
 
     /// `rescan()` touches the catalog (registering the reader) and then routes to

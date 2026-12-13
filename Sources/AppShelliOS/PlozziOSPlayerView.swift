@@ -7,6 +7,66 @@ import FeatureHomeCore
 import FeaturePlayback
 import SwiftUI
 
+extension PlozziOSAppModel {
+    func makeVideoPlayer(
+        item: MediaItem, provider: any MediaProvider, session: PlaybackSession, startPosition: TimeInterval,
+        streamingOptions: StreamingPlaybackOptions?, continuation: PlaybackContinuation? = nil,
+        neighborResolver: (@Sendable () async -> (previous: MediaItem?, next: MediaItem?))? = nil,
+        playlist: VideoPlaylistPlaybackContext? = nil, seriesIDResolver: (@Sendable () async -> [String: String]?)? = nil,
+        adoptedResolved: PlayerViewModel.PrefetchedPlayback? = nil, dismissOnEnd: Bool = false,
+        systemVideoAdmission: (@MainActor (MediaItem) -> Bool)? = nil
+    ) -> PlayerViewModel {
+        let playbackSettings = settings.playback.settings
+        let resolver = authenticatedHTTPResolver
+        var factory = PlozziOSPlaybackEngineComposition.engineFactory(
+            networkFileResolver: mediaShareRuntime.networkFileResolver, authenticatedHTTPResolver: resolver,
+            playbackPreferences: PlaybackPreferencesStore(namespace: profiles.activeNamespace),
+            usesSystemVideoPresentation: systemVideoAdmission != nil
+        )
+        // A system-only presentation cannot display the decoder's software output.
+        // Keep the normal provider negotiation, but never start a local fallback.
+        if systemVideoAdmission != nil { factory.makePlozzigen = nil }
+        return PlayerViewModel(
+            provider: provider, itemID: item.id, mediaSourceID: item.selectedVersionID,
+            offlineItem: item, continuation: continuation, offlinePlaybackResolver: downloads.offlineResolver,
+            behavior: settings.subtitleBehavior.settings, style: settings.subtitleStyle.style,
+            subtitlePolicy: settings.subtitlePolicy.resolvedPolicy(behavior: settings.subtitleBehavior.settings),
+            audioPolicy: settings.audioPolicy.resolvedPolicy(settings: playbackSettings),
+            playbackSettings: playbackSettings, streamingOptions: streamingOptions,
+            spoilerSettings: settings.spoilers.settings, seriesTrackStore: seriesTrackStore,
+            seriesAccountFallbackID: item.sourceAccountID, subtitleProfileID: profiles.activeProfileID,
+            startPosition: startPosition, scrobbler: session.scrobbler,
+            engineFactory: factory,
+            authenticatedHTTPResolver: resolver, autoDismissOnEnd: dismissOnEnd, neighborResolver: neighborResolver,
+            playlistContext: playlist, seriesIDResolver: seriesIDResolver,
+            onPlaybackStopped: { [weak self] position, watchedPercent in
+                Task { @MainActor in
+                    self?.finishPlayback(for: item, session: session, position: position, watchedPercent: watchedPercent)
+                }
+            },
+            onPlaybackStoppedWithoutProgress: {
+                Task {
+                    await session.reconciler.finishLiveSession(
+                        accountID: item.sourceAccountID ?? session.primaryAccountID,
+                        itemID: item.id, mutation: nil, serverScope: session.serverScope)
+                }
+            },
+            onPlaybackStarted: { [weak self] in
+                Task { @MainActor in self?.beginPlayback(for: item, session: session) }
+            },
+            onPlaybackCheckpoint: { [weak self] position, watchedPercent in
+                Task { @MainActor in
+                    self?.checkpointPlayback(for: item, session: session, position: position, watchedPercent: watchedPercent)
+                }
+            },
+            onTrackerPlayback: { [weak self] sample in
+                Task { @MainActor in self?.reportTrackerPlayback(sample, session: session) }
+            },
+            adoptedResolved: adoptedResolved, systemVideoAdmission: systemVideoAdmission
+        )
+    }
+}
+
 struct PlozziOSPlaybackRequest: Identifiable {
     let id = UUID()
     let item: MediaItem
@@ -61,6 +121,8 @@ struct PlozziOSPlayerView: View {
     @State private var playbackSession: PlozziOSAppModel.PlaybackSession?
     @State private var playerIdentity = UUID()
     @State private var handoffTask: Task<Void, Never>?
+    @State private var preparationSuperseded = false
+    @State private var showedPrePlayChooser = false
     @State private var isPresented = false
     @State private var heroPlaybackOwner: UUID?
     @State private var streamingNetwork: StreamingNetwork = .unknown
@@ -105,10 +167,7 @@ struct PlozziOSPlayerView: View {
                 onPlayPause: { keyboardActions.playPause?() }
             )
 
-            if versionChoice.prompt != nil {
-                PlaybackVersionChoiceView(model: versionChoice)
-                    .plozzDialogSurface()
-            } else if let viewModel {
+            if let viewModel {
                 PlayerView(
                     viewModel: viewModel,
                     showDiagnostics: appModel.settings.diagnostics.settings.isEnabled,
@@ -117,7 +176,9 @@ struct PlozziOSPlayerView: View {
                     onDismiss: orientation.close
                 )
                 .id(playerIdentity)
-                if viewModel.phase == .ready, !viewModel.showBringUpSpinner,
+                .disabled(versionChoice.prompt != nil)
+                .accessibilityHidden(versionChoice.prompt != nil)
+                if versionChoice.prompt == nil, viewModel.phase == .ready, !viewModel.showBringUpSpinner,
                    (!viewModel.isDiscMenuPlayback ||
                     viewModel.videoEngine.discMenu.map({ !$0.presentsMenu }) ?? true) {
                     PlozziOSPlayerControlsOverlay(
@@ -129,13 +190,19 @@ struct PlozziOSPlayerView: View {
                         onClose: { dismiss() }
                     )
                     .id(playerIdentity)
-                } else {
+                } else if versionChoice.prompt == nil {
                     closeButton
                 }
-            } else {
+            } else if versionChoice.prompt == nil {
                 closeButton
             }
+            if versionChoice.prompt != nil {
+                PlayerVersionChoiceOverlay(model: versionChoice)
+                    .transition(.opacity)
+            }
         }
+        // The portrait pre-play list fades to black before the player rotates.
+        .animation(orientation.isPlaybackActive ? nil : .easeInOut(duration: 0.2), value: versionChoice.prompt?.id)
         .overlay { loadingOverlay }
         .statusBarHidden()
         .playerTouchLevelSession(isActive: viewModel?.externalPlaybackRouteName == nil)
@@ -194,6 +261,13 @@ struct PlozziOSPlayerView: View {
                 showVersionChoiceFailure(error)
                 return
             }
+            guard !preparationSuperseded else { return }
+            if showedPrePlayChooser {
+                showedPrePlayChooser = false
+                // Let the portrait chooser finish fading before the player rotates.
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled, isPresented, isCurrentPlaybackSession else { return }
+            }
             guard usesStreamingQuality else {
                 if viewModel == nil {
                     if await openExternalPlayer(item: item) { return }
@@ -224,8 +298,19 @@ struct PlozziOSPlayerView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: HomeViewPlaybackHandoff.requested)) { _ in
+            handoffTask?.cancel()
+            if let viewModel {
+                viewModel.yieldToHomeView()
+            } else {
+                preparationSuperseded = true
+                versionChoice.cancel()
+                dismiss()
+            }
+        }
         .onChange(of: versionChoice.prompt?.id) { _, id in
             if id != nil { viewModel?.setPaused(true) }
+            if id != nil, !orientation.isPlaybackActive { showedPrePlayChooser = true }
         }
         .alert("Couldn't load versions", isPresented: $versionChoiceFailed) {
             Button("Close player") { dismiss() }
@@ -259,6 +344,7 @@ struct PlozziOSPlayerView: View {
                   handoffTask == nil else {
                 return
             }
+            let previousCancellation = versionChoice.lastPromptCancelledByViewer
             handoffTask = Task { @MainActor in
                 let next: MediaItem
                 do {
@@ -266,6 +352,9 @@ struct PlozziOSPlayerView: View {
                     next = try await prepareVersion(candidate, session: session)
                 } catch is CancellationError {
                     handoffTask = nil
+                    if versionChoice.lastPromptCancelledByViewer != previousCancellation, !Task.isCancelled,
+                       isPresented, isCurrentPlaybackSession, viewModel === outgoing,
+                       outgoing.restoreUpNextAfterCancelledChoice() { return }
                     if isPresented { dismiss() }
                     return
                 } catch {
@@ -357,6 +446,7 @@ struct PlozziOSPlayerView: View {
                   let outgoing = viewModel,
                   let next = outgoing.pendingPlaylistSelection?.item,
                   handoffTask == nil else { return }
+            let previousCancellation = versionChoice.lastPromptCancelledByViewer
             handoffTask = Task { @MainActor in
                 let selected: MediaItem
                 do {
@@ -364,11 +454,18 @@ struct PlozziOSPlayerView: View {
                     selected = try await prepareVersion(next, session: session)
                 } catch is CancellationError {
                     handoffTask = nil
+                    if versionChoice.lastPromptCancelledByViewer != previousCancellation, !Task.isCancelled,
+                       isPresented, isCurrentPlaybackSession, viewModel === outgoing,
+                       outgoing.restoreUpNextAfterCancelledChoice() { return }
                     if isPresented { dismiss() }
                     return
                 } catch {
                     handoffTask = nil
                     showVersionChoiceFailure(error)
+                    return
+                }
+                guard !Task.isCancelled, isPresented, isCurrentPlaybackSession, viewModel === outgoing else {
+                    handoffTask = nil
                     return
                 }
                 await outgoing.stop()
@@ -547,7 +644,7 @@ struct PlozziOSPlayerView: View {
     }
 
     private var isCurrentPlaybackSession: Bool {
-        isMediaLinkCurrent() && (playbackSession.map { appModel.isCurrentPlaybackSession($0) } ?? false)
+        !preparationSuperseded && isMediaLinkCurrent() && (playbackSession.map { appModel.isCurrentPlaybackSession($0) } ?? false)
     }
 
     private func makeViewModel(
@@ -558,81 +655,12 @@ struct PlozziOSPlayerView: View {
     ) -> PlayerViewModel {
         let session = playbackSession ?? appModel.makePlaybackSession()
         playbackSession = session
-        let resolver = appModel.authenticatedHTTPResolver
-        let playbackSettings = appModel.settings.playback.settings
-        let model = appModel
-        let neighborResolver = makeNeighborResolver(for: item)
-        let seriesIDResolver = makeSeriesIDResolver(for: item)
-        let viewModel = PlayerViewModel(
-            provider: provider,
-            itemID: item.id,
-            mediaSourceID: item.selectedVersionID,
-            offlineItem: item,
-            continuation: continuation,
-            offlinePlaybackResolver: appModel.downloads.offlineResolver,
-            behavior: appModel.settings.subtitleBehavior.settings,
-            style: appModel.settings.subtitleStyle.style,
-            subtitlePolicy: appModel.settings.subtitlePolicy.resolvedPolicy(
-                behavior: appModel.settings.subtitleBehavior.settings
-            ),
-            audioPolicy: appModel.settings.audioPolicy.resolvedPolicy(
-                settings: playbackSettings
-            ),
-            playbackSettings: playbackSettings,
-            streamingOptions: usesStreamingQuality ? playbackSettings.streaming.options(
-                for: resolvedStreamingConnection()
-            ) : nil,
-            spoilerSettings: appModel.settings.spoilers.settings,
-            seriesTrackStore: appModel.seriesTrackStore,
-            seriesAccountFallbackID: item.sourceAccountID,
-            startPosition: startPosition,
-            scrobbler: session.scrobbler,
-            engineFactory: PlozziOSPlaybackEngineComposition.engineFactory(
-                networkFileResolver: appModel.mediaShareRuntime.networkFileResolver,
-                authenticatedHTTPResolver: resolver,
-                playbackPreferences: PlaybackPreferencesStore(namespace: appModel.profiles.activeNamespace)
-            ),
-            authenticatedHTTPResolver: resolver,
-            neighborResolver: neighborResolver,
-            playlistContext: activePlaylist,
-            seriesIDResolver: seriesIDResolver,
-            onPlaybackStopped: { [weak model] position, watchedPercent in
-                Task { @MainActor in
-                    model?.finishPlayback(
-                        for: item,
-                        session: session,
-                        position: position,
-                        watchedPercent: watchedPercent
-                    )
-                }
-            },
-            onPlaybackStoppedWithoutProgress: {
-                Task {
-                    await session.reconciler.finishLiveSession(
-                        accountID: item.sourceAccountID ?? session.primaryAccountID,
-                        itemID: item.id, mutation: nil, serverScope: session.serverScope
-                    )
-                }
-            },
-            onPlaybackStarted: { [weak model] in
-                Task { @MainActor in
-                    model?.beginPlayback(for: item, session: session)
-                }
-            },
-            onPlaybackCheckpoint: { [weak model] position, watchedPercent in
-                Task { @MainActor in
-                    model?.checkpointPlayback(
-                        for: item,
-                        session: session,
-                        position: position,
-                        watchedPercent: watchedPercent
-                    )
-                }
-            },
-            onTrackerPlayback: { [weak model] sample in
-                Task { @MainActor in model?.reportTrackerPlayback(sample, session: session) }
-            },
-            adoptedResolved: adoptedResolved
+        let viewModel = appModel.makeVideoPlayer(
+            item: item, provider: provider, session: session, startPosition: startPosition,
+            streamingOptions: usesStreamingQuality
+                ? appModel.settings.playback.settings.streaming.options(for: resolvedStreamingConnection()) : nil,
+            continuation: continuation, neighborResolver: makeNeighborResolver(for: item),
+            playlist: activePlaylist, seriesIDResolver: makeSeriesIDResolver(for: item), adoptedResolved: adoptedResolved
         )
         // Capture the settings store itself, NOT `appModel`. Reading `appModel`
         // inside the closure would capture `self` — the view struct — and this
@@ -644,6 +672,7 @@ struct PlozziOSPlayerView: View {
         // The other callbacks above already hoist `model` for this reason.
         let settings = appModel.settings
         viewModel.controls.videoZoom.bindAutoCropFraming(to: settings.playback, platform: .current)
+        viewModel.controls.circadian = settings.nightShift
         viewModel.onSubtitleStyleChanged = { style in
             settings.subtitleStyle.style = style
         }

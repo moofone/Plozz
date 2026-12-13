@@ -485,11 +485,11 @@ struct PlozziOSHeroRequestButton: View {
                 }
             case .requested, .awaitingRelease:
                 // Names the quality even once approved; only a pending request can still switch.
-                let waitingFor = requestedQualityText
+                let waitingFor = request.audio?.requestedQualityText
                 statusPill {
                     Label {
                         if let waitingFor {
-                            Text("\(Text(request.cta.requestStatusTitle)) · \(waitingFor)")
+                            Text(request.cta.requestStatusTitle) + Text(verbatim: " · ") + waitingFor
                         } else {
                             Text(request.cta.requestStatusTitle)
                         }
@@ -530,14 +530,6 @@ struct PlozziOSHeroRequestButton: View {
             .disabled(true)
     }
 
-    /// "4K · Atmos": the open request's resolution and audio format, when named.
-    private var requestedQualityText: Text? {
-        let parts = [request.audio?.requestedVideo?.shortTitle, request.audio?.requested?.shortTitle]
-            .compactMap { $0 }.map { Text($0) }
-        guard let first = parts.first else { return nil }
-        return parts.dropFirst().reduce(first) { Text("\($0) · \($1)") }
-    }
-
     /// Picks the resolution Request asks for. Hidden unless the server has a
     /// profile for another resolution.
     @ViewBuilder
@@ -546,7 +538,7 @@ struct PlozziOSHeroRequestButton: View {
             Menu {
                 Picker("Video", selection: Binding(get: { audio.selectedVideo }, set: onSelectVideo)) {
                     ForEach(audio.videoChoices) { choice in
-                        videoTitle(choice, in: audio).tag(choice)
+                        choice.displayTitle(defaultVideo: audio.bestAvailableVideo).tag(choice)
                     }
                 }
                 .pickerStyle(.inline)
@@ -565,13 +557,6 @@ struct PlozziOSHeroRequestButton: View {
         }
     }
 
-    private func videoTitle(_ video: MediaRequestVideo, in audio: MediaRequestAudioState) -> Text {
-        if video == .bestAvailable, let best = audio.bestAvailableVideo {
-            return Text("\(Text(video.title)) (\(Text(best.shortTitle ?? best.title)))")
-        }
-        return Text(video.title)
-    }
-
     /// Picks the audio Request asks for. Hidden unless Radarr has a profile
     /// for at least one specific format.
     @ViewBuilder
@@ -580,14 +565,14 @@ struct PlozziOSHeroRequestButton: View {
             Menu {
                 Picker("Audio", selection: Binding(get: { audio.selected }, set: onSelectAudio)) {
                     ForEach(audio.choices) { choice in
-                        Text(choice.title).tag(choice)
+                        choice.displayTitle.tag(choice)
                     }
                 }
                 .pickerStyle(.inline)
                 Text("Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it.")
             } label: {
                 Label {
-                    Text(audio.selected.shortTitle ?? audio.selected.title)
+                    audio.selected.shortDisplayTitle ?? audio.selected.displayTitle
                 } icon: {
                     Image(systemName: "speaker.wave.2")
                 }
@@ -595,7 +580,7 @@ struct PlozziOSHeroRequestButton: View {
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
             .disabled(request.isRequesting)
             .accessibilityLabel(Text("Audio"))
-            .accessibilityValue(Text(audio.selected.title))
+            .accessibilityValue(audio.selected.displayTitle)
         }
     }
 
@@ -2725,7 +2710,9 @@ struct PlozziOSDetailHeroForeground: View {
                 mode: .detail,
                 displayedArtworkID: fallbackPresentation.itemID,
                 fallbackPresentation: fallbackPresentation,
-                technicalBadgesOverride: playableItem?.technicalBadges,
+                technicalBadgesOverride: HeroContentPolicy.fileBadges(
+                    versions: versions, selectedID: selectedVersionID, itemBadges: playableItem?.technicalBadges ?? []
+                ),
                 hidesRatings: appModel.settings.spoilers.settings
                     .shouldHideRatings(for: item),
                 seriesBreadcrumb: presentsEpisodeStill ? item.parentTitle : nil,
@@ -2777,6 +2764,7 @@ struct PlozziOSDetailHeroForeground: View {
                 stackedActionRows(actions: entries)
             }
             .controlSize(.large)
+            .contextMenu { detailContextMenu }
         }
         .frame(
             maxWidth: PlozziOSPageLayout.heroTextMaxWidth(for: style),
@@ -2796,9 +2784,6 @@ struct PlozziOSDetailHeroForeground: View {
             }
         }
         .multilineTextAlignment(style == .compactPortrait ? .center : .leading)
-        .contextMenu {
-            detailContextMenu
-        }
         .playbackSourceMenu(
             state: sourceMenu, sources: sources, selectedSourceID: selectedSourceAccountID,
             versions: versions, selectedVersionID: selectedVersionID,
@@ -3615,10 +3600,7 @@ struct PlozziOSHeroMetadata: View {
     }
 
     private var effectiveTechnicalBadges: [MediaBadge] {
-        if let technicalBadgesOverride, !technicalBadgesOverride.isEmpty {
-            return technicalBadgesOverride
-        }
-        return HeroContentPolicy.technicalBadges(
+        HeroContentPolicy.technicalBadges(
             focused: presentation,
             root: rootPresentation,
             override: technicalBadgesOverride

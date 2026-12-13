@@ -117,6 +117,14 @@ checks, not an atomic transaction with either remote service.
 
 - Domain value types: `MediaItem`, `MediaLibrary`, `MediaServer`,
   `UserSession`, `Account`, `Profile`, `MusicTrack`, `Person`, etc.
+- `MediaUpgradeQualityTarget` compares request video and audio preferences
+  against the viewer's accessible local-file versions. Best Available video
+  uses an identifiable resolution in the resolved server profile, not the
+  highest offered profile; Best Available audio imposes no specific format.
+  Unknown metadata alone does not establish a shortfall, and any one copy
+  meeting every known target takes precedence over a lower-quality copy.
+  Callers supply the authorized inventory, including a synthesized version
+  for a single-file item when only its item metadata is available.
 - `MediaItem` retains optional confirmed original language, series production
   status and whole-title catalog season/episode totals. These are independent
   of local ownership, unwatched counts, schedules and playable audio languages.
@@ -306,8 +314,8 @@ is evaluated as HDR10 under the adapter's base-layer policy; other Dolby Vision
 base layers require explicit compatibility metadata. No extra points promise
 FEL reconstruction, height-channel conversion or lossless passthrough.
 This is a metadata estimate, not a playback/performance or display-format test.
-Remembered/explicit choices, source locality/provider precedence, displayed
-file-size ordering and provider negotiation remain independent and unchanged.
+Remembered/explicit choices, source locality/provider precedence, provider
+version order and playback negotiation are independent of this recommendation.
 
 Technical badges use the same stream classifier for detail heroes, version
 pickers, and cached share facts. Confirmed Dolby Vision compatibility is one

@@ -34,9 +34,9 @@ COHORTS = tuple(lease.REQUIRED_ROLLOUT[1:]) + (
     "hozz-current-writers",
     "hozz-legacy-writers",
 )
-PROTOCOL_COMMIT = "b1d24c0def3e980a9487d9042420a149298db867"
+PROTOCOL_COMMIT = "9c9f47f87e01fc57832cb5ed1af707b93ebe6b4d"
 PROTOCOL_FILES = {
-    "tools/lib/apple_build_lease.py": "7a6f19ca758b1c640bb2374348860f2a74f6f2e31cffe1a2dcbc0d05f0443256",
+    "tools/lib/apple_build_lease.py": "6f4703a926be73af93cb3b25e7cd9684d492598757b8ce2352451206734b0cc1",
     "tools/lib/apple-build-lease.sh": "bcb0a687d32ffa740953a687c812515d2516bd0ba90ea824c01c21fc6303c705",
     "tools/lib/apple_build_lease.rb": "c7726eaf3470da9dacbacbdf65d86ce353770f47da15882624be4455b7008372",
     "tools/with-apple-build-lease.sh": "dc3d932b08b8056704bd37920694952effca451abb155cce1cf8e356752f1b99",

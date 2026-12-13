@@ -116,7 +116,7 @@ struct SchedulesDirectSettingsView: View {
             }
         } footer: {
             if let remaining = model.state.account?.changesRemaining {
-                Text("Lineup changes remaining: \(remaining)")
+                lineupChangesRemainingText(remaining)
             }
         }
         SettingsSectionGroup("Sync") {
@@ -255,7 +255,7 @@ struct SchedulesDirectAddLineupView: View {
                 }
             }
             if let remaining = model.state.account?.changesRemaining {
-                SettingsSectionGroup { Text("Lineup changes remaining: \(remaining)").settingsRowSecondary() }
+                SettingsSectionGroup { lineupChangesRemainingText(remaining).settingsRowSecondary() }
             }
         }
     }
@@ -263,5 +263,9 @@ struct SchedulesDirectAddLineupView: View {
     private func search() {
         Task { await model.searchHeadends(country: country, postalCode: postalCode) }
     }
+}
+
+private func lineupChangesRemainingText(_ count: Int) -> Text {
+    Text("Lineup changes remaining: \(count)", comment: "Schedules Direct account quota: number of lineup changes the user can still make.")
 }
 #endif

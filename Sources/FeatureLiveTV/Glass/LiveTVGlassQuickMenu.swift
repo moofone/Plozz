@@ -67,7 +67,7 @@ struct LiveTVGlassQuickMenu: View {
                         including: onHold == nil && movingID == nil ? .subviews : .all)
                     .accessibilityLabel(entry.title)
                     .accessibilityAddTraits(entry.isSelected ? .isSelected : [])
-                    .accessibilityValue(entry.id == movingID ? Text("Moving") : Text(verbatim: entry.countText(isFocused: false) ?? ""))
+                    .accessibilityValue(entry.id == movingID ? Text("Moving") : Text(verbatim: entry.count ?? ""))
                     .accessibilityIdentifier("live-tv-filter-row-\(entry.id)")
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.minX, y: frame.minY)
@@ -220,8 +220,9 @@ private struct LiveTVGlassQuickMenuLabel: View {
                     .foregroundStyle(isLarge || isFocused ? ink : ink.opacity(0.92))
                     .lineLimit(1)
                     .layoutPriority(0)
-                if let count = entry.countText(isFocused: isFocused) {
-                    Text(count)
+                if let count = entry.count {
+                    let total = isFocused ? entry.countWithTotal : nil
+                    (total.map { Text($0) } ?? Text(verbatim: count))
                         .font(.system(size: (fontSize * 0.8).rounded(), weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(isFocused ? Color.black.opacity(0.5) : LiveTVGlassInk.menuCount)

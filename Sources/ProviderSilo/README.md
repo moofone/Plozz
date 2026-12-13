@@ -1,5 +1,10 @@
 # Native Silo provider
 
+Movie studio search uses the profile's [scoped studio facet and rule query](https://github.com/Silo-Server/silo-server/blob/82d2a3b4265292df4242058ffd04a97eb7f43ed6/internal/apiv2/catalog_items.go),
+not title search. The selected facet value is an exact `studio is` rule in the same
+movie library. Pages use `seek` and exact totals; a server without the facet offers
+no studio suggestions.
+
 Per-library Recently Added reads the scoped library section, not the series
 catalog sorted by `added_at`. Episode and series cards keep their server order
 and identity, including when a series has a separate playable episode ID.
@@ -383,6 +388,11 @@ episode relationships. Matches from enabled libraries take turns filling the
 result limit so a full movie library cannot hide TV results. Duplicate content IDs appear once. Disabled Plozz
 libraries are not queried. Authentication and server failures remain errors,
 not empty successful searches.
+
+For two- and three-character alphanumeric queries, native `q` only matches
+exact titles. Plozz keeps those hits and supplements them with one bounded
+`title contains` page per movie/series kind in each enabled library, using
+the same profile. It does not enumerate the catalog or expand episode titles.
 
 Catalog cursor sequences keep their initial page size (at most 200), including
 after a short nonterminal page. Silo binds `limit` into the cursor scope, so a

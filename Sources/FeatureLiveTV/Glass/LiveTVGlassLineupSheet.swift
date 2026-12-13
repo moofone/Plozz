@@ -23,6 +23,7 @@ struct LiveTVGlassLineupSheet: View {
     @State private var isAskingForQuery = false
     @State private var alertText = ""
     @FocusState private var focus: Control?
+    @Environment(\.locale) private var locale
 
     enum Control: Hashable { case apply, search }
 
@@ -52,10 +53,10 @@ struct LiveTVGlassLineupSheet: View {
         .focusSection()
         .onExitCommand { TVBackConsumption.closePanel("lineupSheet") { onBack() } }
         .alert(LiveTVGlassLineupText.findCountry, isPresented: $isAskingForQuery) {
-            TextField(LiveTVGlassLineupText.findCountry, text: $alertText)
-            Button(String(localized: "Find")) { query = alertText.trimmingCharacters(in: .whitespacesAndNewlines) }
-            Button(String(localized: "Clear"), role: .destructive) { query = "" }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            TextField(text: $alertText) { Text(LiveTVGlassLineupText.findCountry) }
+            Button("Find") { query = alertText.trimmingCharacters(in: .whitespacesAndNewlines) }
+            Button("Clear", role: .destructive) { query = "" }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -68,7 +69,7 @@ struct LiveTVGlassLineupSheet: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                Text(LiveTVGlassLineupText.count(kept: state.draftCount, total: state.totalCount))
+                Text(LiveTVGlassLineupText.countResource(kept: state.draftCount, total: state.totalCount, locale: locale))
                     .font(.system(size: Metrics.noteSize).monospacedDigit())
                     .foregroundStyle(LiveTVGlassInk.menuSecondary)
                     .lineLimit(1)
@@ -78,7 +79,7 @@ struct LiveTVGlassLineupSheet: View {
             .padding(.trailing, 24)
             Button { if state.hasChanges { onApply() } } label: {
                 LiveTVGlassSheetButtonLabel(
-                    title: LiveTVGlassLineupText.apply, isPrimary: state.hasChanges, isDisabled: !state.hasChanges)
+                    title: Text(LiveTVGlassLineupText.apply), isPrimary: state.hasChanges, isDisabled: !state.hasChanges)
             }
             .buttonStyle(LiveTVGlassButtonStyle())
             .focusEffectDisabled()
@@ -102,7 +103,7 @@ struct LiveTVGlassLineupSheet: View {
         .focusEffectDisabled()
         .focused($focus, equals: .search)
         .onMoveCommand { if $0 == .up { focus = .apply } }
-        .accessibilityLabel(LiveTVGlassLineupText.findCountry)
+        .accessibilityLabel(Text(LiveTVGlassLineupText.findCountry))
         .accessibilityValue(query)
     }
 }
@@ -116,14 +117,15 @@ private struct LiveTVGlassLineupChips: View {
     let query: String
     let hiddenChannelsRow: AnyView?
     @FocusState private var focusedKey: String?
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        let sections = state.sections(query: query)
+        let sections = state.sections(query: query, locale: locale)
         let browsing = query.trimmingCharacters(in: .whitespaces).isEmpty
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                    row(section.title, first: index == 0, height: Metrics.chipHeight) {
+                    row(Text(verbatim: section.title), first: index == 0, height: Metrics.chipHeight) {
                         LiveTVGlassFlowLayout(spacing: Layout.wordGap, lineSpacing: Layout.lineGap) {
                             ForEach(section.chips) { chip in
                                 Button { state.toggle(chip) } label: {
@@ -145,13 +147,13 @@ private struct LiveTVGlassLineupChips: View {
                     }
                 }
                 if sections.isEmpty {
-                    Text(LiveTVGlassLineupText.noMatch(query))
+                    Text(LiveTVGlassLineupText.noMatchResource(query))
                         .font(.system(size: Columns.labelSize, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.45))
                         .frame(height: Metrics.chipHeight, alignment: .leading)
                 }
                 if browsing {
-                    row(LiveTVGlassLineupText.alwaysKeep, first: sections.isEmpty,
+                    row(Text(LiveTVGlassLineupText.alwaysKeep), first: sections.isEmpty,
                         height: LiveTVGlassLineupText.keepRows.first?.height ?? Metrics.chipHeight) {
                         ForEach(LiveTVGlassLineupText.keepRows, id: \.keep) { keep in
                             Button { state.toggleKeep(keep.keep) } label: { KeepRowLabel(row: keep, isOn: state.isOn(keep.keep)) }
@@ -161,9 +163,9 @@ private struct LiveTVGlassLineupChips: View {
                         }
                     }
                     if let hiddenChannelsRow {
-                        row(String(localized: "Hidden"), first: false, height: Metrics.chipHeight) {
+                        row(Text("Hidden"), first: false, height: Metrics.chipHeight) {
                             hiddenChannelsRow
-                            note(String(localized: "Channels you hid one by one."))
+                            note("Channels you hid one by one.")
                         }
                     }
                 }
@@ -185,10 +187,10 @@ private struct LiveTVGlassLineupChips: View {
 
     /// One section: its name in the left column, level with its first row; its content beside it; a hairline above all but the first.
     private func row<Content: View>(
-        _ title: String, first: Bool, height: CGFloat, @ViewBuilder content: () -> Content
+        _ title: Text, first: Bool, height: CGFloat, @ViewBuilder content: () -> Content
     ) -> some View {
         HStack(alignment: .top, spacing: 0) {
-            Text(title)
+            title
                 .font(.system(size: Columns.labelSize, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.6))
                 .lineLimit(2)
@@ -205,7 +207,7 @@ private struct LiveTVGlassLineupChips: View {
         }
     }
 
-    private func note(_ text: String) -> some View {
+    private func note(_ text: LocalizedStringResource) -> some View {
         Text(text)
             .font(.system(size: Layout.sublabelSize))
             .foregroundStyle(LiveTVGlassInk.menuSecondary)
@@ -229,7 +231,7 @@ private struct KeepRowLabel: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(isOn ? String(localized: "On") : String(localized: "Off"))
+            Text(isOn ? "On" : "Off")
                 .font(.system(size: Metrics.fontSize, weight: .medium))
                 .foregroundStyle(.white.opacity(isOn ? 0.9 : 0.5))
         }

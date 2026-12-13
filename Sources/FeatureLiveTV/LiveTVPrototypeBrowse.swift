@@ -40,7 +40,7 @@ struct PrototypeBrowser: View {
     let model: LiveTVPrototypeModel
     let imports: LiveTVPrototypeImportModel
     /// Says a selected Smart Guide's country is not in My Channels (shown when the filter matches nothing).
-    var lineupNotice: String?
+    var lineupNotice: LocalizedStringResource?
     /// The focused channel, row and programme. Not a binding: a binding is a dynamic property, so every Up/Down that set it
     /// re-ran this body (and again at the next press, which then dropped a frame) though nothing it draws had changed.
     let selection: LiveTVGuideHeroSelection
@@ -865,7 +865,8 @@ struct PrototypeBrowser: View {
     }
 
     private func serverGuideRequest(top: LiveTVGuideRowID?, active: Bool) -> PrototypeServerGuideRequest? {
-        guard active else { return nil }
+        // The remounted viewport already has its listings. Resume window requests on full publication.
+        guard active, !imports.isPresentingRetainedRows else { return nil }
         let guideSources = serverGuideSourceIDs
         guard !guideSources.isEmpty else { return nil }
         return PrototypeServerGuideRequest(
@@ -1030,7 +1031,8 @@ struct PrototypeBrowser: View {
         AnyHashable(GlassInputs(
             start: guideStart, hours: guideHours, width: width, rowHeight: nativeRowHeight, fontSize: glassFontSize,
             titleLines: guideDensity.titleLines, dataRange: dataRange, gatesFocus: gatesFocus, returnTarget: gatesFocus ? returnTarget : nil,
-            selectionAction: selectionAction.map { String(localized: $0) }, selected: selectedChannelIDs,
+            // The native collection cache needs a Hashable signature; UIKit resolves the actual row label.
+            selectionAction: selectionAction.map { LiveTVDisplayText.resolve($0, locale: locale) }, selected: selectedChannelIDs,
             offersReminders: onProgramRemind != nil, isLight: palette.isLight,
             isRightToLeft: layoutDirection == .rightToLeft, locale: locale, timeZone: timeZone, calendar: calendar,
             isEnabled: isEnabled, animatesBars: !reduceMotion && !animationsPaused,

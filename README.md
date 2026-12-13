@@ -63,11 +63,13 @@ see [supported sources](.github/CONTRIBUTING.md#supported-sources) and
   <a href="https://plozz.app/network-shares/"><img src="docs/assets/integrations/ftp.png" height="40" alt="FTP" /></a>
 </p>
 
-Play directly from your NAS or file server over **SMB, WebDAV, NFS, SFTP or FTP**.
+Play directly from your NAS or file server over **SMB, WebDAV, NFS, SFTP or FTP/FTPS**.
 Windows shared folders use SMB. If your PC doesn't appear in discovery, enter
 its local IP address and use a Windows account that has access to the folder.
 Find artwork and details for your movies and shows, use your own artwork and metadata files,
 or browse personal videos as folders. No media server required.
+
+See [local artwork and metadata](https://docs.plozz.app/metadata-and-ratings/#use-local-metadata-for-network-shares) for filenames and setup.
 
 ## Live TV and IPTV
 
@@ -90,7 +92,7 @@ Live TV is experimental; Plozz supplies no channels or IPTV subscription.
 | **Video playback** | Pick an audio track, change playback speed and resume where you stopped. Enjoy HDR and surround sound with compatible files and equipment. |
 | **Playback shortcuts** | Skip intros and credits yourself or automatically, jump between chapters where available, and choose whether the next episode starts on its own. |
 | **Picture in Picture and AirPlay** | Watch while using other apps on iPhone and iPad, or send video to another screen. Availability depends on how the video plays; separately saved subtitles stay in Plozz. |
-| **Subtitles** | Show two tracks at once and adjust their font, size, color, background and position. Search for subtitles when your server supports it. |
+| **Subtitles** | Show two tracks at once and adjust their font, size, color, background and position. Search during playback using your server or opt in to OpenSubtitles, including for media shares. |
 | **Versions and quality** | Switch between files or editions on the same server without leaving the player. Choose streaming quality on iPhone and iPad. |
 | **Offline downloads** | Save movies and episodes on iPhone and iPad, choose their quality, and browse saved artwork and details without a connection. |
 | **Library details** | Explore cast, ratings, collections, extras and trailers, depending on what your server provides. |
@@ -164,6 +166,13 @@ without leaving Plozz.
 - **Circadian mode:** automatically dim and warm Plozz, including video
   playback, from sunset to sunrise or on your own schedule.
 - **Apple TV Top Shelf:** Continue Watching and Recently Added on the Home Screen.
+- **iPhone and iPad widgets:** Continue Watching shows artwork, episode numbers and time left,
+  and follows your Home tap preference. Upcoming uses the Home row’s release dates
+  and adds a seven-day calendar in the large and extra-large sizes. Both widgets
+  support the tall extra-large layout on iOS 27 and iPadOS 27 where available.
+  Its featured artwork expands when there are fewer titles to show. Widgets refresh
+  from the active profile in Plozz. The widget picker previews those same titles and
+  artwork, even before you add a widget. PIN-protected profiles do not publish personal cards.
 
 ## Diagnostics, with your permission
 
@@ -193,6 +202,12 @@ for development/TestFlight builds, but aren't in the App Store version yet.
 [Supported formats](https://plozz.app/formats/) ·
 [Docs](https://docs.plozz.app)
 
+## AI Disclaimer: How Plozz is built
+
+My day job is as a full-time designer. Plozz is a side project for me and I've spent hundreds and hundreds of hours designing, developing, and thinking about how Plozz looks and works. I decide how it looks, behaves, and the scope of the features. I use coding agents powered by large language models (LLMs) to help write and debug the code. Without these AI agents, I couldn’t build a media player anywhere near this scope.
+
+I write most of the app’s English text myself. LLMs translate it for all 38 other localizations, so I can keep them up to date as Plozz changes.
+
 ## Help and contribute
 
 [Report a bug or request a feature](https://github.com/brandomoore/Plozz/issues/new/choose) ·
@@ -212,13 +227,18 @@ Thank you to the people helping improve Plozz.
 <table>
   <tr>
     <td align="center" width="100"><a href="https://github.com/tresby"><img src="docs/assets/contributors/tresby.png" width="64" height="64" alt="" /><br /><sub>tresby</sub></a></td>
+    <td align="center" width="100"><a href="https://github.com/moofone"><img src="docs/assets/contributors/moofone.png" width="64" height="64" alt="" /><br /><sub>moofone</sub></a></td>
     <td align="center" width="100"><a href="https://github.com/kristofferR"><img src="docs/assets/contributors/kristofferR.png" width="64" height="64" alt="" /><br /><sub>kristofferR</sub></a></td>
-    <td align="center" width="100"><a href="https://github.com/MargeyShah"><img src="docs/assets/contributors/MargeyShah.png" width="64" height="64" alt="" /><br /><sub>MargeyShah</sub></a></td>
   </tr>
   <tr>
+    <td align="center" width="100"><a href="https://github.com/MargeyShah"><img src="docs/assets/contributors/MargeyShah.png" width="64" height="64" alt="" /><br /><sub>MargeyShah</sub></a></td>
     <td align="center" width="100"><a href="https://github.com/mossline"><img src="docs/assets/contributors/mossline.png" width="64" height="64" alt="" /><br /><sub>mossline</sub></a></td>
-    <td align="center" width="100"><a href="https://github.com/moofone"><img src="docs/assets/contributors/moofone.png" width="64" height="64" alt="" /><br /><sub>moofone</sub></a></td>
+    <td align="center" width="100"><a href="https://github.com/lenisko"><img src="docs/assets/contributors/lenisko.png" width="64" height="64" alt="" /><br /><sub>lenisko</sub></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="100"><a href="https://github.com/gbballpack"><img src="docs/assets/contributors/gbballpack.png" width="64" height="64" alt="" /><br /><sub>gbballpack</sub></a></td>
     <td align="center" width="100"><a href="https://github.com/teymourb"><img src="docs/assets/contributors/teymourb.png" width="64" height="64" alt="" /><br /><sub>teymourb</sub></a></td>
+    <td align="center" width="100"><a href="https://github.com/tobiasosDev"><img src="docs/assets/contributors/tobiasosDev.png" width="64" height="64" alt="" /><br /><sub>tobiasosDev</sub></a></td>
   </tr>
 </table>
 
@@ -265,30 +285,3 @@ by any of the services below.
   Network and playlist formats use generic storage and TV symbols.
 
 </details>
-
-<!-- app-family:start -->
-<!-- Generated by https://github.com/brandomoore/brando — edit apps.json there, not this block. -->
-
----
-
-<p align="center"><b>More open source</b></p>
-
-<p align="center">
-  <a href="https://github.com/brandomoore/Hozz" title="Hozz — Apple Health, exported to storage you own"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/hozz-dark.svg" /><img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/hozz-light.svg" height="40" alt="Hozz" /></picture></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/brandomoore/Mozz" title="Mozz — Your music, wherever it lives"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/mozz-dark.svg" /><img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/mozz-light.svg" height="40" alt="Mozz" /></picture></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/brandomoore/Plozz" title="Plozz — Movies &amp; TV on Apple TV, iPhone &amp; iPad"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/plozz-dark.svg" /><img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/plozz-light.svg" height="40" alt="Plozz" /></picture></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/brandomoore/strozz" title="Strozz — Twitch on Apple TV, with real emotes"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/strozz-dark.svg" /><img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/lockups/strozz-light.svg" height="40" alt="Strozz" /></picture></a>
-</p>
-
-<p align="center">
-  <a href="https://brando.page">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brandomoore/brando/main/logos/brando-white.svg" />
-      <img src="https://raw.githubusercontent.com/brandomoore/brando/main/logos/brando-black.svg" height="22" alt="Brandon Moore" />
-    </picture>
-  </a>
-</p>
-<!-- app-family:end -->

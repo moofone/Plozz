@@ -33,6 +33,7 @@ struct LiveTVGlassTagPicker: View {
     @State private var alertText = ""
     @State private var isMoreOpen = false
     @FocusState private var focus: Control?
+    @Environment(\.locale) private var locale
 
     init(
         model: LiveTVPrototypeModel, size: CGSize, editingID: String?,
@@ -83,17 +84,17 @@ struct LiveTVGlassTagPicker: View {
         .onExitCommand {
             if isMoreOpen { isMoreOpen = false; focus = .more } else { TVBackConsumption.closePanel("tagPicker") { onBack() } }
         }
-        .alert(String(localized: "Name"), isPresented: $isAskingForName) {
-            TextField(String(localized: "Name"), text: $alertText)
-            Button(String(localized: "Done")) { draft.name = alertText.trimmingCharacters(in: .whitespacesAndNewlines); saveFailed = false }
-            Button(String(localized: "Use the Tags’ Name"), role: .destructive) { draft.name = ""; saveFailed = false }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+        .alert("Name", isPresented: $isAskingForName) {
+            TextField("Name", text: $alertText)
+            Button("Done") { draft.name = alertText.trimmingCharacters(in: .whitespacesAndNewlines); saveFailed = false }
+            Button("Use the Tags’ Name", role: .destructive) { draft.name = ""; saveFailed = false }
+            Button("Cancel", role: .cancel) {}
         }
-        .alert(String(localized: "Search tags"), isPresented: $isAskingForQuery) {
-            TextField(String(localized: "Search tags"), text: $alertText)
-            Button(String(localized: "Find")) { query = alertText.trimmingCharacters(in: .whitespacesAndNewlines) }
-            Button(String(localized: "Clear"), role: .destructive) { query = "" }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+        .alert("Search tags", isPresented: $isAskingForQuery) {
+            TextField("Search tags", text: $alertText)
+            Button("Find") { query = alertText.trimmingCharacters(in: .whitespacesAndNewlines) }
+            Button("Clear", role: .destructive) { query = "" }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -106,7 +107,7 @@ struct LiveTVGlassTagPicker: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                Text(note.text)
+                Text(note.resource(locale: locale))
                     .font(.system(size: Metrics.noteSize).monospacedDigit())
                     .foregroundStyle(LiveTVGlassInk.menuSecondary)
                     .lineLimit(1)
@@ -114,21 +115,21 @@ struct LiveTVGlassTagPicker: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.trailing, 24)
-            Button { isMoreOpen = true } label: { LiveTVGlassSheetButtonLabel(title: "···", isRound: true) }
+            Button { isMoreOpen = true } label: { LiveTVGlassSheetButtonLabel(title: Text(verbatim: "···"), isRound: true) }
                 .buttonStyle(LiveTVGlassButtonStyle())
                 .focusEffectDisabled()
                 .focused($focus, equals: .more)
-                .accessibilityLabel(String(localized: "More"))
+                .accessibilityLabel(Text("More"))
                 .padding(.trailing, Metrics.spacing)
             if onDelete != nil {
-                Button { onDelete?() } label: { LiveTVGlassSheetButtonLabel(title: String(localized: "Delete")) }
+                Button { onDelete?() } label: { LiveTVGlassSheetButtonLabel(title: Text("Delete")) }
                     .buttonStyle(LiveTVGlassButtonStyle())
                     .focusEffectDisabled()
                     .focused($focus, equals: .delete)
                     .padding(.trailing, Metrics.spacing)
             }
             Button { if canSave { saveFailed = !onSave(draft.tagIDs, draft.name) } } label: {
-                LiveTVGlassSheetButtonLabel(title: String(localized: "Save"), isPrimary: canSave, isDisabled: !canSave)
+                LiveTVGlassSheetButtonLabel(title: Text("Save"), isPrimary: canSave, isDisabled: !canSave)
             }
             .buttonStyle(LiveTVGlassButtonStyle())
             .focusEffectDisabled()
@@ -147,13 +148,13 @@ struct LiveTVGlassTagPicker: View {
             isAskingForName = true
         } label: {
             LiveTVGlassSheetFieldLabel(
-                text: draft.displayName, isPlaceholder: draft.name.isEmpty, placeholder: String(localized: "Name"), symbol: .pencil)
+                text: draft.displayName, isPlaceholder: draft.name.isEmpty, placeholder: "Name", symbol: .pencil)
         }
         .buttonStyle(LiveTVGlassButtonStyle())
         .focusEffectDisabled()
         .focused($focus, equals: .name)
         .onMoveCommand { if $0 == .up { focus = .save } }
-        .accessibilityLabel(String(localized: "Name"))
+        .accessibilityLabel(Text("Name"))
         .accessibilityValue(draft.displayName)
     }
 
@@ -163,19 +164,19 @@ struct LiveTVGlassTagPicker: View {
             alertText = query
             isAskingForQuery = true
         } label: {
-            LiveTVGlassSheetFieldLabel(text: query, isPlaceholder: query.isEmpty, placeholder: String(localized: "Search tags"), symbol: .search)
+            LiveTVGlassSheetFieldLabel(text: query, isPlaceholder: query.isEmpty, placeholder: "Search tags", symbol: .search)
         }
         .buttonStyle(LiveTVGlassButtonStyle())
         .focusEffectDisabled()
         .focused($focus, equals: .search)
         .onMoveCommand { if $0 == .up { focus = .save } }
-        .accessibilityLabel(String(localized: "Search tags"))
+        .accessibilityLabel(Text("Search tags"))
         .accessibilityValue(query)
     }
 
     /// The "…" menu under its button: one solid card (no glass on the glass), rows as in Plozz's menus.
     private var moreMenu: some View {
-        let rows = LiveTVGlassTagMoreMenu.rows(draft: draft, model: model)
+        let rows = LiveTVGlassTagMoreMenu.rows(draft: draft, model: model, locale: locale)
         return VStack(spacing: 0) {
             ForEach(rows) { row in
                 Button { perform(row) } label: { LiveTVGlassTagMoreRowLabel(row: row) }
@@ -229,14 +230,14 @@ private struct LiveTVGlassTagMoreRowLabel: View {
 struct LiveTVGlassSheetButtonLabel: View {
     typealias Metrics = LiveTVGlassTagSheetMetrics
 
-    let title: String
+    let title: Text
     var isRound = false
     var isPrimary = false
     var isDisabled = false
     @Environment(\.isFocused) private var isFocused
 
     var body: some View {
-        Text(title)
+        title
             .font(.system(size: Metrics.fontSize, weight: isRound ? .heavy : .semibold))
             .tracking(isRound ? Metrics.fontSize * 0.06 : 0)
             .foregroundStyle(ink)
@@ -269,7 +270,7 @@ struct LiveTVGlassSheetFieldLabel: View {
 
     let text: String
     let isPlaceholder: Bool
-    let placeholder: String
+    let placeholder: LocalizedStringResource
     let symbol: LiveTVGlassQuickMenuGlyph
     @Environment(\.isFocused) private var isFocused
 
@@ -278,7 +279,7 @@ struct LiveTVGlassSheetFieldLabel: View {
             LiveTVGlassMockupShape(glyph: symbol)
                 .stroke(style: StrokeStyle(lineWidth: Metrics.fontSize * 1.7 / 24, lineCap: .round, lineJoin: .round))
                 .frame(width: Metrics.fontSize, height: Metrics.fontSize)
-            Text(text.isEmpty ? placeholder : text)
+            (text.isEmpty ? Text(placeholder) : Text(verbatim: text))
                 .font(.system(size: Metrics.fontSize, weight: .semibold))
                 .lineLimit(1)
                 .foregroundStyle(textInk)
@@ -308,8 +309,8 @@ struct LiveTVGlassTagPickerControls: View {
     let save: () -> Void
     let delete: () -> Void
     /// What the field says while empty, and the primary button's title: Set Up My Channels reuses this row as "Find a country" and "Apply".
-    var placeholder = String(localized: "Find a tag")
-    var primaryTitle = String(localized: "Save")
+    var placeholder: LocalizedStringResource = "Find a tag"
+    var primaryTitle: LocalizedStringResource = "Save"
 
     @FocusState private var focus: String?
     @State private var isAskingForText = false
@@ -327,7 +328,7 @@ struct LiveTVGlassTagPickerControls: View {
             .focused($focus, equals: "save")
             .padding(.leading, 2 * Metrics.spacing)
             if offersDelete {
-                Button(action: delete) { LiveTVGlassTagChipLabel(title: String(localized: "Delete")) }
+                Button(action: delete) { LiveTVGlassTagChipLabel(title: "Delete") }
                     .buttonStyle(LiveTVGlassButtonStyle())
                     .focusEffectDisabled()
                     .focused($focus, equals: "delete")
@@ -350,12 +351,12 @@ struct LiveTVGlassTagPickerControls: View {
         .focusEffectDisabled()
         .focused($focus, equals: "search")
         .alert(placeholder, isPresented: $isAskingForText) {
-            TextField(placeholder, text: $alertText)
-            Button(String(localized: "Find")) { query = alertText }
-            Button(String(localized: "Clear"), role: .destructive) { query = "" }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            TextField(text: $alertText) { Text(placeholder) }
+            Button("Find") { query = alertText }
+            Button("Clear", role: .destructive) { query = "" }
+            Button("Cancel", role: .cancel) {}
         }
-        .accessibilityLabel(placeholder)
+        .accessibilityLabel(Text(placeholder))
         .accessibilityValue(query)
     }
 }
@@ -366,18 +367,18 @@ struct LiveTVGlassTagFieldLabel: View {
     /// What the field holds, or the placeholder while `isPlaceholder` (the picker's name shows the tags' own name in grey).
     let text: String
     var isPlaceholder = false
-    var placeholder = ""
+    var placeholder: LocalizedStringResource
     var symbol: LiveTVGlassQuickMenuGlyph = .search
     @Environment(\.isFocused) private var isFocused
 
     /// The Set Up My Channels search field: its query, or the placeholder while empty.
-    init(query: String, placeholder: String) {
+    init(query: String, placeholder: LocalizedStringResource) {
         text = query
         isPlaceholder = query.isEmpty
         self.placeholder = placeholder
     }
 
-    init(text: String, isPlaceholder: Bool, placeholder: String, symbol: LiveTVGlassQuickMenuGlyph) {
+    init(text: String, isPlaceholder: Bool, placeholder: LocalizedStringResource, symbol: LiveTVGlassQuickMenuGlyph) {
         self.text = text
         self.isPlaceholder = isPlaceholder
         self.placeholder = placeholder
@@ -390,7 +391,7 @@ struct LiveTVGlassTagFieldLabel: View {
                 .stroke(style: StrokeStyle(lineWidth: Metrics.fontSize * 1.7 / 24, lineCap: .round, lineJoin: .round))
                 .frame(width: Metrics.fontSize, height: Metrics.fontSize)
                 .foregroundStyle(.white.opacity(0.9))
-            Text(text.isEmpty ? placeholder : text)
+            (text.isEmpty ? Text(placeholder) : Text(verbatim: text))
                 .font(.system(size: Metrics.fontSize, weight: .semibold))
                 .foregroundStyle(isPlaceholder ? Color.white.opacity(0.45) : .white)
                 .lineLimit(1)
@@ -448,7 +449,7 @@ private struct LiveTVGlassTagSections: View {
                     }
                 }
                 if sections.isEmpty {
-                    Text(String(localized: "No tags match “\(query)”"))
+                    Text("No tags match “\(query)”")
                         .font(.system(size: Metrics.noteSize))
                         .foregroundStyle(.white.opacity(0.36))
                         .frame(height: Metrics.chipHeight, alignment: .leading)
@@ -533,7 +534,7 @@ struct LiveTVGlassTagWordLabel: View {
 struct LiveTVGlassTagChipLabel: View {
     typealias Metrics = LiveTVGlassTagPickerMetrics
 
-    let title: String
+    let title: LocalizedStringResource
     /// A count after the title (Set Up My Channels' chips), in the secondary ink.
     var count: String?
     /// An SF Symbol before the title (Adult's lock).

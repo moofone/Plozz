@@ -93,7 +93,7 @@ final class PlaybackVersionChoiceTests: XCTestCase {
                 XCTAssertEqual(selected.selectedVersionID, full.versions[mode == .serverOrder ? 0 : 1].id)
             } else {
                 let prompt = try await pending()
-                XCTAssertEqual(prompt.versions.count, 2)
+                XCTAssertEqual(prompt.versions.map(\.id), full.versions.map(\.id))
                 XCTAssertEqual(prompt.needsIntroduction, mode == nil)
                 model.cancel()
                 await assertCancelled(task)
@@ -266,6 +266,58 @@ final class PlaybackVersionChoiceTests: XCTestCase {
         XCTAssertNil(model.prompt)
     }
 
+    func testSlowDiscoveryCannotHoldAnAlreadyPlayableMovieHostage() async throws {
+        var primary = item()
+        primary.versions.removeLast()
+        let provider = FakeMediaProvider(allItems: [primary])
+        let gate = VersionInventoryGate()
+        let late = MediaSourceRef(accountID: "server", itemID: "late", kind: .movie)
+        // The gate ignores cancellation. Release it even with a broken implementation
+        // so the regression fails on the late inventory rather than hanging the suite.
+        let watchdog = Task {
+            try? await Task.sleep(for: .seconds(3))
+            await gate.release()
+        }
+        defer { watchdog.cancel() }
+        let selected = try await model.prepare(
+            primary, provider: provider, settings: settings, preferences: preferences,
+            sourceResolver: { _ in
+                await gate.wait()
+                return .init(sources: [late])
+            }
+        )
+        XCTAssertEqual(selected.id, primary.id)
+        XCTAssertEqual(selected.versions.map(\.id), primary.versions.map(\.id))
+        XCTAssertFalse(selected.sources.contains { $0.id == late.id })
+        XCTAssertEqual(provider.itemCallCount(for: late.itemID), 0)
+        XCTAssertNil(model.prompt)
+        XCTAssertFalse(model.isPreparing)
+    }
+
+    func testCancellationDuringSourceDiscoveryDoesNotPlayThePrimaryMovie() async throws {
+        let primary = item()
+        let gate = VersionInventoryGate()
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            try await self.model.prepare(
+                primary, provider: FakeMediaProvider(allItems: [primary]),
+                settings: self.settings, preferences: self.preferences,
+                sourceResolver: { _ in
+                    signal.yield(())
+                    await gate.wait()
+                    return .init()
+                }
+            )
+        }
+        var iterator = started.makeAsyncIterator()
+        _ = await iterator.next()
+        task.cancel()
+        await gate.release()
+        await assertCancelled(task)
+        XCTAssertNil(model.prompt)
+        XCTAssertFalse(model.isPreparing)
+    }
+
     func testFirstPlayAwaitsSourceDiscoveryAndLoadsDiscoveredEditionFiles() async throws {
         settings.settings.versionSelectionMode = .askEveryTime
         var primary = item()
@@ -347,7 +399,7 @@ final class PlaybackVersionChoiceTests: XCTestCase {
                 video.versions[1], forTitle: DetailPlaybackSelection.versionPreferenceKey(for: video)
             )
             video.selectedVersionID = video.versions[1].id
-            XCTAssertEqual(PlayerVersionSelection.versions(for: video).first?.id, video.versions[1].id)
+            XCTAssertEqual(PlayerVersionSelection.versions(for: video).map(\.id), video.versions.map(\.id))
             let selected = try await start(video).value
             XCTAssertEqual(selected.selectedVersionID, video.versions[0].id)
             XCTAssertFalse(selected.explicitSourceSelection)
@@ -422,7 +474,7 @@ final class PlaybackVersionChoiceTests: XCTestCase {
         let versions = DetailPlaybackSelection.versions(
             for: video, sources: [source], activeAccountID: source.accountID
         )
-        XCTAssertEqual(versions.first?.playbackMediaSourceID, "second")
+        XCTAssertEqual(versions.compactMap(\.playbackMediaSourceID), ["first", "second"])
         let selected = DetailPlaybackSelection.preferredVersionID(
             for: video, versions: versions, versionOverride: nil,
             preferences: preferences, capabilities: .default, sources: [source]

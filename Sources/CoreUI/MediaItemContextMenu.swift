@@ -579,7 +579,7 @@ extension MediaItem {
                 sourceAccountID: sourceAccountID
             )
         case .markWatched, .markUnwatched, .markWatchedUpToHere,
-             .addToWatchlist, .removeFromWatchlist, .refreshMetadata,
+             .addToWatchlist, .removeFromWatchlist, .refreshMetadata, .searchForUpgrade,
              .startDownload, .pauseDownload, .resumeDownload, .removeDownload,
              .removeFromContinueWatching:
             return nil

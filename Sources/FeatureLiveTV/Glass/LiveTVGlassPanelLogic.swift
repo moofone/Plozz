@@ -34,6 +34,7 @@ enum LiveTVGlassListItem: Identifiable, Equatable {
     case gap(id: String)
     case divider(id: String)
     case label(String)
+    /// Optional single footer; its identity is independent of the display language.
     case footer(String)
     /// "‹ title" row that pops a sub-page.
     case title(id: String, text: String)
@@ -45,7 +46,7 @@ enum LiveTVGlassListItem: Identifiable, Equatable {
         case let .gap(id): "gap-\(id)"
         case let .divider(id): "divider-\(id)"
         case let .label(text): "label-\(text)"
-        case let .footer(text): "footer-\(text)"
+        case .footer: "footer"
         case let .title(id, _): "title-\(id)"
         }
     }
@@ -169,10 +170,14 @@ struct LiveTVGlassQuickMenuEntry: Identifiable, Equatable {
     }
 
     /// The text after the title: the count, and while focused "16.3k of 34.5k" when a total was supplied.
+    var countWithTotal: LocalizedStringResource? {
+        guard let count, let focusedTotal else { return nil }
+        return "\(count) of \(focusedTotal)"
+    }
+
     func countText(isFocused: Bool) -> String? {
-        guard let count else { return nil }
-        guard isFocused, let focusedTotal else { return count }
-        return String(localized: "\(count) of \(focusedTotal)")
+        guard isFocused, let countWithTotal else { return count }
+        return LiveTVDisplayText.resolve(countWithTotal, locale: .current)
     }
 }
 
@@ -187,7 +192,7 @@ enum LiveTVGlassQuickMenuCaption {
             style = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
         }
         let text = date.formatted(style)
-        return String(localized: "Updated \(text)")
+        return LiveTVDisplayText.resolve("Updated \(text)", locale: locale)
     }
 }
 
@@ -348,11 +353,20 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
 /// One action in the long-press context menu. The caller supplies only the actions that exist.
 struct LiveTVGlassContextEntry: Identifiable, Equatable {
     let id: String
-    var title: String
+    var titleResource: LocalizedStringResource
     /// SF Symbol drawn at the end of the row.
     var icon: String
     /// Drawn in red (Delete).
-    var isDestructive = false
+    var isDestructive: Bool
+
+    init(id: String, title: LocalizedStringResource, icon: String, isDestructive: Bool = false) {
+        self.id = id
+        titleResource = title
+        self.icon = icon
+        self.isDestructive = isDestructive
+    }
+
+    var title: String { LiveTVDisplayText.resolve(titleResource, locale: .current) }
 
     /// The menu for a cell. An ended programme (or an idle event slot) has nothing to watch,
     /// so Watch / Resume is left out; the other actions stay.
@@ -362,19 +376,19 @@ struct LiveTVGlassContextEntry: Identifiable, Equatable {
         var entries: [LiveTVGlassContextEntry] = []
         if offersWatch {
             entries.append(.init(
-                id: "watch", title: isPlayingChannel ? String(localized: "Resume") : String(localized: "Watch"),
+                id: "watch", title: isPlayingChannel ? "Resume" : "Watch",
                 icon: "play.fill"))
         }
         if offersMultiview {
-            entries.append(.init(id: "multiview", title: String(localized: "Add to Multiview"), icon: "square.grid.2x2"))
+            entries.append(.init(id: "multiview", title: "Add to Multiview", icon: "square.grid.2x2"))
         }
         entries.append(.init(
             id: "favorite",
-            title: isFavorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites"),
+            title: isFavorite ? "Remove from Favorites" : "Add to Favorites",
             icon: isFavorite ? "star.slash" : "star"))
-        entries.append(.init(id: "details", title: String(localized: "Channel Details"), icon: "info.circle"))
+        entries.append(.init(id: "details", title: "Channel Details", icon: "info.circle"))
         if canChangeLogo {
-            entries.append(.init(id: "logo", title: String(localized: "Change Logo…"), icon: "photo"))
+            entries.append(.init(id: "logo", title: "Change Logo…", icon: "photo"))
         }
         return entries
     }

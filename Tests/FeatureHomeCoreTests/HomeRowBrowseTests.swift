@@ -1,9 +1,67 @@
 import CoreModels
+import CoreNetworking
 @testable import FeatureHomeCore
+import ProviderJellyfin
 import XCTest
 
 @MainActor
 final class HomeRowBrowseTests: XCTestCase {
+    func testPendingDismissalFiltersOnlyObservedHistoryForItsSource() {
+        let next = MediaItem(id: "episode", title: "Next episode", kind: .episode)
+        let now = Date()
+        let target = WatchMutationTarget(accountID: "a", itemID: "episode")
+        let removal = WatchMutation(capturedAt: now, canonicalMediaID: "episode", clearResume: true, targets: [target])
+        let pending = HomeViewModel.PendingHistory([removal])
+        XCTAssertTrue(pending.dismisses(next.taggingSource("a")))
+        XCTAssertFalse(pending.dismisses(next.taggingSource("b")))
+        var replay = next.taggingSource("a")
+        replay.lastPlayedAt = now.addingTimeInterval(10)
+        XCTAssertFalse(pending.dismisses(replay))
+        let resumed = WatchMutation(capturedAt: now.addingTimeInterval(20), canonicalMediaID: "episode",
+                                    resumePosition: 90, targets: [target])
+        XCTAssertFalse(HomeViewModel.PendingHistory([resumed, removal]).dismisses(next.taggingSource("a")))
+    }
+
+    func testHistoryDismissalSurvivesReloadUntilMeaningfulPlayback() async {
+        let next = MediaItem(id: "episode", title: "Next episode", kind: .episode)
+        let model = HomeRowBrowseModel(title: "History", snapshot: [next.taggingSource("a"), next.taggingSource("b")],
+                                       preservesNextUpSuggestions: true)
+        let targets: Set<String> = ["a:episode"]
+        let dismissal = WatchMutation(capturedAt: .now, canonicalMediaID: "episode", clearResume: true,
+                                      targets: [.init(accountID: "a", itemID: "episode")])
+        await model.applyMutation(.init(itemIDs: ["episode"], scopedItemIDs: targets,
+                                        historyDismissal: dismissal.playbackObservation, resumePosition: 0))
+        await model.load()
+        await model.applyMutation(.init(itemIDs: ["episode"], scopedItemIDs: targets, favorite: true))
+        XCTAssertEqual(model.items.map(\.sourceAccountID), ["b"])
+        await model.applyMutation(.init(itemIDs: ["episode"], scopedItemIDs: targets, resumePosition: 120))
+        XCTAssertEqual(model.items.map(\.sourceAccountID), ["a", "b"])
+    }
+
+    func testFreshHistorySnapshotRestoresPlaybackNewerThanDismissedServerPosition() async {
+        let actionDate = Date(timeIntervalSince1970: 1_000)
+        let observed = actionDate.addingTimeInterval(30)
+        var snapshot = MediaItem(id: "movie", title: "Movie", kind: .movie, resumePosition: 120).taggingSource("a")
+        snapshot.lastPlayedAt = observed
+        let model = HomeRowBrowseModel(title: "History", snapshot: [snapshot], snapshotProvider: { [snapshot] },
+                                       preservesNextUpSuggestions: true)
+        let removal = WatchMutation(capturedAt: actionDate, canonicalMediaID: "movie", clearResume: true,
+                                    targets: [.init(accountID: "a", itemID: "movie")],
+                                    observedLastPlayedAt: ["a:movie": observed])
+        let mutation = MediaItemMutation(itemIDs: ["movie"], scopedItemIDs: ["a:movie"],
+                                         historyDismissal: removal.playbackObservation, resumePosition: 0)
+        await model.applyMutation(.init(itemIDs: ["movie"], scopedItemIDs: ["a:movie"], resumePosition: 150))
+        await model.applyMutation(.init(itemIDs: ["movie"], scopedItemIDs: ["a:movie"], favorite: true))
+        await model.applyMutation(mutation)
+        await model.load()
+        XCTAssertTrue(model.items.isEmpty)
+        snapshot.lastPlayedAt = observed.addingTimeInterval(1)
+        snapshot.resumePosition = 240
+        await model.load()
+        XCTAssertEqual(model.items.map(\.resumePosition), [240])
+        XCTAssertEqual(model.items.first?.isFavorite, true)
+    }
+
     func testCombinedHistoryBrowserKeepsUnstartedSuccessorAfterBriefPlay() async throws {
         let next = MediaItem(id: "next", title: "Next episode", kind: .episode)
         let choice = try XCTUnwrap(HomeRowChoice.shared.first { $0.id == .global(.continueWatching) })
@@ -402,22 +460,32 @@ final class HomeRowBrowseTests: XCTestCase {
     }
 
     func testDefaultOrderLoadsBeyondHomePreviewAndStopsAtExhaustion() async {
-        let all = items(145)
+        var all = items(145).map { $0.taggingSource("first") }
+        all[2] = all[4].taggingSource("second")
         let source = Pages(all)
-        let preview = [all[4], MediaItem(id: "removed", title: "Removed since Home loaded", kind: .movie)]
+        var stale = all[4]
+        stale.title = "Old title"
+        let preview = [stale, all[1], MediaItem(id: "removed", title: "Removed since Home loaded", kind: .movie)]
+        let expected = [all[4], all[1]] + all.enumerated().compactMap { [1, 4].contains($0.offset) ? nil : $0.element }
         let model = HomeRowBrowseModel(title: "Shelf", style: .landscape, snapshot: preview, loaders: [{ start, limit in
             await source.page(start, limit)
         }])
         XCTAssertEqual(model.items, preview)
         await model.load()
-        XCTAssertEqual(model.items, Array(all.prefix(60)))
+        XCTAssertEqual(model.items, Array(expected.prefix(60)))
         XCTAssertTrue(model.hasMore)
         await model.load()
         XCTAssertEqual(model.items.count, 120)
         await model.load()
-        XCTAssertEqual(model.items, all)
+        XCTAssertEqual(model.items, expected)
         XCTAssertEqual(model.style, .landscape)
         XCTAssertFalse(model.hasMore)
+        model.query.sort = .init(field: .name, direction: .descending)
+        await model.load()
+        XCTAssertEqual(model.items.first, all.last)
+        model.query = .init()
+        await model.load()
+        XCTAssertEqual(model.items, expected)
         let requests = await source.requests
         XCTAssertEqual(requests, [0, 60, 120])
     }
@@ -437,6 +505,80 @@ final class HomeRowBrowseTests: XCTestCase {
         XCTAssertEqual(model.query, model.appliedQuery)
         let requests = await source.requests
         XCTAssertEqual(requests, [0, 60, 120])
+    }
+
+    func testRecentSortReadsTheNativeShelfOnceAcrossRowScopes() async throws {
+        for scope in ["library", "server", "customWeb", "combined"] {
+            let http = GroupedShelfHTTP(combined: scope == "combined")
+            let session = UserSession(
+                server: .init(id: "server", name: "Server", baseURL: URL(string: "https://media.test")!, provider: .jellyfin),
+                userID: "viewer", userName: "Viewer", deviceID: "device", accessToken: "test-token"
+            )
+            let provider = JellyfinProvider(session: session, http: http)
+            let account = ResolvedAccount(account: .init(id: "account", from: session), provider: provider)
+            let library = AggregatedLibrary(accountID: "account", accountName: "Viewer", serverName: "Server",
+                providerKind: .jellyfin, library: .init(id: "tv", title: "TV", kind: .series))
+            let section = LibrarySection(id: "recentlyAdded", title: "Latest", items: [])
+            let server = HomeServerRowDefinition(accountID: "account", serverName: "Server", providerKind: .jellyfin,
+                section: .init(id: "web:latest:tv", kind: .recentlyAdded, libraryID: "tv"))
+            let custom = CollectionSection(sources: [.init(feed: .server(server.section), accountID: "account",
+                serverUserID: "viewer", libraryID: "tv", title: "Latest")])
+            let row: HomePresentationRow
+            switch scope {
+            case "combined":
+                let choice = try XCTUnwrap(HomeRowChoice.shared.first { $0.id == .global(.recentlyAdded) })
+                row = .init(choice: choice, source: .home(.init(kind: .recentlyAdded)))
+            case "customWeb":
+                row = .init(choice: .init(collectionSection: custom), source: .library(HomeCollectionRow(definition: custom).row))
+            default:
+                row = .init(choice: scope == "server" ? .init(serverRow: server) : .init(section: section, library: library),
+                            source: .library(.init(section: section, isLoading: false, failure: nil)))
+            }
+            var visibility = HomeLibraryVisibility(rowCustomization: .init(
+                defaults: .custom, order: [row.id], shown: [row.id], serverRows: scope == "server" ? [server] : []
+            ), collectionSections: scope == "customWeb" ? [custom] : [])
+            visibility.hideWatchedRecentlyAdded = false
+            let browser = HomeRowBrowseFactory.make(
+                row, accounts: [account], visibility: visibility, libraries: [library], isCurrent: { true }
+            )
+            await browser.load()
+            XCTAssertNil(browser.error)
+            XCTAssertEqual(browser.items.count, 60)
+            XCTAssertEqual(browser.items.first?.id, "episode")
+            XCTAssertTrue(browser.hasMore)
+            let openingRequests = await http.returnedRecords
+            let expectedOpening = scope == "customWeb" ? [21, 41, 61] : [61]
+            XCTAssertEqual(openingRequests, expectedOpening)
+
+            let names = (0..<308).map { String(format: "%03d", $0) }
+            for direction in [SortDirection.ascending, .descending] {
+                browser.query.sort = .init(field: .name, direction: direction)
+                await browser.load()
+                XCTAssertNil(browser.error)
+                XCTAssertEqual(browser.items.map(\.id), direction == .ascending ? names : Array(names.reversed()))
+                XCTAssertFalse(browser.hasMore)
+                XCTAssertTrue(browser.items.allSatisfy { $0.libraryID == "tv" && $0.sourceAccountID == "account" })
+            }
+            // Custom rows have a separate bounded pager when switching back to their unsorted preview.
+            browser.query = scope == "customWeb" ? .init(media: .shows) : .init()
+            await browser.load()
+            XCTAssertEqual(browser.items.map(\.id), Array(names.reversed()))
+            let allRequests = await http.returnedRecords
+            XCTAssertEqual(allRequests, expectedOpening + [1, 308], "Count hint, one terminal shelf, no warm reads")
+        }
+    }
+
+    func testRicherMergedCopyKeepsHomePositionWithoutMatchingAnUnrelatedSource() async {
+        let film = MediaItem(id: "film", title: "Home film", kind: .movie).taggingSource("first")
+        let next = MediaItem(id: "next", title: "Next", kind: .movie).taggingSource("first")
+        var rich = MediaItem(id: "copy", title: "Fresh film", kind: .movie).taggingSource("second")
+        rich.sources = [.init(accountID: "first", itemID: "film", kind: .movie)]
+        var unrelated = MediaItem(id: "film", title: "Other", kind: .episode).taggingSource("third")
+        unrelated.sources = [.init(accountID: "first", itemID: "film", kind: .movie)]
+        let page = HomeRowPage(items: [unrelated, next, rich], nextOffset: nil)
+        let browser = HomeRowBrowseModel(title: "Combined", snapshot: [film, next], loaders: [{ _, _ in page }])
+        await browser.load()
+        XCTAssertEqual(browser.items, [rich, next, unrelated])
     }
 
     func testFailedCompleteQueryDoesNotPublishPartialSortedResultsAndCanRetry() async {
@@ -657,6 +799,38 @@ private actor Pages {
         return page(start, limit)
     }
     func recover() { failureAt = nil }
+}
+
+private actor GroupedShelfHTTP: HTTPClient {
+    let combined: Bool
+    private(set) var returnedRecords: [Int] = []
+
+    init(combined: Bool) { self.combined = combined }
+
+    func send(_ endpoint: Endpoint, baseURL: URL) async throws -> (Data, HTTPURLResponse) {
+        let query = Dictionary(uniqueKeysWithValues: endpoint.queryItems.map { ($0.name, $0.value ?? "") })
+        guard query["ParentId"] == "tv", query["IncludeItemTypes"] == (combined ? nil : "Movie,Series,Season,Episode,Video"),
+              let limit = endpoint.queryItems.first(where: { $0.name == "Limit" })?.value.flatMap(Int.init)
+        else { throw AppError.invalidResponse }
+        let body: String
+        switch endpoint.path {
+        case "/Users/viewer/Items" where limit == 1 && query["EnableTotalRecordCount"] == "true":
+            returnedRecords.append(1)
+            body = #"{"Items":[{"Id":"sample"}],"TotalRecordCount":602}"#
+        case "/Users/viewer/Items/Latest":
+            let records = (0..<308).reversed().prefix(limit).map { index in
+                let id = String(format: "%03d", index)
+                if index == 307 && limit < 308 {
+                    return #"{"Id":"episode","Type":"Episode","Name":"Pilot","SeriesName":"307"}"#
+                }
+                return #"{"Id":"\#(id)","Type":"Series","Name":"\#(id)"}"#
+            }
+            returnedRecords.append(records.count)
+            body = "[" + records.joined(separator: ",") + "]"
+        default: throw AppError.invalidResponse
+        }
+        return (Data(body.utf8), HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
 }
 
 private actor BrowseFactoryProvider: MediaProvider {

@@ -52,7 +52,7 @@ struct LiveTVGlassChannelPanelContent: Equatable {
         var isSet: Bool
     }
     /// "Watch", "Resume" when this channel is playing, or "Watch Live" for a programme that starts later.
-    var watchTitle: String
+    var watchTitle: LocalizedStringResource
     /// False for an idle event slot, which has nothing to play.
     var canWatch = true
     var upcoming: [LiveTVGlassUpcomingProgram]
@@ -219,7 +219,7 @@ struct LiveTVGlassChannelPanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            Text(String(localized: "No guide information"))
+            Text("No guide information")
                 .font(.system(size: 29))
                 .foregroundStyle(.white.opacity(0.7))
         }
@@ -232,7 +232,7 @@ struct LiveTVGlassChannelPanel: View {
                     LiveTVGlassActionLabel(kind: .reminder(isSet: reminder.isSet))
                 }
                 .focused($focused, equals: .remind)
-                .accessibilityLabel(reminder.isSet ? String(localized: "Reminder Set") : String(localized: "Remind Me"))
+                .accessibilityLabel(Text(reminder.isSet ? "Reminder Set" : "Remind Me"))
                 .accessibilityIdentifier("live-tv-panel-remind")
                 .liveTVGlassLeftPressStop(.firstControl)
             }
@@ -249,23 +249,21 @@ struct LiveTVGlassChannelPanel: View {
                     LiveTVGlassActionLabel(kind: .icon(.multiview))
                 }
                 .focused($focused, equals: .multiview)
-                .accessibilityLabel(String(localized: "Add to Multiview"))
+                .accessibilityLabel(Text("Add to Multiview"))
                 .accessibilityIdentifier("live-tv-panel-multiview")
             }
             Button(action: onToggleFavorite) {
                 LiveTVGlassActionLabel(kind: .icon(.star, filled: content.isFavorite))
             }
             .focused($focused, equals: .favorite)
-            .accessibilityLabel(content.isFavorite
-                ? String(localized: "Remove from Favorites")
-                : String(localized: "Add to Favorites"))
+            .accessibilityLabel(Text(content.isFavorite ? "Remove from Favorites" : "Add to Favorites"))
             .accessibilityIdentifier("live-tv-panel-favourite")
             if let onChangeLogo {
                 Button(action: onChangeLogo) {
                     LiveTVGlassActionLabel(kind: .symbol("photo"))
                 }
                 .focused($focused, equals: .changeLogo)
-                .accessibilityLabel(String(localized: "Change Logo"))
+                .accessibilityLabel(Text("Change Logo"))
                 .accessibilityIdentifier("live-tv-info-change-logo")
             }
         }
@@ -276,11 +274,11 @@ struct LiveTVGlassChannelPanel: View {
 
     private func upcoming(_ rows: [LiveTVGlassUpcomingRow]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            sectionLabel(String(localized: "Upcoming"), height: LiveTVGlassChannelPanelLayout.labelHeight)
+            sectionLabel("Upcoming", height: LiveTVGlassChannelPanelLayout.labelHeight)
             ForEach(rows) { row in
                 switch row {
                 case .separator:
-                    sectionLabel(String(localized: "Tomorrow"), height: LiveTVGlassChannelPanelLayout.separatorHeight)
+                    sectionLabel("Tomorrow", height: LiveTVGlassChannelPanelLayout.separatorHeight)
                 case let .program(program):
                     Button { onSelectUpcoming?(program.id) } label: {
                         LiveTVGlassUpcomingLabel(program: program)
@@ -296,7 +294,7 @@ struct LiveTVGlassChannelPanel: View {
         .padding(.top, LiveTVGlassChannelPanelLayout.sectionSpacing)
     }
 
-    private func sectionLabel(_ text: String, height: CGFloat) -> some View {
+    private func sectionLabel(_ text: LocalizedStringResource, height: CGFloat) -> some View {
         Text(text)
             .font(.system(size: 23, weight: .semibold))
             .foregroundStyle(.white.opacity(0.46))
@@ -308,7 +306,7 @@ struct LiveTVGlassChannelPanel: View {
 /// The mockup's `.abtn`: Watch is a white pill with dark ink at rest and focused; the round buttons are dark glass at rest and turn white
 /// when focused. Glyphs are the mockup's own, at its 1.7 stroke.
 private struct LiveTVGlassActionLabel: View {
-    enum Kind { case pill(String), reminder(isSet: Bool), icon(LiveTVGlassQuickMenuGlyph, filled: Bool = false), symbol(String) }
+    enum Kind { case pill(LocalizedStringResource), reminder(isSet: Bool), icon(LiveTVGlassQuickMenuGlyph, filled: Bool = false), symbol(String) }
     let kind: Kind
     @Environment(\.isFocused) private var isFocused
 
