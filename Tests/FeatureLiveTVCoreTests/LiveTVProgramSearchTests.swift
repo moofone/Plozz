@@ -151,6 +151,42 @@ final class LiveTVProgramSearchTests: XCTestCase {
         XCTAssertEqual(LiveTVProgramSearchMatcher(String(repeating: "word ", count: 1_000)).tokens.count, 12)
     }
 
+    func testSectionsPutChannelsAiringTheSearchFirstOncePerChannel() {
+        let programs = [
+            program("later", channelID: "tsn", title: "NHL Hockey", offset: 7_200),
+            program("now-tsn", channelID: "tsn", title: "NHL Hockey", offset: -600),
+            program("now-tsn-2", channelID: "tsn", title: "Hockey Tonight", offset: -300),
+            program("now-sn", channelID: "sn", title: "Hockey Night in Canada", offset: -60),
+            program("ended", channelID: "cbc", title: "Hockey Classics", offset: -3_600),
+            detailed("talk", channelID: "sn1", title: "Sports Talk", offset: -60, description: "Hockey trade rumours")
+        ]
+        let sections = LiveTVProgramSearchSections(programs: programs, query: "find channels with hockey", now: now)
+        XCTAssertEqual(sections.onNow.map(\.id), ["now-tsn", "now-sn"])
+        XCTAssertEqual(sections.named.map(\.id), ["later", "now-tsn-2", "ended"])
+        XCTAssertEqual(sections.mentioned.map(\.id), ["talk"], "A mention in the details never claims the channel is showing it.")
+    }
+
+    func testSectionsReadDictatedProgrammeNames() {
+        let programs = [
+            program("rookie", channelID: "ctv", title: "The Rookie", offset: -60),
+            program("rookie-later", channelID: "ctv", title: "The Rookie", offset: 3_600)
+        ]
+        let sections = LiveTVProgramSearchSections(programs: programs, query: "Show me The Rookie.", now: now)
+        XCTAssertEqual(sections.onNow.map(\.id), ["rookie"])
+        XCTAssertEqual(sections.named.map(\.id), ["rookie-later"])
+        XCTAssertTrue(LiveTVProgramSearchSections(programs: [], query: "the rookie", now: now).isEmpty)
+    }
+
+    private func detailed(
+        _ id: String, channelID: String, title: String, offset: TimeInterval, description: String
+    ) -> LiveTVPrototypeProgram {
+        .init(
+            id: id, channelID: channelID, title: title, subtitle: "",
+            start: now.addingTimeInterval(offset), end: now.addingTimeInterval(offset + 3_600),
+            details: LiveTVProgramDetails(description: description)
+        )
+    }
+
     private func channel(_ id: String, source: LiveTVPrototypeSource) -> LiveTVPrototypeChannel {
         .init(id: id, number: 1, name: id, category: "Test", symbol: "tv", accent: 0, source: source, tagline: "Test")
     }

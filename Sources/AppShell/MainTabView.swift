@@ -432,6 +432,7 @@ struct MainTabView: View {
     let onRemoveAccountEverywhere: (Account) -> Void
     var offersRemoveEverywhere: Bool = false
     let onRescanShare: (String) -> Void
+    var onRebuildLibraryIndex: (String) -> Void = { _ in }
     /// Lets Home poke the media shares on a timer, so content that arrives while
     /// the viewer sits there is noticed. Injected like `onRescanShare` rather than
     /// reached through an environment object.
@@ -1178,7 +1179,8 @@ struct MainTabView: View {
                     && owner?.activeProfile.effectiveLockRevision == profile.effectiveLockRevision
                     && owner?.activeProfile.effectiveKidsProfileRevision == profile.effectiveKidsProfileRevision
                     && owner?.parentalPIN == pin
-            }, liveControls: { profileLiveSection(.profileAccount(accountID)) }
+            // Its Live TV controls live in Settings > Live TV > TV Sources, not again here.
+            }, liveControls: { EmptyView() }
         ).environment(owner))
     }
 
@@ -1241,6 +1243,7 @@ struct MainTabView: View {
                 onRemoveAccountEverywhere: onRemoveAccountEverywhere,
                 offersRemoveEverywhere: offersRemoveEverywhere,
                 onRescanShare: onRescanShare,
+                onRebuildLibraryIndex: onRebuildLibraryIndex,
                 onSignOutAll: onSignOutAll,
                 onResetToFirstRun: debugActions.resetToFirstRun,
                 onReviewSyncErasure: debugActions.reviewSyncErasure,
@@ -1929,6 +1932,30 @@ struct MainTabView: View {
             )
         }
         .background {
+            LiveTVLinkOpenRouter {
+                guard activeNavigationDestinations.contains(.liveTV), isLiveTVProfileAuthorized() else { return false }
+                if navigationStyle == .tabBar {
+                    selectedTab.wrappedValue = .liveTV
+                } else {
+                    libraryNavigationSelection.wrappedValue = .liveTV
+                }
+                return true
+            }
+        }
+        #if DEBUG
+        .background {
+            LiveTVDebugRemoteOpenRouter {
+                guard activeNavigationDestinations.contains(.liveTV), isLiveTVProfileAuthorized() else { return false }
+                if navigationStyle == .tabBar {
+                    selectedTab.wrappedValue = .liveTV
+                } else {
+                    libraryNavigationSelection.wrappedValue = .liveTV
+                }
+                return true
+            }
+        }
+        #endif
+        .background {
             HomeRequestDestinationRouter(
                 pendingPlay: homeRuntime.pendingPlay,
                 screenshotDirector: homeRuntime.screenshotDirector,
@@ -2098,6 +2125,14 @@ struct MainTabView: View {
                 accounts: currentAccounts()
             )
         })
+        .environment(\.mediaRequestAudio, MediaRequestAudioActions(
+            state: { [seer] item in await seer.requestAudioState(for: item) },
+            select: { [seer] audio, item in seer.selectRequestAudio(audio, for: item) },
+            switchToBestAvailable: { [seer] item in
+                seerRequestResult(await seer.switchToBestAvailable(item), actingName: seer.requestAccountName)
+            },
+            selectVideo: { [seer] video, item in seer.selectRequestVideo(video, for: item) }
+        ))
         .environment(
             \.seasonRequestContextID,
             "\(seer.connectionRevision)|\(activeProfile.id)|\(activeProfile.seerrUserID.map(String.init) ?? "admin")|\(activeProfile.seerrServerIdentity?.canonicalURL ?? "")"
@@ -2199,7 +2234,10 @@ struct MainTabView: View {
             authorizationID: accountsProviders.liveTVAuthorizationID,
             isAuthorized: activeNavigationDestinations.contains(.liveTV) && isLiveTVProfileAuthorized(),
             namespace: liveTVPreferencesNamespace,
-            resolver: accountsProviders.liveTVProviderResolver()
+            resolver: accountsProviders.liveTVProviderResolver(),
+            sources: LiveTVChannelLogoRuntime.serverSourcesLoader(
+                profileID: activeProfile.id, namespace: liveTVPreferencesNamespace
+            )
         )
     }
 

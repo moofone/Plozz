@@ -47,6 +47,54 @@ struct RemoveFromPlozzWatchlistIntent: AppIntent {
 
 struct PlozzVideoShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        #if os(tvOS)
+        AppShortcut(
+            intent: WatchLiveTVChannelIntent(),
+            phrases: [
+                "Watch \(\.$channel) in \(.applicationName)",
+                "Watch \(\.$channel) on \(.applicationName)",
+                "Play \(\.$channel) in \(.applicationName)",
+                "Put on \(\.$channel) in \(.applicationName)",
+                "Tune \(.applicationName) to \(\.$channel)"
+            ],
+            shortTitle: "Watch Channel",
+            systemImageName: "tv"
+        )
+        AppShortcut(
+            intent: OpenLiveTVSmartGuideIntent(),
+            phrases: [
+                "Show \(\.$target) in \(.applicationName)",
+                "Open \(\.$target) in \(.applicationName)",
+                "Load \(\.$target) in \(.applicationName)"
+            ],
+            shortTitle: "Open Smart Guide",
+            systemImageName: "line.3.horizontal.decrease.circle"
+        )
+        AppShortcut(
+            intent: SearchLiveTVIntent(),
+            phrases: [
+                "Search \(.applicationName)",
+                "Search in \(.applicationName)",
+                "Search Live TV in \(.applicationName)",
+                "Find something to watch in \(.applicationName)",
+                "Find something to watch \(\.$when) in \(.applicationName)",
+                "Search \(.applicationName) for what's on \(\.$when)",
+                "What's on \(\.$when) in \(.applicationName)"
+            ],
+            shortTitle: "Search Live TV",
+            systemImageName: "magnifyingglass"
+        )
+        AppShortcut(
+            intent: ShowMyLiveTVChannelsIntent(),
+            phrases: [
+                "Show my channels in \(.applicationName)",
+                "Open Live TV in \(.applicationName)",
+                "Open the guide in \(.applicationName)"
+            ],
+            shortTitle: "My Channels",
+            systemImageName: "list.bullet.rectangle"
+        )
+        #endif
         AppShortcut(intent: PlayPlozzVideoIntent(), phrases: ["Play a title in \(.applicationName)"],
                     shortTitle: "Play a Title", systemImageName: "play.fill")
         AppShortcut(intent: PlayPlozzTrailerIntent(), phrases: ["Play a trailer in \(.applicationName)"],

@@ -66,6 +66,9 @@ struct PlayerControls: View {
     /// Called when the viewer backs out of the button row (Up, or Menu with no
     /// panel open) so the container can return focus to the scrub surface.
     let onExitToSurface: () -> Void
+    /// The Sonos session for this player. Handed in explicitly because the controls live in a
+    /// `UIHostingController`, which does not inherit the player's SwiftUI environment.
+    var sonos: SonosPlaybackHolder? = nil
 
     enum Category: Hashable {
         case subtitles, audio, playback, sync, info, cast, chapters, episodes, playlist, version
@@ -162,6 +165,8 @@ struct PlayerControls: View {
 
     enum FocusSlot: Hashable {
         case button(Category)
+        /// The Sonos Night moon beside Audio.
+        case sonosNight
         /// Invisible strip above the Info tab. Focusing it IS the "leave the card"
         /// gesture — see `infoExitGuide`.
         case infoExit
@@ -318,6 +323,12 @@ struct PlayerControls: View {
 
     var body: some View {
         controlsSurface
+            .environment(sonos?.session)
+            .overlay {
+                if let session = sonos?.session {
+                    SonosToastHost(session: session, transportVisible: model.controlsVisible)
+                }
+            }
             .onChange(of: player?.hasDiscVideos == true || player?.isDiscMenuPlayback == true, initial: true) {
                 model.controlBar.hasDiscActions = $1
             }
@@ -916,6 +927,9 @@ struct PlayerControls: View {
     private var trackControlButtons: some View {
         HStack(spacing: 20) {
             ForEach(model.trackControlCategories, id: \.self) { category in
+                if category == .audio, let session = sonos?.session {
+                    sonosNightButton(session)
+                }
                 PlayerControlButton(category.title, systemImage: category.icon, prominent: openPanel == category) {
                     toggle(category)
                 }
@@ -977,6 +991,22 @@ struct PlayerControls: View {
             }
         )
         .onPreferenceChange(TrackControlsTopKey.self) { trackControlsTop = $0 }
+    }
+
+    /// The Sonos Night moon beside Audio. Lit while Night is on; the tip names what Select does.
+    private func sonosNightButton(_ session: SonosPlaybackSession) -> some View {
+        SonosNightButton(isOn: session.isNightOn, identifier: "player-sonos-night") {
+            Task { await session.toggleNight() }
+        }
+        .focused($focus, equals: .sonosNight)
+        .disabled(entryLocksOut(.sonosNight))
+        .overlay(alignment: .top) {
+            if focus == .sonosNight {
+                SonosNightTip(isOn: session.isNightOn, until: session.nightEnds)
+                    .fixedSize()
+                    .alignmentGuide(.top) { $0[.bottom] + 14 }
+            }
+        }
     }
 
     /// True while the Info card owns the moment. The track controls and the scrub

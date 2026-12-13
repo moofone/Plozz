@@ -342,7 +342,7 @@ private struct CategorySearchLoader: LiveTVSourceLoading {
                     end: start.addingTimeInterval(Double(slot + 1) * 1_800)
                 )
             }
-            if channel.replayAvailability != nil {
+            if channel.id == "arena" {
                 listings.insert(LiveTVPrototypeProgram(
                     id: "\(channel.id)-earlier", channelID: channel.id, title: "Morning Warmup",
                     subtitle: "", start: historyStart, end: historyStart.addingTimeInterval(1_800)
@@ -370,7 +370,7 @@ private struct CategorySearchLoader: LiveTVSourceLoading {
         return .init(
             programs: programs, matchedChannelCount: scheduled.count,
             guideChannelCount: scheduled.count, programCount: programs.count,
-            coverageStart: programs.map(\.start).min() ?? start,
+            coverageStart: programs.map { $0.start }.min() ?? start,
             coverageEnd: start.addingTimeInterval(Double(slots) * 1_800)
         )
     }

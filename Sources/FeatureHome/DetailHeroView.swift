@@ -66,6 +66,10 @@ struct DetailHeroView: View, Equatable {
             && lhs.seasonRequestAvailabilityResolved == rhs.seasonRequestAvailabilityResolved
             && lhs.seasonRequestAvailabilityFailed == rhs.seasonRequestAvailabilityFailed
             && lhs.isRequestingSeasons == rhs.isRequestingSeasons
+            && lhs.requestAudio == rhs.requestAudio
+            && (lhs.onSelectRequestAudio == nil) == (rhs.onSelectRequestAudio == nil)
+            && (lhs.onSelectRequestVideo == nil) == (rhs.onSelectRequestVideo == nil)
+            && (lhs.onSwitchToBestAvailable == nil) == (rhs.onSwitchToBestAvailable == nil)
             // Presence, not identity — see above.
             && (lhs.onPlay == nil) == (rhs.onPlay == nil)
             && (lhs.onPlayDisc == nil) == (rhs.onPlayDisc == nil)
@@ -243,6 +247,16 @@ struct DetailHeroView: View, Equatable {
     /// One-tap request action, invoked when the user activates the "Request" pill.
     /// `nil` disables requesting (e.g. Seerr disconnected), leaving the pill inert.
     var onRequest: (() -> Void)? = nil
+    /// The Seerr audio choice for a discovery movie. With two or more choices
+    /// an audio pill sits beside Request; picking only changes what Request
+    /// asks for. `nil` hides it.
+    var requestAudio: MediaRequestAudioState? = nil
+    var onSelectRequestAudio: ((MediaRequestAudio) -> Void)? = nil
+    /// Picks the resolution Request asks for. A video pill sits beside Request
+    /// (or Request Seasons) when the server has a profile for another resolution.
+    var onSelectRequestVideo: ((MediaRequestVideo) -> Void)? = nil
+    /// Moves an open request waiting for one format to Best Available.
+    var onSwitchToBestAvailable: (() -> Void)? = nil
     /// Season-level request state for a discovery series. When present, the hero
     /// replaces its one-tap title request with the shared season request menu.
     var seasonRequestAvailability: MediaRequestAvailability? = nil
@@ -305,6 +319,8 @@ struct DetailHeroView: View, Equatable {
     @State private var userInitiatedSourceSwitch = false
     @State private var isVersionPickerPresented = false
     @State private var isPresentingSeasonChooser = false
+    @State private var isPresentingAudioChooser = false
+    @State private var isPresentingVideoChooser = false
     @State private var isVisible = false
     @State private var pendingPrimaryAction: PendingPrimaryAction?
 
@@ -1161,6 +1177,41 @@ struct DetailHeroView: View, Equatable {
                 onSelectVersion?($0)
             }
         }
+        .confirmationDialog("Audio", isPresented: $isPresentingAudioChooser, titleVisibility: .visible) {
+            ForEach(requestAudio?.choices ?? []) { audio in
+                Button {
+                    isPresentingAudioChooser = false
+                    onSelectRequestAudio?(audio)
+                } label: {
+                    if audio == requestAudio?.selected {
+                        Label { audio.displayTitle } icon: { Image(systemName: "checkmark") }
+                    } else {
+                        audio.displayTitle
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { isPresentingAudioChooser = false }
+        } message: {
+            Text("Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it.")
+        }
+        .confirmationDialog("Video", isPresented: $isPresentingVideoChooser, titleVisibility: .visible) {
+            ForEach(requestAudio?.videoChoices ?? []) { video in
+                Button {
+                    isPresentingVideoChooser = false
+                    onSelectRequestVideo?(video)
+                } label: {
+                    let title = video.displayTitle(defaultVideo: requestAudio?.bestAvailableVideo)
+                    if video == requestAudio?.selectedVideo {
+                        Label { title } icon: { Image(systemName: "checkmark") }
+                    } else {
+                        title
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { isPresentingVideoChooser = false }
+        } message: {
+            Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
+        }
         .confirmationDialog("Request Seasons", isPresented: $isPresentingSeasonChooser, titleVisibility: .visible) {
             if let seasonRequestAvailability {
                 SeasonRequestMenuContent(
@@ -1510,8 +1561,29 @@ struct DetailHeroView: View, Equatable {
     private func requestPill() -> some View {
         if item.kind == .series {
             seriesRequestPill()
+            if seasonRequestAvailability?.requestableMissingSeasonNumbers.isEmpty == false {
+                requestVideoPill()
+            }
         } else {
             titleRequestPill()
+        }
+    }
+
+    /// The resolution Request asks for, beside Request / Request Seasons.
+    @ViewBuilder
+    private func requestVideoPill() -> some View {
+        if let requestAudio, requestAudio.offersVideoChoice, onSelectRequestVideo != nil {
+            Button { isPresentingVideoChooser = true } label: {
+                Label {
+                    Text(requestAudio.effectiveVideo.title)
+                } icon: {
+                    Image(systemName: "4k.tv")
+                }
+            }
+            .modifier(HeroActionButtonStyle(prominent: false))
+            .accessibilityLabel(Text("Video"))
+            .accessibilityValue(Text(requestAudio.effectiveVideo.title))
+            .accessibilityHint(Text("Choose the resolution to request"))
         }
     }
 
@@ -1590,6 +1662,20 @@ struct DetailHeroView: View, Equatable {
             .focused($heroActionRowFocus, equals: .request)
             .accessibilityLabel(label)
             .accessibilityValue(pendingPrimaryAction?.kind == .request ? Text("Loading") : Text(verbatim: ""))
+            requestVideoPill()
+            if let requestAudio, requestAudio.offersChoice, onSelectRequestAudio != nil {
+                Button { isPresentingAudioChooser = true } label: {
+                    Label {
+                        requestAudio.selected.displayTitle
+                    } icon: {
+                        Image(systemName: "speaker.wave.2")
+                    }
+                }
+                .modifier(HeroActionButtonStyle(prominent: false))
+                .accessibilityLabel(Text("Audio"))
+                .accessibilityValue(requestAudio.selected.displayTitle)
+                .accessibilityHint(Text("Choose the audio to request"))
+            }
         case let .downloading(progress):
             let percent = Int((progress * 100).rounded())
             Button {} label: {
@@ -1605,13 +1691,31 @@ struct DetailHeroView: View, Equatable {
             .focused($heroActionRowFocus, equals: .request)
             .accessibilityLabel("Downloading \(percent) percent")
         case .requested, .awaitingRelease:
+            // Names the quality even once approved; only a pending request can still switch.
+            let waitingFor = requestAudio?.requestedQualityText
             Button {} label: {
-                Label(requestCTA.requestStatusTitle, systemImage: requestCTA.requestStatusSystemImage)
+                Label {
+                    if let waitingFor {
+                        Text(requestCTA.requestStatusTitle) + Text(verbatim: " · ") + waitingFor
+                    } else {
+                        Text(requestCTA.requestStatusTitle)
+                    }
+                } icon: {
+                    Image(systemName: requestCTA.requestStatusSystemImage)
+                }
             }
             .modifier(HeroActionButtonStyle(prominent: false))
             .prefersDefaultFocus(true, in: heroActionsScope)
             .focused($heroActionRowFocus, equals: .request)
             .accessibilityLabel(Text(requestCTA.requestStatusTitle))
+            .accessibilityValue(waitingFor ?? Text(verbatim: ""))
+            if requestAudio?.canSwitchToBestAvailable == true, let onSwitchToBestAvailable {
+                Button { onSwitchToBestAvailable() } label: {
+                    Label("Get Best Available", systemImage: "speaker.wave.2")
+                }
+                .modifier(HeroActionButtonStyle(prominent: false))
+                .accessibilityHint(Text("Stops waiting for this audio format"))
+            }
         case .play, .unavailable:
             EmptyView()
         }

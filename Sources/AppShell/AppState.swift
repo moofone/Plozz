@@ -10,6 +10,7 @@ import FeatureAuth
 import FeatureDiscovery
 import FeatureDiscoveryCore
 import FeatureMusic
+import FeatureLiveTV
 import FeatureLiveTVCore
 import FeatureProfiles
 import FeatureSyncSetup
@@ -60,6 +61,10 @@ public final class AppState {
         return self.accountsProviders.liveTVProviderResolver()(id)
     }
     @ObservationIgnored public lazy var liveTVAlternateAddresses = accountsProviders.makeLiveTVAlternateAddressesModel()
+
+    @ObservationIgnored public lazy var extraGuides = accountsProviders.makeExtraGuidesModel { [weak self] id in
+        self?.guidePreparation.start(accountID: id, refresh: true)
+    }
 
     private static func seerrAccountConnectionStore() -> SeerAccountConnectionStore {
         SeerAccountConnectionStore(secureStore: KeychainStore(service: "com.plozz.app.household"))
@@ -1402,6 +1407,7 @@ public final class AppState {
             validator: { token in await tmdbKeyMediaShare.validateTMDBUserKey(token) },
             onCredentialSuperseded: { token in await tmdbKeyMediaShare.invalidateTMDBCredential(forToken: token) }
         )
+        LiveTVChannelLogoRuntime.configure()
         self.systemBridge = systemBridge ?? Self.makeDefaultSystemBridge()
 
         // Cross-device Sync & Setup facade. Captures locals (not self) so it can be
@@ -1731,10 +1737,9 @@ public final class AppState {
         }
         isBootstrapping = true
         accountsProviders.reloadAccounts()
-        isBootstrapping = false
-        deferredBootstrapTasks.forEach { $0.cancel() }
-        deferredBootstrapTasks.removeAll()
-        startupBackgroundWorkGate.armFallbackTimerIfNeeded()
+        accountsProviders.applyLaunchExtraGuide(model: extraGuides) { [weak self] in
+            self?.guidePreparation.start(accountID: $0, refresh: true)
+        }
         // Self-heal any stale server names (older accounts stored the placeholder
         // provider name instead of the server's real name). Deferred until Home's
         // initial live rows settle (or the fallback timer fires).
@@ -1870,8 +1875,14 @@ public final class AppState {
     /// Media and legacy Top Shelf links wait for an authorized viewer.
     public func handle(url: URL) {
         if ExternalPlaybackRuntime.shared.receive(url) { return }
+        #if DEBUG
+        // `plozz-debug://livetv/…` drives Live TV from `xcrun simctl openurl`; compiled out of Release.
+        if LiveTVDebugRemote.shared.handle(url: url) { return }
+        #endif
         // The DEBUG capture rig shares the URL scheme with public links.
         if screenshotDirector.handle(url: url) { return }
+        // `plozz://livetv/…`: search, a channel or a Smart Guide, from a link, Siri or a Shortcut (`LiveTVLink`).
+        if LiveTVLinkRouter.shared.handle(url: url) { return }
         if let link = MediaDeepLink.parse(url) {
             pendingPlay.enqueue(link, scope: mediaLinkScope)
             return
