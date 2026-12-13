@@ -15,6 +15,9 @@ public protocol MediaItemActionHandling: AnyObject {
     /// Lightweight presentation for a bookmark control, without preparing unrelated menu actions.
     func watchlistAction(for item: MediaItem, context: MediaItemActionContext) -> MediaItemAction?
 
+    /// Cheap, local-only eligibility for an upgrade action next to Play/Resume.
+    func canRequestBetterVersion(for item: MediaItem) -> Bool
+
     /// Performs `action` on `item`. Implementations mutate server state and then
     /// broadcast `Notification.Name.mediaItemDidMutate` so visible screens can
     /// refresh from the source of truth. Fire-and-forget: the menu has already
@@ -73,6 +76,8 @@ public extension MediaItemActionHandling {
     func watchlistAction(for item: MediaItem, context: MediaItemActionContext) -> MediaItemAction? {
         actions(for: item, context: context).first { $0 == .addToWatchlist || $0 == .removeFromWatchlist }
     }
+
+    func canRequestBetterVersion(for item: MediaItem) -> Bool { false }
 
     func invalidateAccountCaches() {}
     func isWatchlisted(_ item: MediaItem) -> Bool { false }

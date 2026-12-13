@@ -140,6 +140,18 @@ struct SeerConnectionsContent: View {
             }
             .task(id: seer.connectionRevision) { qualityCatalog = await seer.requestQualityCatalog() }
         }
+        if let profileID = seer.upgradeSettingsProfileID {
+            ArrUpgradeSettings(seer: seer, profileID: profileID).id(profileID)
+            if seer.profileConnections.connections.isEmpty,
+               ArrManager.allCases.contains(where: { seer.upgradeAddress(for: $0) != nil }) {
+                SettingsSectionGroup("Upgrade Comparison") {
+                    videoDefaultPicker(choices: MediaRequestVideo.allCases, upgradeProfileID: profileID)
+                    Text("Choose a resolution to compare with your files. This does not change the manager’s quality profile.")
+                        .font(.footnote).plozzForeground(.secondary)
+                    if let error { Text(error).foregroundStyle(.red) }
+                }
+            }
+        }
     }
 
     /// The audio movie requests ask for by default. Shown when Radarr has a
@@ -179,26 +191,29 @@ struct SeerConnectionsContent: View {
         let choices = qualityCatalog?.videoChoices ?? [.bestAvailable]
         let shown = choices.contains(current) ? choices : choices + [current]
         if shown.count > 1 {
-            SettingsMenuRow(title: "Video", value: current.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo)) {
-                Picker("Video", selection: Binding(
-                    get: { current },
-                    set: { video in
-                        do {
-                            try seer.setRequestVideoDefault(video)
-                            error = nil
-                        } catch { self.error = "Couldn’t save the Seerr preferences." }
-                    }
-                )) {
-                    ForEach(shown) { video in
-                        video.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo).tag(video)
-                    }
-                }
-            }
+            videoDefaultPicker(choices: shown)
             Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
                 .font(.footnote).plozzForeground(.secondary)
         }
     }
 
+    private func videoDefaultPicker(choices: [MediaRequestVideo], upgradeProfileID: String? = nil) -> some View {
+        SettingsMenuRow(title: "Video", value: seer.requestVideoDefault.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo)) {
+            Picker("Video", selection: Binding(
+                get: { seer.requestVideoDefault },
+                set: { video in
+                    do {
+                        try seer.setRequestVideoDefault(video, upgradeProfileID: upgradeProfileID)
+                        error = nil
+                    } catch { self.error = "Couldn’t save the Seerr preferences." }
+                }
+            )) {
+                ForEach(choices) { video in
+                    video.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo).tag(video)
+                }
+            }
+        }
+    }
     private func update(defaultID: UUID? = nil, rememberLastUsed: Bool? = nil, askEachTime: Bool? = nil) {
         do {
             try seer.updateSelection(

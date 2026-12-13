@@ -731,6 +731,8 @@ public struct ItemDetailView: View {
         let effectiveSource = selection.source
         let effectiveVersions = selection.versions
         let effectiveVersionID = selection.selectedVersionID
+        var upgradeItem = detail.item
+        upgradeItem.sources = sources
         let selectedPlayItem = linkedPlaybackItem.map {
             DetailPlaybackSelection.applyingResumeItem(detail.item, to: $0)
         } ?? selection.playItem
@@ -802,6 +804,8 @@ public struct ItemDetailView: View {
                             if !item.opensExternalSource { playbackPreparation.handoff(item) }
                             onPlay(item)
                         } : nil,
+                        upgradeItem: canPlay && !selectedPlayItem.opensExternalSource
+                            && !viewModel.hasNoPlaybackStreams(for: detail.item) ? upgradeItem : nil,
                         onPlayDisc: canPlay ? { behavior in
                             let item = self.currentPlayItem(for: detail.item)
                             onPlay(item.requestingDiscPlayback(behavior))

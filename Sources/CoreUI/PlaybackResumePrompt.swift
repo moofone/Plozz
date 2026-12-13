@@ -41,14 +41,17 @@ public extension View {
                     .position(x: bounds.midX, y: bounds.midY)
             }
         }
+        #elseif os(tvOS)
+        modifier(TVPlaybackResumePrompt(request: request, mediaItem: mediaItem, onChoose: onChoose))
         #else
         resumePromptDialog(request: request, mediaItem: mediaItem, onChoose: onChoose)
         #endif
     }
 
-    private func resumePromptDialog<Request>(
+    fileprivate func resumePromptDialog<Request>(
         request: Binding<Request?>,
         mediaItem: @escaping (Request) -> MediaItem,
+        onUpgrade: ((MediaItem) -> Void)? = nil,
         onChoose: @escaping (Request, TimeInterval) -> Void
     ) -> some View {
         confirmationDialog(
@@ -94,6 +97,9 @@ public extension View {
             } else {
                 Button("Start Over") { onChoose(presented, 0) }
             }
+            if let onUpgrade {
+                Button { onUpgrade(item) } label: { Text(MediaItemAction.searchForUpgrade.title) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { presented in
             if let context = Self.resumePromptContext(for: mediaItem(presented)) {
@@ -117,3 +123,24 @@ public extension View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
+
+#if os(tvOS)
+private struct TVPlaybackResumePrompt<Request>: ViewModifier {
+    @Environment(\.mediaItemActionHandler) private var actions
+    @Environment(\.mediaItemActionContext) private var context
+    let request: Binding<Request?>
+    let mediaItem: (Request) -> MediaItem
+    let onChoose: (Request, TimeInterval) -> Void
+
+    func body(content: Content) -> some View {
+        let offersUpgrade = request.wrappedValue.map {
+            actions?.canRequestBetterVersion(for: mediaItem($0)) == true
+        } ?? false
+        return content.resumePromptDialog(
+            request: request, mediaItem: mediaItem,
+            onUpgrade: offersUpgrade ? { actions?.perform(.searchForUpgrade, on: $0, context: context) } : nil,
+            onChoose: onChoose
+        )
+    }
+}
+#endif

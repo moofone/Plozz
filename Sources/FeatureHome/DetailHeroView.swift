@@ -71,6 +71,7 @@ struct DetailHeroView: View, Equatable {
             && (lhs.onSelectRequestVideo == nil) == (rhs.onSelectRequestVideo == nil)
             && (lhs.onSwitchToBestAvailable == nil) == (rhs.onSwitchToBestAvailable == nil)
             // Presence, not identity — see above.
+            && lhs.upgradeItem == rhs.upgradeItem
             && (lhs.onPlay == nil) == (rhs.onPlay == nil)
             && (lhs.onPlayDisc == nil) == (rhs.onPlayDisc == nil)
             && (lhs.onPlayExternal == nil) == (rhs.onPlayExternal == nil)
@@ -150,6 +151,8 @@ struct DetailHeroView: View, Equatable {
     /// its focusable placeholder visible before a target has resolved.
     let playTitle: LocalizedStringResource?
     let onPlay: (() -> Void)?
+    /// The owned movie or exact episode that the Play row fronts, not its artwork subject.
+    var upgradeItem: MediaItem? = nil
     var onPlayDisc: ((DiscPlaybackBehavior) -> Void)? = nil
     var onPlayExternal: ((ExternalPlayer) -> Void)? = nil
     var showsPlayPlaceholder: Bool = false
@@ -292,7 +295,7 @@ struct DetailHeroView: View, Equatable {
     /// to the hero top" correction (see ``onHeroActionFocused``); the per-button
     /// bool focus states above still own their local colour/behaviour tweaks.
     private enum HeroRowAction: Hashable {
-        case play, trailer, watchlist, watched, refresh, more, request, parent
+        case play, upgrade, trailer, watchlist, watched, refresh, more, request, parent
     }
 
     /// The action-row control that currently holds focus, or `nil` when focus is
@@ -548,7 +551,9 @@ struct DetailHeroView: View, Equatable {
     }
 
     private var heroContextMenuActions: [MediaItemAction] {
-        heroMenuActions.filter { !$0.isPrimaryDetailAction && $0 != heroParentNavigationAction }
+        heroMenuActions.filter {
+            !$0.isPrimaryDetailAction && $0 != heroParentNavigationAction && $0 != .searchForUpgrade
+        }
     }
 
     /// The navigation action shown as its own button in the action row, so an
@@ -1008,6 +1013,10 @@ struct DetailHeroView: View, Equatable {
                     } else {
                     if (playTitle != nil && onPlay != nil) || showsPlayPlaceholder {
                         playButton(title: playTitle ?? "Play", action: onPlay)
+                        if onPlay != nil, let upgradeItem,
+                           actionHandler?.canRequestBetterVersion(for: upgradeItem) == true {
+                            requestBetterVersionButton(for: upgradeItem)
+                        }
                     }
                     if onPlayTrailer != nil {
                         Button { trailerFullscreenButtonRequest &+= 1 } label: {
@@ -1551,12 +1560,20 @@ struct DetailHeroView: View, Equatable {
         }
     }
 
-    /// The single request/status pill shown in place of the library action row for
-    /// a not-in-library discovery (Seerr) title. Mirrors the Home hero's CTA:
-    /// a prominent, actionable **Request** button when the title is requestable, or
-    /// an informational **Requested** / **Downloading n%** status pill for a request
-    /// that's already in flight. Whichever pill renders is the action row's
-    /// preferred default focus so entering the row lands on it.
+    /// Keep this secondary action out of the Play focus and activation path.
+    private func requestBetterVersionButton(for item: MediaItem) -> some View {
+        let action = MediaItemAction.searchForUpgrade
+        return Button {
+            actionHandler?.perform(action, on: item, context: actionContext)
+        } label: {
+            Label(action.title, systemImage: action.systemImage)
+        }
+        .modifier(HeroActionButtonStyle(prominent: false))
+        .focused($heroActionRowFocus, equals: .upgrade)
+        .accessibilityIdentifier("detail-hero-upgrade")
+    }
+
+    /// The request/status control in place of Play for an unowned discovery title.
     @ViewBuilder
     private func requestPill() -> some View {
         if item.kind == .series {

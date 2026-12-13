@@ -3942,6 +3942,31 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeSettings|body|Button|managerSummary(manager)": {
+      "count": 1,
+      "reason": "Contextual configuration editor for installed media managers on the active profile’s Seerr page.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|TextField|\"Server address\"": {
+      "count": 1,
+      "reason": "Connection credential entered in the profile-scoped manager editor.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|SecureField|\"API key\"": {
+      "count": 1,
+      "reason": "Connection secret entered in the profile-scoped manager editor.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|Button|\"Save\"": {
+      "count": 1,
+      "reason": "Commits only the currently open manager editor.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|Button|\"Remove Connection\"": {
+      "count": 1,
+      "reason": "Removes only the currently open manager credentials.",
+      "covered_by": []
+    },
     "Sources/FeatureSettings/SeerConnectionsView.swift|SeerAccountPage|body|Button|Text(dismissTitle)": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
@@ -4007,12 +4032,12 @@
       "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultRow|SettingsMenuRow|\"Video\"": {
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|SettingsMenuRow|\"Video\"": {
       "count": 1,
       "reason": "Per-profile default resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultRow|Picker|\"Video\"": {
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|Picker|\"Video\"": {
       "count": 1,
       "reason": "Per-profile default resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
       "covered_by": []

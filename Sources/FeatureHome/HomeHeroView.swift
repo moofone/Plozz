@@ -324,6 +324,9 @@ struct HomeHeroView: View {
         let primary = primaryButton(for: item)
         if primary == .play {
             result.append(.play)
+            if actionHandler?.canRequestBetterVersion(for: item) == true {
+                result.append(.upgrade)
+            }
             if watchlistAction(for: item) != nil {
                 result.append(.watchlist)
             }
@@ -406,7 +409,7 @@ struct HomeHeroView: View {
             return true
         case .moreInfo:
             return primaryButton(for: item) == nil
-        case .play, .watchlist, .next:
+        case .play, .upgrade, .watchlist, .next:
             return false
         }
     }
@@ -1316,6 +1319,7 @@ struct HomeHeroView: View {
                     resumeRemainingText: item.resumeRemainingText,
                     seasonEpisodeText: HeroForegroundModelBuilder.seasonEpisodeButtonText(for: item)
                 )
+            case .upgrade: return .init(kind: .upgrade)
             case .request:
                 return .init(
                     kind: .request,
@@ -1429,6 +1433,7 @@ struct HomeHeroView: View {
         let a11yActions: [(LocalizedStringResource, () -> Void)] = itemButtons.map { button in
             switch button {
             case .play: return (item.resumeProgressFraction != nil ? "Resume" : "Play", { onPlay(item) })
+            case .upgrade: return (MediaItemAction.searchForUpgrade.title, { requestBetterVersion(for: item) })
             case .request: return (requestTitle(for: item), { performRequest(for: item) })
             case .downloadStatus: return (downloadStatusText(for: item), {})
             // Opens the SHOW, not the episode. "More info" about episode 4 of a
@@ -1556,6 +1561,13 @@ struct HomeHeroView: View {
         }
         .padding(.top, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: itemButtons) { old, new in
+            // If enrichment adds/removes the upgrade pill, keep the selected action.
+            guard current?.id == item.id, old.first == .play, new.first == .play,
+                  old.contains(.upgrade) != new.contains(.upgrade), old.indices.contains(selectedButton)
+            else { return }
+            selectedButton = new.firstIndex(of: old[selectedButton]) ?? 0
+        }
         // Always-on (never toggled): a lone focusable under a *conditional* focus
         // section churned structure on every interior move on the first slide,
         // which jostled the scroll position. Constant confinement keeps Down going
@@ -1793,6 +1805,7 @@ struct HomeHeroView: View {
         case .play:
             trailerController.stopHero()
             onPlay(item)
+        case .upgrade: requestBetterVersion(for: item)
         case .request: performRequest(for: item)
         case .downloadStatus: break // informational status pill — no action
         // Same destination as the SwiftUI pill path above: the show.
@@ -1800,6 +1813,10 @@ struct HomeHeroView: View {
         case .watchlist: performWatchlist(for: item)
         case .next: advanceForward()
         }
+    }
+
+    private func requestBetterVersion(for item: MediaItem) {
+        actionHandler?.perform(.searchForUpgrade, on: item, context: actionContext)
     }
 
     /// Toggles the watchlist state for `item`, flipping the pill instantly.
@@ -2053,6 +2070,7 @@ struct HomeHeroView: View {
         let name: LocalizedStringResource
         switch itemButtons[selectedButton] {
         case .play: name = item.resumeProgressFraction != nil ? "Resume" : "Play"
+        case .upgrade: name = MediaItemAction.searchForUpgrade.title
         case .request: name = requestTitle(for: item)
         case .downloadStatus: name = downloadStatusText(for: item)
         case .moreInfo: name = "More Info"
@@ -2097,6 +2115,12 @@ struct HomeHeroView: View {
                     systemImage: item.opensExternalSource ? "arrow.up.forward.app" : "play.fill"
                 )
                 .font(.body)
+            }
+        case .upgrade:
+            let action = MediaItemAction.searchForUpgrade
+            heroPill(selected: selected) {
+                Label(action.title, systemImage: action.systemImage)
+                    .font(.body)
             }
         case .request:
             heroPill(selected: selected, prominent: isProminentPrimary(.request, for: item)) {
@@ -2535,7 +2559,7 @@ struct HomeHeroView: View {
 
     /// The hero's action buttons, in visual order.
     private enum HeroButton: Hashable {
-        case play, request, downloadStatus, moreInfo, watchlist, next
+        case play, upgrade, request, downloadStatus, moreInfo, watchlist, next
     }
 
     /// A cheap `Equatable` fingerprint of a featured item's request state, so the
