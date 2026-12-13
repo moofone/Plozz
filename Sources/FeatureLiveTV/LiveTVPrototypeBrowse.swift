@@ -865,7 +865,8 @@ struct PrototypeBrowser: View {
     }
 
     private func serverGuideRequest(top: LiveTVGuideRowID?, active: Bool) -> PrototypeServerGuideRequest? {
-        guard active else { return nil }
+        // The remounted viewport already has its listings. Resume window requests on full publication.
+        guard active, !imports.isPresentingRetainedRows else { return nil }
         let guideSources = serverGuideSourceIDs
         guard !guideSources.isEmpty else { return nil }
         return PrototypeServerGuideRequest(

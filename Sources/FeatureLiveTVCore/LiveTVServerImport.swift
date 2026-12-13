@@ -35,7 +35,7 @@ extension LiveTVPrototypeImportModel {
                     let rows = Self.applyingLineup(lineup, to: snapshot.channels, source: source, context: context)
                     return (try LiveTVServerCatalog(source: source, context: context, channels: rows?.kept ?? snapshot.channels), rows)
                 }
-                let (restored, lineupRows) = try await withTaskCancellationHandler {
+                let (mapped, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value
                 } onCancel: { mapping.cancel() }
                 try Task.checkCancellation()
@@ -43,6 +43,18 @@ extension LiveTVPrototypeImportModel {
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
                 ) else { continue }
                 let previous = cachedServerCatalogs[source.id]
+                var restored = mapped
+                // The committed IPTV lineup can have no inline programmes. Do not let its
+                // pre-hydration save erase the airing listings needed by the next open.
+                if snapshot.supportsGuide, let previous, previous.isProvisional,
+                   previous.kind == restored.kind, previous.authorizationID == restored.authorizationID,
+                   previous.viewerScopeID == restored.viewerScopeID {
+                    let inline = Set(restored.programs.map(\.channelID))
+                    let references = restored.references
+                    restored.programs += previous.programs.filter {
+                        references[$0.channelID] != nil && !inline.contains($0.channelID) && $0.end > model.now
+                    }
+                }
                 cachedServerCatalogs[source.id] = restored
                 do {
                     try validateCacheBudget()
@@ -124,15 +136,26 @@ extension LiveTVPrototypeImportModel {
         serverRevision &+= 1
         cancelServerGuideRequests()
         serverProviderResolver = resolver
+        _ = retireUnauthorizedCatalogs(resetLoading: true)
+        try publishPlaylists(into: model)
+    }
+
+    func retireUnauthorizedCatalogs(resetLoading: Bool = false) -> Bool {
+        var retired = false
         for index in serverSources.indices {
-            if serverSources[index].phase == .loading { serverSources[index].phase = .idle }
-            if serverSources[index].guidePhase == .loading { serverSources[index].guidePhase = .idle }
+            if !resetLoading && cachedServerCatalogs[serverSources[index].id] == nil { continue }
+            if resetLoading {
+                if serverSources[index].phase == .loading { serverSources[index].phase = .idle }
+                if serverSources[index].guidePhase == .loading { serverSources[index].guidePhase = .idle }
+            }
             let source = serverSources[index].source
             guard source.isEnabled else { continue }
             let context = authorizedContext(for: source)
             if context == nil || cachedServerCatalogs[source.id].map({
                 $0.authorizationID != context?.authorizationID || $0.kind != context?.kind
+                    || $0.viewerScopeID != context?.viewerScopeID
             }) == true {
+                retired = true
                 cachedServerCatalogs[source.id] = nil
                 removeServerGuideWindows(source.id)
                 serverSources[index] = LiveTVServerSourceStatus(source: source)
@@ -142,7 +165,7 @@ extension LiveTVPrototypeImportModel {
                 }
             }
         }
-        try publishPlaylists(into: model)
+        return retired
     }
 
     public func reloadServers(into model: LiveTVPrototypeModel, forceRefresh: Bool = true) async {
@@ -460,7 +483,8 @@ extension LiveTVPrototypeImportModel {
     ) -> Bool {
         guard currentServerRequest(source, request: request, sourceRevision: sourceRevision) else { return false }
         guard let current = authorizedContext(for: source),
-              current.authorizationID == context.authorizationID, current.kind == context.kind else {
+              current.authorizationID == context.authorizationID, current.kind == context.kind,
+              current.viewerScopeID == context.viewerScopeID else {
             discardUnauthorizedSource(source.id, into: model)
             return false
         }

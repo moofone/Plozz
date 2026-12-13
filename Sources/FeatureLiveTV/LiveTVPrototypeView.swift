@@ -75,7 +75,19 @@ private struct PrototypeSearchBookmark {
     let timelineOffset: CGFloat
 }
 
+/// StateObject's lazy initializer runs once per installed view, not on every parent redraw.
+@MainActor
+private final class PrototypeGuideMount: ObservableObject {
+    @Published var awaitingFirstRows: Bool
+
+    init(imports: LiveTVPrototypeImportModel, loadsCatalog: Bool) {
+        awaitingFirstRows = loadsCatalog
+        if loadsCatalog { imports.prefetchLastSeen() }
+    }
+}
+
 public struct LiveTVPrototypeView<PlayerContent: View>: View {
+    @StateObject private var guideMount: PrototypeGuideMount
     @State private var model: LiveTVPrototypeModel
     @State private var preview: LiveTVPreviewController
     @State private var imports: LiveTVPrototypeImportModel
@@ -365,6 +377,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             serverProviderResolver: currentResolver, cache: catalogCache, lastSeen: lastSeenStore
         )
         _imports = State(initialValue: imports)
+        _guideMount = StateObject(wrappedValue: PrototypeGuideMount(
+            imports: imports, loadsCatalog: (isActive || preloadsCatalog) && isProfileAuthorized()
+        ))
         let lineup = LiveTVLineupState(store: preferencesStore == nil ? nil : LiveTVLineupStore(namespace: preferencesNamespace))
         _lineup = State(initialValue: lineup)
         self.allowsManagingChannels = allowsManagingChannels
@@ -1157,7 +1172,18 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private var loadingContent: some View {
-        presentedContent
+        Group {
+            // Avoid building the full empty guide and immediately replacing it on cache hits.
+            // Slow reads still get the normal loading UI, and the catalog task stays mounted.
+            if guideMount.awaitingFirstRows && isInitialCatalogLoading && loadsCatalog {
+                Color.clear.task {
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    guideMount.awaitingFirstRows = false
+                }
+            } else {
+                presentedContent.onAppear { guideMount.awaitingFirstRows = false }
+            }
+        }
         .onChange(of: isInitialCatalogLoading, initial: true) { _, loading in
             recordSourceDiagnostics(.guideState)
             HandoffDiagnostics.emit("LIVE_TV event=guideLoading loading=\(loading) channels=\(model.channels.count)")
