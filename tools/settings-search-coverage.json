@@ -1312,7 +1312,7 @@
       "reason": "Profile-specific opt-in within the configured OpenSubtitles provider page; no destination when the provider is unavailable.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|header|Button|SonosHeaderLabel( symbol: tab.symbol ?? \"speaker.wave.2\", title: Text(tab.headline), subtitle: Text(tab.summary(isOn: isOn, changeCount: changes.count)), isOn: isOn)": {
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|header|Button|let summary = tab.summary(isOn: isOn, changeCount: changes.count) SonosHeaderLabel( symbol: tab.symbol ?? \"speaker.wave.2\", title: Text(tab.headline), subtitle: summary.map { Text($0) } ?? Text(verbatim: \"\"), isOn: isOn)": {
       "count": 1,
       "reason": "Expands the selected Sonos sound profile tab in the speaker editor.",
       "covered_by": []
@@ -2484,17 +2484,17 @@
       "reason": "Restores the channels hidden by scanning this source, not future scanning behavior.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|SettingsRowLabel( icon: \"play.circle\", title: \"Resume scan\", trailing: { if let selectedFilter { Text(\"\\(selectedFilter.name) · \\(uncheckedCount) left\").settingsRowSecondary() } else { Text(\"\\(uncheckedCount) left\").settingsRowSecondary() } } )": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|SettingsRowLabel( icon: \"play.circle\", title: \"Resume scan\", trailing: { scanRemainingText(filterName: selectedFilter?.name, count: uncheckedCount) .settingsRowSecondary() } )": {
       "count": 1,
       "reason": "Resumes scanning the unchecked channels in the current source and filter from its results page.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|SettingsRowLabel( icon: \"arrow.clockwise\", title: checkedCount > 0 && uncheckedCount > 0 ? \"Rescan all\" : \"Rescan channels\", trailing: { if let selectedFilter { Text(\"\\(selectedFilter.name) · \\(matchingCount)\").settingsRowSecondary() } else if matchingCount > 0 { Text(\"\\(matchingCount)\").settingsRowSecondary() } } )": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|SettingsRowLabel( icon: \"arrow.clockwise\", title: checkedCount > 0 && uncheckedCount > 0 ? \"Rescan all\" : \"Rescan channels\", trailing: { if let selectedFilter { scanFilterCountText(filterName: selectedFilter.name, count: matchingCount) .settingsRowSecondary() } else if matchingCount > 0 { Text(matchingCount, format: .number).settingsRowSecondary() } } )": {
       "count": 1,
       "reason": "Starts a fresh scan for the current source and filter from its results page.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|Button|SettingsRowLabel( icon: \"play.circle\", title: \"Resume scan\", trailing: { if let selectedFilter { Text(\"\\(selectedFilter.name) · \\(uncheckedCount) left\") .settingsRowSecondary() } else { Text(\"\\(uncheckedCount) left\") .settingsRowSecondary() } } )": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|Button|SettingsRowLabel( icon: \"play.circle\", title: \"Resume scan\", trailing: { scanRemainingText(filterName: selectedFilter?.name, count: uncheckedCount) .settingsRowSecondary() } )": {
       "count": 1,
       "reason": "Continues an unfinished scan for the selected source and filter.",
       "covered_by": []
@@ -2509,7 +2509,7 @@
       "reason": "Starts a one-time scan; the label reflects whether this source already has results.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|SettingsPageLink|SettingsRowLabel( icon: \"checklist\", title: \"Scan results\", trailing: { if hiddenCount > 0 { Text(\"\\(liveCount) live · \\(hiddenCount) offline\") .settingsRowSecondary() } else if !rows.isEmpty { Text(\"\\(rows.count) checked\") .settingsRowSecondary() } } )": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|SettingsPageLink|SettingsRowLabel( icon: \"checklist\", title: \"Scan results\", trailing: { if hiddenCount > 0 { Text( \"\\(liveCount) live · \\(hiddenCount) offline\", comment: \"Compact Live TV scan summary. The first count is reachable channels; the second is unavailable channels hidden by the scan. The counts vary independently.\" ) .settingsRowSecondary() } else if !rows.isEmpty { Text(\"\\(rows.count) checked\", comment: \"Number of Live TV channels already checked by a scan.\") .settingsRowSecondary() } } )": {
       "count": 1,
       "reason": "Opens completed or partial scan results for this source only when results exist.",
       "covered_by": []

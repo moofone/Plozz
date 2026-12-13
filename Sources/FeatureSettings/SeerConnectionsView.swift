@@ -151,7 +151,7 @@ struct SeerConnectionsContent: View {
             ?? [.bestAvailable]
         let shown = choices.contains(current) ? choices : choices + [current]
         if shown.count > 1 {
-            SettingsMenuRow(title: "Audio", value: Text(current.title)) {
+            SettingsMenuRow(title: "Audio", value: current.displayTitle) {
                 Picker("Audio", selection: Binding(
                     get: { current },
                     set: { audio in
@@ -162,7 +162,7 @@ struct SeerConnectionsContent: View {
                     }
                 )) {
                     ForEach(shown) { audio in
-                        Text(audio.title).tag(audio)
+                        audio.displayTitle.tag(audio)
                     }
                 }
             }
@@ -179,7 +179,7 @@ struct SeerConnectionsContent: View {
         let choices = qualityCatalog?.videoChoices ?? [.bestAvailable]
         let shown = choices.contains(current) ? choices : choices + [current]
         if shown.count > 1 {
-            SettingsMenuRow(title: "Video", value: videoTitle(current)) {
+            SettingsMenuRow(title: "Video", value: current.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo)) {
                 Picker("Video", selection: Binding(
                     get: { current },
                     set: { video in
@@ -190,21 +190,13 @@ struct SeerConnectionsContent: View {
                     }
                 )) {
                     ForEach(shown) { video in
-                        videoTitle(video).tag(video)
+                        video.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo).tag(video)
                     }
                 }
             }
             Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
                 .font(.footnote).plozzForeground(.secondary)
         }
-    }
-
-    /// Names Best Available's resolution when Seerr's default profile has one.
-    private func videoTitle(_ video: MediaRequestVideo) -> Text {
-        if video == .bestAvailable, let best = qualityCatalog?.bestAvailableVideo {
-            return Text("\(Text(video.title)) (\(Text(best.shortTitle ?? best.title)))")
-        }
-        return Text(video.title)
     }
 
     private func update(defaultID: UUID? = nil, rememberLastUsed: Bool? = nil, askEachTime: Bool? = nil) {

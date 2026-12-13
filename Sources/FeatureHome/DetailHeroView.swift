@@ -1184,9 +1184,9 @@ struct DetailHeroView: View, Equatable {
                     onSelectRequestAudio?(audio)
                 } label: {
                     if audio == requestAudio?.selected {
-                        Label { Text(audio.title) } icon: { Image(systemName: "checkmark") }
+                        Label { audio.displayTitle } icon: { Image(systemName: "checkmark") }
                     } else {
-                        Text(audio.title)
+                        audio.displayTitle
                     }
                 }
             }
@@ -1200,10 +1200,11 @@ struct DetailHeroView: View, Equatable {
                     isPresentingVideoChooser = false
                     onSelectRequestVideo?(video)
                 } label: {
+                    let title = video.displayTitle(defaultVideo: requestAudio?.bestAvailableVideo)
                     if video == requestAudio?.selectedVideo {
-                        Label { requestVideoTitle(video) } icon: { Image(systemName: "checkmark") }
+                        Label { title } icon: { Image(systemName: "checkmark") }
                     } else {
-                        requestVideoTitle(video)
+                        title
                     }
                 }
             }
@@ -1586,22 +1587,6 @@ struct DetailHeroView: View, Equatable {
         }
     }
 
-    /// A video choice's name; Best Available names its resolution when known.
-    private func requestVideoTitle(_ video: MediaRequestVideo) -> Text {
-        if video == .bestAvailable, let best = requestAudio?.bestAvailableVideo {
-            return Text("\(Text(video.title)) (\(Text(best.shortTitle ?? best.title)))")
-        }
-        return Text(video.title)
-    }
-
-    /// "4K · Atmos": the open request's resolution and audio format, when named.
-    private var requestedQualityText: Text? {
-        let parts = [requestAudio?.requestedVideo?.shortTitle, requestAudio?.requested?.shortTitle]
-            .compactMap { $0 }.map { Text($0) }
-        guard let first = parts.first else { return nil }
-        return parts.dropFirst().reduce(first) { Text("\($0) · \($1)") }
-    }
-
     private func seriesRequestPill() -> some View {
         let availability = seasonRequestAvailability.flatMap { $0.seasons.isEmpty ? nil : $0 }
         let presentation = availability.map {
@@ -1681,14 +1666,14 @@ struct DetailHeroView: View, Equatable {
             if let requestAudio, requestAudio.offersChoice, onSelectRequestAudio != nil {
                 Button { isPresentingAudioChooser = true } label: {
                     Label {
-                        Text(requestAudio.selected.title)
+                        requestAudio.selected.displayTitle
                     } icon: {
                         Image(systemName: "speaker.wave.2")
                     }
                 }
                 .modifier(HeroActionButtonStyle(prominent: false))
                 .accessibilityLabel(Text("Audio"))
-                .accessibilityValue(Text(requestAudio.selected.title))
+                .accessibilityValue(requestAudio.selected.displayTitle)
                 .accessibilityHint(Text("Choose the audio to request"))
             }
         case let .downloading(progress):
@@ -1707,11 +1692,11 @@ struct DetailHeroView: View, Equatable {
             .accessibilityLabel("Downloading \(percent) percent")
         case .requested, .awaitingRelease:
             // Names the quality even once approved; only a pending request can still switch.
-            let waitingFor = requestedQualityText
+            let waitingFor = requestAudio?.requestedQualityText
             Button {} label: {
                 Label {
                     if let waitingFor {
-                        Text("\(Text(requestCTA.requestStatusTitle)) · \(waitingFor)")
+                        Text(requestCTA.requestStatusTitle) + Text(verbatim: " · ") + waitingFor
                     } else {
                         Text(requestCTA.requestStatusTitle)
                     }

@@ -161,7 +161,8 @@ private struct SonosProfileSections: View {
         Toggle(isOn: Binding(get: { isOn }, set: { model.setOn($0, for: tab) })) {
             VStack(alignment: .leading, spacing: 4) {
                 Label { Text(tab.headline) } icon: { Image(systemName: tab.symbol ?? "speaker.wave.2") }
-                Text(tab.summary(isOn: isOn, changeCount: changes.count))
+                let summary = tab.summary(isOn: isOn, changeCount: changes.count)
+                (summary.map { Text($0) } ?? Text(verbatim: ""))
                     .font(SettingsRowMetrics.descriptionFont)
                     .settingsRowSecondary()
             }

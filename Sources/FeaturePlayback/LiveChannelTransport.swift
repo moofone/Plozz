@@ -2011,8 +2011,8 @@ extension LiveChannelOverlay {
             trackOptions.dialogEnhanceEnabled = enabled
             onControlActivity()
         }
-        actions.setVolumeBoost = { boost in
-            trackActions.setVolumeBoost(boost)
+        actions.setVolumeBoost = { boost, replacingSpatialAudio in
+            trackActions.setVolumeBoost(boost, replacingSpatialAudio)
             onControlActivity()
         }
         return actions

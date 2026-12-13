@@ -24,7 +24,7 @@ struct LiveTVChannelEntity: AppEntity {
     let id: String
     let name: String
 
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: .init(stringLiteral: name)) }
 
     init(_ item: LiveTVSiriSnapshot.Item) {
         id = item.id
@@ -61,7 +61,7 @@ struct LiveTVSmartGuideEntity: AppEntity {
     let id: String
     let name: String
 
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: .init(stringLiteral: name)) }
 
     init(_ item: LiveTVSiriSnapshot.Item) {
         id = item.id

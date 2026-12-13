@@ -28,6 +28,38 @@ public struct MediaRequestAudioActions {
     }
 }
 
+public extension MediaRequestAudio {
+    /// Menu and settings label; codec brands never enter the catalog.
+    var displayTitle: Text {
+        if let formatName { return Text(verbatim: formatName) }
+        return Text("Best Available")
+    }
+
+    /// Short form for the action pill or open request status.
+    var shortDisplayTitle: Text? {
+        shortFormatName.map { Text(verbatim: $0) }
+    }
+}
+
+public extension MediaRequestVideo {
+    /// The menu label names the default resolution in parentheses when known.
+    func displayTitle(defaultVideo: MediaRequestVideo?) -> Text {
+        let title = Text(self.title)
+        guard self == .bestAvailable, let defaultVideo else { return title }
+        return title + Text(verbatim: " (") + Text(defaultVideo.shortTitle ?? defaultVideo.title) + Text(verbatim: ")")
+    }
+}
+
+public extension MediaRequestAudioState {
+    /// The open request's resolution and audio format, e.g. “4K · Atmos”.
+    var requestedQualityText: Text? {
+        let video = requestedVideo?.shortTitle.map { Text($0) }
+        let audio = requested?.shortDisplayTitle
+        if let video, let audio { return video + Text(verbatim: " · ") + audio }
+        return video ?? audio
+    }
+}
+
 public extension EnvironmentValues {
     @Entry var mediaRequestAudio: MediaRequestAudioActions? = nil
 }

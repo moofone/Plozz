@@ -78,10 +78,10 @@ enum SonosTab: Hashable, CaseIterable {
     }
 
     /// The line under the headline for the current state of the profile.
-    func summary(isOn: Bool, changeCount: Int) -> LocalizedStringResource {
+    func summary(isOn: Bool, changeCount: Int) -> LocalizedStringResource? {
         if !isOn {
             switch self {
-            case .now: ""
+            case .now: nil
             case .movies: "Off. The speaker is left alone when a movie starts."
             case .tvShows: "Off. The speaker is left alone when an episode starts."
             case .otherVideo: "Off. The speaker is left alone when other video starts."
@@ -91,7 +91,7 @@ enum SonosTab: Hashable, CaseIterable {
             "Nothing is changed yet. Add a setting to begin."
         } else {
             switch self {
-            case .now: ""
+            case .now: nil
             case .movies: "Only what’s listed changes when a movie starts. It goes back afterwards, unless you changed it yourself."
             case .tvShows: "Only what’s listed changes when an episode starts. It goes back afterwards, unless you changed it yourself."
             case .otherVideo: "Only what’s listed changes when other video starts. It goes back afterwards, unless you changed it yourself."

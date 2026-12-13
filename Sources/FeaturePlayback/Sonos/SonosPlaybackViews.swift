@@ -172,14 +172,22 @@ public struct SonosVolumeToast: View {
                 parts.append(Text("Plozz sends it unchanged"))
             }
             if let nightLimit, let nightUntil {
-                parts.append(Text("Night until \(nightUntil), limit \(nightLimit)"))
+                parts.append(Text(
+                    "Night until \(nightUntil), limit \(nightLimit, format: .number)",
+                    comment: "Sonos Night toast. The first argument is the scheduled end time, the second is the maximum volume level."
+                ))
             }
             return parts
         case let .nightOn(_, nightSound, subLevel, volumeLimit):
             var parts: [Text] = []
             if nightSound { parts.append(Text("Night sound on")) }
             if let subLevel { parts.append(Text("Sub \(Self.signed(subLevel))")) }
-            if let volumeLimit { parts.append(Text("volume held at \(volumeLimit)")) }
+            if let volumeLimit {
+                parts.append(Text(
+                    "volume held at \(volumeLimit, format: .number)",
+                    comment: "Sonos Night toast detail. The argument is the maximum volume level."
+                ))
+            }
             return parts
         }
     }
@@ -187,8 +195,16 @@ public struct SonosVolumeToast: View {
     private var accessibilityText: Text {
         switch toast {
         case let .volume(room, level, isMuted, _, nightLimit, _):
-            let base = isMuted ? Text("\(room), muted, volume \(level)") : Text("\(room), volume \(level)")
-            if let nightLimit { return base + Text(", ") + Text("Night limit \(nightLimit)") }
+            let base = isMuted ? Text(
+                "\(room), muted, volume \(level, format: .number)",
+                comment: "VoiceOver label for a muted Sonos speaker. The first argument is the room name, the second is the volume level."
+            ) : sonosRoomVolumeLabel(room: room, level: level)
+            if let nightLimit {
+                return base + Text(verbatim: ", ") + Text(
+                    "Night limit \(nightLimit, format: .number)",
+                    comment: "VoiceOver detail appended to the Sonos volume status. The argument is the maximum volume level under the Night profile."
+                )
+            }
             return base
         case let .nightOn(until, _, _, _):
             return Text("Night on until \(until)")
@@ -199,6 +215,13 @@ public struct SonosVolumeToast: View {
     static func signed(_ value: Int) -> String {
         value > 0 ? "+\(value)" : value < 0 ? "\u{2212}\(-value)" : "0"
     }
+}
+
+private func sonosRoomVolumeLabel(room: String, level: Int) -> Text {
+    Text(
+        "\(room), volume \(level, format: .number)",
+        comment: "VoiceOver label for a Sonos speaker. The first argument is the room name, the second is the volume level."
+    )
 }
 
 private extension [Text] {
@@ -269,7 +292,7 @@ public struct SonosVolumeLine: View {
         .padding(.top, 8)
         .padding(.bottom, 12)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(room), volume \(level)"))
+        .accessibilityLabel(sonosRoomVolumeLabel(room: room, level: level))
     }
 }
 

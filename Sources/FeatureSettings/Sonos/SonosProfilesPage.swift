@@ -344,9 +344,10 @@ private struct SonosTableRows: View {
 
     private var header: some View {
         Button { model.setOn(!isOn, for: tab) } label: {
+            let summary = tab.summary(isOn: isOn, changeCount: changes.count)
             SonosHeaderLabel(
                 symbol: tab.symbol ?? "speaker.wave.2", title: Text(tab.headline),
-                subtitle: Text(tab.summary(isOn: isOn, changeCount: changes.count)), isOn: isOn)
+                subtitle: summary.map { Text($0) } ?? Text(verbatim: ""), isOn: isOn)
         }
         .buttonStyle(SonosRowStyle(isOpen: false, cornerRadius: 24, focusScale: 1.012))
         .focused($focus, equals: .header)
