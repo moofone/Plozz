@@ -12,8 +12,10 @@ final class PrototypeGuideBackingTests: XCTestCase {
         let rowsBottom: CGFloat = 1_000
         let (frame, radius) = PrototypeGuideBacking.placement(glass: glass, canvas: canvas, rowsBottom: rowsBottom)
         let padding = PrototypePlayingGlass.sheetPadding * glass.pixelScale
-        // Just above the ruler, which stays where the plain layout puts it.
-        XCTAssertEqual(frame.minY, glass.guideTop - glass.ui(PrototypePlayingGlass.rulerInset))
+        // Above the ruler, which stays where the plain layout puts it, with room over the filter heading at its start.
+        let headingTop = PrototypeGlassHeading.centerY(glass) - glass.ui(PrototypeGlassHeading.height) / 2
+        XCTAssertEqual(frame.minY, min(glass.guideTop - glass.ui(PrototypePlayingGlass.rulerInset),
+                                       headingTop - glass.ui(PrototypePlayingGlass.headingTopMargin)))
         XCTAssertEqual(glass.guideSheetDrop, 0)
         XCTAssertLessThan(frame.minY, glass.guideTop)
         // Round the plates and programmes, ending the gap under the last row.

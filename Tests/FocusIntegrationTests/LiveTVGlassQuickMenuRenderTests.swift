@@ -56,7 +56,7 @@ final class LiveTVGlassQuickMenuRenderTests: XCTestCase {
         for state in states {
             let (window, previous) = try await makeWindow()
             let layout = LiveTVGlassQuickMenuLayout(
-                entries: state.entries, headingWidth: LiveTVGlassQuickMenuLayout.headingWidth(title: state.headingTitle, count: state.headingCount),
+                entries: state.entries, headingWidth: LiveTVGlassQuickMenuLayout.headingWidth(title: state.headingTitle),
                 caption: "Updated 6:41 PM")
             let top = layout.top(headingCenter: Self.headingCenter)
             let host = UIHostingController(rootView: RenderFixture(state: state, layout: layout, top: top))
@@ -163,7 +163,7 @@ private struct RenderFixture: View {
             }
             LiveTVGlassQuickMenu(
                 entries: state.entries,
-                headingWidth: LiveTVGlassQuickMenuLayout.headingWidth(title: state.headingTitle, count: state.headingCount),
+                headingWidth: LiveTVGlassQuickMenuLayout.headingWidth(title: state.headingTitle),
                 caption: "Updated 6:41 PM",
                 initialFocusID: state.focusID,
                 onSelect: { _ in },

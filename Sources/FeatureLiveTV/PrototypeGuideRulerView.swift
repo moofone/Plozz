@@ -277,7 +277,8 @@ final class PrototypeGuideRulerView: UIView {
         let cellX = configuration.isRTL ? contentWidth - CGFloat(tick + 1) * tw : CGFloat(tick) * tw
         let labelX = configuration.isRTL ? cellX : cellX + inset
         label.frame = CGRect(x: labelX, y: 0, width: max(1, tw - inset), height: bounds.height)
-        label.alpha = lead == nil ? 0 : 1
+        let isLeading = PrototypeGuideCellMetrics.isLeadingRulerLabel(offset: value, tickX: CGFloat(tick) * tw, tickWidth: tw)
+        label.alpha = lead == nil || isLeading ? 0 : 1
     }
 
     // MARK: Labels

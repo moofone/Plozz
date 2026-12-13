@@ -162,10 +162,12 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         row("\(name) hero text left", mockup: mockup.titleLeft, app: title.minX)
         let titleLine = try XCTUnwrap(pixels.ink(in: CGRect(x: 960, y: 0, width: 960, height: watch.minY - 4), above: 200))
         _ = titleLine
-        let heading = try XCTUnwrap(pixels.ink(in: CGRect(x: 40, y: 200, width: 460, height: 140)), "heading")
+        // The Smart Guide's name sits in the guide's top-left, on the time row, below the hero's buttons.
+        let centre = PrototypeGlassHeading.centerY(glass)
+        let heading = try XCTUnwrap(
+            pixels.ink(in: CGRect(x: 40, y: max(watch.maxY + 4, centre - 60), width: 460, height: 120)), "heading")
         row("\(name) heading name left", mockup: mockup.headingLeft, app: heading.minX)
-        // Owner's call over the mockup's lower pill: the heading sits on Watch's line, centred with it.
-        row("\(name) heading centre y (Watch's)", mockup: watch.midY, app: heading.midY)
+        row("\(name) heading centre y (the time row's)", mockup: centre, app: heading.midY)
         writeTable("hero-\(name)")
         table = []
     }
@@ -216,8 +218,9 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
         // [ruler top, row 0 top, pitch, plate x, plate width, row height, first cell x] from the mockup DOM.
         let expected: [(LiveTVGlassLayout, String, [CGFloat])] = [
             (.hd1080, "1080", [358, 424, 92, 92, 204, 82, 308]),
-            // 4K: the mockup's ruler and first row, lowered with the whole hero-and-guide block (`uhdBlockDrop`).
-            (.uhd4K, "4K", [322.5 + LiveTVGlassLayout.uhdBlockDrop, 370.5 + LiveTVGlassLayout.uhdBlockDrop, 69, 79.5, 157.5, 61.5, 244.5])]
+            // 4K: the mockup's ruler and first row, lowered with the whole hero-and-guide block (`uhdBlockDrop`); the first
+            // row sits 16.5 pt (22 × 0.75) lower for the time row raised to the Smart Guide heading's height.
+            (.uhd4K, "4K", [322.5 + LiveTVGlassLayout.uhdBlockDrop, 387 + LiveTVGlassLayout.uhdBlockDrop, 69, 79.5, 157.5, 61.5, 244.5])]
         for (glass, name, mockup) in expected {
             LiveTVGlassLayout.override = glass
             let layout = PrototypePreviewLayout(size: canvas, navigationInset: 64, hidesSidebar: true, glass: glass)

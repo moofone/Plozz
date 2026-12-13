@@ -16,7 +16,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         let l = LiveTVGlassLayout.uhd4K
         let table: [(String, CGFloat, CGFloat)] = [
             ("rowH", l.rowHeight, 82), ("rowGap", l.rowGap, 10), ("cg", l.cellGap, 10), ("cellR", l.cellRadius, 24),
-            ("rulerH", l.rulerHeight, 50), ("ruler to first row", l.rulerRowGap, 14), ("plateW (+8, as appleScreen)", l.plateWidth, 202 + 8),
+            ("rulerH (the mockup's 50, raised to hold the filter heading)", l.rulerHeight, 72), ("ruler to first row", l.rulerRowGap, 14), ("plateW (+8, as appleScreen)", l.plateWidth, 202 + 8),
             ("fsCell", l.cellFontSize, 28), ("fsRuler", l.rulerFontSize, 24)]
         for (name, value, mockup) in table { XCTAssertEqual(value, mockup * u, accuracy: 0.001, name) }
         // The plate scales its parts by rowHeight / 82, so the reference values give pPad 8 and logoPad 22 once scaled.

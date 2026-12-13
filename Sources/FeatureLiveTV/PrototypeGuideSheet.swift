@@ -29,8 +29,8 @@ enum PrototypePlayingGlass {
     }
     /// Liquid Glass's lit edge on the guide sheet: a soft white glow just inside the rim, brighter along the top than the bottom,
     /// so the outside edges read lighter than the middle. Drawn on both styles; Reduce Transparency keeps the plain sheet.
-    static let edgeSheenTopOpacity = 0.12
-    static let edgeSheenBottomOpacity = 0.06
+    static let edgeSheenTopOpacity = 0.07
+    static let edgeSheenBottomOpacity = 0.035
     /// How far in from the rim the glow reaches, in points.
     static let edgeSheenWidth: CGFloat = 18
     /// The panels' 1 pt rim, `PanelGlassBackground`'s `.white.opacity(0.12)` (FeaturePlayback/PlayerControlsSupport.swift).
@@ -45,8 +45,8 @@ enum PrototypePlayingGlass {
     static let rulerShortening: CGFloat = 14
     /// The sheet ends this far above the screen's bottom edge, as `ui(n)`, or at the last row that fits (mockup `H - z(28) - sheetGapB`).
     static let bottomMargin: CGFloat = 28
-    /// The heading pill's bottom edge below the hero block's bottom, in px: none, so it sits on Watch's line.
-    static let headingDrop: CGFloat = 0
+    /// The room between the sheet's top edge and the filter heading on its time row, as `ui(n)`.
+    static let headingTopMargin: CGFloat = 14
 
     /// The cell fills, a touch lighter than `ThemePalette.dark`'s (fill 11%, fillSubtle 6%) so they read as glass; the ink tiers of
     /// Plozz's player chrome (secondary 60%, tertiary 36%), and the focus card.
@@ -245,7 +245,10 @@ struct PrototypeGuideBacking: View {
     static func placement(glass: LiveTVGlassLayout, canvas: CGSize, rowsBottom: CGFloat?) -> (frame: CGRect, cornerRadius: CGFloat) {
         let padding = PrototypePlayingGlass.sheetPadding * glass.pixelScale
         let radius = glass.cellRadius + padding
-        let top = glass.guideTop - glass.ui(PrototypePlayingGlass.rulerInset)
+        // Above the ruler, and far enough above the filter heading at its start to hold it.
+        let headingTop = PrototypeGlassHeading.centerY(glass) - glass.ui(PrototypeGlassHeading.height) / 2
+        let top = min(glass.guideTop - glass.ui(PrototypePlayingGlass.rulerInset),
+                      headingTop - glass.ui(PrototypePlayingGlass.headingTopMargin))
         // From the plates' leading edge less the gap, to the programmes' trailing edge plus it.
         let left = glass.leadingInset - padding
         let right = canvas.width - glass.trailingInset - glass.cellGap + padding

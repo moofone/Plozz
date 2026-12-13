@@ -78,7 +78,8 @@ struct LiveTVGlassQuickMenu: View {
         .frame(width: layout.width, height: height, alignment: .topLeading)
         .clipped()
         .mask(alignment: .top) { fade(overflows: layout.contentHeight > height) }
-        .liveTVGlassSurface(cornerRadius: LiveTVGlassQuickMenuLayout.cornerRadius)
+        // Plain, bright Liquid Glass (no dark tint): over the guide with nothing playing, over the bare picture while one plays.
+        .liveTVGlassSurface(cornerRadius: LiveTVGlassQuickMenuLayout.cornerRadius, tinted: false)
         .animation(.easeOut(duration: 0.2), value: scroll)
         .focusSection()
         .onMoveCommand { direction in

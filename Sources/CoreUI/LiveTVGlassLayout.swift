@@ -96,7 +96,7 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
 
     /// The 4K guide layout in 1920×1080 pt (every 2560-space value × 0.75, and `z(n)` = round(n × 1.2) × 0.75):
     /// rowH 82 (tuned up from the mockup's 74 for one fewer visible row: 10 browsing / 9 on the playing sheet), rowGap 10, cg 10,
-    /// cellR 24, rulerH 50, plateW 202 + 8 (the mockup's 250 + 8, 48 narrower), numW 49, pPad 8, logoPad 22, fsCell 27, fsRuler 24, win 180,
+    /// cellR 24, rulerH 72 (the mockup's 50, raised to the filter heading's height, which now sits at the start of the time row), plateW 202 + 8 (the mockup's 250 + 8, 48 narrower), numW 49, pPad 8, logoPad 22, fsCell 27, fsRuler 24, win 180,
     /// LX = PX + cg (the rail is hidden, so both sides match), PX 96, hb z(330), gy − hb z(28), the heading at LX + pPad − z(22),
     /// the panel 760 wide and 40 from the edges.
     public static let uhd4K: LiveTVGlassLayout = {
@@ -107,7 +107,7 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
         let leading = sideMargin(trailingInset: 96 * u, cellGap: 10 * u)
         return LiveTVGlassLayout(
             rowHeight: row, rowGap: 10 * u, cellGap: 10 * u, cellRadius: 24 * u,
-            rulerHeight: 50 * u, rulerRowGap: 14 * u, rulerFontSize: 24 * u, plateWidth: (202 + 8) * u,
+            rulerHeight: 72 * u, rulerRowGap: 14 * u, rulerFontSize: 24 * u, plateWidth: (202 + 8) * u,
             plateLeadingInset: 8 * u / referenceScale,
             plateLogoTrailingInset: 22 * u / referenceScale, cellFontSize: 28 * u, windowMinutes: 180,
             leadingInset: leading, trailingInset: 96 * u, heroBlockBottom: z(330) * u + uhdBlockDrop, heroBottomGap: z(28) * u,

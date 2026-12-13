@@ -333,17 +333,15 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
         entries.first(where: \.isSelected)?.id ?? entries.first?.id
     }
 
-    /// The heading pill's width as the guide draws it (title, count, chevron, padding), for sizing the sheet over it.
-    static func headingWidth(title: String, count: String) -> CGFloat {
+    /// The heading pill's width as the guide draws it (name, chevron, padding), for sizing the sheet over it.
+    static func headingWidth(title: String) -> CGFloat {
         #if os(tvOS)
-        // One line: the name, the count beside it, then the chevron.
+        // One line: the name, then the chevron.
         let name = LiveTVGlassTextMeasure.width(title, size: PrototypeGlassHeading.fontSize, weight: .bold)
-        let number = LiveTVGlassTextMeasure.width(count, size: PrototypeGlassHeading.countFontSize, weight: .medium)
-        return (2 * PrototypeGlassHeading.horizontalPadding + name + PrototypeGlassHeading.countGap + number
+        return (2 * PrototypeGlassHeading.horizontalPadding + name
             + PrototypeGlassHeading.chevronGap + PrototypeGlassHeading.chevronSize).rounded(.up)
         #else
-        (2 * 22 + LiveTVGlassTextMeasure.width(title, size: 28, bold: true) + 10
-            + LiveTVGlassTextMeasure.width(count, size: 22, bold: false) + 4 + 21).rounded(.up)
+        (2 * 22 + LiveTVGlassTextMeasure.width(title, size: 28, bold: true) + 4 + 21).rounded(.up)
         #endif
     }
 }

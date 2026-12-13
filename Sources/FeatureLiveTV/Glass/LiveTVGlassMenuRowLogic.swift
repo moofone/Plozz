@@ -46,11 +46,14 @@ struct LiveTVMenuRowNavigation: Equatable, Sendable {
 
     /// R1 Left from the heading: sidebar. R2 Left/Right along the row, skipping hidden stops; Right on the last stop (Info) stays.
     /// R3 Right from the heading crosses to Watch, or to the first visible hero button when there is no Watch; Left from Watch is
-    /// the heading. R4 Down: the guide. R5 Up: nothing.
+    /// the heading. R4 Down: the guide. R5 Up: from the heading (at the start of the guide's time row, below the hero) the same as
+    /// Right; from the hero's buttons nothing.
     func move(from item: LiveTVMenuRowItem, _ direction: Direction) -> Move {
         guard let index = items.firstIndex(of: item) else { return .native }
         switch direction {
-        case .up: return .stay
+        case .up:
+            let next = items.index(after: index)
+            return item == .heading && next < items.endIndex ? .focus(items[next]) : .stay
         case .down: return .returnToGuide
         case .leading:
             if index > items.startIndex { return .focus(items[items.index(before: index)]) }

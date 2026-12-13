@@ -793,7 +793,7 @@ enum PrototypeSheet: Identifiable {
 
 extension EnvironmentValues {
     /// Settings > Live TV > Guide > Guide density, for the glass guide's programme cells.
-    @Entry var liveTVGuideDensity: LiveTVGuideDensity = .normal
+    @Entry var liveTVGuideDensity: LiveTVGuideDensity = .dense
 }
 
 extension LiveTVGuideDensity {

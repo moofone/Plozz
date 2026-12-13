@@ -7,6 +7,8 @@ import SwiftUI
 /// and an opaque dark fill when transparency is reduced. Every caller gets it; the blurred material is only the pre-tvOS 26 fallback.
 struct LiveTVGlassSurface: ViewModifier {
     let cornerRadius: CGFloat
+    /// Plozz's dark panel tint. The Smart Guide list is plain, bright Liquid Glass instead (`tinted: false`).
+    var tinted = true
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
     @Environment(\.plozzReducePanelGlass) private var reducePanelGlass
 
@@ -25,7 +27,7 @@ struct LiveTVGlassSurface: ViewModifier {
         } else if #available(tvOS 26.0, *) {
             // Plozz's dark panel glass, the same as the guide's sheet and the hero (mockup `.screen.pz .panel.lg`): `.regular` tinted
             // black 40% under a 1 pt white 12% rim.
-            PlayerNativeGlassSurface(shape, glass: .regular.tint(.black.opacity(PrototypePlayingGlass.panelTintOpacity)))
+            PlayerNativeGlassSurface(shape, glass: tinted ? .regular.tint(.black.opacity(PrototypePlayingGlass.panelTintOpacity)) : .regular)
                 .overlay { shape.strokeBorder(.white.opacity(PrototypePlayingGlass.rimOpacity), lineWidth: 1) }
         } else {
             // The mockup's `.screen .panel.lg`: the picture behind blurred and deepened, a top-lit gradient of white over it and a
@@ -43,8 +45,8 @@ struct LiveTVGlassSurface: ViewModifier {
 }
 
 extension View {
-    func liveTVGlassSurface(cornerRadius: CGFloat) -> some View {
-        modifier(LiveTVGlassSurface(cornerRadius: cornerRadius))
+    func liveTVGlassSurface(cornerRadius: CGFloat, tinted: Bool = true) -> some View {
+        modifier(LiveTVGlassSurface(cornerRadius: cornerRadius, tinted: tinted))
     }
 }
 

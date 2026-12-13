@@ -225,7 +225,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var glassCellFrame = CGRect.zero
     /// Settings → Live TV → Filter channels by: Smart Guides (default) or the provider's groups in the filter list.
     @State private var channelFilterStyle = LiveTVChannelFilterStyle.favouriteFilters
-    @State private var guideDensity = LiveTVGuideDensity.normal
+    @State private var guideDensity = LiveTVGuideDensity.dense
     @Environment(\.themePalette) private var palette
     @Environment(\.plozzNavigationContentInset) private var navigationInset
     /// The preparation whose picture is on screen, as the player last reported it.
@@ -2811,7 +2811,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             // Laid out in 1080p units and drawn scaled, like the tray. It opens where the tray's heading was: its "‹ title" row takes
             // the heading's place, 14 pt (1080p) above the pill (mockup `y = head.top − 14`), at the tray's top.
             let scale = glassLayout.uiScale
-            let top = (glassLayout.heroBlockBottom - glassLayout.ui(54.5)) / scale
+            let top = (PrototypeGlassHeading.centerY(glassLayout) - glassLayout.ui(54.5 - PrototypeGlassHeading.height / 2)) / scale
             let size = LiveTVGlassFavouriteFiltersPlan.size(rowCount: model.favoriteFilterList.count, maxHeight: canvas.height / scale - top - 30)
             LiveTVGlassUnitScale(scale: scale) {
                 LiveTVGlassFavouriteFiltersPage(
@@ -3064,14 +3064,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
     }
 
-    /// The heading capsule's centre, above the hero block's bottom (1080p): above its count line, which ends on the buttons' line.
-    private static var glassHeadingCenterAboveHeroBottom: CGFloat {
-        PrototypeGlassHeading.centerAboveButtonsBottom - PrototypeGlassHero.headingDrop
-    }
-
     private var glassQuickMenuHeadingWidth: CGFloat {
-        LiveTVGlassQuickMenuLayout.headingWidth(
-            title: glassHeadingTitle, count: LiveTVMenuRowHeading.count(model.visibleChannels.count))
+        LiveTVGlassQuickMenuLayout.headingWidth(title: glassHeadingTitle)
     }
 
     private var glassQuickMenuLayout: LiveTVGlassQuickMenuLayout {
@@ -3107,7 +3101,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         let menuScale = glassLayout.uiScale
         let entries = glassQuickMenuEntries
         let layout = glassQuickMenuLayout
-        let top = layout.top(headingCenter: glassLayout.heroBlockBottom / menuScale - Self.glassHeadingCenterAboveHeroBottom)
+        let top = layout.top(headingCenter: PrototypeGlassHeading.centerY(glassLayout) / menuScale)
         let height = layout.height(available: canvas.height / menuScale - top - LiveTVGlassQuickMenuLayout.bottomMargin)
         let optionsRowID: String? = if case let .filterOptions(rowID) = glassPresentation { rowID } else { nil }
         let movingRowID: String? = if case let .filterMove(rowID) = glassPresentation { rowID } else { nil }

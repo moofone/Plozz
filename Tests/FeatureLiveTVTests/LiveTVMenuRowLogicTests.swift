@@ -1,3 +1,4 @@
+import CoreUI
 import FeatureLiveTVCore
 import XCTest
 @testable import FeatureLiveTV
@@ -65,9 +66,15 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
         for item in row.items { XCTAssertEqual(row.move(from: item, .down), .returnToGuide, "\(item)") }
     }
 
-    func testR5UpDoesNothingOnEveryStop() {
+    func testR5UpFromTheHeadingGoesToWatchAndDoesNothingOnTheHerosButtons() {
         let row = row()
-        for item in row.items { XCTAssertEqual(row.move(from: item, .up), .stay, "\(item)") }
+        // The heading sits on the guide's time row, below and left of the hero: Up reaches Watch, as Right does.
+        XCTAssertEqual(row.move(from: .heading, .up), .focus(.watch))
+        XCTAssertEqual(row.move(from: .heading, .up), row.move(from: .heading, .trailing))
+        for item in row.items where item != .heading { XCTAssertEqual(row.move(from: item, .up), .stay, "\(item)") }
+        // Alone (no channel), Up from the heading has nowhere to go.
+        let alone = LiveTVMenuRowNavigation(items: [.heading], canOpenSidebar: true)
+        XCTAssertEqual(alone.move(from: .heading, .up), .stay)
     }
 
     func testAStopOutsideTheRowIsLeftToTheFocusEngine() {
@@ -177,20 +184,52 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
     }
 
     #if os(tvOS)
-    func testTheHeadingIsOneLineOfNameCountAndChevron() {
+    func testTheHeadingIsOneLineOfNameAndChevron() {
         let name = LiveTVGlassTextMeasure.width("My Channels", size: PrototypeGlassHeading.fontSize, weight: .bold)
-        let count = LiveTVGlassTextMeasure.width("9.6k", size: PrototypeGlassHeading.countFontSize, weight: .medium)
-        XCTAssertEqual(LiveTVGlassQuickMenuLayout.headingWidth(title: "My Channels", count: "9.6k"),
-                       (2 * PrototypeGlassHeading.horizontalPadding + name + PrototypeGlassHeading.countGap + count
+        XCTAssertEqual(LiveTVGlassQuickMenuLayout.headingWidth(title: "My Channels"),
+                       (2 * PrototypeGlassHeading.horizontalPadding + name
                         + PrototypeGlassHeading.chevronGap + PrototypeGlassHeading.chevronSize).rounded(.up))
-        // A longer count widens it.
-        XCTAssertGreaterThan(LiveTVGlassQuickMenuLayout.headingWidth(title: "TV", count: "120k"),
-                             LiveTVGlassQuickMenuLayout.headingWidth(title: "TV", count: "9"))
-        // It sits in the buttons' row: the name a little larger than Watch's type, the count smaller than the name.
+        // A longer name widens it.
+        XCTAssertGreaterThan(LiveTVGlassQuickMenuLayout.headingWidth(title: "French Kids and Family"),
+                             LiveTVGlassQuickMenuLayout.headingWidth(title: "Canada"))
+        // Watch's height; the name a little larger than Watch's type; the chevron darker than the hero's secondary words.
         XCTAssertEqual(PrototypeGlassHeading.height, PrototypeGlassHero.buttonHeight)
         XCTAssertGreaterThan(PrototypeGlassHeading.fontSize, PrototypeGlassHero.buttonFontSize)
-        XCTAssertLessThan(PrototypeGlassHeading.countFontSize, PrototypeGlassHeading.fontSize)
+        XCTAssertLessThan(PrototypeGlassHeading.chevronOpacity, PrototypeGlassHero.buttonSecondaryOpacity)
         XCTAssertLessThanOrEqual(PrototypeGlassHeading.fontSize * 1.2, PrototypeGlassHeading.height)
+    }
+
+    /// The heading sits at the start of the guide's time row, centred on it, inside the sheet, and may run on to just before the
+    /// second time label (the first is left out).
+    func testTheHeadingSitsOnTheGuidesTimeRowInsideTheSheet() {
+        for glass in [LiveTVGlassLayout.hd1080, .uhd4K] {
+            let center = PrototypeGlassHeading.centerY(glass)
+            XCTAssertEqual(center, glass.guideTop + glass.rulerHeight / 2)
+            let height = glass.ui(PrototypeGlassHeading.height)
+            XCTAssertEqual(glass.heroBlockBottom + PrototypeGlassHero.headingDropPoints(glass), center + height / 2, accuracy: 0.001)
+            let sheet = PrototypeGuideBacking.placement(glass: glass, canvas: CGSize(width: 1_920, height: 1_080), rowsBottom: 1_000).frame
+            XCTAssertLessThanOrEqual(sheet.minY, center - height / 2 - glass.ui(PrototypePlayingGlass.headingTopMargin) + 0.001)
+            // Clear of the first row, even scaled up by focus.
+            let firstRow = glass.guideTop + glass.rulerHeight + glass.rulerRowGap
+            XCTAssertLessThan(center + height * 1.07 / 2, firstRow)
+            // Wider than the logo column, short of the second time label.
+            let width = PrototypeGlassHeading.maxWidth(glass)
+            XCTAssertGreaterThan(width, glass.plateWidth)
+            let timelineX = glass.leadingInset + glass.plateWidth + glass.cellGap
+            let secondLabelX = timelineX + (1_920 - glass.trailingInset - timelineX) * 1_800 / glass.windowSeconds
+                + PrototypeLayout.rulerLabelInset
+            XCTAssertLessThan(glass.headingLeadingX + width, secondLabelX)
+        }
+    }
+
+    /// The time whose half hour holds the timeline's leading edge is left out; the next one shows.
+    func testTheFirstTimeLabelIsLeftOut() {
+        XCTAssertTrue(PrototypeGuideCellMetrics.isLeadingRulerLabel(offset: 0, tickX: 0, tickWidth: 400))
+        XCTAssertFalse(PrototypeGuideCellMetrics.isLeadingRulerLabel(offset: 0, tickX: 400, tickWidth: 400))
+        // Paged part-way into a half hour, that half hour's time is the one left out.
+        XCTAssertTrue(PrototypeGuideCellMetrics.isLeadingRulerLabel(offset: 650, tickX: 400, tickWidth: 400))
+        XCTAssertFalse(PrototypeGuideCellMetrics.isLeadingRulerLabel(offset: 650, tickX: 800, tickWidth: 400))
+        XCTAssertFalse(PrototypeGuideCellMetrics.isLeadingRulerLabel(offset: 650, tickX: 0, tickWidth: 400))
     }
     #endif
 
