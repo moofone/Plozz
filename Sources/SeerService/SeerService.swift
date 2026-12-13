@@ -92,6 +92,7 @@ public final class SeerService {
     @ObservationIgnored private var requestAudioPicks: [String: MediaRequestAudio] = [:]
     /// Per-title resolution picks for the next request, keyed like the audio picks.
     @ObservationIgnored private var requestVideoPicks: [String: MediaRequestVideo] = [:]
+    @ObservationIgnored private var personalTitleCache: SeerPersonalTitleCache?
 
     private struct ServerCache {
         let revision: UUID
@@ -1497,6 +1498,14 @@ public final class SeerService {
                     ? verifiedPermissions.map(SeerPermission.allowsRequestOptions) ?? false
                     : identity == .admin && activeConfig.session == nil
                 guard mayChoose else { return .failure(.noPermission) }
+            }
+            // A transport or server failure after the POST can conceal a committed request.
+            var mayHaveChanged = true
+            defer {
+                if mayHaveChanged, activeRevision == connectionRevision {
+                    personalRequestsRevision &+= 1
+                    NotificationCenter.default.post(name: .personalRequestsDidChange, object: nil)
+                }
             }
             let result = try await activeClient.createRequest(body, actingUserID: actingUserID)
             synchronizeProfile()

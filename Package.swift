@@ -274,7 +274,7 @@ let package = Package(
         // 7.77.0 + live fast join (`liveFastJoin`) and H.264 hardware decode: the plozz-7.77.0-live-perf pin from upstream #554.
         localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves"]) } ?? .package(
             url: "https://github.com/moofone/AetherEngine",
-            revision: "a70dab0920f075a06a038bbb749dfb841e156ffd",
+            revision: "b76d5d580a7b02584d1ec3b26523f9e66b56089c",
             traits: ["DolbyVisionFelCurves"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n8.1.x media libraries) and LibDovi (Dolby Vision

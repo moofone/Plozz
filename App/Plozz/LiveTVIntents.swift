@@ -187,62 +187,11 @@ struct ShowMyLiveTVChannelsIntent: AppIntent {
 
 // MARK: - Siri phrases
 
-struct PlozzShortcuts: AppShortcutsProvider {
-    static var appShortcuts: [AppShortcut] {
-        AppShortcut(
-            intent: WatchLiveTVChannelIntent(),
-            phrases: [
-                "Watch \(\.$channel) in \(.applicationName)",
-                "Watch \(\.$channel) on \(.applicationName)",
-                "Play \(\.$channel) in \(.applicationName)",
-                "Put on \(\.$channel) in \(.applicationName)",
-                "Tune \(.applicationName) to \(\.$channel)"
-            ],
-            shortTitle: "Watch Channel",
-            systemImageName: "tv"
-        )
-        AppShortcut(
-            intent: OpenLiveTVSmartGuideIntent(),
-            phrases: [
-                "Show \(\.$target) in \(.applicationName)",
-                "Open \(\.$target) in \(.applicationName)",
-                "Load \(\.$target) in \(.applicationName)"
-            ],
-            shortTitle: "Open Smart Guide",
-            systemImageName: "line.3.horizontal.decrease.circle"
-        )
-        AppShortcut(
-            intent: SearchLiveTVIntent(),
-            phrases: [
-                "Search \(.applicationName)",
-                "Search in \(.applicationName)",
-                "Search Live TV in \(.applicationName)",
-                "Find something to watch in \(.applicationName)",
-                "Find something to watch \(\.$when) in \(.applicationName)",
-                "Search \(.applicationName) for what's on \(\.$when)",
-                "What's on \(\.$when) in \(.applicationName)"
-            ],
-            shortTitle: "Search Live TV",
-            systemImageName: "magnifyingglass"
-        )
-        AppShortcut(
-            intent: ShowMyLiveTVChannelsIntent(),
-            phrases: [
-                "Show my channels in \(.applicationName)",
-                "Open Live TV in \(.applicationName)",
-                "Open the guide in \(.applicationName)"
-            ],
-            shortTitle: "My Channels",
-            systemImageName: "list.bullet.rectangle"
-        )
-    }
-}
-
 enum LiveTVSiriPhrases {
     /// Siri learns channel and Smart Guide names from the suggested entities; tell it when they change.
     @MainActor
     static func install() {
-        LiveTVSiriSnapshotStore.didSave = { PlozzShortcuts.updateAppShortcutParameters() }
-        PlozzShortcuts.updateAppShortcutParameters()
+        LiveTVSiriSnapshotStore.didSave = { PlozzVideoShortcuts.updateAppShortcutParameters() }
+        PlozzVideoShortcuts.updateAppShortcutParameters()
     }
 }

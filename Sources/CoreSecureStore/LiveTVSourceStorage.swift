@@ -4,7 +4,7 @@ public enum LiveTVSourceStorage {
     /// Inject into the indexed catalog from the app composition layer.
     /// Only keys, identity associations and mapping overrides belong here.
     public static func catalogSecrets() -> any SecureStoring {
-        KeychainStore(service: KeychainStore.liveTVCatalogService)
+        KeychainStore(service: "com.plozz.liveTV.catalog")
     }
 
     /// Explicit household erasure, including source data for profiles not loaded here.
