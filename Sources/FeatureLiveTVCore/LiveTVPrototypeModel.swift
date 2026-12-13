@@ -3,6 +3,7 @@ import CoreNetworking
 import Foundation
 import MetadataKit
 import Observation
+import os
 
 public enum LiveTVPrototypeSource: String, Codable, CaseIterable, Identifiable, Sendable {
     case iptv
@@ -101,8 +102,12 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
     public var categories: [String] { groups?.isEmpty == false ? (groups ?? []) : [category] }
     public var configuredSourceID: String? { playlistSourceID }
     public var organizationMetadata: LiveTVChannelOrganizationMetadata? {
+        organizationMetadata(values: Self.metadataValues)
+    }
+
+    fileprivate func organizationMetadata(values: (String?) -> [String]) -> LiveTVChannelOrganizationMetadata? {
         guard source == .iptv else { return nil }
-        return .init(sourceID: configuredSourceID, categories: categories, countries: countries, languages: languages)
+        return .init(sourceID: configuredSourceID, categories: categories, countries: values(country), languages: values(language))
     }
 
     public init(
@@ -2349,6 +2354,30 @@ public final class LiveTVPrototypeModel {
         // Tags are derived from the provider's name (once per catalog build, off the main actor), and the name loses
         // what became a tag.
         let builtAt = Date()
+        // Zone inference needs the whole source, but each row can then be derived independently.
+        // Keep the same clock across chunks and join in input order, not completion order.
+        let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, channels.count / 4_096)
+        guard workers > 1 else {
+            return namedRows(channels[...], overrides: channelOverrides, eventZones: eventZones, builtAt: builtAt)
+        }
+        let chunks = OSAllocatedUnfairLock(initialState: [[LiveTVPrototypeChannel]](repeating: [], count: workers))
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            let start = channels.count * worker / workers
+            let end = channels.count * (worker + 1) / workers
+            let rows = namedRows(channels[start..<end], overrides: channelOverrides, eventZones: eventZones, builtAt: builtAt)
+            chunks.withLock { $0[worker] = rows }
+        }
+        var result: [LiveTVPrototypeChannel] = []
+        result.reserveCapacity(channels.count)
+        for chunk in chunks.withLock({ $0 }) { result.append(contentsOf: chunk) }
+        return result
+    }
+
+    private nonisolated static func namedRows(
+        _ channels: ArraySlice<LiveTVPrototypeChannel>, overrides channelOverrides: [String: LiveTVChannelMetadataOverride],
+        eventZones: (candidates: Set<String>, zones: [String?: TimeZone]), builtAt: Date
+    ) -> [LiveTVPrototypeChannel] {
+        var loopGroups: [String: Bool] = [:]
         return channels.compactMap { channel -> LiveTVPrototypeChannel? in
             let value = channelOverrides[channel.id]
             var name = channel.name
@@ -2363,8 +2392,8 @@ public final class LiveTVPrototypeModel {
                         name: channel.name, groups: channel.categories,
                         timeZone: eventZones.zones[channel.playlistSourceID] ?? .current)
                     : nil
-                loopTitle = eventSlot == nil
-                    ? LiveTVChannelKind.showLoopTitle(name: channel.name, groups: channel.categories, includingActors: true) : nil
+                loopTitle = eventSlot == nil ? LiveTVChannelKind.catalogLoopTitle(
+                    name: channel.name, groups: channel.categories, loopGroups: &loopGroups) : nil
                 let split = IPTVChannelName.split(channel.name, groups: channel.categories)
                 tags = split.tags
                 name = split.name
@@ -2532,7 +2561,13 @@ public final class LiveTVPrototypeModel {
                 normalizedNames[category] = value
                 return value
             }
+            var strictlyNumbered = sort == .channelNumber
+            var previousNumber = Int.min
             for channel in channels where !hiddenChannelIDs.contains(channel.id) {
+                if strictlyNumbered {
+                    strictlyNumbered = channel.number > previousNumber
+                    previousNumber = channel.number
+                }
                 if channel.eventSlot == nil { lineup += 1 }
                 guard isEligibleIgnoringEvents(channel) else { continue }
                 if let slot = channel.eventSlot {
@@ -2553,6 +2588,13 @@ public final class LiveTVPrototypeModel {
             counts = Dictionary(uniqueKeysWithValues: eligibleCategories.map {
                 ($0, normalizedCounts[normalizedName($0), default: 0])
             })
+            // The count pass has already checked every eligibility predicate. Reuse the
+            // original storage only if no row was excluded and no tie needs the ID sort.
+            if strictlyNumbered, total == channels.count, !eventsMode, selectedCategory == nil, normalizedQuery.isEmpty {
+                return FilteredCatalog(
+                    channels: channels, categories: [], categoryCounts: counts, totalCount: total,
+                    lineupCount: lineup, activeEventCount: activeEvents, candidatesExamined: channels.count)
+            }
         }
 
         var foldedCategoryText: [String: String] = [:]
@@ -2738,8 +2780,20 @@ public final class LiveTVPrototypeModel {
         var countryValues = organization.region.countries
         var languageValues = organization.region.languages
         var categoryKeys: [String: [String: String]] = [:]
+        // Provider rows repeat the same region lists. Split and normalize each distinct
+        // list once; the visibility and favorite rules still run per channel.
+        var regions: [String: [String]] = [:]
+        func values(_ raw: String?) -> [String] {
+            guard let raw else { return [] }
+            if let cached = regions[raw] { return cached }
+            let parsed = LiveTVPrototypeChannel.metadataValues(raw)
+            regions[raw] = parsed
+            return parsed
+        }
+        var countries = Set<String>()
+        var languages = Set<String>()
         for channel in channels {
-            let metadata = channel.organizationMetadata
+            let metadata = channel.organizationMetadata(values: values)
             let sourceKey = channel.configuredSourceID ?? ""
             let categoryIDs: [String] = metadata?.categories.map { name in
                 if let id = categoryKeys[sourceKey]?[name] { return id }
@@ -2758,8 +2812,8 @@ public final class LiveTVPrototypeModel {
             if organization.isCategoryFavorite(channelID: channel.id, metadata: metadata, categoryIDs: categoryIDs) {
                 favorites.insert(channel.id)
             }
-            countryValues.formUnion(metadata.countries.map(LiveTVRegionMetadata.country))
-            languageValues.formUnion(metadata.languages.map(LiveTVRegionMetadata.language))
+            countries.formUnion(metadata.countries)
+            languages.formUnion(metadata.languages)
             var seen = Set<String>()
             for (name, id) in zip(metadata.categories, categoryIDs) {
                 guard seen.insert(id).inserted else { continue }
@@ -2773,6 +2827,8 @@ public final class LiveTVPrototypeModel {
         for channel in hiddenChannels where channelsByID[channel.id] == nil {
             entries.append(.init(id: channel.id, name: channel.name, reason: .channel))
         }
+        countryValues.formUnion(countries.map(LiveTVRegionMetadata.country))
+        languageValues.formUnion(languages.map(LiveTVRegionMetadata.language))
         // Sort keys are derived once: a rule's identifier is a digest, not a stored value.
         return OrganizationResult(
             favorites: favorites, hidden: hidden,
@@ -2895,8 +2951,10 @@ public final class LiveTVPrototypeModel {
         )
         let recent = recentIDs.compactMap { visibleByID[$0] }
         let orderedIDs = Set(favoriteOrder)
-        let favorites = favoriteOrder.compactMap { visibleByID[$0] }
-            + visibleChannels.filter { favoriteIDs.contains($0.id) && !orderedIDs.contains($0.id) }
+        var favorites = favoriteOrder.compactMap { visibleByID[$0] }
+        if !favoriteIDs.isSubset(of: orderedIDs) {
+            favorites += visibleChannels.filter { favoriteIDs.contains($0.id) && !orderedIDs.contains($0.id) }
+        }
         let groups: [(LiveTVGuideSection, [LiveTVPrototypeChannel])] = [
             (.recent, recent), (.favorites, favorites), (.channels, visibleChannels)
         ]

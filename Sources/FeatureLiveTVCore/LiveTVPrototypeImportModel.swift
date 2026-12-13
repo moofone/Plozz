@@ -920,7 +920,13 @@ public final class LiveTVPrototypeImportModel {
         if let prepared, prepared.inputs == inputs {
             (channels, channelIDs) = (prepared.channels, prepared.channelIDs)
         } else {
-            channels = playlists.flatMap { $0.1.channels } + servers.flatMap(\.channels) + generatedChannels
+            // A saved single-server lineup is already in publication order. Keep its
+            // storage for the model's subsequent unchanged-lineup checks.
+            if playlists.isEmpty, servers.count == 1, generatedChannels.isEmpty {
+                channels = servers[0].channels
+            } else {
+                channels = playlists.flatMap { $0.1.channels } + servers.flatMap(\.channels) + generatedChannels
+            }
             channelIDs = Set(channels.map(\.id))
         }
         guard channelIDs.count == channels.count else { throw LiveTVPrototypeDataError.duplicateChannelID }
@@ -936,12 +942,16 @@ public final class LiveTVPrototypeImportModel {
         playlistSourceIDByChannel = Dictionary(uniqueKeysWithValues: playlists.flatMap { sourceID, playlist in
             playlist.channels.map { ($0.id, sourceID) }
         })
-        serverChannelReferences = servers.reduce(into: [:]) { result, catalog in
-            result.merge(catalog.references) { current, _ in current }
+        if servers.count == 1 {
+            serverChannelReferences = servers[0].references
+        } else {
+            serverChannelReferences = servers.reduce(into: [:]) { result, catalog in
+                result.merge(catalog.references) { current, _ in current }
+            }
         }
-        configuredSourceIDByChannel = playlistSourceIDByChannel.merging(
-            serverChannelReferences.mapValues(\.sourceID)
-        ) { current, _ in current }
+        let serverIDs = serverChannelReferences.mapValues(\.sourceID)
+        configuredSourceIDByChannel = playlistSourceIDByChannel.isEmpty ? serverIDs
+            : playlistSourceIDByChannel.merging(serverIDs) { current, _ in current }
         for channel in generatedChannels { configuredSourceIDByChannel[channel.id] = channel.configuredSourceID }
         do {
             try publishGuides(into: model)

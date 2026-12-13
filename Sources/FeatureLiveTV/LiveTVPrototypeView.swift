@@ -2090,7 +2090,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         ) {
             browsingHeader(layout)
         } sidebar: {
-            browsingSidebar
+            // The glass guide never reveals the category pane. Avoid mounting its menus,
+            // focus controls and category list; a temporarily collapsed pane still stays live.
+            if !Self.hidesCategorySidebar {
+                browsingSidebar
+            }
         } guide: {
             VStack(spacing: PrototypeLayout.toolbarGuideGap) {
                 #if os(tvOS)

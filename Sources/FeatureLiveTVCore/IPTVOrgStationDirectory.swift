@@ -83,7 +83,7 @@ public final class IPTVOrgStationDirectory: @unchecked Sendable {
             let index = nameIndex(in: records())
             guard let key = LiveTVGuideStationIndex.key(of: channel.name),
                   index["CA|" + key] != nil || index["US|" + key] != nil || index["GB|" + key] != nil
-                    || LiveTVTMDbLogoMatcher.isCrossBorderNetwork(channel.name) else { return nil }
+                    || LiveTVTMDbLogoMatcher.isCrossBorderNetwork(channel.name, stationKey: key) else { return nil }
         }
         if let local = stationID(for: channel) { return local }
         var classifier = LiveTVLineupClassifier()

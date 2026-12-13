@@ -1435,12 +1435,14 @@ actor IPTVClient: ApplicationStorageParticipant {
         return id?.isEmpty == false ? id : nil
     }
 
-    func guide(channelID: String, from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {
+    func guide(
+        channelID: String, from: Date, to: Date, fillingSavedGuide: Bool = false
+    ) async throws -> [ServerLiveTVProgramme] {
         guard credential.mode == .xtream else { return [] }
         let channel = try await record(channelID)
         guard let nativeID = channel.streamID else { throw AppError.notFound }
         try checkGuideBackoff()
-        let admission = try await acquireRefreshWork(.guide)
+        let admission = try await acquireRefreshWork(.guide, fillingSavedGuide: fillingSavedGuide)
         defer { releaseRefreshWork(admission) }
         let data: IPTVObject
         let responseMetadata = IPTVHTTP.ResponseMetadata()
@@ -1800,10 +1802,16 @@ actor IPTVClient: ApplicationStorageParticipant {
 
     /// Catalogue and guide transfers share one provider account. Keep a started
     /// transfer intact; admit queued catalogues before the next guide transfer.
-    private func acquireRefreshWork(_ kind: RefreshWork) async throws -> UUID {
+    private func acquireRefreshWork(_ kind: RefreshWork, fillingSavedGuide: Bool = false) async throws -> UUID {
         try Task.checkCancellation()
         try storageLifecycle.checkAccess()
         guard !isClosed else { throw CancellationError() }
+        // Don't hold saved listings behind a background VOD transfer. The provider
+        // reports partial coverage so a later request can retry the native gaps.
+        if fillingSavedGuide, activeRefreshWork != nil, refreshHasBackgroundOwner,
+           refreshScope == "movies" || refreshScope == "series" {
+            throw LiveTVSourceImportError.temporarilyUnavailable
+        }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in

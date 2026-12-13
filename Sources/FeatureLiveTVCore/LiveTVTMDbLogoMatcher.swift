@@ -171,6 +171,13 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         crossBorderNetworks.contains(normalized(name))
     }
 
+    /// The station key already folds ASCII case, punctuation and `&` exactly as `normalized` does.
+    /// Keep TMDB's own normalization for `+` ("plus") and Unicode compatibility characters.
+    static func isCrossBorderNetwork(_ name: String, stationKey: String) -> Bool {
+        guard name.utf8.allSatisfy({ $0 < 128 && $0 != 0x2B }) else { return isCrossBorderNetwork(name) }
+        return crossBorderNetworks.contains(stationKey)
+    }
+
     /// The curated entry for the channel's brand, if the table has one. An exact entry matches the brand key (or the brand followed
     /// only by variant words); a descriptor entry matches a brand followed by any other words and is meant as a last resort.
     public static func curatedEntry(for query: LiveTVTMDbChannelQuery, descriptors: Bool = false) -> LiveTVCuratedBrand? {

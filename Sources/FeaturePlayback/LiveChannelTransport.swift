@@ -180,6 +180,10 @@ struct LiveChannelOverlay: View {
     var onExpandPreview: (() -> Void)?
     var onCollapsePreview: (() -> Void)?
     var previewStatus: LocalizedStringResource?
+    #if DEBUG && os(tvOS)
+    /// Give hosted tests the mounted button action, with its live scrub state.
+    var onTimelineSelectReady: ((@escaping () -> Void) -> Void)?
+    #endif
 
     @Environment(\.playerCardMetrics) private var metrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1033,6 +1037,9 @@ struct LiveChannelOverlay: View {
                 if focused { leftTabRow() } else { resetScrub() }
             })
             .background(timelineScrubPan)
+            #if DEBUG
+            .onAppear { onTimelineSelectReady?(timelineSelected) }
+            #endif
             // VOD's left/right skip, through the stream's own rewind window.
             .onMoveCommand { direction in
                 // tvOS's own search finds no tab below the lifted cluster, so Down would do nothing:
@@ -2414,7 +2421,7 @@ private struct LiveChannelProgramTiming: View {
 /// fill (and tvOS playhead) is what is on screen, which trails it while paused or
 /// time-shifted. The label riding the playhead is the clock time of the picture
 /// on screen. Without guide data the bar is simply full at the live edge.
-private struct LiveChannelTimeline: View {
+struct LiveChannelTimeline: View {
     let program: LiveChannelProgramInfo?
     /// Programmes before `program`, for a rewind window that reaches past its start.
     let earlierPrograms: [LiveChannelProgramInfo]

@@ -703,7 +703,9 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             let request = IPTVGuideDiagnostics.Request()
             do {
                 let rows = try await IPTVGuideDiagnostics.$request.withValue(request) {
-                    try await client.guide(channelID: id, from: from, to: to)
+                    try await client.guide(
+                        channelID: id, from: from, to: to, fillingSavedGuide: saved?.isEmpty == false
+                    )
                 }
                 diagnostics.record(request, endpoint: .xtream, rows: rows.count)
                 if !rows.isEmpty { byChannel[id] = rows }
