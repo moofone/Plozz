@@ -106,6 +106,8 @@ final class SonosVolumeEventHub {
         var events: SonosVolumeEvents?
         var sessions: [Weak]
         var starting: Task<Bool, Never>?
+        var scale: Int?
+        var scaleTask: Task<Void, Never>?
     }
 
     private var subscriptions: [String: Subscription] = [:]
@@ -116,6 +118,22 @@ final class SonosVolumeEventHub {
         var subscription = subscriptions[host] ?? Subscription(events: nil, sessions: [])
         subscription.sessions.removeAll { $0.session == nil || $0.session === session }
         subscription.sessions.append(Weak(session))
+        session.speakerScale = subscription.scale
+        // One independent read per room, never awaited by playback or the event receiver.
+        if subscription.scaleTask == nil, let client = session.speakerClient {
+            let player = session.player
+            subscription.scaleTask = Task(priority: .utility) { [weak self] in
+                while !Task.isCancelled {
+                    let scale = await client.volumeScalingFactor(of: player)
+                    guard !Task.isCancelled else { return }
+                    if let scale {
+                        self?.subscriptions[host]?.scale = scale
+                        for entry in self?.subscriptions[host]?.sessions ?? [] { entry.session?.speakerScale = scale }
+                    }
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+        }
         if subscription.events != nil, subscription.starting == nil {
             subscriptions[host] = subscription
             return true
@@ -155,6 +173,7 @@ final class SonosVolumeEventHub {
         guard var subscription = subscriptions[host] else { return }
         subscription.sessions.removeAll { $0.session == nil || $0.session === session }
         if subscription.sessions.isEmpty {
+            subscription.scaleTask?.cancel()
             subscription.events?.stop()
             subscriptions[host] = nil
         } else {

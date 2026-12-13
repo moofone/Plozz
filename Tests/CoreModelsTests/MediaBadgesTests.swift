@@ -252,10 +252,10 @@ final class MediaBadgesTests: XCTestCase {
             ("eac3", "Dolby Digital Plus with Dolby Atmos", ["Dolby Digital+", "Dolby Atmos"]),
             ("ac-3", "", ["Dolby Digital"]),
             ("mlp", "Atmos", ["Dolby TrueHD", "Dolby Atmos"]),
-            ("dca", "DTS-HD MA / DTS-X", ["DTS-HD", "DTS:X"]),
+            ("dca", "DTS-HD MA / DTS-X", ["DTS-HD MA", "DTS:X"]),
             ("dts-hd", "DTS:X", ["DTS-HD", "DTS:X"]),
-            ("dts", "DTS-HD HRA", ["DTS-HD"]),
-            ("dts", "HRA", ["DTS-HD"]),
+            ("dts", "DTS-HD HRA", ["DTS-HD HRA"]),
+            ("dts", "HRA", ["DTS-HD HRA"]),
             ("dts", "Main", ["DTS"]),
             ("dts", "", ["DTS"])
         ] {
