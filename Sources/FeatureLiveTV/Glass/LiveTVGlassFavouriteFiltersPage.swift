@@ -23,6 +23,7 @@ struct LiveTVGlassFavouriteFiltersPage: View {
     }
 
     @State private var hold: Hold?
+    @Environment(\.locale) private var locale
 
     private var rows: [LiveTVGlassFilterRow] {
         model.favoriteFilterList.map {
@@ -32,7 +33,7 @@ struct LiveTVGlassFavouriteFiltersPage: View {
 
     var body: some View {
         let rows = rows
-        let items = LiveTVGlassFavouriteFiltersPlan.items(rows: rows)
+        let items = LiveTVGlassFavouriteFiltersPlan.items(rows: rows, locale: locale)
         let metrics = LiveTVGlassFavouriteFiltersPlan.metrics(maxHeight: canvasHeight - top - 30)
         ZStack(alignment: .topLeading) {
             LiveTVGlassListPanel(
@@ -68,7 +69,7 @@ struct LiveTVGlassFavouriteFiltersPage: View {
         _ hold: Hold, index: Int, rows: [LiveTVGlassFilterRow], items: [LiveTVGlassListItem], metrics: LiveTVGlassListMetrics
     ) -> some View {
         let content = hold.confirming
-            ? LiveTVGlassFilterHoldMenu.confirmation(name: rows[index].name)
+            ? LiveTVGlassFilterHoldMenu.confirmation(name: rows[index].name, locale: locale)
             : LiveTVGlassFilterHoldMenu.content(index: index, count: rows.count)
         let rowTop = rowTop(of: hold.filterID, items: items, metrics: metrics)
         return LiveTVGlassContextMenu(

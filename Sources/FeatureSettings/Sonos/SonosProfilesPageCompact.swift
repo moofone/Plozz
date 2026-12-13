@@ -144,7 +144,7 @@ private struct SonosProfileSections: View {
         if !changes.isEmpty {
             SettingsSectionGroup {
                 Button(role: .destructive) { model.clear(tab) } label: {
-                    SettingsRowLabel(icon: nil, title: Text("Clear \(String(localized: tab.title))"))
+                    SettingsRowLabel(icon: nil, title: Text("Clear \(Text(tab.title))"))
                 }
                 .settingsActionRow()
                 .accessibilityIdentifier("sonos-clear")
@@ -202,7 +202,11 @@ private struct SonosSettingRow: View {
                 Button(role: .destructive) {
                     model.remove(setting, from: tab)
                 } label: {
-                    Label("Remove from \(String(localized: tab.title))", systemImage: "minus.circle")
+                    Label {
+                        Text("Remove from \(Text(tab.title))")
+                    } icon: {
+                        Image(systemName: "minus.circle")
+                    }
                 }
             }
     }
@@ -293,7 +297,7 @@ private struct SonosAddMenu: View {
     private func nowText(_ setting: SonosSetting) -> Text? {
         guard let value = model.liveValue(for: setting) else { return nil }
         let info = SonosSettingInfo.info(for: setting)
-        if let word = info.words[value] { return Text("now \(String(localized: word))") }
+        if let word = info.words[value] { return Text("now \(Text(word))") }
         return Text("now \(info.numberText(value) ?? String(value))")
     }
 }

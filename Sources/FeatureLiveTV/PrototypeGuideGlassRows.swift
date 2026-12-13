@@ -841,7 +841,8 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             } else {
                 let view = reminder ?? makeReminder()
                 view.isHidden = false
-                view.configure(mark, fontSize: model.fontSize, ink: ink, isFocused: lit)
+                view.configure(mark, caption: model.text(mark.isSet ? "Reminder Set" : "Remind Me"),
+                               fontSize: model.fontSize, ink: ink, isFocused: lit)
             }
         } else {
             reminder?.isHidden = true
@@ -1047,7 +1048,7 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
                 guard model.offersReminders,
                       let words = PrototypeGuideReminderMark.accessibilityValue(
                         tone: tone, isSet: model.reminders.contains(program.id)) else { return times }
-                return "\(times), \(words)"
+                return "\(times), \(model.text(words))"
             case .gap:
                 return model.gapState.flatMap {
                     $0 == .loading || $0 == .unrequested || $0 == .failed ? nil : model.text($0.title)
@@ -1250,14 +1251,14 @@ final class PrototypeGuideGlassReminder: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(_ mark: PrototypeGuideReminderMark, fontSize: CGFloat, ink: UIColor, isFocused: Bool) {
+    func configure(_ mark: PrototypeGuideReminderMark, caption: String, fontSize: CGFloat, ink: UIColor, isFocused: Bool) {
         self.fontSize = fontSize
         showsFocusedLook = isFocused
         let config = UIImage.SymbolConfiguration(pointSize: fontSize * 0.8, weight: .semibold)
         bell.image = UIImage(systemName: mark.isSet ? "bell.fill" : "bell", withConfiguration: config)
         bell.tintColor = ink
         if case .capsule = mark { allowsLabel = true } else { allowsLabel = false }
-        label.text = String(localized: mark.isSet ? "Reminder Set" : "Remind Me")
+        label.text = caption
         label.font = .systemFont(ofSize: fontSize * 0.8, weight: .semibold)
         label.textColor = ink
         backgroundColor = isFocused ? UIColor.black.withAlphaComponent(0.08) : .clear

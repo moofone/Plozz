@@ -184,7 +184,7 @@ struct PrototypeGlassHero: View {
         let isOnNow = program.start <= now && now < program.end
         let range = isOnNow && !ended ? "" :
             "\(program.start.formatted(.dateTime.hour().minute().locale(locale))) – \(program.end.formatted(.dateTime.hour().minute().locale(locale)))"
-        let parts = [ended ? String(localized: "Ended") : "", range, program.subtitle].filter { !$0.isEmpty }
+        let parts = [ended ? LiveTVDisplayText.resolve("Ended", locale: locale) : "", range, program.subtitle].filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

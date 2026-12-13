@@ -37,8 +37,8 @@ struct LiveTVGlassReminderSetupSheet: View {
                 .foregroundStyle(.white.opacity(0.66))
                 .padding(.top, 10)
             VStack(spacing: 6) {
-                choice(.when, title: "When", value: LiveTVReminderText.lead(lead), action: onCycleLead)
-                choice(.then, title: "Then", value: LiveTVReminderText.action(action), action: onCycleAction)
+                choice(.when, title: "When", value: LiveTVReminderText.leadResource(lead), action: onCycleLead)
+                choice(.then, title: "Then", value: LiveTVReminderText.actionResource(action), action: onCycleAction)
             }
             .padding(.top, 34)
             // S1: the buttons are their own focus section that defaults to Turn On, so Down from Then enters the row on Turn On natively
@@ -64,7 +64,7 @@ struct LiveTVGlassReminderSetupSheet: View {
         .accessibilityIdentifier("live-tv-reminder-setup")
     }
 
-    private func choice(_ control: LiveTVReminderSetupControl, title: LocalizedStringKey, value: String, action: @escaping () -> Void) -> some View {
+    private func choice(_ control: LiveTVReminderSetupControl, title: LocalizedStringKey, value: LocalizedStringResource, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             ChoiceRow(title: title, value: value)
         }
@@ -75,7 +75,7 @@ struct LiveTVGlassReminderSetupSheet: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(verbatim: value))
+        .accessibilityValue(Text(value))
         .accessibilityIdentifier(control.accessibilityIdentifier)
     }
 
@@ -94,7 +94,7 @@ struct LiveTVGlassReminderSetupSheet: View {
 /// A choice row: the name on the left, the current value and a chevron on the right. White with dark ink when focused.
 private struct ChoiceRow: View {
     let title: LocalizedStringKey
-    let value: String
+    let value: LocalizedStringResource
     @Environment(\.isFocused) private var isFocused
 
     var body: some View {
@@ -102,7 +102,7 @@ private struct ChoiceRow: View {
             Text(title)
                 .foregroundStyle(isFocused ? LiveTVGlassInk.focusedInk.opacity(0.55) : .white.opacity(0.6))
             Spacer(minLength: 12)
-            Text(verbatim: value)
+            Text(value)
                 .fontWeight(.semibold)
             Image(systemName: "chevron.right")
                 .font(.system(size: 22, weight: .semibold))

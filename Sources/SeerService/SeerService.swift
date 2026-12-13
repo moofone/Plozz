@@ -1409,8 +1409,6 @@ public final class SeerService {
         let video = options != nil ? MediaRequestVideo.bestAvailable : requestVideo(for: item)
         let audio = isTV || options != nil ? MediaRequestAudio.bestAvailable : requestAudio(for: item)
         if video != .bestAvailable || audio != .bestAvailable {
-            let qualityName = [video.shortTitle, audio.shortTitle].compactMap { $0 }
-                .map { String(localized: $0) }.joined(separator: " · ")
             switch await qualityRequestOptions(
                 video: video, audio: audio, mediaType: mediaType, config: activeConfig, revision: activeRevision
             ) {
@@ -1421,6 +1419,21 @@ public final class SeerService {
             case .notPermitted:
                 return .failure(.noPermission)
             case .missingProfile:
+                // Use literal format names in the existing error detail, not localized menu titles.
+                let resolution: String? = switch video {
+                case .bestAvailable: nil
+                case .uhd4K: "4K"
+                case .fullHD1080p: "1080p"
+                case .hd720p: "720p"
+                }
+                let audioFormat: String? = switch audio {
+                case .bestAvailable: nil
+                case .dolbyAtmos: "Atmos"
+                case .trueHD: "TrueHD"
+                case .dtsX: "DTS:X"
+                case .dtsHDMA: "DTS-HD MA"
+                }
+                let qualityName = [resolution, audioFormat].compactMap { $0 }.joined(separator: " · ")
                 return .failure(.unknown(isTV
                     ? "Sonarr has no \(qualityName) profile. Choose Best Available."
                     : "Radarr has no \(qualityName) profile. Choose Best Available."))

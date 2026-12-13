@@ -1302,7 +1302,7 @@
       "reason": "Navigation to the profile-specific provider page is present only when an OpenSubtitles client is configured.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVLineupSettingsPage.swift|LiveTVLineupSettingsLink|body|Button|SettingsRowLabel(icon: \"slider.horizontal.3\", title: Text(verbatim: LiveTVFilterOption.setUp.title), secondary: { LiveTVLineupSummary(lineup: lineup) }, trailing: { LiveTVSourceChevron() })": {
+    "Sources/FeatureLiveTV/LiveTVLineupSettingsPage.swift|LiveTVLineupSettingsLink|body|Button|SettingsRowLabel(icon: \"slider.horizontal.3\", title: Text(LiveTVFilterOption.setUp.title), secondary: { LiveTVLineupSummary(lineup: lineup) }, trailing: { LiveTVSourceChevron() })": {
       "count": 1,
       "reason": "Opens the pre-filtered lineup editor in the current Live TV namespace, not a global preference.",
       "covered_by": []
@@ -1472,7 +1472,7 @@
       "reason": "Switches the visible sound-profile or Now tab without changing saved preferences.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosProfilesPage|bottomBar|Button|Text(\"Clear \\(String(localized: tab.title))\")": {
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosProfilesPage|bottomBar|Button|Text(\"Clear \\(Text(tab.title))\")": {
       "count": 1,
       "reason": "Clears the adjustments saved in the currently selected sound profile.",
       "covered_by": []
@@ -1487,7 +1487,7 @@
       "reason": "Edits an adjustment already added to the selected sound profile; availability and range depend on the connected speaker and selected profile.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|settingRow|Button|Label(\"Remove from \\(String(localized: tab.title))\", systemImage: \"minus\")": {
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|settingRow|Button|Label { Text(\"Remove from \\(Text(tab.title))\") } icon: { Image(systemName: \"minus\") }": {
       "count": 1,
       "reason": "Removes one adjustment from the selected sound profile.",
       "covered_by": []
@@ -1532,7 +1532,7 @@
       "reason": "The compact Night end-hour stepper has no entry point in the iOS Settings shell; TV uses a separate schedule control.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosProfileSections|body|Button|SettingsRowLabel(icon: nil, title: Text(\"Clear \\(String(localized: tab.title))\"))": {
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosProfileSections|body|Button|SettingsRowLabel(icon: nil, title: Text(\"Clear \\(Text(tab.title))\"))": {
       "count": 1,
       "reason": "Clears saved adjustments for the selected compact sound profile.",
       "covered_by": []
@@ -1542,7 +1542,7 @@
       "reason": "The compact sound-profile enable switch has no entry point in the iOS Settings shell; TV uses a separate switch.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosSettingRow|body|Button|Label(\"Remove from \\(String(localized: tab.title))\", systemImage: \"minus.circle\")": {
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosSettingRow|body|Button|Label { Text(\"Remove from \\(Text(tab.title))\") } icon: { Image(systemName: \"minus.circle\") }": {
       "count": 1,
       "reason": "Removes one adjustment from the selected compact sound profile.",
       "covered_by": []

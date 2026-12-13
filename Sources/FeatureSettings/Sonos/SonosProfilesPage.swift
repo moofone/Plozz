@@ -148,7 +148,7 @@ struct SonosProfilesPage: View {
             Spacer(minLength: 0)
             if tab != .now, !settings.isEmpty {
                 Button { model.clear(tab); open = nil; focusRequest = .add } label: {
-                    Text("Clear \(String(localized: tab.title))")
+                    Text("Clear \(Text(tab.title))")
                 }
                 .buttonStyle(SonosPillStyle(height: 54, horizontalPadding: 24, font: .system(size: 23, weight: .medium), quiet: true, focusScale: 1.05))
                 .accessibilityIdentifier("sonos-clear")
@@ -442,7 +442,11 @@ private struct SonosTableRows: View {
         .focused($focus, equals: id)
         .contextMenu {
             Button(role: .destructive) { onRemove(setting) } label: {
-                Label("Remove from \(String(localized: tab.title))", systemImage: "minus")
+                Label {
+                    Text("Remove from \(Text(tab.title))")
+                } icon: {
+                    Image(systemName: "minus")
+                }
             }
         }
         .accessibilityValue(Self.valueText(info, value))
@@ -736,7 +740,7 @@ private struct SonosAddList: View {
         let ink = SonosInk(scheme: scheme)
         let columns = SonosAddColumns.make(offered: model.addable(in: tab))
         VStack(alignment: .leading, spacing: 0) {
-            Text("Add to \(String(localized: tab.title))")
+            Text("Add to \(Text(tab.title))")
                 .font(.system(size: 17, weight: .semibold))
                 .tracking(1)
                 .textCase(.uppercase)
@@ -809,7 +813,7 @@ private struct SonosAddList: View {
 
     private func nowText(_ setting: SonosSetting, _ info: SonosSettingInfo) -> Text? {
         guard let value = model.liveValue(for: setting) else { return nil }
-        if let word = info.words[value] { return Text("now \(String(localized: word))") }
+        if let word = info.words[value] { return Text("now \(Text(word))") }
         return Text("now \(info.numberText(value) ?? String(value))")
     }
 

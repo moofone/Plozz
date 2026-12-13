@@ -61,7 +61,7 @@ private struct LiveTVGlassContextRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Text(entry.title)
+            Text(entry.titleResource)
                 .font(.system(size: fontSize, weight: .medium))
                 .foregroundStyle(entry.isDestructive ? Self.destructiveInk : .white.opacity(0.92))
                 .lineLimit(1)

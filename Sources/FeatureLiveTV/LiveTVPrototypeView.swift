@@ -2203,7 +2203,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     ) -> some View {
         PrototypeBrowser(
             model: model, imports: imports,
-            lineupNotice: model.favoriteFilters.selectedFilter.flatMap { lineup.missingCountryNotice(forTagIDs: $0.tagIDs) },
+            lineupNotice: model.favoriteFilters.selectedFilter.flatMap { lineup.missingCountryNoticeResource(forTagIDs: $0.tagIDs) },
             selection: heroSelection,
             railActive: $controlsActive, hasFocus: $guideHasFocus,
             topRequest: topRequest, topRequestMovesFocus: topRequestMovesFocus, nowRequest: nowRequest, guideOffset: $guideOffset,
@@ -3023,7 +3023,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var glassQuickMenuLayout: LiveTVGlassQuickMenuLayout {
         LiveTVGlassQuickMenuLayout(
             entries: glassQuickMenuEntries, headingWidth: glassQuickMenuHeadingWidth,
-            caption: LiveTVGlassQuickMenuCaption.updated(imports.lastGuideRefresh))
+            caption: LiveTVGlassQuickMenuCaption.updated(imports.lastGuideRefresh, locale: locale))
     }
 
     /// L1: My Channels, the saved Smart Guides (1 to 50, scrolling), New Smart Guide, Set Up My Channels, then Search. A Kids
@@ -3042,7 +3042,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     .filter { $0.name != LiveTVEventSlotClassifier.filterName }
                     .map { LiveTVFilterListGroup(name: $0.name, channelCount: $0.channelCount) }
                 : nil,
-            selectedCategory: model.category)
+            selectedCategory: model.category, locale: locale)
     }
 
     /// The list, and beside it the held row's options (OPTIONS) or its move mode (MOVE). Laid out at 1080p and drawn scaled
@@ -3096,7 +3096,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private func filterOptionsContent(_ row: LiveTVFilterListRow) -> LiveTVGlassFilterHoldMenu.Content {
         if filterOptionsConfirmsDelete, case let .filter(id) = row,
            let filter = model.favoriteFilterList.first(where: { $0.id == id }) {
-            return LiveTVGlassFilterHoldMenu.confirmation(name: model.favoriteFilterName(filter))
+            return LiveTVGlassFilterHoldMenu.confirmation(name: model.favoriteFilterName(filter), locale: locale)
         }
         let options = LiveTVFilterOptions.options(for: row, allowsManaging: allowsManagingChannels)
         return .init(title: nil, entries: options.map(\.entry), initialFocusID: options.first?.rawValue ?? "")
@@ -3244,9 +3244,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     /// "Starts 6:00", and "Starts 6:00 · Reminder set" once the viewer has asked to be reminded.
     private func startsMeta(_ program: LiveTVPrototypeProgram) -> String {
-        let starts = String(localized: "Starts \(LiveTVGlassFormatting.clock(program.start))")
+        let starts = LiveTVDisplayText.resolve("Starts \(LiveTVGlassFormatting.clock(program.start))", locale: locale)
         guard model.reminders.contains(channelID: program.channelID, programID: program.id) else { return starts }
-        return "\(starts) · \(String(localized: "Reminder set"))"
+        return "\(starts) · \(LiveTVDisplayText.resolve("Reminder set", locale: locale))"
     }
 
     private func glassChannelPanelContent(_ channelID: String) -> LiveTVGlassChannelPanelContent? {
@@ -3265,7 +3265,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 meta: !isAiring ? startsMeta(program)
                     : program.isContinuousLoop ? LiveTVPrototypeProgram.loopTag
                     : LiveTVGlassFormatting.leftLong(remaining: program.end.timeIntervalSince(now))
-                        .map { String(localized: $0) } ?? "",
+                        .map { LiveTVDisplayText.resolve($0, locale: locale) } ?? "",
                 progress: isAiring && program.end > program.start && !program.isContinuousLoop
                     ? now.timeIntervalSince(program.start) / program.end.timeIntervalSince(program.start) : nil,
                 description: program.details?.description)
@@ -3296,8 +3296,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             reminder: headlineIsLater ? split.headline.map {
                 .init(isSet: model.reminders.contains(channelID: channelID, programID: $0.id))
             } : nil,
-            watchTitle: headlineIsLater ? String(localized: "Watch Live")
-                : channelID == model.playingChannelID ? String(localized: "Resume") : String(localized: "Watch"),
+            watchTitle: headlineIsLater ? "Watch Live" : channelID == model.playingChannelID ? "Resume" : "Watch",
             canWatch: channel.eventSlot?.isIdle != true,
             upcoming: LiveTVGlassChannelPanelLayout.mergingConsecutiveTitles(split.later.map { program in
                 LiveTVGlassUpcomingProgram(
@@ -3344,15 +3343,16 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     /// The guide's heading: the category (or My Channels) and the filters in effect.
     private var glassHeadingTitle: String {
-        var parts = [model.showsEvents ? String(localized: "Events")
-                     : model.favoriteFilterHeadingTitle ?? model.category ?? String(localized: "My Channels")]
+        // Width measurement and VoiceOver use the same joined heading as the visible label.
+        var parts = [model.showsEvents ? LiveTVDisplayText.resolve("Events", locale: locale)
+                     : model.favoriteFilterHeadingTitle ?? model.category ?? LiveTVDisplayText.resolve("My Channels", locale: locale)]
         if let source = model.source {
             switch source {
             case .iptv: parts.append("IPTV")
             case .jellyfin: parts.append("Jellyfin")
             case .plex: parts.append("Plex")
             case .emby: parts.append("Emby")
-            case .plozz: parts.append(String(localized: "Plozz channels"))
+            case .plozz: parts.append(LiveTVDisplayText.resolve("Plozz channels", locale: locale))
             }
         }
         if let language = model.language { parts.append(language) }

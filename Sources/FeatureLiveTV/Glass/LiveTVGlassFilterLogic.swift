@@ -32,16 +32,16 @@ enum LiveTVGlassFavouriteFiltersPlan {
 
     /// "‹ Smart Guides", New Smart Guide, a divider, the filters (count and ›), then the hold hint. The hint is left out
     /// when there is nothing to hold. Kids' Channels has no page in the app, so its label and row are not offered.
-    static func items(rows: [LiveTVGlassFilterRow]) -> [LiveTVGlassListItem] {
+    static func items(rows: [LiveTVGlassFilterRow], locale: Locale = .current) -> [LiveTVGlassListItem] {
         var items: [LiveTVGlassListItem] = [
-            .title(id: backRowID, text: String(localized: "Smart Guides")),
-            .row(.init(id: newRowID, title: String(localized: "New Smart Guide"), icon: "plus")),
+            .title(id: backRowID, text: LiveTVDisplayText.resolve("Smart Guides", locale: locale)),
+            .row(.init(id: newRowID, title: LiveTVDisplayText.resolve("New Smart Guide", locale: locale), icon: "plus")),
             .divider(id: "filters")
         ]
         items += rows.map {
             .row(.init(id: $0.id, title: $0.name, count: LiveTVGlassFormatting.shortCount($0.count), isFacet: true))
         }
-        if !rows.isEmpty { items.append(.footer(String(localized: "Hold Select to move or delete"))) }
+        if !rows.isEmpty { items.append(.footer(LiveTVDisplayText.resolve("Hold Select to move or delete", locale: locale))) }
         return items
     }
 
@@ -88,20 +88,20 @@ enum LiveTVGlassFilterHoldMenu {
 
     /// Move Up is not offered on the first filter, Move Down not on the last.
     static func content(index: Int, count: Int) -> Content {
-        var entries = [LiveTVGlassContextEntry(id: "edit", title: String(localized: "Edit"), icon: "pencil")]
-        if index > 0 { entries.append(.init(id: "up", title: String(localized: "Move Up"), icon: "chevron.up")) }
-        if index < count - 1 { entries.append(.init(id: "down", title: String(localized: "Move Down"), icon: "chevron.down")) }
-        entries.append(.init(id: deleteID, title: String(localized: "Delete"), icon: "trash", isDestructive: true))
+        var entries = [LiveTVGlassContextEntry(id: "edit", title: "Edit", icon: "pencil")]
+        if index > 0 { entries.append(.init(id: "up", title: "Move Up", icon: "chevron.up")) }
+        if index < count - 1 { entries.append(.init(id: "down", title: "Move Down", icon: "chevron.down")) }
+        entries.append(.init(id: deleteID, title: "Delete", icon: "trash", isDestructive: true))
         return Content(title: nil, entries: entries, initialFocusID: "edit")
     }
 
     /// Delete asks first; Cancel is focused so a stray press does not delete.
-    static func confirmation(name: String) -> Content {
+    static func confirmation(name: String, locale: Locale = .current) -> Content {
         Content(
-            title: String(localized: "Delete “\(name)”?"),
+            title: LiveTVDisplayText.resolve("Delete “\(name)”?", locale: locale),
             entries: [
-                .init(id: confirmDeleteID, title: String(localized: "Delete"), icon: "trash", isDestructive: true),
-                .init(id: cancelID, title: String(localized: "Cancel"), icon: "xmark")
+                .init(id: confirmDeleteID, title: "Delete", icon: "trash", isDestructive: true),
+                .init(id: cancelID, title: "Cancel", icon: "xmark")
             ],
             initialFocusID: cancelID)
     }
@@ -126,15 +126,17 @@ enum LiveTVGlassTagPickerNote: Equatable {
     case saveFailed
     case channels(Int)
 
-    var text: String {
+    func resource(locale: Locale) -> LocalizedStringResource {
         switch self {
-        case .pickTags: String(localized: "Pick tags — channels must have them all")
-        case .duplicate: String(localized: "Already a Smart Guide")
-        case .saveFailed: String(localized: "Couldn’t save the Smart Guide")
+        case .pickTags: "Pick tags — channels must have them all"
+        case .duplicate: "Already a Smart Guide"
+        case .saveFailed: "Couldn’t save the Smart Guide"
         case let .channels(count):
-            count == 1 ? String(localized: "1 channel") : String(localized: "\(count.formatted()) channels")
+            "\(count) channels"
         }
     }
+
+    var text: String { LiveTVDisplayText.resolve(resource(locale: .current), locale: .current) }
 }
 
 /// The tags being picked, in the order they were picked, and the name typed for the filter. Nothing is saved until Save; Back drops
@@ -165,8 +167,8 @@ struct LiveTVGlassTagPickerDraft: Equatable {
     }
 
     /// The title says what you are doing; the name is in the box below it.
-    var title: String {
-        editingID == nil ? String(localized: "New Smart Guide") : String(localized: "Edit Smart Guide")
+    var title: LocalizedStringResource {
+        editingID == nil ? "New Smart Guide" : "Edit Smart Guide"
     }
 
     /// What the name box shows: the typed name, else the tags' own name (drawn grey), else nothing.
@@ -279,28 +281,33 @@ enum LiveTVGlassTagMoreMenu {
     struct Row: Identifiable, Equatable {
         enum Kind: Equatable { case saveDefault, restoreDefault }
         let kind: Kind
-        let title: String
+        let title: LocalizedStringResource
         let subtitle: String
         let isEnabled: Bool
         var id: Kind { kind }
     }
 
     @MainActor
-    static func rows(draft: LiveTVGlassTagPickerDraft, model: LiveTVPrototypeModel) -> [Row] {
+    static func rows(draft: LiveTVGlassTagPickerDraft, model: LiveTVPrototypeModel, locale: Locale) -> [Row] {
         rows(
             draftTagIDs: draft.tagIDs, defaultTagIDs: model.favoriteFilterDefaultTagIDs,
-            canSave: model.canSaveFavoriteFilterDefault(draft.tagIDs), canRestore: model.canRestoreFavoriteFilterDefault(draft.tagIDs))
+            canSave: model.canSaveFavoriteFilterDefault(draft.tagIDs), canRestore: model.canRestoreFavoriteFilterDefault(draft.tagIDs),
+            locale: locale)
     }
 
-    static func rows(draftTagIDs: [String], defaultTagIDs: [String], canSave: Bool, canRestore: Bool) -> [Row] {
-        func name(_ ids: [String]) -> String { ids.isEmpty ? String(localized: "No tags") : LiveTVFilterTagCatalog.name(for: ids) }
+    static func rows(
+        draftTagIDs: [String], defaultTagIDs: [String], canSave: Bool, canRestore: Bool, locale: Locale = .current
+    ) -> [Row] {
+        let draftName = draftTagIDs.isEmpty ? LiveTVDisplayText.resolve("No tags", locale: locale)
+            : LiveTVFilterTagCatalog.name(for: draftTagIDs)
         return [
             Row(
-                kind: .saveDefault, title: String(localized: "Save as Default"),
-                subtitle: String(localized: "New Smart Guides start with \(name(draftTagIDs))"), isEnabled: canSave),
+                kind: .saveDefault, title: "Save as Default",
+                subtitle: LiveTVDisplayText.resolve("New Smart Guides start with \(draftName)", locale: locale), isEnabled: canSave),
             Row(
-                kind: .restoreDefault, title: String(localized: "Restore Default"),
-                subtitle: defaultTagIDs.isEmpty ? String(localized: "No default saved") : name(defaultTagIDs), isEnabled: canRestore)
+                kind: .restoreDefault, title: "Restore Default",
+                subtitle: defaultTagIDs.isEmpty ? LiveTVDisplayText.resolve("No default saved", locale: locale)
+                    : LiveTVFilterTagCatalog.name(for: defaultTagIDs), isEnabled: canRestore)
         ]
     }
 }

@@ -307,7 +307,10 @@ struct BareChannelLogo: View {
     }
 
     /// The logo with its place beneath it, centred together on ink in the visible cell (see `ChannelLogoExtraction.labelledLayout`).
-    private func labelledLogo(_ prepared: ChannelLogoExtraction.Prepared, label: String) -> some View {
+    private func labelledLogo(
+        _ prepared: ChannelLogoExtraction.Prepared,
+        label: String // l10n:content — station region, measured and drawn verbatim.
+    ) -> some View {
         let box = ChannelLogoExtraction.GuideGeometry(cellSize: size).box
         let layout = ChannelLogoExtraction.labelledLayout(
             aspect: Self.drawnAspect(of: prepared.image, fallback: prepared.aspect), inkFill: prepared.inkFill, box: box, cell: size
