@@ -79,7 +79,6 @@ public final class LiveTVPlaybackCoordinator {
         let reference: LiveTVServerChannelReference?
         let origin: LiveTVGuideRowID?
         let expandsPlayer: Bool
-        let archiveProgram: LiveTVPrototypeProgram?
     }
 
     public init(
@@ -153,8 +152,7 @@ public final class LiveTVPlaybackCoordinator {
     public func watch(
         _ channelID: String,
         origin: LiveTVGuideRowID? = nil,
-        expandsPlayer: Bool = true,
-        archiveProgram: LiveTVPrototypeProgram? = nil
+        expandsPlayer: Bool = true
     ) -> Task<Bool, Never> {
         cancelWatch()
         guard isActive, isInteractionActive, let channel = model.channel(id: channelID) else {
@@ -163,9 +161,7 @@ public final class LiveTVPlaybackCoordinator {
         cancelPreviewPreparation()
         suppressedPreviewChannelID = nil
         return beginWatch(Target(
-            channel: channel, reference: reference(channelID), origin: origin,
-            expandsPlayer: expandsPlayer || archiveProgram != nil,
-            archiveProgram: archiveProgram
+            channel: channel, reference: reference(channelID), origin: origin, expandsPlayer: expandsPlayer
         ))
     }
 
@@ -245,15 +241,16 @@ public final class LiveTVPlaybackCoordinator {
         if !active { stop() }
     }
 
-    /// On a guide return, keep the focus destination but do not restart the
-    /// stopped channel as a preview until focus moves to another channel.
-    public func stop(returningToGuideFrom channelID: String? = nil) {
+    /// - Parameter suppressingPreviewOf: a channel auto-preview must not
+    ///   restart until focus moves to another one — the one just left, when the
+    ///   viewer asked for no picture behind the guide.
+    public func stop(suppressingPreviewOf channelID: String? = nil) {
         lifecycle = UUID()
         suppressPreview(of: channelID ?? pendingWatchChannelID ?? previewTaskChannelID)
         cancelWatch()
         cancelPreviewPreparation()
         preparation.stop()
-        preview.stop(preservingGuideReturn: channelID != nil)
+        preview.stop()
         retirePresentation()
     }
 
@@ -348,10 +345,6 @@ public final class LiveTVPlaybackCoordinator {
             hasPlayerPresentation = true
             return
         }
-        // Observing an already-stopped player is not another playback end.
-        // Its guide may still be restoring focus with no video behind it.
-        if !hasPlayerPresentation, model.playingChannelID == nil, preview.isRestoringGuideFocus,
-           preview.watchOrigin != nil { return }
         if hasPlayerPresentation { retirePresentation() }
         model.stop()
         // A terminal old player callback must not cancel a different candidate.
@@ -363,7 +356,7 @@ public final class LiveTVPlaybackCoordinator {
     /// Native fullscreen may retain its presentation-time dismissal callback.
     /// Normal channel changes keep this identity; retiring the host invalidates it.
     public func ownsPlayerPresentation(_ id: UUID) -> Bool {
-        isActive && presentationID == id && (preparation.current != nil || preparation.retainedForReplacement != nil)
+        isActive && preparation.current != nil && presentationID == id
     }
 
     private func retirePresentation() {
@@ -387,8 +380,7 @@ public final class LiveTVPlaybackCoordinator {
             guard self.watchID == id, self.isActive, self.isInteractionActive,
                   self.interactionRevision == interaction, !Task.isCancelled else { return false }
             let authorized = self.authorization(
-                for: target.channel, reference: target.reference, boundary: boundary,
-                requiresReplay: target.archiveProgram != nil
+                for: target.channel, reference: target.reference, boundary: boundary
             )
             if let currentID {
                 guard self.preparation.current?.id == currentID,
@@ -413,8 +405,7 @@ public final class LiveTVPlaybackCoordinator {
                     return true
                 }
                 committed = await self.preparation.prepare(
-                    target.channel, serverReference: target.reference, archiveProgram: target.archiveProgram,
-                    isAuthorized: authorized,
+                    target.channel, serverReference: target.reference, isAuthorized: authorized,
                     commit: { [weak self] in
                         guard accepts(), let self else { return false }
                         self.preview.watch(
@@ -481,13 +472,10 @@ public final class LiveTVPlaybackCoordinator {
     private func authorization(
         for channel: LiveTVPrototypeChannel,
         reference: LiveTVServerChannelReference?,
-        boundary: UUID, requiresReplay: Bool = false
+        boundary: UUID
     ) -> @MainActor @Sendable () -> Bool {
         { [weak self] in
             guard let self, self.isActive, self.lifecycle == boundary else { return false }
-            if requiresReplay, self.model.channel(id: channel.id)?.replayAvailability != channel.replayAvailability {
-                return false
-            }
             return self.authorizes(channel, reference)
         }
     }

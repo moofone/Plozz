@@ -99,6 +99,10 @@ final class PlozziOSAppModel {
     }
     @ObservationIgnored lazy var liveTVAlternateAddresses = accountsProviders.makeLiveTVAlternateAddressesModel()
 
+    @ObservationIgnored lazy var extraGuides = accountsProviders.makeExtraGuidesModel { [weak self] id in
+        self?.guidePreparation.start(accountID: id, refresh: true)
+    }
+
     static var isStandalonePlaybackAvailable: Bool {
         true
     }
@@ -746,7 +750,17 @@ final class PlozziOSAppModel {
                 }
             },
             makeActionConfirmation: { [unowned self] in self.makeLibraryActionFeedback() },
-            makeWatchlistFailureFeedback: { [unowned self] in self.makeLibraryActionFeedback(onCompletion: .error) }
+            makeWatchlistFailureFeedback: { [unowned self] in self.makeLibraryActionFeedback(onCompletion: .error) },
+            upgradeSearch: MediaUpgradeMenuRuntime(
+                seer: seerService,
+                accounts: accountsProviders,
+                preferredTarget: { [weak self] item in
+                    self?.settings.playback.settings.betterVersions.target(for: item.kind)
+                },
+                feedback: { [weak self] icon, text in
+                    self?.transientStatusPresenter.present(icon: icon, text: text)
+                }
+            )
         )
 
     /// Internal (not private) so the KeychainSync extension in another file can read
@@ -907,7 +921,8 @@ final class PlozziOSAppModel {
         let seerService = suppliedSeerService ?? SeerServiceFactory.make(
             connectionStore: HouseholdSeerConnectionStore(
                 secureStore: KeychainStore(service: "com.plozz.app.household")
-            )
+            ),
+            upgradeStore: KeychainStore(service: "com.plozz.app.arr-upgrades", userIndependent: false)
         )
         let trackerNamespace = profiles.activeNamespace
         TraktSharedRefreshBootstrap.install()
@@ -927,6 +942,7 @@ final class PlozziOSAppModel {
             validator: { token in await tmdbKeyRuntime.validateTMDBUserKey(token) },
             onCredentialSuperseded: { token in await tmdbKeyRuntime.invalidateTMDBCredential(forToken: token) }
         )
+        LiveTVChannelLogoRuntime.configure()
         self.shareScanStatus = shareScanStatus
         self.durableLocalStateStore = durableLocalStateStore
         let aliasStorageDirectory = Self.isRunningUnitTests
@@ -1089,6 +1105,9 @@ final class PlozziOSAppModel {
         }
         accountError = launchErrors.isEmpty ? nil : .diagnostic(launchErrors.joined(separator: "\n"))
         accountsProviders.reloadAccounts()
+        accountsProviders.applyLaunchExtraGuide(model: extraGuides) { [weak self] in
+            self?.guidePreparation.start(accountID: $0, refresh: true)
+        }
         refreshOfflineProviders()
         if plexHomeUsers.restoreAutomaticSignInAtLaunch() {
             self.requiresLaunchProfileSelection = false
@@ -1125,6 +1144,10 @@ final class PlozziOSAppModel {
         SeerProfileAuthentication.configure(
             service: seerService, profiles: profiles, accounts: accountsProviders, plex: plexHomeUsers
         )
+        seerService.allowsUpgradeManagement = { [weak self] in
+            guard let self else { return false }
+            return isActiveProfileAuthorized && !managementRequiresParentalPIN
+        }
         Task {
             guard !isOfflineMode else { return }
             await seerService.refreshStatus()
@@ -1338,6 +1361,10 @@ final class PlozziOSAppModel {
             }
         }
         return source
+    }
+
+    func rebuildLibraryIndex(accountID: String) {
+        Task { await identityIndex.rebuildLibraryIndex(accountID: accountID) }
     }
 
     func rescanShare(accountID: String) {

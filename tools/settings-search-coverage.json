@@ -299,11 +299,11 @@
       }
     },
     "CrashReportingConsentChoices": {
-      "kind": "input",
-      "reason": "Reusable preference input; coverage belongs to each configured call site. Its internal control contract is checked separately.",
+      "kind": "presentation",
+      "reason": "Records an explicit choice in the startup or manual-report consent prompt; diagnostic-sharing indexes the persistent Settings switch.",
       "controls": {
-        "Sources/FeatureSettings/CrashReportingConsentView.swift|CrashReportingConsentChoices|shareButton|Button|Text(SettingsCopy.shareDiagnostics)": 1,
-        "Sources/FeatureSettings/CrashReportingConsentView.swift|CrashReportingConsentChoices|declineButton|Button|\"Don't Share\"": 1
+        "Sources/FeatureSettings/CrashReportingConsentView.swift|CrashReportingConsentChoices|buttons|Button|Text(SettingsCopy.shareDiagnostics).plozzPageActionLabel()": 1,
+        "Sources/FeatureSettings/CrashReportingConsentView.swift|CrashReportingConsentChoices|buttons|Button|Text(\"Don't Share\").plozzPageActionLabel()": 1
       }
     },
     "LivePlaybackBufferControl": {
@@ -515,16 +515,16 @@
     },
     "DiagnosticsSendButton": {
       "kind": "presentation",
-      "reason": "Explicit diagnostic submission, not a preference; opening search must not send a report.",
+      "reason": "Submits the current manual report, or opens consent without submitting when sharing is off.",
       "controls": {
-        "Sources/FeatureSettings/DiagnosticsSendButton.swift|DiagnosticsSendButton|body|Button|Label { if isSubmitted { Text(\"Submitted\") } else if isConfigured && !sharingEnabled { Text(SettingsCopy.enableDiagnosticSharing) } else { Text(\"Send to Developer\") } } icon: { Image(systemName: isSubmitted ? \"checkmark.circle.fill\" : \"paperplane\") }": 1
+        "Sources/FeatureSettings/DiagnosticsSendButton.swift|DiagnosticsSendButton|body|Button|Label { if isSending { Text(\"Sending…\") } else if isSubmitted { Text(\"Sent\") } else if isConfigured && !sharingEnabled { Text(SettingsCopy.enableDiagnosticSharing) } else { Text(\"Send\") } } icon: { if isSending { ProgressView().controlSize(.small).accessibilityHidden(true) } else { Image(systemName: isSubmitted ? \"checkmark\" : \"paperplane\") } }": 1
       }
     },
     "DiagnosticsInfoButton": {
       "kind": "presentation",
-      "reason": "Opens explanatory content, not a preference.",
+      "reason": "Opens the diagnostic sharing information sheet from the consent prompt or submission card without changing consent.",
       "controls": {
-        "Sources/FeatureSettings/DiagnosticsInfoButton.swift|DiagnosticsInfoButton|body|Button|Label(\"About Diagnostic Sharing\", systemImage: \"info\") .labelStyle(.iconOnly) .modifier(DiagnosticsControlLabelSize())": 1
+        "Sources/FeatureSettings/DiagnosticsInfoButton.swift|DiagnosticsInfoButton|body|Button|Label(\"About Diagnostic Sharing\", systemImage: \"info\")": 1
       }
     },
     "DiagnosticsInformationView": {
@@ -1292,6 +1292,296 @@
     "entry.anchorID": "Live TV subtitle variants reuse the ordinary style anchors; exhaustive CoreModels tests verify the mapping and exclude dual subtitles."
   },
   "exclusions": {
+    "Sources/FeatureSettings/SyncDataBreakdown.swift|ChannelScheduleSyncToggle|body|Toggle|\"Sync Auto-Generated Plozz Channels\"": {
+      "count": 1,
+      "reason": "Channel schedule sync is a category in the device sync breakdown; enabling it invokes the host sync callback.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/OpenSubtitlesControls.swift|OpenSubtitlesSettingsLink|body|SettingsPageLink|SettingsDisclosureLabel { Text(verbatim: \"OpenSubtitles\") } value: { enabled ? Text(\"On\") : Text(\"Off\") }": {
+      "count": 1,
+      "reason": "Navigation to the profile-specific provider page is present only when an OpenSubtitles client is configured.",
+      "covered_by": []
+    },
+    "Sources/FeatureLiveTV/LiveTVLineupSettingsPage.swift|LiveTVLineupSettingsLink|body|Button|SettingsRowLabel(icon: \"slider.horizontal.3\", title: Text(LiveTVFilterOption.setUp.title), secondary: { LiveTVLineupSummary(lineup: lineup) }, trailing: { LiveTVSourceChevron() })": {
+      "count": 1,
+      "reason": "Opens the pre-filtered lineup editor in the current Live TV namespace, not a global preference.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/OpenSubtitlesControls.swift|ProviderPage|body|Toggle|\"Use OpenSubtitles\"": {
+      "count": 1,
+      "reason": "Profile-specific opt-in within the configured OpenSubtitles provider page; no destination when the provider is unavailable.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|header|Button|let summary = tab.summary(isOn: isOn, changeCount: changes.count) SonosHeaderLabel( symbol: tab.symbol ?? \"speaker.wave.2\", title: Text(tab.headline), subtitle: summary.map { Text($0) } ?? Text(verbatim: \"\"), isOn: isOn)": {
+      "count": 1,
+      "reason": "Expands the selected Sonos sound profile tab in the speaker editor.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|row|Button|SonosRowLabel( name: id == .start ? Text(\"Starts\") : Text(\"Ends\"), value: Text(verbatim: Self.hourText(hour)), groove: groove(for: id), isOpen: open == id, isCompact: isTwo, showsChevron: true)": {
+      "count": 1,
+      "reason": "Edits the start or end hour of the selected Sonos schedule, not a general playback time.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|nowRows|Button|SonosRowLabel(name: Text(\"Show the volume on screen\"), value: model.showsVolumeOnScreen ? Text(\"On\") : Text(\"Off\"))": {
+      "count": 1,
+      "reason": "Toggles the volume overlay within the current Sonos speaker controls.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|nowRows|Button|SonosRowLabel(name: Text(\"Show the format label\"), value: Self.formatModeText(model.formatLabelMode), isWideValue: true)": {
+      "count": 1,
+      "reason": "Cycles the format label mode within the current Sonos speaker controls.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArtworkSourcesSettingsView.swift|ArtworkSourcesSettingsView|body|Button|Label(Self.resetTitle, systemImage: \"arrow.uturn.backward\") .frame(maxWidth: .infinity)": {
+      "count": 1,
+      "reason": "Explicitly restores default artwork source order and visibility on TV.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/LocalNetworkRecovery.swift|PlozziOSLocalNetworkRecovery|body|Button|\"Open Settings\"": {
+      "count": 1,
+      "reason": "Opens iOS system settings to recover local-network permission.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/OpenSubtitlesControls.swift|SignInPage|body|TextField|<dynamic>": {
+      "count": 1,
+      "reason": "Collects the username for optional OpenSubtitles authentication.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/OpenSubtitlesControls.swift|SignInPage|body|SecureField|<dynamic>": {
+      "count": 1,
+      "reason": "Collects the password for optional OpenSubtitles authentication.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/OpenSubtitlesControls.swift|SignInPage|body|Button|if submitting { ProgressView() } else { Text(\"Sign In\").frame(maxWidth: .infinity).plozzPageActionLabel() }": {
+      "count": 1,
+      "reason": "Submits the OpenSubtitles sign-in form and shows progress during authentication.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/OpenSubtitlesControls.swift|ViewerAccount|body|Button|\"Disconnect OpenSubtitles\"": {
+      "count": 1,
+      "reason": "Signs out the optional OpenSubtitles account independently of the Use OpenSubtitles preference.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/OpenSubtitlesControls.swift|ViewerAccount|body|SettingsPageLink|SettingsDisclosureLabel { Text(\"Sign in to OpenSubtitles\") }": {
+      "count": 1,
+      "reason": "Opens optional account sign-in to use the viewer's download allowance.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/PlaybackReadAheadControl.swift|LocalLiveRewindControl|body|Toggle|\"Local live rewind\"": {
+      "count": 1,
+      "reason": "Renders the switch whose TV and mobile Playback call sites both attach local-live-rewind.",
+      "covered_by": ["local-live-rewind"]
+    },
+    "Sources/FeatureSettings/PlozzLogoPicker.swift|PlozzLogoPicker|body|Button|\"OK\"": {
+      "count": 1,
+      "reason": "Dismisses the icon-change failure alert without choosing an icon.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ProfileSetupLibrariesView.swift|ProfileSetupLibrariesView|doneBar|Button|\"Back\"": {
+      "count": 1,
+      "reason": "Returns to the preceding profile library setup step when a Back callback is supplied.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ProfileSetupLibrariesView.swift|ProfileSetupLibrariesView|doneBar|Button|\"Close\"": {
+      "count": 1,
+      "reason": "Closes the profile library setup flow when a Close callback is supplied.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectAddLineupView|body|SettingsMenuRow|\"Country\"": {
+      "count": 1,
+      "reason": "Shows the draft country for the add-lineup lookup, not a saved guide preference.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectAddLineupView|body|Picker|\"Country\"": {
+      "count": 1,
+      "reason": "Selects a country parameter for the current add-lineup lookup.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectAddLineupView|body|TextField|\"Postal code\"": {
+      "count": 1,
+      "reason": "Collects the temporary postal code used to look up available lineups.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectAddLineupView|body|Button|\"Search\"": {
+      "count": 1,
+      "reason": "Runs the country and postal-code lineup lookup.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectAddLineupView|body|Button|HStack { Text(verbatim: lineup.name); Spacer(); Image(systemName: \"plus\") }": {
+      "count": 1,
+      "reason": "Adds one selected provider-returned lineup to the signed-in account.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectSettingsView|signedOut|TextField|\"Username\"": {
+      "count": 1,
+      "reason": "Collects the username for Schedules Direct account sign-in.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectSettingsView|signedOut|SecureField|\"Password\"": {
+      "count": 1,
+      "reason": "Collects the password for Schedules Direct account sign-in.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectSettingsView|signedOut|Button|HStack { if model.isWorking { ProgressView() } Text(\"Sign In\") }": {
+      "count": 1,
+      "reason": "Submits the entered credentials to sign in to Schedules Direct.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectSettingsView|signedIn|Button|\"Reconnect\"": {
+      "count": 1,
+      "reason": "Retries the current Schedules Direct connection when the account needs attention.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectSettingsView|signedIn|Button|\"Remove\"": {
+      "count": 1,
+      "reason": "Removes the selected provider lineup from the signed-in account.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectSettingsView|signedIn|SettingsPageLink|SettingsDisclosureLabel { Label(\"Add Lineup…\", systemImage: \"plus\") }": {
+      "count": 1,
+      "reason": "Opens the account's add-lineup form when fewer than four lineups exist.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectSettingsView|signedIn|Button|HStack { if model.isWorking { ProgressView() } Text(\"Sync Now\") }": {
+      "count": 1,
+      "reason": "Requests an immediate guide sync for the current account subject to its sync limits.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SchedulesDirectSettingsView.swift|SchedulesDirectSettingsView|signedIn|Button|\"Sign Out\"": {
+      "count": 1,
+      "reason": "Removes the Schedules Direct login and downloaded guide from the device.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SendDiagnosticsCard.swift|DiagnosticSubmissionStatus|body|Button|Label(copied ? \"Copied\" : \"Copy code\", systemImage: copied ? \"checkmark\" : \"doc.on.doc\")": {
+      "count": 1,
+      "reason": "Copies the receipt code for the submitted diagnostic report.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ServerDetailView.swift|ServerDetailView|accountRow|Button|\"Rebuild library index\"": {
+      "count": 1,
+      "reason": "Explicitly rebuilds the library index for the IPTV account in that row.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosAddList|item|Button|SonosAddItem(name: Text(info.name), detail: nowText(setting, info))": {
+      "count": 1,
+      "reason": "Adds one speaker-supported adjustment to the open sound profile from the runtime choices.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosProfilesPage|tabs|Button|HStack(spacing: 9) { if candidate == .night { Image(systemName: \"moon\").font(.system(size: 23)).accessibilityHidden(true) } Text(candidate.title) }": {
+      "count": 1,
+      "reason": "Switches the visible sound-profile or Now tab without changing saved preferences.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosProfilesPage|bottomBar|Button|Text(\"Clear \\(Text(tab.title))\")": {
+      "count": 1,
+      "reason": "Clears the adjustments saved in the currently selected sound profile.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|row|Button|SonosRowLabel(name: Text(\"Add a setting\"), symbol: \"plus\", isCompact: isTwo, isQuiet: true)": {
+      "count": 1,
+      "reason": "Opens the list of available adjustments for the selected room and sound profile.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|settingRow|Button|SonosRowLabel( name: Text(info.name), art: info.art, value: Self.valueText(info, value), groove: info.setting.isTwoState ? nil : groove(for: id), isOpen: open == id, isCompact: isTwo, canDecrease: value > info.range.lowerBound, canIncrease: value < info.reach, showsChevron: true)": {
+      "count": 1,
+      "reason": "Edits an adjustment already added to the selected sound profile; availability and range depend on the connected speaker and selected profile.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|settingRow|Button|Label { Text(\"Remove from \\(Text(tab.title))\") } icon: { Image(systemName: \"minus\") }": {
+      "count": 1,
+      "reason": "Removes one adjustment from the selected sound profile.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPage.swift|SonosTableRows|nowRows|Button|SonosRowLabel(name: Text(\"Restore speaker now\"), symbol: \"arrow.uturn.backward\", isQuiet: true)": {
+      "count": 1,
+      "reason": "Explicitly restores settings on the connected speaker now.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosAddMenu|body|Menu|SettingsRowLabel(icon: \"plus\", title: \"Add a setting\")": {
+      "count": 1,
+      "reason": "Opens the compact editor's list of addable adjustments for the selected sound profile.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosAddMenu|group|Button|Text(SonosSettingInfo.info(for: setting).name) if let now = nowText(setting) { now }": {
+      "count": 1,
+      "reason": "Adds a speaker-supported adjustment to the active profile, using the speaker's current value if available.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosNowSections|body|Toggle|\"Show the volume on screen\"": {
+      "count": 1,
+      "reason": "The compact volume-overlay switch has no entry point in the iOS Settings shell; TV uses a separate control.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosNowSections|body|Button|SettingsRowLabel(icon: nil, title: \"Show the format label\", trailing: { switch model.formatLabelMode { case .whenItChanges: Text(\"When it changes\").settingsRowSecondary() case .always: Text(\"Always\").settingsRowSecondary() case .never: Text(\"Never\").settingsRowSecondary() } })": {
+      "count": 1,
+      "reason": "The compact format-label preference has no entry point in the iOS Settings shell; TV uses a separate control.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosNowSections|body|Button|SettingsRowLabel(icon: \"arrow.uturn.backward\", title: \"Restore speaker now\")": {
+      "count": 1,
+      "reason": "Explicitly restores settings on the connected speaker from the compact editor.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosProfileSections|body|SettingsStepper|\"Starts\"": {
+      "count": 1,
+      "reason": "The compact Night start-hour stepper has no entry point in the iOS Settings shell; TV uses a separate schedule control.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosProfileSections|body|SettingsStepper|\"Ends\"": {
+      "count": 1,
+      "reason": "The compact Night end-hour stepper has no entry point in the iOS Settings shell; TV uses a separate schedule control.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosProfileSections|body|Button|SettingsRowLabel(icon: nil, title: Text(\"Clear \\(Text(tab.title))\"))": {
+      "count": 1,
+      "reason": "Clears saved adjustments for the selected compact sound profile.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosProfileSections|header|Toggle|<dynamic>": {
+      "count": 1,
+      "reason": "The compact sound-profile enable switch has no entry point in the iOS Settings shell; TV uses a separate switch.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosSettingRow|body|Button|Label { Text(\"Remove from \\(Text(tab.title))\") } icon: { Image(systemName: \"minus.circle\") }": {
+      "count": 1,
+      "reason": "Removes one adjustment from the selected compact sound profile.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosSettingRow|content|Button|SettingsRowLabel(icon: nil, title: Text(info.name), trailing: { HStack(spacing: 10) { valueText(change.value).font(.caption).settingsRowSecondary() Image(systemName: \"chevron.forward\").font(.caption.weight(.semibold)).settingsRowSecondary() } })": {
+      "count": 1,
+      "reason": "Opens one adjustment in place; this TV-only branch is compiled out of the non-TV implementation.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosSettingRow|stepper|SettingsStepper|info.name": {
+      "count": 1,
+      "reason": "Changes an adjustment already added to the selected sound profile in the compact editor, which has no iOS Settings entry point.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosProfilesPageCompact.swift|SonosTabBar|body|Button|HStack(spacing: 8) { if tab == .night { Image(systemName: \"moon\").accessibilityHidden(true) } Text(tab.title) } .padding(.horizontal, 6)": {
+      "count": 1,
+      "reason": "Switches the visible tab in the compact editor without editing the sound profile.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosStartFlowView.swift|SonosColumn|body|Button|<dynamic>": {
+      "count": 1,
+      "reason": "Starts, stops, or retries local speaker discovery depending on the setup step.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosStartFlowView.swift|SonosRoomsView|body|Button|<dynamic>": {
+      "count": 2,
+      "reason": "After connecting a room, one button opens sound profiles and the other finishes setup.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosStartFlowView.swift|SonosRoomsView|body|Button|Text(\"Look again\")": {
+      "count": 1,
+      "reason": "Retries Sonos discovery from the result screen before connecting a room.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/Sonos/SonosStartFlowView.swift|SonosRoomsView|roomColumn|Button|HStack(spacing: 14) { Text(verbatim: room.roomName).font(.system(size: 26, weight: .semibold)) Text(verbatim: SonosRoomSummary.room(model: room.modelName, satellites: room.groupMembers)) .font(.system(size: 26)) .opacity(0.7) if mine { Image(systemName: \"checkmark\").font(.system(size: 26, weight: .semibold)) .foregroundStyle(Color(red: 0.29, green: 0.64, blue: 1)) } } .lineLimit(1) .padding(.horizontal, 32) .frame(height: 68) .background { if !isRoomFocused(room) { SonosGlass(shape: Capsule(), brighter: mine) } }": {
+      "count": 1,
+      "reason": "Connects the room explicitly chosen from discovered speakers; search must not select a room.",
+      "covered_by": []
+    },
     "Sources/AppShelliOS/AddServerView.swift|AddServerView|body|Button|\"Cancel\"": {
       "count": 1,
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
@@ -1327,34 +1617,9 @@
       "reason": "Returns from authentication to connection setup; not a preference value.",
       "covered_by": []
     },
-    "Sources/AppShelliOS/AddServerView.swift|PlexServerSignInView|body|Button|Label(\"Open Plex to link\", systemImage: \"safari\") .plozzPageActionLabel()": {
+    "Sources/AppShelliOS/AddServerView.swift|AddServerView|connectionContent|Button|\"Sign in with Emby Connect\"": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
-      "covered_by": []
-    },
-    "Sources/AppShelliOS/AddServerView.swift|PlexServerSignInView|body|Button|Text(\"Continue\").plozzPageActionLabel()": {
-      "count": 1,
-      "reason": "Confirms the selected servers during explicit Plex account setup.",
-      "covered_by": []
-    },
-    "Sources/AppShelliOS/AddServerView.swift|PlexServerSignInView|body|Button|Text(\"Try Again\").plozzPageActionLabel()": {
-      "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
-      "covered_by": []
-    },
-    "Sources/AppShelliOS/AddServerView.swift|PlexServerSignInView|body|Button|if isNavigationRoot { Label(\"Cancel\", systemImage: \"xmark\") } else { Label(\"Back\", systemImage: \"chevron.backward\").labelStyle(.iconOnly) }": {
-      "count": 1,
-      "reason": "Leaves the current Plex setup step, retaining its existing cancellation confirmation.",
-      "covered_by": []
-    },
-    "Sources/AppShelliOS/AddServerView.swift|PlexServerSignInView|body|Button|\"Start Over\"": {
-      "count": 1,
-      "reason": "Confirms discarding the incomplete Plex connection setup; not a preference value.",
-      "covered_by": []
-    },
-    "Sources/AppShelliOS/AddServerView.swift|PlexServerSignInView|body|Button|\"Keep Going\"": {
-      "count": 1,
-      "reason": "Dismisses the cancellation confirmation without abandoning Plex setup.",
+      "reason": "Opens Emby Connect authentication while adding an Emby source.",
       "covered_by": []
     },
     "Sources/AppShelliOS/AddServerView.swift|PlozziOSAccountReauthenticationView|recoveryContent|Button|\"Cancel\"": {
@@ -1515,9 +1780,14 @@
         "watcher-plex-user"
       ]
     },
-    "Sources/AppShelliOS/PlozziOSPlexHomeUserSettingsView.swift|PlozziOSPlexHomeUserSettingsView|userButton|Button|HStack(spacing: 12) { AsyncImage(url: user.avatarURL) { image in image.resizable().scaledToFill() } placeholder: { Image(systemName: \"person.crop.circle.fill\") .resizable() .plozzForeground(.secondary) } .frame(width: 40, height: 40) .clipShape(Circle()) Text(verbatim: user.name) .foregroundStyle(.primary) if user.requiresPIN { Image(systemName: \"lock.fill\") .font(.caption) .plozzForeground(.secondary) } Spacer() if pendingSelection?.homeUserID == user.id { if appModel.plexHomeUsers.plexPINEntryAvailability == .checking { ProgressView().accessibilityHidden(true) } } else if isSelected(user) { Image(systemName: \"checkmark\").foregroundStyle(.tint).accessibilityHidden(true) } } .frame(maxWidth: .infinity) .contentShape(Rectangle())": {
+    "Sources/AppShelliOS/PlozziOSPlexHomeUserSettingsView.swift|PlozziOSPlexHomeUserSettingsView|body|Button|\"Done\"": {
       "count": 1,
-      "reason": "Existing choice/confirmation within an indexed editor. Search reaches the editor without selecting a runtime value or bypassing confirmation.",
+      "reason": "Confirms the selected Plex user during watchlist setup through the normal PIN checks.",
+      "covered_by": []
+    },
+    "Sources/AppShelliOS/PlozziOSPlexHomeUserSettingsView.swift|PlozziOSPlexHomeUserSettingsView|userButton|Button|HStack(spacing: 12) { FallbackAsyncImage(urls: [account.homePhotoURL(userID: user.id, fallback: user.avatarURL)].compactMap { $0 }, variant: .musicThumbnail) { Image(systemName: \"person.crop.circle.fill\") .resizable() .plozzForeground(.secondary) } .frame(width: 40, height: 40) .clipShape(Circle()) Text(verbatim: user.name) .foregroundStyle(.primary) if user.requiresPIN { Image(systemName: \"lock.fill\") .font(.caption) .plozzForeground(.secondary) } Spacer() if pendingSelection?.homeUserID == user.id { if appModel.plexHomeUsers.plexPINEntryAvailability == .checking { ProgressView().accessibilityHidden(true) } } else if isSelected(user) { Image(systemName: \"checkmark\").foregroundStyle(.tint).accessibilityHidden(true) } } .frame(maxWidth: .infinity) .contentShape(Rectangle())": {
+      "count": 1,
+      "reason": "Selects one runtime Plex Home user for the account, with PIN verification when required; search targets the chooser.",
       "covered_by": [
         "watcher-plex-user"
       ]
@@ -1527,19 +1797,19 @@
       "reason": "Explicit navigation, confirmation, reset, connection or diagnostic action; not a preference input.",
       "covered_by": []
     },
-    "Sources/AppShelliOS/PlozziOSServerSettingsViews.swift|PlozziOSMyLibrariesContent|libraryFailure|Button|\"Sign In Again\"": {
+    "Sources/AppShelliOS/PlozziOSServerSettingsViews.swift|PlozziOSMyLibrariesContent|libraryFailureActions|Button|\"Sign In Again\"": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Opens reauthentication for the specific account whose library load requires sign-in.",
       "covered_by": []
     },
-    "Sources/AppShelliOS/PlozziOSServerSettingsViews.swift|PlozziOSMyLibrariesContent|libraryFailure|Button|\"Edit connection\"": {
+    "Sources/AppShelliOS/PlozziOSServerSettingsViews.swift|PlozziOSMyLibrariesContent|libraryFailureActions|Button|\"Edit connection\"": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Opens the connection editor for the IPTV account whose library load failed authentication.",
       "covered_by": []
     },
-    "Sources/AppShelliOS/PlozziOSServerSettingsViews.swift|PlozziOSMyLibrariesContent|libraryFailure|Button|Label(\"Retry\", systemImage: \"arrow.clockwise\")": {
+    "Sources/AppShelliOS/PlozziOSServerSettingsViews.swift|PlozziOSMyLibrariesContent|libraryFailureActions|Button|Label(\"Retry\", systemImage: \"arrow.clockwise\")": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Retries loading libraries without changing library inclusion.",
       "covered_by": []
     },
     "Sources/AppShelliOS/PlozziOSServerSettingsViews.swift|PlozziOSMyLibrariesContent|addUserButton|Button|Label( group.providerKind == .plex ? \"Add Another Plex Account\" : \"Add Another User\", systemImage: \"person.badge.plus\" )": {
@@ -1852,12 +2122,30 @@
       "reason": "Navigation to an existing editor; its controls are independently discovered.",
       "covered_by": []
     },
-    "Sources/AppShelliOS/PlozziOSSettingsView.swift|PlozziOSSubtitleSettingsView|body|TextField|\"Preferred language code\"": {
+    "Sources/AppShelliOS/PlozziOSSettingsView.swift|PlozziOSAccountDetailView|body|Button|\"Rebuild library index\"": {
       "count": 1,
-      "reason": "The enclosing SettingsInputRow owns the subtitle-language anchor and row highlight.",
-      "covered_by": [
-        "subtitle-language"
-      ]
+      "reason": "Explicitly rebuilds the currently open IPTV account's library index.",
+      "covered_by": []
+    },
+    "Sources/AppShelliOS/PlozziOSSettingsView.swift|SubtitleLanguageList|body|Button|HStack { Text(verbatim: language.name) Spacer() if selection == language.code { Image(systemName: \"checkmark\").accessibilityHidden(true) } }": {
+      "count": 1,
+      "reason": "Selects a language in the expanded locale list for the indexed subtitle preference.",
+      "covered_by": ["subtitle-language"]
+    },
+    "Sources/AppShelliOS/PlozziOSSettingsView.swift|SubtitleLanguagePicker|body|Menu|SettingsMenuLabel(\"Subtitle language\", value: currentLanguage)": {
+      "count": 1,
+      "reason": "Renders the mobile language menu whose call site owns the subtitle-language anchor.",
+      "covered_by": ["subtitle-language"]
+    },
+    "Sources/AppShelliOS/PlozziOSSettingsView.swift|SubtitleLanguagePicker|body|Picker|\"Subtitle language\"": {
+      "count": 1,
+      "reason": "Supplies device-default and common language choices inside the indexed menu.",
+      "covered_by": ["subtitle-language"]
+    },
+    "Sources/AppShelliOS/PlozziOSSettingsView.swift|SubtitleLanguagePicker|body|Button|\"More languages\"": {
+      "count": 1,
+      "reason": "Opens the expanded locale list for the same indexed preference.",
+      "covered_by": ["subtitle-language"]
     },
     "Sources/AppShelliOS/PlozziOSSettingsView.swift|PlozziOSSubtitleSettingsView|body|Picker|\"SDH subtitles\"": {
       "count": 1,
@@ -1887,8 +2175,8 @@
       "covered_by": []
     },
     "Sources/AppShelliOS/PlozziOSSyncSetupSettingsView.swift|PlozziOSSyncSetupSettingsView|body|Button|\"Try Again\"": {
-      "count": 1,
-      "reason": "Explicit navigation, confirmation, reset, connection or diagnostic action; not a preference input.",
+      "count": 2,
+      "reason": "Restarts nearby-device discovery from both the local-network-denied and failed-pairing states.",
       "covered_by": []
     },
     "Sources/AppShelliOS/PlozziOSSyncSetupSettingsView.swift|PlozziOSSyncSetupSettingsView|idleList|Button|Text(\"Sync Now\").settingsControlTarget()": {
@@ -2071,11 +2359,6 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
-    "Sources/AppShelliOS/ServerOnboardingViews.swift|PlexServerSelection|body|Button|HStack(spacing: 16) { VStack(alignment: .leading, spacing: 4) { Text(verbatim: server.name).font(.headline) Text(server.isOwned ? \"Owned\" : \"Shared\") .font(.subheadline).foregroundStyle(.secondary) } .fixedSize(horizontal: false, vertical: true) Spacer(minLength: 8) Image(systemName: selected.contains(server.id) ? \"checkmark.circle.fill\" : \"circle\") .font(.title2) .accessibilityHidden(true) } .frame(minHeight: 44)": {
-      "count": 1,
-      "reason": "Selects server connections during explicit Plex account setup; not a saved preference or a search shortcut into credentials.",
-      "covered_by": []
-    },
     "Sources/AppShelliOS/ServerOnboardingViews.swift|ServerProviderChoices|body|Button|HStack(spacing: 16) { ProviderBrandMark(provider: provider, size: 40) .accessibilityHidden(true) Text(verbatim: provider.displayName) .font(.headline) .fixedSize(horizontal: false, vertical: true) Spacer(minLength: 8) Image(systemName: \"chevron.forward\") .font(.footnote.weight(.semibold)) .foregroundStyle(.secondary) .accessibilityHidden(true) } .frame(minHeight: 44)": {
       "count": 1,
       "reason": "Chooses the provider for an explicit new source connection; not a preference value.",
@@ -2181,44 +2464,59 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanProgressContent|body|Button|\"Cancel scan\"": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanProgressContent|body|Button|SettingsRowLabel(icon: \"xmark.circle\", title: \"Cancel scan\")": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Cancels the scan in progress without changing future scan behavior.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultRow|body|Button|\"Restore channel\"": {
-      "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultRow|body|Button|<dynamic>": {
+      "count": 2,
+      "reason": "One button restores a scan-hidden channel; the other is an inert tvOS focus stop for scrolling scan results.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Toggle|\"Show hidden only\"": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Picker|\"Show\"": {
       "count": 1,
-      "reason": "Transient scan-result filter and explicit repair actions.",
+      "reason": "Filters displayed results by certification or hidden status in transient view state.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|\"Restore hidden channels\"": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|SettingsRowLabel(icon: \"eye\", title: \"Restore Hidden Channels\")": {
       "count": 1,
-      "reason": "Transient scan-result filter and explicit repair actions.",
+      "reason": "Restores the channels hidden by scanning this source, not future scanning behavior.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|\"Rescan channels\"": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|SettingsRowLabel( icon: \"play.circle\", title: \"Resume scan\", trailing: { scanRemainingText(filterName: selectedFilter?.name, count: uncheckedCount) .settingsRowSecondary() } )": {
       "count": 1,
-      "reason": "Transient scan-result filter and explicit repair actions.",
+      "reason": "Resumes scanning the unchecked channels in the current source and filter from its results page.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|Button|if coordinator.hasResults(sourceID: sourceID) { SettingsRowLabel(icon: \"arrow.clockwise\", title: \"Rescan channels\") } else { SettingsRowLabel(icon: \"checkmark.magnifyingglass\", title: \"Scan channels\") }": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanResultsView|body|Button|SettingsRowLabel( icon: \"arrow.clockwise\", title: checkedCount > 0 && uncheckedCount > 0 ? \"Rescan all\" : \"Rescan channels\", trailing: { if let selectedFilter { scanFilterCountText(filterName: selectedFilter.name, count: matchingCount) .settingsRowSecondary() } else if matchingCount > 0 { Text(matchingCount, format: .number).settingsRowSecondary() } } )": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Starts a fresh scan for the current source and filter from its results page.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|SettingsPageLink|SettingsRowLabel(icon: \"checklist\", title: \"Scan results\")": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|Button|SettingsRowLabel( icon: \"play.circle\", title: \"Resume scan\", trailing: { scanRemainingText(filterName: selectedFilter?.name, count: uncheckedCount) .settingsRowSecondary() } )": {
       "count": 1,
-      "reason": "Navigation to an existing editor; its controls are independently discovered.",
+      "reason": "Continues an unfinished scan for the selected source and filter.",
       "covered_by": []
     },
-    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|SettingsPageLink|SettingsRowLabel(icon: \"eye.slash\", title: \"Show hidden\")": {
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|Button|SettingsRowLabel( icon: \"arrow.clockwise\", title: \"Rescan all\", trailing: { scanScopeLabel(matchingCount: matchingCount) } )": {
       "count": 1,
-      "reason": "Navigation to an existing editor; its controls are independently discovered.",
+      "reason": "Starts over instead of resuming the partially checked source and filter.",
+      "covered_by": []
+    },
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|Button|if checkedCount > 0 || coordinator.hasResults(sourceID: sourceID) { SettingsRowLabel( icon: \"arrow.clockwise\", title: \"Rescan channels\", trailing: { scanScopeLabel(matchingCount: matchingCount) } ) } else { SettingsRowLabel( icon: \"checkmark.circle\", title: \"Scan channels\", trailing: { scanScopeLabel(matchingCount: matchingCount) } ) }": {
+      "count": 1,
+      "reason": "Starts a one-time scan; the label reflects whether this source already has results.",
+      "covered_by": []
+    },
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|SettingsPageLink|SettingsRowLabel( icon: \"checklist\", title: \"Scan results\", trailing: { if hiddenCount > 0 { Text( \"\\(liveCount) live · \\(hiddenCount) offline\", comment: \"Compact Live TV scan summary. The first count is reachable channels; the second is unavailable channels hidden by the scan. The counts vary independently.\" ) .settingsRowSecondary() } else if !rows.isEmpty { Text(\"\\(rows.count) checked\", comment: \"Number of Live TV channels already checked by a scan.\") .settingsRowSecondary() } } )": {
+      "count": 1,
+      "reason": "Opens completed or partial scan results for this source only when results exist.",
+      "covered_by": []
+    },
+    "Sources/FeatureLiveTV/LiveTVChannelScanViews.swift|LiveTVScanSourceActions|body|SettingsPageLink|SettingsRowLabel(icon: \"eye.slash\", title: \"Show Hidden Channels\")": {
+      "count": 1,
+      "reason": "Opens this source's scan results with the transient Hidden filter selected, not the manual visibility editor.",
       "covered_by": []
     },
     "Sources/FeatureLiveTV/LiveTVGuideMappingView.swift|LiveTVChannelGuideMappingView|body|Button|\"Use automatic matching\"": {
@@ -2673,14 +2971,14 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
-    "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|headerRow|Button|\"Cancel\"": {
+    "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|headerRow|Button|cancelTitle": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Leaves the TV profile editor or setup step through its Cancel or Close flow.",
       "covered_by": []
     },
-    "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|headerRow|Button|isEditing ? \"Save\" : \"Create\"": {
+    "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|headerRow|Button|saveTitle": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Submits the TV profile editor to save, create, or continue setup.",
       "covered_by": []
     },
     "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|deleteButton|Button|Label(\"Delete Profile\", systemImage: \"trash\")": {
@@ -2717,13 +3015,18 @@
       ]
     },
     "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|iOSBody|Button|\"Cancel\"": {
-      "count": 2,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "count": 1,
+      "reason": "Dismisses the discard confirmation and stays in the mobile profile editor.",
       "covered_by": []
     },
-    "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|iOSBody|Button|isEditing ? \"Save\" : \"Create\"": {
+    "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|iOSBody|Button|cancelTitle": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Leaves the mobile profile editor or setup step through its Cancel or Close flow.",
+      "covered_by": []
+    },
+    "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|iOSBody|Button|saveTitle": {
+      "count": 1,
+      "reason": "Submits the mobile profile editor to save, create, or continue setup.",
       "covered_by": []
     },
     "Sources/FeatureProfiles/ProfileEditorView.swift|ProfileEditorView|iOSBody|Button|\"Discard\"": {
@@ -2819,33 +3122,30 @@
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/CollectionSectionSettingsView.swift|CollectionSectionSettingsView|body|SettingsMenuRow|\"Layout\"": {
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowLayoutFields|body|SettingsMenuRow|\"Layout\"": {
       "count": 1,
-      "reason": "Layout of the explicitly selected collection row within the indexed Home row editor.",
-      "covered_by": [
-        "home-row-arrangement"
-      ]
+      "reason": "Displays the layout for the selected Home row or collection draft, not a global layout.",
+      "covered_by": ["home-row-arrangement"]
     },
-    "Sources/FeatureSettings/CollectionSectionSettingsView.swift|CollectionSectionSettingsView|body|Picker|\"Layout\"": {
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowLayoutFields|body|Picker|\"Layout\"": {
       "count": 1,
-      "reason": "Configured renderer or contextual choice for the indexed control family; the containing editor owns reveal and selection.",
-      "covered_by": [
-        "home-row-arrangement"
-      ]
+      "reason": "Provides card styles available for the selected row, including Default where allowed.",
+      "covered_by": ["home-row-arrangement"]
     },
-    "Sources/FeatureSettings/CollectionSectionSettingsView.swift|CollectionSectionSettingsView|body|SettingsMenuRow|\"Logo\"": {
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowLayoutFields|body|SettingsMenuRow|\"Logo\"": {
       "count": 1,
-      "reason": "Logo style of the explicitly selected landscape collection row within the indexed Home row editor.",
-      "covered_by": [
-        "home-row-arrangement"
-      ]
+      "reason": "Displays the logo style of the selected row only when its landscape layout supports logos.",
+      "covered_by": ["home-row-arrangement"]
     },
-    "Sources/FeatureSettings/CollectionSectionSettingsView.swift|CollectionSectionSettingsView|body|Picker|\"Logo\"": {
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowLayoutFields|body|Picker|\"Logo\"": {
       "count": 1,
-      "reason": "Logo choices for the selected collection row; search does not select or create a row.",
-      "covered_by": [
-        "home-row-arrangement"
-      ]
+      "reason": "Provides logo styles for the selected landscape row.",
+      "covered_by": ["home-row-arrangement"]
+    },
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|UpcomingRowFilters|body|Toggle|<dynamic>": {
+      "count": 1,
+      "reason": "Changes one included category for the selected Upcoming row or its draft, not a global filter.",
+      "covered_by": ["home-row-arrangement"]
     },
     "Sources/FeatureSettings/CollectionSectionSettingsView.swift|CollectionSectionSettingsView|body|Button|\"Retry\"": {
       "count": 1,
@@ -2863,11 +3163,6 @@
       "covered_by": []
     },
     "Sources/FeatureSettings/CollectionSectionSettingsView.swift|CollectionSectionSettingsView|body|Button|\"Keep Editing\"": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/CollectionSectionSettingsView.swift|CollectionSectionSettingsView|nameInput|TextField|\"Name\"": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
       "covered_by": []
@@ -2891,7 +3186,7 @@
     },
     "Sources/FeatureSettings/CrashReportingConsentView.swift|CrashReportingConsentPrompt|body|CrashReportingConsentChoices|<dynamic>": {
       "count": 1,
-      "reason": "Configured renderer or contextual choice for the indexed control family; the containing editor owns reveal and selection.",
+      "reason": "Shows explicit Share and Don't Share buttons in the consent prompt, separate from the indexed Settings switch.",
       "covered_by": [
         "diagnostic-sharing"
       ]
@@ -2937,9 +3232,9 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/HeroCollectionPickerView.swift|HeroCollectionChoice|body|Button|HStack { VStack(alignment: .leading, spacing: 6) { Text(verbatim: choice.title).multilineTextAlignment(.leading) if isSummary { if let source { if let libraryTitle = source.libraryTitle { Text(verbatim: \"\\(libraryTitle) / \\(source.serverName) / \\(source.accountName)\") .font(.caption) } else { Text(\"Personal collections\").font(.caption) Text(verbatim: \"\\(source.serverName) / \\(source.accountName)\").font(.caption) } } else { Text(\"Unavailable source\").font(.caption) } } } Spacer() if selected { Image(systemName: \"checkmark\") } } .frame(maxWidth: .infinity, alignment: .leading) #if os(tvOS) .padding(.horizontal, 16) .padding(.vertical, 12) #endif": {
+    "Sources/FeatureSettings/HeroCollectionPickerView.swift|HeroCollectionChoice|body|Button|HStack { VStack(alignment: .leading, spacing: 6) { Text(verbatim: choice.title).multilineTextAlignment(.leading) if isSummary { if let source { if let libraryTitle = source.libraryTitle { Text(verbatim: \"\\(libraryTitle) / \\(source.serverName) / \\(source.accountName)\") .font(.caption) } else { Text(\"Personal collections\").font(.caption) Text(verbatim: \"\\(source.serverName) / \\(source.accountName)\").font(.caption) } } else { Text(\"Unavailable source\").font(.caption) } } } Spacer() if selected { Image(systemName: \"checkmark\") } } .frame(maxWidth: .infinity, alignment: .leading) #if os(tvOS) .padding(.horizontal, 16) .padding(.vertical, 12) #endif .contentShape(Rectangle())": {
       "count": 1,
-      "reason": "Existing choice/confirmation within an indexed editor. Search reaches the editor without selecting a runtime value or bypassing confirmation.",
+      "reason": "Selects a runtime collection inside the indexed Hero collection chooser.",
       "covered_by": [
         "hero-choose-collections"
       ]
@@ -3128,12 +3423,12 @@
       "reason": "Dismisses the current editor's save-error alert.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowNameEditor|body|Button|\"Save changes\"": {
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowFieldsEditor|body|Button|\"Save changes\"": {
       "count": 1,
       "reason": "Confirms the selected Home row's name; search must never submit the draft.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowNameEditor|nameField|TextField|\"Row name\"": {
+    "Sources/FeatureSettings/HomeSectionSettingsViews.swift|HomeRowNameField|field|TextField|\"Name\"": {
       "count": 1,
       "reason": "Renames the explicitly selected Home row within the indexed row editor.",
       "covered_by": [
@@ -3259,26 +3554,37 @@
     },
     "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVBrowsingSettingsSections|body|Picker|\"Live TV opens to\"": {
       "count": 1,
-      "reason": "Configured renderer or contextual choice for the indexed control family; the containing editor owns reveal and selection.",
+      "reason": "Offers Categories and Guide inside the indexed mobile startup-view menu.",
       "covered_by": [
-        "live-start",
-        "channel-order"
+        "live-start"
       ]
     },
-    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVBrowsingSettingsSections|body|Picker|\"Channel order\"": {
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVBrowsingSettingsSections|body|SettingsPageLink|SettingsDisclosureLabel { Label(\"Schedules Direct\", systemImage: \"calendar.badge.clock\") }": {
       "count": 1,
-      "reason": "Configured renderer or contextual choice for the indexed control family; the containing editor owns reveal and selection.",
-      "covered_by": [
-        "live-start",
-        "channel-order"
-      ]
-    },
-    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVChannelVisibilitySettings|body|SettingsPageLink|HiddenChannelsNavigationLabel(count: hiddenChannels.hiddenChannels.count)": {
-      "count": 1,
-      "reason": "Navigation to an existing editor; its controls are independently discovered.",
+      "reason": "Opens Schedules Direct account and guide management, gated to debug builds pending provider approval. The existing anchor has no release search target.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuidePreferences|body|Picker|\"Refresh while open\"": {
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVBrowsingSettingsSections|channelOrder|Picker|\"Channel order\"": {
+      "count": 1,
+      "reason": "Offers name or channel-number sorting inside the indexed Channel order menu.",
+      "covered_by": ["channel-order"]
+    },
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVBrowsingSettingsSections|channelFilterStyle|Picker|\"Filter channels by\"": {
+      "count": 1,
+      "reason": "Offers Smart Guides or Provider Groups inside the indexed Filter channels by menu.",
+      "covered_by": ["channel-filter-style"]
+    },
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVBrowsingSettingsSections|guideDensity|Picker|\"Guide density\"": {
+      "count": 1,
+      "reason": "Offers Normal and Dense choices inside the indexed TV Guide density menu.",
+      "covered_by": ["guide-density"]
+    },
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVHiddenChannelsLink|body|SettingsPageLink|HiddenChannelsNavigationLabel(count: hiddenChannels.hiddenChannels.count)": {
+      "count": 1,
+      "reason": "Opens the runtime list for explicitly restoring manually hidden channels, under Channel visibility on mobile and My Channels on TV.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVGuideRefreshRows|body|Picker|\"Refresh while open\"": {
       "count": 1,
       "reason": "The contextual interval Picker edits the indexed Refresh while open row; live-guide-update owns search reveal and selection.",
       "covered_by": [
@@ -3391,9 +3697,9 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/NavigationLibrariesDetailView.swift|NavigationLibrariesDetailView|content|Button|Label { Text(Self.resetTitle) } icon: { Image(systemName: \"arrow.uturn.backward\") } .frame(maxWidth: .infinity)": {
+    "Sources/FeatureSettings/NavigationLibrariesDetailView.swift|NavigationLibrariesDetailView|content|Button|Label { Text(Self.resetTitle) } icon: { Image(systemName: \"arrow.uturn.backward\") } #if !os(iOS) .frame(maxWidth: .infinity) #endif": {
       "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "reason": "Restores the default library navigation layout through an explicit reset action.",
       "covered_by": []
     },
     "Sources/FeatureSettings/NavigationLibrariesDetailView.swift|NavigationNameEditor|body|TextField|\"Name\"": {
@@ -3485,16 +3791,16 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/PlexLinkedUserDetailView.swift|PlexLinkedUserDetailView|ownerRow|Button|if let admin { // Same shared row as the managed users, flagged as the owner. PlexHomeUserRow( user: admin, showsOwnerBadge: true, accessory: isOwnerSelected(admin) ? .selected : .none ) } else { HStack(spacing: 16) { ZStack { Circle().fill(ProviderIcon.tint(.plex).opacity(0.18)) Image(systemName: \"person.crop.circle.fill\") .font(.title2) .foregroundStyle(ProviderIcon.tint(.plex)) } .frame(width: 52, height: 52) .overlay(Circle().strokeBorder(ProviderIcon.tint(.plex).opacity(0.45), lineWidth: 1.5)) VStack(alignment: .leading, spacing: 2) { HStack(spacing: 6) { Text(\"Account owner\").font(.headline) Text(\"Account owner\") .font(.caption2.weight(.semibold)) .padding(.horizontal, 6) .padding(.vertical, 2) .background(Capsule().fill(ProviderIcon.tint(.plex).opacity(0.18))) .foregroundStyle(ProviderIcon.tint(.plex)) } } Spacer() if isOwnerSelected(admin) { Image(systemName: \"checkmark.circle.fill\") .font(.title3) .settingsRowGreenIndicator() } } .padding(.vertical, 12) .padding(.horizontal, 14) .contentShape(Rectangle()) }": {
+    "Sources/FeatureSettings/PlexLinkedUserDetailView.swift|PlexLinkedUserDetailView|ownerRow|Button|if let admin { // Same shared row as the managed users, flagged as the owner. PlexHomeUserRow( user: admin, account: account, showsOwnerBadge: true, accessory: isOwnerSelected(admin) ? .selected : .none ) } else { HStack(spacing: 16) { ZStack { Circle().fill(ProviderIcon.tint(.plex).opacity(0.18)) Image(systemName: \"person.crop.circle.fill\") .font(.title2) .foregroundStyle(ProviderIcon.tint(.plex)) } .frame(width: 52, height: 52) .overlay(Circle().strokeBorder(ProviderIcon.tint(.plex).opacity(0.45), lineWidth: 1.5)) VStack(alignment: .leading, spacing: 2) { HStack(spacing: 6) { Text(\"Account owner\").font(.headline) Text(\"Account owner\") .font(.caption2.weight(.semibold)) .padding(.horizontal, 6) .padding(.vertical, 2) .background(Capsule().fill(ProviderIcon.tint(.plex).opacity(0.18))) .foregroundStyle(ProviderIcon.tint(.plex)) } } Spacer() if isOwnerSelected(admin) { Image(systemName: \"checkmark.circle.fill\") .font(.title3) .settingsRowGreenIndicator() } } .padding(.vertical, 12) .padding(.horizontal, 14) .contentShape(Rectangle()) }": {
       "count": 1,
-      "reason": "Existing choice/confirmation within an indexed editor. Search reaches the editor without selecting a runtime value or bypassing confirmation.",
+      "reason": "Selects this account's owner within the indexed Plex Home chooser; search does not make the selection.",
       "covered_by": [
         "watcher-plex-user"
       ]
     },
-    "Sources/FeatureSettings/PlexLinkedUserDetailView.swift|PlexLinkedUserDetailView|userRow|Button|PlexHomeUserRow(user: user, accessory: isSelected ? .selected : .none)": {
+    "Sources/FeatureSettings/PlexLinkedUserDetailView.swift|PlexLinkedUserDetailView|userRow|Button|PlexHomeUserRow(user: user, account: account, accessory: isSelected ? .selected : .none)": {
       "count": 1,
-      "reason": "Existing choice/confirmation within an indexed editor. Search reaches the editor without selecting a runtime value or bypassing confirmation.",
+      "reason": "Selects a managed Plex Home user within the indexed chooser and preserves any required verification.",
       "covered_by": [
         "watcher-plex-user"
       ]
@@ -3505,11 +3811,6 @@
       "covered_by": [
         "theme"
       ]
-    },
-    "Sources/FeatureSettings/PreferenceDetailViews.swift|AppearanceDetailView|metadataProviderLink|Button|<dynamic>": {
-      "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
-      "covered_by": []
     },
     "Sources/FeatureSettings/PreferenceDetailViews.swift|DetailPageDetailView|heroRows.rows|SettingsPageLink|SettingsDisclosureLabel { Text(\"Trailers & music\") }": {
       "count": 1,
@@ -3578,7 +3879,7 @@
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/PreferenceDetailViews.swift|PlaybackDetailView|controlsAutoHideRows|Picker|\"Auto-hide controls\"": {
+    "Sources/FeatureSettings/PreferenceDetailViews.swift|PlaybackDetailView|playerControlsRows.rows|Picker|\"Auto-hide controls\"": {
       "count": 1,
       "reason": "The enclosing auto-hide menu is the search destination; the picker provides its choices.",
       "covered_by": [
@@ -3641,6 +3942,31 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeSettings|body|Button|managerSummary(manager)": {
+      "count": 1,
+      "reason": "Contextual configuration editor for installed media managers on the active profile’s Seerr page.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|TextField|\"Server address\"": {
+      "count": 1,
+      "reason": "Connection credential entered in the profile-scoped manager editor.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|SecureField|\"API key\"": {
+      "count": 1,
+      "reason": "Connection secret entered in the profile-scoped manager editor.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|Button|\"Save\"": {
+      "count": 1,
+      "reason": "Commits only the currently open manager editor.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|Button|\"Remove Connection\"": {
+      "count": 1,
+      "reason": "Removes only the currently open manager credentials.",
+      "covered_by": []
+    },
     "Sources/FeatureSettings/SeerConnectionsView.swift|SeerAccountPage|body|Button|Text(dismissTitle)": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
@@ -3694,6 +4020,134 @@
     "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Picker|\"Default account\"": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Mode\"": {
+      "count": 1,
+      "reason": "Per-profile better-version playback prompt mode under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Better Version Checks\"": {
+      "count": 1,
+      "reason": "Choices within the better-version playback prompt mode menu under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Search Wait Limit\"": {
+      "count": 1,
+      "reason": "Per-profile background search timeout for better-version playback checks under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Search Wait Limit\"": {
+      "count": 1,
+      "reason": "Choices within the better-version search wait limit menu under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Prompt Countdown\"": {
+      "count": 1,
+      "reason": "Per-profile auto-dismiss countdown for automatic better-version prompts under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Prompt Countdown\"": {
+      "count": 1,
+      "reason": "Choices within the better-version prompt countdown menu under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Options Per Source\"": {
+      "count": 1,
+      "reason": "Per-profile cap on better-version options surfaced per source under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Options Per Source\"": {
+      "count": 1,
+      "reason": "Choices within the better-version options per source menu under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|SettingsMenuRow|\"Resolution\"": {
+      "count": 1,
+      "reason": "Per-profile movie and TV target resolution menus for better-version comparison under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Picker|\"Resolution\"": {
+      "count": 1,
+      "reason": "Choices within the movie and TV target resolution menus under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|SettingsMenuRow|\"Audio\"": {
+      "count": 1,
+      "reason": "Per-profile movie and TV target audio format menus for better-version comparison under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Picker|\"Audio\"": {
+      "count": 1,
+      "reason": "Choices within the movie and TV target audio format menus under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Toggle|\"Prefer HDR\"": {
+      "count": 1,
+      "reason": "Per-profile movie and TV HDR preference for better-version comparison under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Toggle|\"Avoid ISO disc images\"": {
+      "count": 1,
+      "reason": "Per-profile movie and TV ISO disc-image exclusion for better-version comparison under Playback → Versions.",
+      "covered_by": [
+        "version-selection"
+      ]
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|SettingsMenuRow|\"Movie audio\"": {
+      "count": 1,
+      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|Picker|\"Movie audio\"": {
+      "count": 1,
+      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|SettingsMenuRow|\"Movie video\"": {
+      "count": 1,
+      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|Picker|\"Movie video\"": {
+      "count": 1,
+      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|tvVideoDefaultPicker|SettingsMenuRow|\"TV video\"": {
+      "count": 1,
+      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|tvVideoDefaultPicker|Picker|\"TV video\"": {
+      "count": 1,
+      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
       "covered_by": []
     },
     "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Toggle|\"Use last account\"": {
@@ -3866,9 +4320,9 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/ServerUserDetailView.swift|ServerUserDetailView|usersPanel|Button|HStack(spacing: 16) { AccountAvatar( name: account.userName, imageURL: resolvedAvatarURL(for: account), size: 52 ) Text(verbatim: account.userName) .font(.callout.weight(.medium)) Spacer(minLength: 12) if account.id == selectedAccountID(in: group) { SettingsSelectionIndicator() } } .padding(.vertical, 12) .padding(.horizontal, 12) .contentShape(Rectangle())": {
+    "Sources/FeatureSettings/ServerUserDetailView.swift|ServerUserDetailView|usersPanel|Button|HStack(spacing: 16) { AccountAvatar( name: account.userName, imageURL: account.displayPhotoURL, size: 52 ) Text(verbatim: account.userName) .font(.callout.weight(.medium)) Spacer(minLength: 12) if account.id == selectedAccountID(in: group) { SettingsSelectionIndicator() } } .padding(.vertical, 12) .padding(.horizontal, 12) .contentShape(Rectangle())": {
       "count": 1,
-      "reason": "Existing choice/confirmation within an indexed editor. Search reaches the editor without selecting a runtime value or bypassing confirmation.",
+      "reason": "Selects a signed-in user for the current server within the indexed Watching as chooser.",
       "covered_by": [
         "watcher-server-user"
       ]

@@ -49,6 +49,8 @@ struct NavigationRailShell<Content: View>: View {
         }
         .accessibilityElement(children: .contain)
         .ignoresSafeArea()
+        // The Live TV page and the rail's clock read the same layout tokens, recomputed on a display-mode change.
+        .liveTVGlassLayoutTracking()
     }
 }
 
@@ -198,6 +200,7 @@ private struct NavigationRailShellContent<Content: View>: View {
                         isEnabled: presentation.isEdgeNavigationEnabled(
                             searchResultsHaveFocus: pinnedSidebarInteraction.searchResultsHaveFocus
                         ) && !pinnedSidebarInteraction.heroHasFocus && !chrome.transitionSuppressesFocus
+                        && !pinnedSidebarInteraction.pageHoldsFocus
                     )
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
@@ -216,7 +219,7 @@ private struct NavigationRailShellContent<Content: View>: View {
                         profile: profile,
                         entries: entries,
                         destinations: destinations,
-                        selection: $selection,
+                        selection: selection,
                         isExpandedOutward: $railExpanded,
                         onOpenProfileSwitcher: {
                             isStartupEntry = false
@@ -239,7 +242,7 @@ private struct NavigationRailShellContent<Content: View>: View {
                     )
                     // Keep the focus-request observer mounted while Search hides
                     // the collapsed rail, but exclude invisible rows from focus.
-                    .disabled(!presentation.isRailEnabled || chrome.transitionSuppressesFocus)
+                    .disabled(!presentation.isRailEnabled || chrome.transitionSuppressesFocus || pinnedSidebarInteraction.pageHoldsFocus)
                     .opacity(presentation.isRailVisible ? 1 : 0)
                     .animation(
                         reduceMotion || presentation.isRailVisible ? nil : .easeInOut(duration: 0.22),
@@ -301,6 +304,8 @@ private struct NavigationRailShellContent<Content: View>: View {
         }
         .onChange(of: railExpanded, initial: true) { _, expanded in
             onNavigationFocusChanged(expanded)
+            pinnedSidebarInteraction.setRailExpanded(expanded)
+            TVBackDiagnostics.notice("rail expanded=\(expanded) cause=\(isOpeningNavigation ? "shell request (Back or left edge)" : "focus")")
             HeroFocusDiagnostics.emit("sidebar.shell expanded=\(expanded) opening=\(isOpeningNavigation) waiting=\(destinationFocus.isWaiting)")
             isOpeningNavigation = false
             if !expanded && !isStartupEntry {
@@ -313,6 +318,19 @@ private struct NavigationRailShellContent<Content: View>: View {
         .onChange(of: destinationFocus.request) { _, request in
             if let request, request.destination != selection {
                 destinationFocus.cancel()
+            }
+        }
+        // A hand-off whose page never reports itself presented keeps the page disabled, so neither Right nor the page's own
+        // focus can reach it ("Settings can't get to the page"). Release it, and hand the page focus unless the rail holds it.
+        .task(id: destinationFocus.request) {
+            // Startup waits on purpose until its entry is allowed (`startupFocusAllowed`); only later hand-offs can go stale.
+            guard let request = destinationFocus.request, !isStartupEntry else { return }
+            try? await Task.sleep(for: NavigationDestinationFocusHandoff.staleAfter)
+            guard !Task.isCancelled, !isStartupEntry, destinationFocus.cancel(ifStill: request) else { return }
+            TVBackDiagnostics.notice("stale destination hand-off released destination=\(request.destination.storageValue) rail=\(railExpanded)")
+            HeroFocusDiagnostics.emit("sidebar.shell stale-handoff released destination=\(request.destination.storageValue)")
+            if !railExpanded, !isOpeningNavigation, contentFocusRequest == nil, !chrome.transitionSuppressesFocus {
+                requestContentFocus(restoringPrevious: false)
             }
         }
         .onChange(of: startupFocusAllowed) { _, allowed in
@@ -350,6 +368,7 @@ private struct NavigationRailShellContent<Content: View>: View {
         .onDisappear {
             if startupFocusAllowed { isStartupEntry = false }
             onNavigationFocusChanged(false)
+            pinnedSidebarInteraction.setRailExpanded(false)
             destinationFocus.cancel()
             contentFocusRequest = nil
             contentReturnFocus.clear()
@@ -365,6 +384,16 @@ private struct NavigationRailShellContent<Content: View>: View {
                 requestContentFocus(restoringPrevious: false)
                 return
             }
+            // Select on the destination that is already showing must always hand focus to the page. A panel left open by the
+            // page is closed first, and a request left pending by an earlier hand-off (one that never completed) is dropped, not
+            // waited on: `returnFocusToPage` ignores Select while either is outstanding, which is the "Select does nothing" case.
+            let closedPanel = pinnedSidebarInteraction.performPageBack()
+            let staleWaiting = destinationFocus.isWaiting
+            let staleContentRequest = contentFocusRequest != nil
+            TVBackDiagnostics.notice("select on current destination=\(destination.storageValue) closedPanel=\(closedPanel) staleWaiting=\(staleWaiting) staleContentRequest=\(staleContentRequest) pageHoldsFocus=\(pinnedSidebarInteraction.pageHoldsFocus) focus=\(TVBackDiagnostics.focusSummary())")
+            if staleWaiting { destinationFocus.cancel() }
+            contentFocusRequest = nil
+            pinnedSidebarInteraction.setPageHoldsFocus(false)
             returnFocusToPage()
             return
         }
@@ -398,7 +427,14 @@ private struct NavigationRailShellContent<Content: View>: View {
 
     private func returnFocusToPage() {
         HeroFocusDiagnostics.emit("sidebar.shell return opening=\(isOpeningNavigation) expanded=\(railExpanded) waiting=\(destinationFocus.isWaiting) contentRequest=\(String(describing: contentFocusRequest))")
-        guard !destinationFocus.isWaiting, contentFocusRequest == nil else { return }
+        // Right from the rail (or leaving it) is an explicit request for the page. A hand-off left open by an earlier
+        // destination change or content request that never completed is dropped rather than waited on: while it is open the
+        // page stays disabled and this used to return without doing anything, so Right did nothing at all.
+        if destinationFocus.isWaiting || contentFocusRequest != nil {
+            TVBackDiagnostics.notice("return to page drops stale hand-off waiting=\(destinationFocus.isWaiting) contentRequest=\(contentFocusRequest != nil)")
+            destinationFocus.cancel()
+            contentFocusRequest = nil
+        }
         requestContentFocus(restoringPrevious: true)
     }
 
@@ -435,7 +471,26 @@ private struct NavigationRailShellContent<Content: View>: View {
     }
 
     private func handleBack() {
-        guard !isBackHandoffInProgress else { return }
+        guard !isBackHandoffInProgress else {
+            TVBackDiagnostics.notice("shell handleBack ignored: handoff in progress")
+            return
+        }
+        // A panel inside the page (Live TV's menus) already spent this press closing itself.
+        guard !TVBackConsumption.wasJustConsumed() else {
+            TVBackDiagnostics.notice("shell handleBack ignored: a panel spent this press")
+            return
+        }
+        // The panel's own exit command may not have run first: the page closes its top panel here, and the panel's command then
+        // sees the spent press. Either order closes exactly one panel and never expands the rail.
+        if pinnedSidebarInteraction.performPageBack() {
+            TVBackDiagnostics.notice("shell handleBack handled by the page's panel")
+            return
+        }
+        guard !pinnedSidebarInteraction.pageHoldsFocus else {
+            TVBackDiagnostics.notice("shell handleBack ignored: the page still holds focus after closing a panel")
+            return
+        }
+        TVBackDiagnostics.notice("shell handleBack acts railExpanded=\(railExpanded) selection=\(String(describing: selection))")
         if railExpanded {
             onRequireHome()
             destinationFocus.begin(.home, focusTarget: .navigation)
@@ -474,6 +529,9 @@ struct NavigationRailPresentation: Equatable {
     let isOpening: Bool
 
     var usesPageButton: Bool { destination == .search }
+    /// Live TV's guide uses the whole screen: the collapsed rail is not drawn there, and Left from the page's leading edge (the
+    /// guide's channel filter) opens it expanded, as Search's does.
+    var hidesCollapsedRail: Bool { usesPageButton || destination == .liveTV }
     var showsPageButton: Bool { !chromeHidden && usesPageButton }
     // Only Search needs to reveal a previously invisible menu for entry.
     // A pinned rail expands when a row actually receives focus, not merely
@@ -490,7 +548,7 @@ struct NavigationRailPresentation: Equatable {
     }
     // UIKit cannot move focus into a fully transparent view. Reveal the rail
     // before its focus-request observer adopts the selected destination.
-    var isRailVisible: Bool { !chromeHidden && (!usesPageButton || isExpanded || isOpening) }
+    var isRailVisible: Bool { !chromeHidden && (!hidesCollapsedRail || isExpanded || isOpening) }
     var isRailEnabled: Bool { isRailVisible }
     var contentInset: CGFloat {
         // Live TV also suppresses navigation while handing focus to its guide.

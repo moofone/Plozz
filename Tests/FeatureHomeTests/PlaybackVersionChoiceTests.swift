@@ -266,6 +266,58 @@ final class PlaybackVersionChoiceTests: XCTestCase {
         XCTAssertNil(model.prompt)
     }
 
+    func testSlowDiscoveryCannotHoldAnAlreadyPlayableMovieHostage() async throws {
+        var primary = item()
+        primary.versions.removeLast()
+        let provider = FakeMediaProvider(allItems: [primary])
+        let gate = VersionInventoryGate()
+        let late = MediaSourceRef(accountID: "server", itemID: "late", kind: .movie)
+        // The gate ignores cancellation. Release it even with a broken implementation
+        // so the regression fails on the late inventory rather than hanging the suite.
+        let watchdog = Task {
+            try? await Task.sleep(for: .seconds(3))
+            await gate.release()
+        }
+        defer { watchdog.cancel() }
+        let selected = try await model.prepare(
+            primary, provider: provider, settings: settings, preferences: preferences,
+            sourceResolver: { _ in
+                await gate.wait()
+                return .init(sources: [late])
+            }
+        )
+        XCTAssertEqual(selected.id, primary.id)
+        XCTAssertEqual(selected.versions.map(\.id), primary.versions.map(\.id))
+        XCTAssertFalse(selected.sources.contains { $0.id == late.id })
+        XCTAssertEqual(provider.itemCallCount(for: late.itemID), 0)
+        XCTAssertNil(model.prompt)
+        XCTAssertFalse(model.isPreparing)
+    }
+
+    func testCancellationDuringSourceDiscoveryDoesNotPlayThePrimaryMovie() async throws {
+        let primary = item()
+        let gate = VersionInventoryGate()
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            try await self.model.prepare(
+                primary, provider: FakeMediaProvider(allItems: [primary]),
+                settings: self.settings, preferences: self.preferences,
+                sourceResolver: { _ in
+                    signal.yield(())
+                    await gate.wait()
+                    return .init()
+                }
+            )
+        }
+        var iterator = started.makeAsyncIterator()
+        _ = await iterator.next()
+        task.cancel()
+        await gate.release()
+        await assertCancelled(task)
+        XCTAssertNil(model.prompt)
+        XCTAssertFalse(model.isPreparing)
+    }
+
     func testFirstPlayAwaitsSourceDiscoveryAndLoadsDiscoveredEditionFiles() async throws {
         settings.settings.versionSelectionMode = .askEveryTime
         var primary = item()
@@ -811,6 +863,55 @@ final class PlaybackVersionChoiceTests: XCTestCase {
         XCTAssertNotEqual(selected.selectedVersionID, version.id)
         XCTAssertEqual(provider.itemCallCount(for: "extended"), 1)
     }
+
+    func testDeferredCrossSourceDiscoverySkipsSourceResolverAndRetainsCachedSources() async throws {
+        settings.settings.versionSelectionMode = .automatic
+        var primary = item()
+        primary.versions.removeLast()
+        let cachedNAS = MediaSourceRef(
+            accountID: "nas-main",
+            itemID: "nas-movie-4k",
+            kind: .movie,
+            versions: [.init(id: "nas-v-4k", width: 3840, height: 2160)]
+        )
+        let rejectedRef = MediaSourceRef(
+            accountID: "rejected-server",
+            itemID: "rejected-movie",
+            kind: .movie
+        )
+        primary.rejectedSourceIDs = [rejectedRef.id]
+
+        let provider = FakeMediaProvider(allItems: [primary])
+        let resolverGate = VersionInventoryGate()
+        let resolverCalls = ResolverInvocationCounter()
+
+        let selected = try await model.prepare(
+            primary,
+            provider: provider,
+            settings: settings,
+            preferences: preferences,
+            sourceResolver: { _ in
+                await resolverCalls.increment()
+                await resolverGate.wait()
+                return .init()
+            },
+            deferCrossSourceDiscovery: true,
+            cachedSources: [cachedNAS, rejectedRef]
+        )
+
+        let callCount = await resolverCalls.count
+        XCTAssertEqual(callCount, 0, "Deferred discovery must not invoke the slow sourceResolver.")
+        XCTAssertEqual(selected.id, primary.id)
+        XCTAssertTrue(selected.sources.contains { $0.id == cachedNAS.id })
+        XCTAssertFalse(selected.sources.contains { $0.id == rejectedRef.id })
+        XCTAssertNil(model.prompt)
+        XCTAssertFalse(model.isPreparing)
+    }
+}
+
+private actor ResolverInvocationCounter {
+    private(set) var count = 0
+    func increment() { count += 1 }
 }
 
 private actor VersionInventoryGate {

@@ -112,18 +112,18 @@ public struct MediaBadge: Hashable, Sendable, Identifiable {
 
 public extension MediaSourceMetadata {
     /// A single resolution-tier badge (`4K`, `1080p`, `720p`, `SD`) from the
-    /// video stream's pixel dimensions, or `nil` when no dimensions are known.
+    /// video stream's pixel dimensions. Without dimensions, the provider's
+    /// ``MediaSourceMetadata/declaredResolution`` when it states one, else `nil`.
     var resolutionBadge: MediaBadge? {
-        guard let video else { return nil }
         // Classify by effective lines (max of true height and the height this
         // width implies at 16:9) so letterboxed cinematic content — e.g. a
         // 1920×804 movie — reads by its real width (1080p) rather than its
         // cropped height (which would wrongly read 720p).
-        guard let lines = PlaybackDiagnostics.effectiveResolutionLines(
+        guard let video, let lines = PlaybackDiagnostics.effectiveResolutionLines(
             width: video.width,
             height: video.height
         ) else {
-            return nil
+            return declaredResolution.map { MediaBadge($0, style: .prominent) }
         }
         let label: String  // l10n:content — technical spec (resolution tier), never translated
         switch lines {
@@ -260,18 +260,14 @@ public extension MediaSourceMetadata {
         codec: String?, profile: String?, channels: Int?, channelLayout: String? = nil
     ) -> [MediaBadge] {
         let profile = (profile ?? "").lowercased()
+        let dts = TrackLabeling.dtsFormat(codec: codec, profile: profile)
         let codec = PlaybackDiagnostics.friendlyCodecName(codec)
         let layout = surroundLabel(channelLayout: channelLayout, channels: channels)
         var format: MediaBadge?
         if codec == "Dolby TrueHD" {
             format = MediaBadge("Dolby TrueHD", style: .dolby)
-        } else if codec == "DTS-HD" || codec == "DTS-HD MA" {
-            format = MediaBadge("DTS-HD", style: .dts)
-        } else if codec == "DTS" {
-            let tokens = profile.split(whereSeparator: { !$0.isLetter })
-            let highDefinition = tokens.contains("hd") || tokens.contains("ma")
-                || tokens.contains("hra") || profile.contains("master audio")
-            format = MediaBadge(highDefinition ? "DTS-HD" : "DTS", style: .dts)
+        } else if let dts {
+            format = MediaBadge(dts, style: .dts)
         } else if codec == "Dolby Digital+" {
             format = MediaBadge("Dolby Digital+", style: .dolby)
         } else if codec == "Dolby Digital" {
@@ -678,7 +674,7 @@ public extension MediaSourceMetadata {
         case "Dolby Atmos": return 7
         case "DTS:X": return 6
         case "Dolby TrueHD": return 5
-        case "DTS-HD": return 4
+        case "DTS-HD", "DTS-HD MA", "DTS-HD HRA": return 4
         case "Dolby Digital+": return 3
         case "Dolby Digital": return 2
         case "DTS": return 1

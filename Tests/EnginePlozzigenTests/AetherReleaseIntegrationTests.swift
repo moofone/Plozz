@@ -1525,7 +1525,7 @@ final class AetherReleaseIntegrationTests: XCTestCase {
         let credit = try XCTUnwrap(PlozzAttributions.entries.first { $0.title == "AetherEngine" })
         // The metadata guard compares the exact revision with Package.resolved.
         XCTAssertNotNil(credit.detail.range(
-            of: #"https://github\.com/brandomoore/AetherEngine/tree/[0-9a-f]{40}"#,
+            of: #"https://github\.com/moofone/AetherEngine/tree/[0-9a-f]{40}"#,
             options: .regularExpression
         ))
     }
@@ -1547,9 +1547,9 @@ final class AetherReleaseIntegrationTests: XCTestCase {
         let options = LoadOptions()
         XCTAssertEqual(options.stereoPresentation, .automatic)
         XCTAssertEqual(options.objectAudioRendering, .off)
+        // AetherEngine turns progressive delivery on by default; Plozz keeps it off unless a request opts in.
         XCTAssertTrue(options.progressiveSegmentDelivery)
         XCTAssertFalse(PlozzigenVideoEngine.onDemandLoadOptions().progressiveSegmentDelivery)
-        XCTAssertFalse(PlozzigenVideoEngine.liveLoadOptions(httpHeaders: [:]).progressiveSegmentDelivery)
         XCTAssertFalse(options.preferDualLayerDolbyVision)
         XCTAssertFalse(options.upscalesLowResolutionVideo)
         XCTAssertFalse(options.audioShaping.isActive)

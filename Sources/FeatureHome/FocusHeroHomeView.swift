@@ -343,7 +343,11 @@ final class FocusHeroModel {
                 return
             }
         }
-        let row = rows.first { $0.id == resolvedActiveRowID(in: rows) } ?? rows.first
+        let anchor = rows.first { $0.id == resolvedActiveRowID(in: rows) } ?? rows.first
+        // Preview a loaded title without moving focus or scrolling past the launch anchor.
+        let row = !hasFocusedTitle && anchor?.isPlaceholder == true
+            ? rows.first { !$0.isPlaceholder && $0.leadItem != nil }
+            : anchor
         shownArtwork = row.flatMap { row in row.leadItem.map(row.shownArtwork(for:)) } ?? []
         subject = row?.leadItem.map(FocusHeroSubject.item)
             ?? (row?.isPlaceholder == false ? row?.liveChannels.first.map(FocusHeroSubject.liveChannel) : nil)

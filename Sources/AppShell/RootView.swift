@@ -209,6 +209,7 @@ public struct RootView: View {
         featureIntroductionStore: (any FeatureIntroductionStoring)? = nil
     ) {
         _appState = State(initialValue: appState ?? AppState())
+        LaunchDiagnostics.shared.mark(.stateReady)
         #if DEBUG && os(tvOS)
         _showsMarkerPreview = State(initialValue: PlayerSkipMarkerPreview.isRequested())
         #endif
@@ -681,6 +682,12 @@ public struct RootView: View {
         ) { _, ready in
             if ready { appState.continueManualICloudSetupIfReady() }
         }
+        .onChange(of: launchScreen, initial: true) { _, screen in
+            LaunchDiagnostics.shared.mark(.interfaceReady)
+            guard let screen, let marks = LaunchDiagnostics.shared.finish(screen: screen) else { return }
+            let steps = LaunchDiagnostic.Mark.allCases.compactMap { mark in marks[mark.rawValue].map { "\(mark.rawValue)=\($0)" } }
+            PlozzLog.boot("Launch screen=\(screen.rawValue) ms \(steps.joined(separator: " "))")
+        }
         .onOpenURL { url in
             if needsDiagnosticConsent || appState.syncSetup.needsOnboardingChoice
                 || appState.initialSetupRestoration.phase != .hidden || showsStartupLogo {
@@ -688,6 +695,28 @@ public struct RootView: View {
             } else {
                 appState.handle(url: url)
             }
+        }
+    }
+
+    /// The first screen the launch has reached, for launch timing; `nil` while the logo, a pending iCloud restore or the
+    /// account restore still hold it.
+    private var launchScreen: LaunchDiagnostic.Screen? {
+        guard startupLogoIntroCompleted else { return nil }
+        if needsDiagnosticConsent { return .consent }
+        if appState.syncSetup.needsOnboardingChoice { return .onboarding }
+        switch appState.initialSetupRestoration.phase {
+        case .hidden: break
+        case .unavailable: return .restoreUnavailable
+        case .checking, .restoring, .slow, .stopping: return nil
+        }
+        if showsStartupLogo { return nil }
+        if appState.profileFlow.isPresentingProfileSelection { return .profiles }
+        if appState.profileFlow.pendingSetupProfile != nil { return .profileSetup }
+        switch appState.rootPresentationState {
+        case .launching: return nil
+        case .onboarding: return .accountSetup
+        case .ready: return .content
+        case .failed: return .error
         }
     }
 
@@ -840,7 +869,7 @@ public struct RootView: View {
                         completeLibraryChannelPlayback: makeLibraryChannelCompletionHandler(
                             profileID: appState.profilesModel.activeProfileID
                         ),
-                        isLiveTVProfileAuthorized: { appState.isLiveTVProfileAuthorized },
+                        isLiveTVProfileAuthorized: { [appState] in appState.isLiveTVProfileAuthorized },
                         watchBridge: appState.makePlaybackWatchBridge(),
                         pendingWatchMutations: { await appState.pendingWatchMutations() },
                         appliedWatchRecency: { await appState.appliedWatchRecency() },
@@ -898,6 +927,9 @@ public struct RootView: View {
                         onRemoveAccountEverywhere: { appState.removeAccountEverywhere(id: $0.id) },
                         offersRemoveEverywhere: appState.offersRemoveEverywhere,
                         onRescanShare: { appState.mediaShare.rescanShare(accountID: $0) },
+                        onRebuildLibraryIndex: { accountID in
+                            Task { await appState.identityIndex.rebuildLibraryIndex(accountID: accountID) }
+                        },
                         onPollShares: { appState.mediaShare.pollSharesForChanges() },
                         onSignOutAll: { appState.signOutAll() },
                         onSwitchProfile: { appState.profileFlow.requestProfileSelection() },
@@ -1096,6 +1128,7 @@ public struct RootView: View {
         .homeEditorSnapshot(RuntimeHomeContentSnapshot(appState: appState, models: homeViewModelBox))
         .environment(appState.guidePreparation)
         .environment(appState.liveTVAlternateAddresses)
+        .environment(appState.extraGuides)
         .environment(glassPerformance)
         .environment(displayVeil)
         #if os(tvOS)

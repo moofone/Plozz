@@ -424,6 +424,15 @@ struct PlozziOSHeroRequest {
     var seasonAvailability: MediaRequestAvailability? = nil
     /// Home and detail heroes open the same season manager.
     var onOpenSeasonRequests: (() -> Void)? = nil
+    /// The Seerr audio choice for a movie; two or more choices add an audio
+    /// menu beside Request. `nil` hides it.
+    var audio: MediaRequestAudioState? = nil
+    var onSelectAudio: ((MediaRequestAudio) -> Void)? = nil
+    /// Moves an open request waiting for one format to Best Available.
+    var onSwitchToBestAvailable: (() -> Void)? = nil
+    /// Picks the resolution Request asks for; with two or more resolutions in
+    /// `audio`, a video menu sits beside Request or Request Seasons.
+    var onSelectVideo: ((MediaRequestVideo) -> Void)? = nil
 }
 
 /// The shared Seerr request / download-status CTA for both the Home and detail
@@ -452,6 +461,7 @@ struct PlozziOSHeroRequestButton: View {
             }
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .primary))
             .accessibilityHint("Choose seasons and review their request status.")
+            videoMenu
         } else {
             switch request.cta {
             case .request:
@@ -470,10 +480,30 @@ struct PlozziOSHeroRequestButton: View {
                         request.actingName.map { Text("Request as \($0)") }
                             ?? Text(request.requestTitle)
                     )
+                    videoMenu
+                    audioMenu
                 }
             case .requested, .awaitingRelease:
+                // Names the quality even once approved; only a pending request can still switch.
+                let waitingFor = request.audio?.requestedQualityText
                 statusPill {
-                    Label(request.cta.requestStatusTitle, systemImage: request.cta.requestStatusSystemImage)
+                    Label {
+                        if let waitingFor {
+                            Text(request.cta.requestStatusTitle) + Text(verbatim: " · ") + waitingFor
+                        } else {
+                            Text(request.cta.requestStatusTitle)
+                        }
+                    } icon: {
+                        Image(systemName: request.cta.requestStatusSystemImage)
+                    }
+                }
+                if request.audio?.canSwitchToBestAvailable == true, let onSwitch = request.onSwitchToBestAvailable {
+                    Button(action: onSwitch) {
+                        Label("Get Best Available", systemImage: "speaker.wave.2")
+                    }
+                    .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+                    .disabled(request.isRequesting)
+                    .accessibilityHint("Stops waiting for this audio format.")
                 }
             case let .downloading(progress):
                 statusPill {
@@ -498,6 +528,60 @@ struct PlozziOSHeroRequestButton: View {
         Button {} label: { label() }
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
             .disabled(true)
+    }
+
+    /// Picks the resolution Request asks for. Hidden unless the server has a
+    /// profile for another resolution.
+    @ViewBuilder
+    private var videoMenu: some View {
+        if let audio = request.audio, audio.offersVideoChoice, let onSelectVideo = request.onSelectVideo {
+            Menu {
+                Picker("Video", selection: Binding(get: { audio.selectedVideo }, set: onSelectVideo)) {
+                    ForEach(audio.videoChoices) { choice in
+                        choice.displayTitle(defaultVideo: audio.bestAvailableVideo).tag(choice)
+                    }
+                }
+                .pickerStyle(.inline)
+                Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
+            } label: {
+                Label {
+                    Text(audio.effectiveVideo.title)
+                } icon: {
+                    Image(systemName: "4k.tv")
+                }
+            }
+            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+            .disabled(request.isRequesting)
+            .accessibilityLabel(Text("Video"))
+            .accessibilityValue(Text(audio.effectiveVideo.title))
+        }
+    }
+
+    /// Picks the audio Request asks for. Hidden unless Radarr has a profile
+    /// for at least one specific format.
+    @ViewBuilder
+    private var audioMenu: some View {
+        if let audio = request.audio, audio.offersChoice, let onSelectAudio = request.onSelectAudio {
+            Menu {
+                Picker("Audio", selection: Binding(get: { audio.selected }, set: onSelectAudio)) {
+                    ForEach(audio.choices) { choice in
+                        choice.displayTitle.tag(choice)
+                    }
+                }
+                .pickerStyle(.inline)
+                Text("Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it.")
+            } label: {
+                Label {
+                    audio.selected.shortDisplayTitle ?? audio.selected.displayTitle
+                } icon: {
+                    Image(systemName: "speaker.wave.2")
+                }
+            }
+            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+            .disabled(request.isRequesting)
+            .accessibilityLabel(Text("Audio"))
+            .accessibilityValue(audio.selected.displayTitle)
+        }
     }
 
     @ViewBuilder
@@ -583,6 +667,7 @@ struct PlozziOSDetailHeroSection: View {
     /// the full-size backdrop resolves.
     var seedArtwork: UIImage? = nil
     let playableItem: MediaItem?
+    var upgradeItem: MediaItem? = nil
     var showsPlayPlaceholder: Bool = false
     var onRetryPlaybackInventory: (() -> Void)?
     var isRetryingPlaybackInventory = false
@@ -640,6 +725,7 @@ struct PlozziOSDetailHeroSection: View {
                 item: item,
                 rootItem: backdropItem,
                 playableItem: playableItem,
+                upgradeItem: upgradeItem,
                 showsPlayPlaceholder: showsPlayPlaceholder,
                 onRetryPlaybackInventory: onRetryPlaybackInventory,
                 isRetryingPlaybackInventory: isRetryingPlaybackInventory,
@@ -2489,6 +2575,7 @@ struct PlozziOSDetailHeroForeground: View {
     let item: MediaItem
     let rootItem: MediaItem
     let playableItem: MediaItem?
+    var upgradeItem: MediaItem? = nil
     var showsPlayPlaceholder: Bool = false
     var onRetryPlaybackInventory: (() -> Void)?
     var isRetryingPlaybackInventory = false
@@ -2572,11 +2659,24 @@ struct PlozziOSDetailHeroForeground: View {
         }
     }
 
+    private var heroUpgradeItem: MediaItem? {
+        guard playableItem != nil,
+              onRetryPlaybackInventory == nil,
+              let upgradeItem,
+              !upgradeItem.opensExternalSource,
+              actionHandler.canRequestBetterVersion(for: upgradeItem)
+        else { return nil }
+        return upgradeItem
+    }
+
     private var contextActions: [ActionEntry] {
         let entries = actions
         let parentID = entries.first { $0.action == .goToSeason }?.id
+        let hidesUpgrade = heroUpgradeItem != nil
         return entries.filter {
-            !$0.action.isPrimaryDetailAction && $0.id != parentID
+            !$0.action.isPrimaryDetailAction
+                && $0.id != parentID
+                && !(hidesUpgrade && $0.action == .searchForUpgrade)
         }
     }
 
@@ -2796,6 +2896,7 @@ struct PlozziOSDetailHeroForeground: View {
             alignment: style == .compactPortrait ? .center : .leading
         ) {
             playActionButton(resume: resume)
+            heroUpgradeButton
             heroRequestButton
             ForEach(inline) { extra in
                 inlineExtraButton(extra)
@@ -2814,6 +2915,7 @@ struct PlozziOSDetailHeroForeground: View {
             alignment: style == .compactPortrait ? .center : .leading
         ) {
             playActionButton(wrapsText: true)
+            heroUpgradeButton
             heroRequestButton
             if !extras.isEmpty || hasSourceVersionOptions || fileBrowserAction != nil {
                 WrappingHStackLayout(alignment: style == .compactPortrait ? .center : .leading) {
@@ -2853,6 +2955,20 @@ struct PlozziOSDetailHeroForeground: View {
     private var heroRequestButton: some View {
         if let heroRequest {
             PlozziOSHeroRequestButton(item: item, request: heroRequest)
+        }
+    }
+
+    @ViewBuilder
+    private var heroUpgradeButton: some View {
+        if let upgradeItem = heroUpgradeItem {
+            let action = MediaItemAction.searchForUpgrade
+            Button {
+                actionHandler.perform(action, on: upgradeItem, context: .none)
+            } label: {
+                Label(action.title, systemImage: action.systemImage)
+            }
+            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+            .accessibilityIdentifier("detail-hero-upgrade")
         }
     }
 

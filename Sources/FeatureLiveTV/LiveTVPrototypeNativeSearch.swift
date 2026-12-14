@@ -133,6 +133,7 @@ struct PrototypeNativeSearch<Results: View>: UIViewControllerRepresentable {
         func requestClose() {
             guard parent.isPresented, !isClosing, !isDismantled, let search else { return }
             isClosing = true
+            TVBackConsumption.consume()
             search.fadeOut { [weak self] in
                 guard let self, !self.isDismantled, let navigation = self.navigation, let base = self.base else { return }
                 // UISearchContainer owns the search presentation. Pop its owner;
@@ -219,7 +220,7 @@ final class PrototypeSearchController: UISearchController {
 
     @objc func closeFromRemote() {
         guard viewIfLoaded?.window != nil, !isBeingDismissed else { return }
-        close?()
+        TVBackConsumption.closePanel("search") { close?() }
     }
 
     override var preferredFocusEnvironments: [any UIFocusEnvironment] {

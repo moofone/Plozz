@@ -425,6 +425,9 @@ struct SeriesDetailView: View {
                             playbackPreparation.handoff(item)
                             onPlay(item)
                         } },
+                        upgradeItem: playTarget.flatMap { target in
+                            viewModel.hasNoPlaybackStreams(for: target) ? nil : target
+                        },
                         onPlayDisc: playTarget == nil ? nil : { behavior in
                             guard let target = playTarget else {
                                 PlozzLog.playback.error("The disc playback target is no longer available.")

@@ -59,7 +59,7 @@ struct PlaybackResumeIntent: Identifiable {
 /// start position (seconds). `startPosition` of `0` means "start over".
 struct PlayRequest: Identifiable, Equatable {
     let item: MediaItem
-    let startPosition: TimeInterval
+    private(set) var startPosition: TimeInterval
     let traceID: UUID
     let requestedAt: Date
     let playlist: VideoPlaylistPlaybackContext?
@@ -94,6 +94,12 @@ struct PlayRequest: Identifiable, Equatable {
     }
 
     var id: String { item.id }
+
+    func withStartPosition(_ startPosition: TimeInterval) -> PlayRequest {
+        var copy = self
+        copy.startPosition = startPosition
+        return copy
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.traceID == rhs.traceID && lhs.item == rhs.item

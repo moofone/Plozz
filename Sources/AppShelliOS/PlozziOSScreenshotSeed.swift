@@ -3,6 +3,7 @@ import CoreModels
 import FeaturePlayback
 import Foundation
 import Observation
+import SeerService
 import SwiftUI
 import UIKit
 
@@ -207,8 +208,9 @@ final class PlozziOSScreenshotDirector {
     /// seeded launch, so a normal debug run never starts a timer.
     func startWatchingForRequests() {
         #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
         guard poll == nil,
-              ProcessInfo.processInfo.environment["PLOZZ_SHOTS_NFS_HOST"] != nil,
+              environment["PLOZZ_SHOTS_NFS_HOST"] != nil || environment["PLOZZ_SHOTS_SEERR_URL"] != nil,
               let directory = Self.directory
         else { return }
 
@@ -239,6 +241,9 @@ final class PlozziOSScreenshotDirector {
         case home
         /// Push the detail page for the best match of `title`.
         case detail(title: String)
+        /// Push the Seerr discovery page for the first movie Seerr finds for
+        /// `title`, as a Search result tap would.
+        case seerr(title: String)
         /// Push the person page for `person` in the cast of `title`'s best match.
         case person(title: String, person: String)
         /// Push the library grid whose name best matches, or the first library.
@@ -283,6 +288,9 @@ final class PlozziOSScreenshotDirector {
         case "detail":
             guard let title = query("title") else { return false }
             request = .detail(title: title)
+        case "seerr":
+            guard let title = query("title") else { return false }
+            request = .seerr(title: title)
         case "person":
             guard let title = query("title"), let person = query("person") else { return false }
             request = .person(title: title, person: person)
@@ -362,6 +370,9 @@ enum PlozziOSScreenshotSeed {
         appModel.screenshotDirector.startWatchingForRequests()
 
         let environment = ProcessInfo.processInfo.environment
+        #if targetEnvironment(simulator)
+        connectSeerrIfRequested(appModel, environment: environment)
+        #endif
         guard let host = environment["PLOZZ_SHOTS_NFS_HOST"],
               let export = environment["PLOZZ_SHOTS_NFS_EXPORT"],
               !host.isEmpty,
@@ -401,6 +412,32 @@ enum PlozziOSScreenshotSeed {
             appModel.finishFirstRunThemeSelection()
         }
         #endif
+    }
+
+    /// Connects Seerr with an API key from `PLOZZ_SHOTS_SEERR_URL` and
+    /// `PLOZZ_SHOTS_SEERR_KEY`, through the same call Settings makes, so a
+    /// capture run can photograph request pages. With no share to seed, the
+    /// first run is finished in standalone mode so the run lands on Home.
+    /// Simulator only; skipped when Seerr is already connected. As on tvOS, the
+    /// host answers a fresh simulator's diagnostics and iCloud questions in the
+    /// app's defaults first, because the seed runs only after them.
+    @MainActor
+    private static func connectSeerrIfRequested(_ appModel: PlozziOSAppModel, environment: [String: String]) {
+        guard let address = environment["PLOZZ_SHOTS_SEERR_URL"], let baseURL = URL(string: address),
+              let key = environment["PLOZZ_SHOTS_SEERR_KEY"], !key.isEmpty
+        else { return }
+        if environment["PLOZZ_SHOTS_NFS_HOST"] == nil, appModel.accounts.isEmpty,
+           !appModel.profiles.firstRunProfileSetupComplete, appModel.enterStandalonePlayback() {
+            appModel.confirmFirstRunProfile()
+            appModel.completeFirstRunSeerrSetup()
+            appModel.finishFirstRunThemeSelection()
+        }
+        let seer = appModel.seerService
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            guard !seer.isConfigured else { return }
+            await seer.connect(baseURL: baseURL, apiKey: key)
+        }
     }
 
     /// Whether the capture rig asked the player to keep its transport bar open.

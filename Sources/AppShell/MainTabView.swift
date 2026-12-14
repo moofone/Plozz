@@ -388,7 +388,7 @@ struct MainTabView: View {
     let mediaItemActionHandler: any MediaItemActionHandling
     let enqueueWatchMutation: (WatchMutation) -> Void
     let completeLibraryChannelPlayback: @MainActor @Sendable (MediaItem, UUID) throws -> Void
-    let isLiveTVProfileAuthorized: @MainActor () -> Bool
+    let isLiveTVProfileAuthorized: @MainActor @Sendable () -> Bool
     let watchBridge: WatchOutboxBridge
     /// Snapshot of the durable outbox's not-yet-confirmed plays, so Home's Continue
     /// Watching row reflects in-app plays the servers haven't recorded yet
@@ -432,6 +432,7 @@ struct MainTabView: View {
     let onRemoveAccountEverywhere: (Account) -> Void
     var offersRemoveEverywhere: Bool = false
     let onRescanShare: (String) -> Void
+    var onRebuildLibraryIndex: (String) -> Void = { _ in }
     /// Lets Home poke the media shares on a timer, so content that arrives while
     /// the viewer sits there is noticed. Injected like `onRescanShare` rather than
     /// reached through an environment object.
@@ -527,6 +528,7 @@ struct MainTabView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.transientStatusPresenter) private var transientStatusPresenter
 
     /// The selected root tab, persisted so it survives MainTabView being torn
     /// down and rebuilt — e.g. the add-server flow swaps the whole root out for
@@ -1178,7 +1180,8 @@ struct MainTabView: View {
                     && owner?.activeProfile.effectiveLockRevision == profile.effectiveLockRevision
                     && owner?.activeProfile.effectiveKidsProfileRevision == profile.effectiveKidsProfileRevision
                     && owner?.parentalPIN == pin
-            }, liveControls: { profileLiveSection(.profileAccount(accountID)) }
+            // Its Live TV controls live in Settings > Live TV > TV Sources, not again here.
+            }, liveControls: { EmptyView() }
         ).environment(owner))
     }
 
@@ -1241,6 +1244,7 @@ struct MainTabView: View {
                 onRemoveAccountEverywhere: onRemoveAccountEverywhere,
                 offersRemoveEverywhere: offersRemoveEverywhere,
                 onRescanShare: onRescanShare,
+                onRebuildLibraryIndex: onRebuildLibraryIndex,
                 onSignOutAll: onSignOutAll,
                 onResetToFirstRun: debugActions.resetToFirstRun,
                 onReviewSyncErasure: debugActions.reviewSyncErasure,
@@ -1929,6 +1933,30 @@ struct MainTabView: View {
             )
         }
         .background {
+            LiveTVLinkOpenRouter {
+                guard activeNavigationDestinations.contains(.liveTV), isLiveTVProfileAuthorized() else { return false }
+                if navigationStyle == .tabBar {
+                    selectedTab.wrappedValue = .liveTV
+                } else {
+                    libraryNavigationSelection.wrappedValue = .liveTV
+                }
+                return true
+            }
+        }
+        #if DEBUG
+        .background {
+            LiveTVDebugRemoteOpenRouter {
+                guard activeNavigationDestinations.contains(.liveTV), isLiveTVProfileAuthorized() else { return false }
+                if navigationStyle == .tabBar {
+                    selectedTab.wrappedValue = .liveTV
+                } else {
+                    libraryNavigationSelection.wrappedValue = .liveTV
+                }
+                return true
+            }
+        }
+        #endif
+        .background {
             HomeRequestDestinationRouter(
                 pendingPlay: homeRuntime.pendingPlay,
                 screenshotDirector: homeRuntime.screenshotDirector,
@@ -2002,6 +2030,24 @@ struct MainTabView: View {
         }
     }
 
+    private var isBetterVersionProfileSessionCurrent: @MainActor @Sendable () -> Bool {
+        let expectedProfileID = activeProfile.id
+        let profiles = sourceProfiles
+        let isAuthorized = isLiveTVProfileAuthorized
+        return {
+            guard isAuthorized() else { return false }
+            if let profiles, profiles.activeProfileID != expectedProfileID { return false }
+            return true
+        }
+    }
+
+    private var presentBetterVersionFeedback: @MainActor @Sendable (String, LocalizedStringResource) -> Void {
+        let statusPresenter = transientStatusPresenter
+        return { icon, text in
+            statusPresenter?.present(icon: icon, text: text)
+        }
+    }
+
     private var playbackShell: some View {
         // Host the full-screen Now Playing player here, on the root TabView, so it
         // presents reliably on the first trigger under both tab styles. Hosting it
@@ -2052,7 +2098,12 @@ struct MainTabView: View {
             // that can see both.
             onOpenPerson: openPersonFromPlayer,
             onOpenTitle: openTitleFromPlayer,
-            continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow }
+            continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow },
+            accountsProviders: accountsProviders,
+            seer: seer,
+            betterVersionResumeStore: profileSettings.betterVersionResumeStore,
+            isProfileSessionCurrent: isBetterVersionProfileSessionCurrent,
+            onBetterVersionFeedback: presentBetterVersionFeedback
         )
     }
 
@@ -2098,6 +2149,14 @@ struct MainTabView: View {
                 accounts: currentAccounts()
             )
         })
+        .environment(\.mediaRequestAudio, MediaRequestAudioActions(
+            state: { [seer] item in await seer.requestAudioState(for: item) },
+            select: { [seer] audio, item in seer.selectRequestAudio(audio, for: item) },
+            switchToBestAvailable: { [seer] item in
+                seerRequestResult(await seer.switchToBestAvailable(item), actingName: seer.requestAccountName)
+            },
+            selectVideo: { [seer] video, item in seer.selectRequestVideo(video, for: item) }
+        ))
         .environment(
             \.seasonRequestContextID,
             "\(seer.connectionRevision)|\(activeProfile.id)|\(activeProfile.seerrUserID.map(String.init) ?? "admin")|\(activeProfile.seerrServerIdentity?.canonicalURL ?? "")"
@@ -2199,7 +2258,10 @@ struct MainTabView: View {
             authorizationID: accountsProviders.liveTVAuthorizationID,
             isAuthorized: activeNavigationDestinations.contains(.liveTV) && isLiveTVProfileAuthorized(),
             namespace: liveTVPreferencesNamespace,
-            resolver: accountsProviders.liveTVProviderResolver()
+            resolver: accountsProviders.liveTVProviderResolver(),
+            sources: LiveTVChannelLogoRuntime.serverSourcesLoader(
+                profileID: activeProfile.id, namespace: liveTVPreferencesNamespace
+            )
         )
     }
 

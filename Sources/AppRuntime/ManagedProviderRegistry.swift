@@ -8,6 +8,7 @@ import ProviderPlex
 import ProviderSilo
 import ProviderSubsonic
 import ProviderIPTV
+import MetadataKit
 import FeatureLiveTVCore
 import Foundation
 
@@ -93,7 +94,8 @@ public enum ManagedProviderRegistry {
         registry.register(.iptv) { context in
             try IPTVProvider(
                 context: context, durableStore: durableStore,
-                guideIndex: IPTVAccountGuideIndex(context: context)
+                guideIndex: IPTVAccountGuideIndex(context: context),
+                titleMatcher: CurrentTMDbTitleMatcher()
             )
         }
     }
@@ -125,5 +127,13 @@ public enum ManagedProviderRegistry {
                 imageURL: $0.details?.artworkURL, categories: $0.details?.categories ?? []
             )
         }
+    }
+}
+
+/// Strict TMDB title matching with the TMDB access in effect when each search is sent, so a key entered in
+/// Settings applies to the next search.
+struct CurrentTMDbTitleMatcher: CatalogTitleMatching {
+    func match(_ query: CatalogTitleQuery) async -> CatalogTitleMatch {
+        await TMDbMetadataProvider(access: MetadataAccessRuntime.currentConfig().tmdb).strictMatch(query)
     }
 }

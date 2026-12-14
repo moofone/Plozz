@@ -2,6 +2,9 @@ import CoreUI
 import CoreModels
 import FeatureLiveTVCore
 import SwiftUI
+#if DEBUG && canImport(QuartzCore)
+import QuartzCore
+#endif
 
 #if DEBUG
 public enum LiveTVPrototypeEntry {
@@ -33,6 +36,8 @@ public struct LiveTVPrototypePlayback {
     public let playbackUpdate: @MainActor (LiveTVPlaybackUpdate) -> Void
     public let playbackFailed: @MainActor (LiveChannelFailureReport) -> Void
     public let videoAspectRatioChanged: @MainActor (Double?) -> Void
+    /// The player's picture is on screen (its first frame presented) or is not yet.
+    public let presentedFrameChanged: @MainActor (Bool) -> Void
     public let isMultiview: Bool
     public let isAudible: Bool
     public let openMultiview: () -> Bool
@@ -44,7 +49,7 @@ public struct LiveTVPrototypePlayback {
     public let restorePlayer: @MainActor () async -> Bool
     public let stopPlayback: @MainActor () -> Void
     public let openLibraryItem: ((LibraryChannelItem) -> Void)?
-    /// The selected archive programme, or what is airing on the live channel now.
+    /// What the guide says is airing on this channel now.
     public let program: LiveChannelProgramInfo?
     /// What aired before it, for a stream whose rewind window reaches back past its start.
     public let earlierPrograms: [LiveChannelProgramInfo]
@@ -70,15 +75,31 @@ private struct PrototypeSearchBookmark {
     let timelineOffset: CGFloat
 }
 
+/// StateObject's lazy initializer runs once per installed view, not on every parent redraw.
+@MainActor
+private final class PrototypeGuideMount: ObservableObject {
+    // A cache hit already switches the branch via isInitialCatalogLoading. Remember
+    // that the guide mounted without publishing a second screen update on appearance.
+    var awaitingFirstRows: Bool
+    @Published var loadingDelayElapsed = false
+
+    init(imports: LiveTVPrototypeImportModel, loadsCatalog: Bool) {
+        awaitingFirstRows = loadsCatalog
+        if loadsCatalog { imports.prefetchLastSeen() }
+    }
+}
+
 public struct LiveTVPrototypeView<PlayerContent: View>: View {
+    @StateObject private var guideMount: PrototypeGuideMount
     @State private var model: LiveTVPrototypeModel
     @State private var preview: LiveTVPreviewController
     @State private var imports: LiveTVPrototypeImportModel
+    /// My Channels: which channels are loaded at all (see `LiveTVLineupState`).
+    @State private var lineup: LiveTVLineupState
+    /// A grown-up setting: Kids profiles have no Set Up My Channels.
+    private let allowsManagingChannels: Bool
     @State private var playback: LiveTVPlaybackCoordinator
     @State private var previewActivity: LiveTVPreviewActivity?
-    #if os(tvOS)
-    @State private var previewVideoID: UUID?
-    #endif
     @State private var playbackResolvers: LiveTVPlaybackResolverContext
     @State private var sourceAuthority: LiveTVPlaybackSourceAuthority
     @State private var appliedSourceAuthorizationID: String?
@@ -92,18 +113,30 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var sheet: PrototypeSheet?
     @State private var isPortraitCanvas = false
     @State private var needsPreviewChoice = false
-    @State private var selectedChannelID: String?
-    @State private var selectedRowID: LiveTVGuideRowID?
+    /// The guide's selection (channel, row, focused programme). Only the hero reads it in a body (`LiveTVGuideHeroSlot`): every
+    /// Up/Down lands a new selection, and when the screen's own body read it each one re-rendered the whole screen and dropped a frame.
+    @State private var heroSelection = LiveTVGuideHeroSelection()
+    private var selectedChannelID: String? {
+        get { heroSelection.channelID }
+        nonmutating set { heroSelection.setChannel(newValue) }
+    }
+    private var selectedRowID: LiveTVGuideRowID? {
+        get { heroSelection.rowID }
+        nonmutating set { heroSelection.setRow(newValue) }
+    }
+    private var focusedProgram: LiveTVPrototypeProgram? {
+        get { heroSelection.program }
+        nonmutating set { heroSelection.setProgram(newValue) }
+    }
     @State private var isSearching = false
     #if os(iOS)
     @State private var searchRetainsToolbar = false
     #endif
     #if os(tvOS)
-    @State private var searchScope: PrototypeSearchScope = .channels
-    @State private var guideSlideID: UUID?
-    @State private var activeGuideSlide: UUID?
-    @State private var completedGuideSlide: UUID?
-    @State private var cornerHeaderHeight: CGFloat?
+    @State private var searchScope: PrototypeSearchScope = .guide
+    /// The time the search guide covers, when the viewer chose one; otherwise the time the words say, or the standard window.
+    @State private var searchWindowChoice: LiveTVSearchWindow?
+    @State private var searchOpenedFromQuickMenu = false
     #endif
     @State private var searchFocusRequest = 0
     @State private var searchOrigin: PrototypeSearchBookmark?
@@ -125,18 +158,17 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var sidebarRestoresCategoryFocus = false
     @State private var sidebarLastFocusedControl: PrototypeBrowseSidebar.Control?
     @State private var guideHasFocus = false
+    #if os(tvOS)
+    /// Keep entry focus in the guide until a row takes focus or the first load finishes.
+    @State private var heroAcceptsFocus = false
+    #endif
     @State private var toolbarFocusRequest = 0
-    @State private var focusedProgram: LiveTVPrototypeProgram?
     @State private var loadedRequest: Int?
     @State private var interruptedRequest: Int?
     @State private var guideOffset: TimeInterval = 0
     @State private var timelineOffset: CGFloat = 0
-    @State private var timeAnchor = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 1_800) * 1_800)
-    @State private var pendingSheetWatch: SheetWatch?
-    private enum SheetWatch {
-        case live(String)
-        case archive(LiveTVPrototypeProgram)
-    }
+    @State private var timeAnchor = LiveTVGuideClock.windowStart(for: Date())
+    @State private var pendingTuneID: String?
     @State private var pendingServerConnection = false
     @State private var pendingIPTVConnection = false
     @State private var pendingIPTVPlaylist: LiveTVPlaylistSource?
@@ -165,16 +197,58 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var scanBinding: LiveTVScanCatalogBinding
     @State private var showsScanSources = false
     @State private var pendingScanOfferSourceID: String?
-    /// Settings › Live TV › Preview after watching.
-    @State private var previewAfterWatching = true
+    /// What the glass browse screen presents above the guide (tvOS).
+    /// Changes only through `glassTransition(_:)`.
+    @State private var glassPresentation = LiveTVPrototypeGlassPresentation.none
     #if os(tvOS)
-    @State private var previewStyle: LiveTVPreviewStyle
+    /// The Smart Guides row focus returns to (the filter just edited, saved or the New row).
+    @State private var filtersPageFocusID: String?
+    /// The tray row that opened a page: Back from the page returns to the tray with focus on this row.
+    @State private var quickMenuReturnFocusID: String?
+    @Namespace private var glassFocusScope
+    @State private var glassReturnsFocusToHeading = false
+    /// The Info panel was opened from the menu row's Info button, so closing it returns focus there (I3), not to the guide.
+    @State private var infoOpenedFromButton = false
+    /// The filter list's row whose options are asking "Delete …?"; nil otherwise.
+    @State private var filterOptionsConfirmsDelete = false
+    /// The later programme the Info panel headlines, when it was opened from the menu row's Info button while one was focused (I1).
+    /// Nil: the panel headlines what the channel has on now.
+    @State private var infoProgramID: String?
+    /// The programme the "Turn On Reminders" sheet is for (Turn On sets its reminder).
+    @State private var reminderSetupProgram: LiveTVPrototypeProgram?
+    @Environment(\.resetFocus) private var resetFocus
+    /// The app's transient status toast, for "Reminder set · …". Nil where no host provides one.
+    @Environment(\.transientStatusPresenter) private var statusPresenter
     #endif
+    @State private var topRequestMovesFocus = true
+    /// Screen frame of the guide cell the context menu was opened from.
+    @State private var glassCellFrame = CGRect.zero
+    /// Settings → Live TV → Filter channels by: Smart Guides (default) or the provider's groups in the filter list.
+    @State private var channelFilterStyle = LiveTVChannelFilterStyle.favouriteFilters
+    @State private var guideDensity = LiveTVGuideDensity.normal
     @Environment(\.themePalette) private var palette
     @Environment(\.plozzNavigationContentInset) private var navigationInset
+    /// The preparation whose picture is on screen, as the player last reported it.
+    @State private var framedPreparationID: UUID?
+    /// The full-screen player has been shown since Watch; channel changes in it no longer wait on the guide.
+    @State private var revealedExpandedPlayer = false
+    #if os(tvOS)
+    /// The menu row's focused stop (heading, Multiview, Favourite, Info, Watch); nil while focus is elsewhere.
+    @FocusState private var menuRowFocus: LiveTVMenuRowItem?
+    /// Opening the guide lands on the filter heading (owner's design): set when the first guide focus is requested,
+    /// honoured once the guide has placed itself on its starting row.
+    @State private var initialFocusGoesToHeading = false
+    @State private var horizontalPlateRequest: PrototypeGuidePlateRequest?
+    @Environment(\.plozzPinnedSidebarInteraction) private var pinnedSidebarInteraction
+    #endif
     @Environment(\.plozzTopNavigationContentInsets) private var topNavigationInsets
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorContrast
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.liveTVGlassLayout) private var glassLayout
+    #if os(tvOS)
+    /// The guide row's height at the current text size, the same metric the row list scales its rows by.
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
@@ -240,6 +314,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         importModel: LiveTVPrototypeImportModel? = nil,
         profileID: String = ProfileStore.defaultProfileID,
         preferencesNamespace: String?,
+        allowsManagingChannels: Bool = true,
         libraryService: LibraryChannelService? = nil,
         libraryHistory: LibraryChannelHistorySettings? = nil,
         libraryIssue: LibraryChannelError? = nil,
@@ -309,6 +384,14 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             serverProviderResolver: currentResolver, cache: catalogCache, lastSeen: lastSeenStore
         )
         _imports = State(initialValue: imports)
+        _guideMount = StateObject(wrappedValue: PrototypeGuideMount(
+            imports: imports, loadsCatalog: (isActive || preloadsCatalog) && isProfileAuthorized()
+        ))
+        let lineup = LiveTVLineupState(store: preferencesStore == nil ? nil : LiveTVLineupStore(namespace: preferencesNamespace))
+        _lineup = State(initialValue: lineup)
+        self.allowsManagingChannels = allowsManagingChannels
+        // Only a profile with stored preferences has a lineup; fixtures and previews load every channel.
+        if preferencesStore != nil { imports.lineupState = lineup }
         self.onExpandedChange = onExpandedChange
         self.onOpenTitle = onOpenTitle
         self.onShowSettings = onShowSettings
@@ -321,7 +404,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         let model = LiveTVPrototypeModel(
             now: Date(), scenario: .noGuide,
             isLargeCatalog: isLargeCatalog,
-            channels: [], preferencesStore: preferencesStore
+            channels: [], preferencesStore: preferencesStore,
+            logoService: LiveTVChannelLogoService.shared,
+            favoriteFilterStore: preferencesStore == nil ? nil : LiveTVFavoriteFilterStore(namespace: preferencesNamespace)
         )
         _model = State(initialValue: model)
         if startsWithCategories { model.category = nil }
@@ -330,15 +415,14 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             coordinator: LiveTVChannelScanCoordinator(store: LiveTVChannelHealthStore(
                 namespace: profileID
             )),
-            authorization: sourceAuthority.authorization
+            authorization: sourceAuthority.authorization,
+            serverProviderResolver: currentResolver,
+            serverChannelReferences: { [weak imports] in imports?.serverChannelReferences ?? [:] }
         )
         _scanBinding = State(initialValue: scanBinding)
         #if os(tvOS)
         _needsPreviewChoice = State(initialValue: initialViewSettings?.hasChosenAutoPreview == false)
-        _previewStyle = State(initialValue: initialViewSettings?.previewStyle ?? .behindGuide)
-        let preview = LiveTVPreviewController(
-            model: model, followsFocus: initialViewSettings?.allowsAutomaticPreview ?? true
-        )
+        let preview = LiveTVPreviewController(model: model, followsFocus: false)
         #else
         let preview = LiveTVPreviewController(model: model, followsFocus: false)
         #endif
@@ -363,7 +447,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         let preparation = LiveTVPlaybackPreparation(
             serverProviderResolver: currentResolver, authenticatedHTTPResolver: resolverContext,
-            playlistReplayResolver: { try imports.playlistReplayInput(channel: $0, program: $1, at: $2) },
             libraryChannelResolver: libraryResolver
         )
         let authorizes: @MainActor @Sendable (
@@ -385,8 +468,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             isAuthorized: authorizes,
             isGuideOnly: { channelID in
                 guard let reference = imports.serverChannelReferences[channelID] else { return false }
-                return imports.serverSources.first(where: { $0.id == reference.sourceID })?
-                    .availability?.status == .unsupportedPlaybackMode
+                return imports.serverSourceSummaries[reference.sourceID]?.availability?.status == .unsupportedPlaybackMode
             }
         ))
         _multiview = State(initialValue: LiveTVMultiviewCoordinator(
@@ -410,38 +492,24 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var playerAndGuideSurface: some View {
         GeometryReader { geometry in
-            #if os(tvOS)
-            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-            let displayFrame = scene?.coordinateSpace.bounds.offsetBy(
-                dx: -geometry.frame(in: .global).minX, dy: -geometry.frame(in: .global).minY)
-            #else
-            let displayFrame: CGRect? = nil
-            #endif
             let layout = PrototypePreviewLayout(
                 size: geometry.size, safeAreaInsets: geometry.safeAreaInsets,
                 navigationInset: isMultiviewWorkspace ? 0 : navigationInset,
                 nativeNavigation: usesNativeFullscreen && !isMultiviewWorkspace,
                 topNavigationInsets: isMultiviewWorkspace ? EdgeInsets() : topNavigationInsets,
                 largeText: typeSize.isAccessibilitySize,
-                isSearching: isSearching, hidesSidebar: categorySidebarCollapsed,
+                isSearching: isSearching, hidesSidebar: Self.hidesCategorySidebar || categorySidebarCollapsed,
                 showsCategories: showsCategoryDirectory,
                 showsVideoPreview: playback.preparation.current != nil || playback.pendingWatchChannelID != nil,
                 toolbarControlsBottom: toolbarControlsBottom.map { $0 - geometry.frame(in: .global).minY },
-                viewportBottom: displayFrame?.maxY
+                glass: guideGlassLayout
             )
-            let backgroundFrame = displayFrame ?? layout.bounds
-            let expanded = multiviewSelection == nil && (preview.isExpanded || multiview.isEnabled)
-            #if os(tvOS)
-            let inGuide = !expanded && !isMultiviewWorkspace
-            let slidesGuide = guideSlideID != nil && !isMultiviewWorkspace
-            let guideHidden = slidesGuide ? activeGuideSlide != nil : expanded
-            let cornerPreview = inGuide && !usesMultiviewLayout && previewStyle == .topRight
-            #endif
+            let expanded = multiviewSelection == nil && (presentsExpandedPlayer || multiview.isEnabled)
             #if os(iOS)
             let playerTransition: Animation? = reduceMotion ? nil : .smooth(duration: 0.35)
             #else
             let playerTransition: Animation? = reduceMotion ? nil
-                : (isMultiviewWorkspace ? MultiviewMotion.animation : .easeInOut(duration: slidesGuide ? 0.55 : 0.32))
+                : (isMultiviewWorkspace ? MultiviewMotion.animation : .easeInOut(duration: 0.32))
             #endif
             ZStack(alignment: .topLeading) {
                 #if !os(tvOS)
@@ -451,13 +519,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 // Stable pane IDs retain renderers through single/multiple layouts and promotion.
                 ForEach(multiview.panes) { pane in
                     if let prepared = pane.preparation.current ?? pane.preparation.retainedForReplacement {
-                        #if os(tvOS)
-                        let singleVideoFrame = cornerPreview ? layout.cornerPreviewFrame(
-                            in: backgroundFrame, aspectRatio: pane.videoAspectRatio.map { CGFloat($0) },
-                            headerHeight: cornerHeaderHeight) : backgroundFrame
-                        #else
-                        let singleVideoFrame = expanded ? backgroundFrame : layout.videoFrame
-                        #endif
                         let slotFrame = usesMultiviewLayout
                             ? LiveTVMultiviewGeometry.frame(
                                 for: pane.id, panes: multiview.panes.map(\.id),
@@ -470,7 +531,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                                 aspectRatios: LiveTVMultiviewGeometry.aspectRatios(in: multiview.panes)
                             )
                             .offsetBy(dx: layout.bounds.minX, dy: layout.bounds.minY)
-                            : singleVideoFrame
+                            : (expanded ? layout.bounds : layout.videoFrame)
                         #if os(tvOS)
                         let roundsPicture = usesMultiviewLayout && multiview.expandedPaneID == nil
                         let videoFrame = roundsPicture
@@ -485,7 +546,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         let videoFrame = slotFrame
                         let cornerRadius: CGFloat = showingMultiview && multiview.isEditingLayout ? 10 : 0
                         #endif
-                        let reflectionHeight = displayFrame == nil && !expanded && !usesMultiviewLayout && !reduceTransparency
+                        let reflectionHeight = !expanded && !usesMultiviewLayout && !reduceTransparency
                             ? layout.videoReflectionHeight : 0
                         let topReflectionHeight = reflectionHeight > 0 ? layout.videoTopReflectionHeight : 0
                         let leadingReflectionWidth = reflectionHeight > 0 ? layout.videoLeadingReflectionWidth : 0
@@ -496,7 +557,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                                              trailingReflectionWidth: trailingReflectionWidth,
                                              isPreviewVisible: !expanded && layout.heroHeight > 0))
                     #if os(tvOS)
-                    .environment(\.liveTVIsCornerPreview, cornerPreview)
                     .environment(\.liveTVShowsActivityInHeader, !expanded && !multiview.isEnabled && !isSearching)
                     #endif
                     .environment(\.playbackReflectionColorScheme, palette.isLight ? .light : .dark)
@@ -514,10 +574,23 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         rightReflectionWidth: layoutDirection == .rightToLeft ? leadingReflectionWidth : trailingReflectionWidth,
                         cornerRadius: cornerRadius))
                     #endif
+                    .overlay {
+                        #if os(tvOS)
+                        LinearGradient(
+                            stops: [
+                                .init(color: palette.backgroundBase, location: 0),
+                                .init(color: .clear, location: 0.28),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .leading, endPoint: .trailing
+                        )
+                        .opacity(expanded || hidesGuideForPopup || usesMultiviewLayout || layout.compact
+                            || usesGuideSheet ? 0 : 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        #endif
+                    }
                     #if os(tvOS)
-                    // Outside the corner preview, allow the entire screen through (including native focus shadows).
-                    .clipShape(.rect(cornerRadius: LiveTVGuidePanel.radius)
-                        .inset(by: cornerPreview ? 0 : -max(backgroundFrame.width, backgroundFrame.height)))
                     .modifier(PrototypeVideoPlacement(frame:
                         !usesMultiviewLayout && layoutDirection == .rightToLeft
                             ? CGRect(x: geometry.size.width - videoFrame.maxX, y: videoFrame.minY,
@@ -525,9 +598,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                             : containerFrame, focus: focus))
                     .animation(nil, value: usesMultiviewLayout)
                     .animation(nil, value: multiviewFocusPresented)
-                    .opacity(!inGuide || (showsGuideVideo && previewVideoID == prepared.id)
-                        || (slidesGuide && previewStyle == .behindGuide && previewAfterWatching && preview.isRestoringGuideFocus) ? 1 : 0)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showsGuideVideo)
                     .animation(multiview.isEditingLayout ? nil : playerTransition, value: multiview.isEditingLayout)
                     #else
                     .position(
@@ -543,9 +613,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     #else
                     // The full-screen HUD's transparent middle otherwise occludes native card focus.
                     // Setup reserves control space; expanded pictures stay below their controls.
+                    // A standalone fullscreen player must sit above the guide for native focus.
                     .zIndex(showingMultiview && multiview.expandedPaneID == nil && pane.preparation.failure == nil
-                        ? (pane.id != multiview.primaryPaneID ? 4 : 3)
-                        : (expanded && !multiview.isEnabled && !slidesGuide ? 1 : 0))
+                        ? (pane.id != multiview.primaryPaneID ? 4 : 3) : (expanded && !multiview.isEnabled ? 1 : 0))
                     #endif
                     .opacity(multiviewSelection != nil && !usesMultiviewLayout
                         ? (pane.id == multiview.audiblePaneID ? 1 : 0)
@@ -581,41 +651,61 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 #endif
 
                 #if os(tvOS)
-                HeroLegibilityScrim(tone: palette.backgroundBase, edgePeak: 0.76, wash: 0.20, edges: [.leading])
-                    .allowsHitTesting(false).accessibilityHidden(true)
-                    .frame(width: backgroundFrame.width, height: backgroundFrame.height)
+                // Neither scrim is visible before the first video frame. In particular,
+                // don't mount a second masked app background on an idle guide open.
+                if hasPictureFrame {
+                    Group {
+                        if usesGuideSheet {
+                            PrototypePlayingScrim()
+                        } else {
+                            PrototypePreviewScrim(layout: layout, reduceTransparency: reduceTransparency)
+                        }
+                    }
+                    .frame(width: layout.bounds.width, height: layout.bounds.height)
                     .position(
                         x: layoutDirection == .rightToLeft
-                            ? geometry.size.width - backgroundFrame.midX : backgroundFrame.midX,
-                        y: backgroundFrame.midY
+                            ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
+                        y: layout.bounds.midY
                     )
-                    .opacity(expanded || playback.preparation.current == nil
-                        || (inGuide && (previewStyle != .behindGuide || !showsGuideVideo)) ? 0 : 1)
+                    .opacity(expanded || hidesGuideForPopup || model.channels.isEmpty ? 0 : 1)
                     .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
+                }
                 #endif
 
                 guideContent(layout, canvasWidth: geometry.size.width)
+                .environment(\.prototypeGuideAnimationsPaused, expanded || hidesGuideForPopup || !isActive)
                 #if os(tvOS)
                 .focusSection()
+                .focusScope(glassFocusScope)
+                .disabled(glassPresentation.trapsFocus)
+                .onExitCommand(perform: guideBackAction.handledByGuide ? { performGuideBack(guideBackAction) } : nil)
                 #else
                 .environment(\.prototypeScrollTopBoundary, geometry.frame(in: .global).minY + layout.bounds.minY)
                 #endif
                 .frame(width: geometry.size.width, height: geometry.size.height)
+                #if os(tvOS)
+                // Over a playing picture the times and rows sit on glass, placed from the same layout as without one.
+                .backgroundPreferenceValue(PrototypeGuideListBoundsKey.self, alignment: .topLeading) { list in
+                    if showsGuideFrost, !model.guideRowIDs.isEmpty, !isSearching {
+                        GeometryReader { proxy in
+                            PrototypeGuideBacking(
+                                glass: glassLayout, canvas: layout.bounds.size, origin: layout.bounds.origin,
+                                rowsBottom: list.map { proxy[$0].maxY - layout.bounds.minY }, isGlass: usesGuideSheet || showsIdleBackdrop)
+                        }
+                        .opacity(expanded || hidesGuideForPopup ? 0 : 1)
+                        .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
+                    }
+                }
+                #endif
                 #if os(iOS)
                 .contentShape(PrototypeGuideHitRegion(
                     top: layout.heroHeight > 0 ? max(0, layout.videoFrame.maxY) : 0,
                     sidebarWidth: layout.sidebarWidth > 0 ? max(0, layout.videoFrame.minX) : 0,
                     sidebarOnTrailing: layoutDirection == .rightToLeft))
                 #endif
-                #if os(tvOS)
-                .opacity(guideHidden ? 0 : 1)
-                #else
-                .opacity(expanded ? 0 : 1)
-                #endif
+                .opacity(expanded || hidesGuideForPopup ? 0 : 1)
                 #if os(iOS)
                 .offset(y: expanded && !reduceMotion ? 24 : 0)
-                #elseif os(tvOS)
-                .offset(y: guideHidden && !reduceMotion ? geometry.size.height * 0.55 : 0)
                 #else
                 .offset(y: expanded && !reduceMotion ? geometry.size.height * 0.55 : 0)
                 #endif
@@ -623,9 +713,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 .disabled(expanded || !isActive || showsPreviewIntroduction)
                 #endif
                 .allowsHitTesting(!expanded && isActive && !showsPreviewIntroduction)
-                .accessibilityHidden(expanded || !isActive || showsPreviewIntroduction)
+                .accessibilityHidden(expanded || hidesGuideForPopup || !isActive || showsPreviewIntroduction)
                 .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isSearching)
+                #if os(tvOS)
+                glassPresentationLayer(canvas: geometry.size)
+                    .zIndex(1)
+                #endif
                 if showingMultiview {
                     LiveTVMultiviewOverlay(
                         coordinator: multiview,
@@ -657,28 +751,19 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             }
             #if os(tvOS)
             .background {
-                Color.clear
-                    .frame(width: backgroundFrame.width, height: backgroundFrame.height)
-                    .settingsPageBackground()
-                    .position(x: layoutDirection == .rightToLeft
-                        ? geometry.size.width - backgroundFrame.midX : backgroundFrame.midX,
-                              y: backgroundFrame.midY)
-            }
-            .environment(\.videoCardFocusMemory, multiviewFocusMemory)
-            .environment(\.liveTVPreviewHandoff, guideHandoff)
-            .onChange(of: expanded && slidesGuide ? guideSlideID : nil) { previousID, slideID in
-                withAnimation(playerTransition, completionCriteria: .removed) {
-                    activeGuideSlide = slideID
-                } completion: {
-                    if let slideID, activeGuideSlide == slideID, guideSlideID == slideID,
-                       preview.isExpanded, !multiview.isEnabled {
-                        completedGuideSlide = slideID
-                    } else if slideID == nil, activeGuideSlide == nil, guideSlideID == previousID {
-                        guideSlideID = nil
-                        completedGuideSlide = nil
-                    }
+                if showsIdleBackdrop {
+                    IdleGuideBackdrop()
+                        .frame(width: layout.bounds.width, height: layout.bounds.height)
+                        .position(x: layoutDirection == .rightToLeft
+                            ? geometry.size.width - layout.bounds.midX : layout.bounds.midX,
+                                  y: layout.bounds.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.identity)
                 }
             }
+            .settingsPageBackground()
+            .environment(\.videoCardFocusMemory, multiviewFocusMemory)
             #elseif os(iOS)
             .background(PrototypeToolbarBottomReader {
                 if !expanded, $0 > 0 { toolbarControlsBottom = $0 }
@@ -726,14 +811,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             ))
             #endif
         }
-        #if os(tvOS)
-        .onPreferenceChange(LiveTVPreviewActivityKey.self) { previewActivity = $0 }
-        .onPreferenceChange(LiveTVPreviewVideoKey.self) { previewVideoID = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: LiveTVViewSettingsStore.didChange)) { _ in
-            guard isActive, isProfileAuthorized() else { return }
-            applyViewSettings()
-        }
-        #endif
         .environment(\.themePalette, palette)
         .tint(palette.accent)
         .environment(\.colorScheme, palette.isLight ? .light : .dark)
@@ -752,11 +829,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             }
         }
         #if os(tvOS)
-        .onPlayPauseCommand {
-            if isActive && !showsPreviewIntroduction && (!preview.isExpanded || multiview.isEnabled) {
-                multiview.requestPlayPause()
-            }
-        }
+        .onPlayPauseCommand { performPlayPause() }
         #endif
     }
 
@@ -812,14 +885,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             isFavorite: model.favoriteIDs.contains(prepared.channel.id),
             canToggleFavorite: model.preferencesIssue != .loadFailed,
             onToggleFavorite: { model.toggleFavoriteWithFeedback(prepared.channel.id) },
-            isExpanded: preview.isExpanded && !multiview.isEnabled,
+            isExpanded: presentsExpandedPlayer && !multiview.isEnabled,
             isPreviewVisible: isPreviewVisible && !multiview.isEnabled,
             expandPreview: {
                 guard activity.acceptsInteraction, !multiview.isEnabled else { return }
-                guard playback.expandPreview(presentationID: presentationID, preparedID: prepared.id) else { return }
-                #if os(tvOS)
-                guideSlideID = !isSearching && prepared.archiveProgram == nil ? UUID() : nil
-                #endif
+                playback.expandPreview(presentationID: presentationID, preparedID: prepared.id)
             },
             previewReflectionHeight: reflectionHeight,
             previewTopReflectionHeight: topReflectionHeight,
@@ -849,16 +919,23 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             videoAspectRatioChanged: {
                 multiview.updateVideoAspectRatio($0, paneID: pane.id, preparedID: prepared.id)
             },
+            presentedFrameChanged: { shown in
+                if shown {
+                    framedPreparationID = prepared.id
+                } else if framedPreparationID == prepared.id {
+                    framedPreparationID = nil
+                }
+            },
             isMultiview: multiview.isEnabled,
             isAudible: pane.id == multiview.audiblePaneID,
             openMultiview: {
-                guard prepared.archiveProgram == nil, !hasAuthorizedExternalPlayback, activity.acceptsInteraction,
+                guard !hasAuthorizedExternalPlayback, activity.acceptsInteraction,
                       multiview.begin() else { return false }
                 beginMultiviewSelection(.add)
                 updatePlaybackAvailability()
                 return true
             },
-            canOpenMultiview: prepared.archiveProgram == nil && !multiview.isEnabled && !hasAuthorizedExternalPlayback,
+            canOpenMultiview: !multiview.isEnabled && !hasAuthorizedExternalPlayback,
             isPlaybackActive: activity.isPlaybackActive,
             isAuthorized: !sourceApplicationFailed
                 && authorizesPlayback(prepared),
@@ -869,17 +946,15 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             restorePlayer: { await restorePlayer(paneID: pane.id, preparedID: prepared.id) },
             stopPlayback: { stopPlayer(paneID: pane.id, preparedID: prepared.id) },
             openLibraryItem: onOpenTitle == nil ? nil : openLibraryItem,
-            program: (prepared.archiveProgram ?? model.currentProgram(for: prepared.channel.id))?.playerInfo,
-            earlierPrograms: prepared.archiveProgram == nil ? model.earlierPrograms(for: prepared.channel.id).map(\.playerInfo) : [],
+            program: model.currentProgram(for: prepared.channel.id)?.playerInfo,
+            earlierPrograms: model.earlierPrograms(for: prepared.channel.id).map(\.playerInfo),
             onNow: { onNowItems(around: prepared.channel.id) },
             tuneChannel: { tune($0) },
             guideOverlay: { embedding in
                 AnyView(LiveTVPlayerGuideOverlay(
                     model: model, imports: imports, playingChannelID: prepared.channel.id,
                     libraryCatalog: libraryCatalogRevision, loadLibraryGuide: publishLibraryGuide,
-                    embedding: embedding, tune: { tune($0) },
-                    isPlayingArchive: prepared.archiveProgram != nil,
-                    replay: multiview.isEnabled ? nil : { tune($0.channelID, archiveProgram: $0) }
+                    embedding: embedding, tune: { tune($0) }
                 ))
             }
         )
@@ -905,7 +980,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             ordered = (model.channel(id: channelID).map { [$0] } ?? []) + lineup
         }
         return ordered.prefix(Self.onNowLimit).map { channel in
-            channel.playerItem(program: model.currentProgram(for: channel.id)?.playerInfo)
+            channel.playerItem(
+                program: model.currentProgram(for: channel.id)?.playerInfo,
+                resolvedLogoURL: model.effectiveLogoURL(for: channel)
+            )
         }
     }
 
@@ -939,7 +1017,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private func relinquishPlayback() {
-        pendingSheetWatch = nil
+        pendingTuneID = nil
         externalPlayback = nil
         multiviewSelection = nil
         preview.stop()
@@ -978,6 +1056,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var sheetContent: some View {
         playerAndGuideSurface
+        .environment(model)
+        .environment(\.renameGuideChannel, allowsManagingChannels ? { channel in sheet = .renameChannel(channel.id) } : nil)
+        .environment(\.changeChannelLogo, { sheet = .changeLogo($0) })
         .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width } action: { isPortraitCanvas = $0 }
         .modifier(PrototypeSheetPresentation(selection: $sheet, onDismiss: {
             if let item = pendingLibraryNavigation {
@@ -993,22 +1074,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             } else if pendingServerConnection {
                 pendingServerConnection = false
                 connectServer?()
-            } else if let request = pendingSheetWatch {
-                pendingSheetWatch = nil
-                let id: String
-                let archive: LiveTVPrototypeProgram?
-                switch request {
-                case .live(let channelID):
-                    id = channelID
-                    archive = nil
-                case .archive(let program):
-                    id = program.channelID
-                    archive = program
-                }
+            } else if let id = pendingTuneID {
+                pendingTuneID = nil
                 #if os(iOS)
                 leaveSearchForChannel(id)
                 #endif
-                tune(id, archiveProgram: archive)
+                tune(id)
             }
         }) { destination in
             PrototypeSheetContent(
@@ -1024,8 +1095,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 ),
                 goToNow: { nowRequest += 1 },
                 guideStart: timeAnchor.addingTimeInterval(guideOffset),
-                tune: { pendingSheetWatch = .live($0) },
-                replay: multiviewSelection == nil && !multiview.isEnabled ? { pendingSheetWatch = .archive($0) } : nil,
+                tune: { pendingTuneID = $0 },
                 openMultiview: { pendingMultiviewFavorite = $0; sheet = nil },
                 isPortrait: isPortraitCanvas,
                 channelActionTitle: multiviewSelection?.title,
@@ -1036,6 +1106,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 },
                 canMutate: { isActive && isProfileAuthorized() }
             )
+            .environment(model)
             .environment(\.themePalette, palette)
             .tint(palette.accent)
         })
@@ -1111,7 +1182,18 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private var loadingContent: some View {
-        presentedContent
+        Group {
+            // Avoid building the full empty guide and immediately replacing it on cache hits.
+            // Slow reads still get the normal loading UI, and the catalog task stays mounted.
+            if guideMount.awaitingFirstRows && !guideMount.loadingDelayElapsed && isInitialCatalogLoading && loadsCatalog {
+                Color.clear.task {
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    guideMount.loadingDelayElapsed = true
+                }
+            } else {
+                presentedContent.onAppear { guideMount.awaitingFirstRows = false }
+            }
+        }
         .onChange(of: isInitialCatalogLoading, initial: true) { _, loading in
             recordSourceDiagnostics(.guideState)
             HandoffDiagnostics.emit("LIVE_TV event=guideLoading loading=\(loading) channels=\(model.channels.count)")
@@ -1139,12 +1221,15 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 to: model.now, into: model
             )
         }
-        .task(id: isActive) {
-            while isActive && !Task.isCancelled {
-                model.synchronizeClock()
-                try? await Task.sleep(for: .seconds(30))
-            }
+        .task(id: isActive) { await runGuideClock() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            if isActive { catchUpGuideClock() }
         }
+        #if os(iOS) || os(tvOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            if isActive { catchUpGuideClock() }
+        }
+        #endif
     }
 
     private struct LiveTVConnectionWarmupKey: Equatable {
@@ -1182,6 +1267,56 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
     }
 
+    /// The guide's one clock. It ticks at the next programme boundary of the rows in view, at every
+    /// :00/:30 and at least every 30 s, and each tick re-derives state from `model.now`; it never moves focus.
+    private func runGuideClock() async {
+        guard isActive else { return }
+        syncGuideClock(animated: false)
+        while isActive && !Task.isCancelled {
+            let wait = model.nextClockDeadline(channelIDs: clockChannelIDs).timeIntervalSince(model.now)
+            try? await Task.sleep(for: .seconds(max(0.25, wait)))
+            guard !Task.isCancelled else { return }
+            syncGuideClock(animated: true)
+        }
+    }
+
+    /// The rows whose programme boundaries matter: the selection, the playing channel and the screenful around them.
+    private var clockChannelIDs: [String] {
+        var ids = [selectedChannelID, model.playingChannelID, heroChannel?.id].compactMap { $0 }
+        let rows = model.guideRowIDs
+        if let anchor = model.guideRowIndex(near: selectedRowID), rows.indices.contains(anchor) {
+            ids += rows[max(0, anchor - 4)..<min(rows.count, anchor + 9)].map(\.channelID)
+        }
+        return ids
+    }
+
+    private func syncGuideClock(animated: Bool) {
+        // A panel over the guide doesn't hold the window: the guide behind it keeps time, and the
+        // guide moves focus only while it owns focus (`refocusIfProgramLeftWindow`).
+        model.synchronizeClock()
+        applyGuideWindow(animated: animated)
+    }
+
+    /// Back on the tab, in the foreground or from the player: everything is recomputed in one
+    /// pass and the window lands on the current slot at once, without animation.
+    private func catchUpGuideClock() {
+        model.synchronizeClock()
+        model.alignGuideWindowToNow()
+        applyGuideWindow(animated: false)
+    }
+
+    /// Follows the model's window start while the guide sits on the default window; a guide the
+    /// viewer moved to another time (or scrolled) stays where it is until "Now".
+    private func applyGuideWindow(animated: Bool) {
+        let start = model.guideWindowStart
+        guard timeAnchor != start, guideOffset == 0, timelineOffset == 0 else { return }
+        if animated, !reduceMotion {
+            withAnimation(.easeInOut(duration: LiveTVGuideClock.shiftAnimationDuration)) { timeAnchor = start }
+        } else {
+            timeAnchor = start
+        }
+    }
+
     private func preparePendingPreview() async {
         guard let request = preview.pendingRequest else { return }
         do {
@@ -1204,11 +1339,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var homeObservedContent: some View {
         loadingContent
-        .onChange(of: model.catalogRevision) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.recentChannelIDs) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.favoriteOrder) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.hiddenChannels) { _, _ in publishHomeSnapshot() }
-        .onChange(of: model.preferencesIssue) { _, _ in publishHomeSnapshot() }
+        // In a view of its own: read here, every listings publish (catalogRevision) re-rendered the whole screen.
+        .background { LiveTVHomeSnapshotObserver(model: model, publish: publishHomeSnapshot) }
         .onChange(of: homeModel?.pendingRequest, initial: true) { _, _ in
             updatePreviewAvailability()
             handleHomeSelection()
@@ -1338,20 +1470,69 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var browsingObservedContent: some View {
         playbackObservedContent
-        .onChange(of: selectedChannelID) { _, id in playback.focus(id) }
+        .onAppear {
+            let playback = playback
+            heroSelection.channelChanged = { playback.focus($0) }
+        }
         .onChange(of: model.sort) { _, _ in persistViewFilters() }
-        .onChange(of: model.favoritesOnly) { _, _ in persistViewFilters() }
-        .onChange(of: model.guideOnly) { _, _ in persistViewFilters() }
         .onChange(of: controlsActive) { _, active in
             if active { categorySidebarCollapsed = false }
             updatePreviewAvailability()
         }
         .onChange(of: guideHasFocus) { _, focused in
             #if os(tvOS)
-            if focused && !isSearching { categorySidebarCollapsed = true }
+            if focused && !isSearching {
+                categorySidebarCollapsed = true
+                heroAcceptsFocus = true
+            }
             #endif
             updatePreviewAvailability()
         }
+        #if os(tvOS)
+        .modifier(LiveTVRailExpansionObserver { expanded in
+            TVBackDiagnostics.notice("page sees rail expanded=\(expanded) presentation=\(String(describing: glassPresentation)) focus=\(TVBackDiagnostics.focusSummary())")
+            glassTransition(expanded ? .railOpened : .railClosed)
+        })
+        .onAppear { pinnedSidebarInteraction?.pageBackHandler = { performGlassPageBack() } }
+        // Settings > Live TV > Set Up My Channels saved this profile's lineup: reload the channels from it, as Apply here does.
+        .onReceive(NotificationCenter.default.publisher(for: LiveTVLineupStore.didSave)) { note in
+            guard let identity = lineup.storeIdentity,
+                  note.userInfo?[LiveTVLineupStore.storeKey] as? String == identity,
+                  lineup.reloadSaved() else { return }
+            showCategory(model.category, enteringGuide: false, keepsFavoriteFilter: true)
+            reloadRequest &+= 1
+        }
+        .onDisappear {
+            pinnedSidebarInteraction?.pageBackHandler = nil
+            pinnedSidebarInteraction?.setPageHoldsFocus(false)
+        }
+        .onChange(of: scenePhase) { _, _ in glassTransition(.reset) }
+        .onChange(of: isActive) { _, _ in
+            glassTransition(.reset)
+            // The shell owns the rail: a stale `.rail` never outlives the rail it mirrors.
+            glassTransition(pinnedSidebarInteraction?.railIsExpanded == true ? .railOpened : .railClosed)
+        }
+        .onChange(of: model.playingChannelID) { _, _ in glassTransition(.reset) }
+        // A republished channel list (guide import, refresh) does not close what the user just opened: a panel whose channel went
+        // away closes through `glassContentIsAvailable`.
+        .onChange(of: isProfileAuthorized()) { _, _ in glassTransition(.reset) }
+        .onChange(of: sheet?.id) { _, id in if id != nil { glassTransition(.reset) } }
+        .onChange(of: glassContentIsAvailable) { _, available in
+            if !available { glassTransition(.contentUnavailable) }
+        }
+        #if DEBUG
+        .modifier(LiveTVDebugRemoteReceiver(perform: performDebugRemote))
+        .task { await churnCatalogForTesting() }
+        #endif
+        .modifier(LiveTVLinkReceiver(readiness: linkReadiness, perform: performLink))
+        .task(id: siriSnapshotKey) { await saveSiriSnapshot() }
+        #endif
+        #if os(tvOS)
+        .onChange(of: imports.catalogPhase) { old, new in
+            if old == .loading, new != .loading { heroAcceptsFocus = true }
+        }
+        .onChange(of: isActive) { _, _ in heroAcceptsFocus = false }
+        #endif
         .onChange(of: sheet?.id) { previous, _ in
             if sheet != nil { playback.cancelWatch() }
             else {
@@ -1366,11 +1547,21 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .onChange(of: model.guideChannels.first?.id, initial: true) { _, _ in
             focusInitialChannelIfNeeded()
         }
+        #if os(tvOS)
+        .onChange(of: preview.isRestoringGuideFocus) { _, restoring in
+            guard !restoring, initialFocusGoesToHeading else { return }
+            initialFocusGoesToHeading = false
+            guard isActive, glassPresentation == .none, !preview.isExpanded, !isSearching, sheet == nil else { return }
+            menuRowFocus = .heading
+        }
+        .onChange(of: isActive) { _, active in if !active { initialFocusGoesToHeading = false } }
+        #endif
     }
 
     private var lifecycleContent: some View {
         browsingObservedContent
-        .onChange(of: scenePhase, initial: true) { _, _ in
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active, isActive { catchUpGuideClock() }
             recordSourceDiagnostics(.guideState)
             updatePlaybackAvailability()
             handleHomeSelection()
@@ -1399,7 +1590,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 pendingServerConnection = false
                 pendingIPTVConnection = false
                 pendingIPTVPlaylist = nil
-                pendingSheetWatch = nil
+                pendingTuneID = nil
                 pendingMultiviewFavorite = nil
                 sheet = nil
                 cancelChannelSequenceTask()
@@ -1416,11 +1607,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             if active {
                 hasBeenActive = true
                 // The view may have been created long before it is shown; start from now.
-                model.synchronizeClock()
-                if guideOffset == 0, timelineOffset == 0 {
-                    let current = Date(timeIntervalSince1970: floor(model.now.timeIntervalSince1970 / 1_800) * 1_800)
-                    if timeAnchor != current { timeAnchor = current }
-                }
+                catchUpGuideClock()
                 model.reloadPreferences()
                 applyViewSettings()
             }
@@ -1432,6 +1619,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .onChange(of: hidesAppNavigation, initial: true) { _, hidesChrome in
             onExpandedChange(hidesChrome)
         }
+        .onChange(of: preview.isExpanded) { _, expanded in
+            markBackPresented(expanded ? .guideToPlayer : .playerToGuide)
+            if !expanded { revealedExpandedPlayer = false }
+        }
+        .onChange(of: presentsExpandedPlayer) { _, presented in
+            if presented { revealedExpandedPlayer = true }
+        }
         .onChange(of: multiview.panes.count) { previous, current in
             if previous > 1, current == 1 { finishSinglePictureMultiview() }
         }
@@ -1440,7 +1634,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             workspace?.isPresented = presented
         }
         #endif
-        .onAppear(perform: updatePlaybackAvailability)
+        .onAppear {
+            #if DEBUG && os(tvOS)
+            LiveTVOpenTrace.mark("view.rootOnAppear")
+            #endif
+            updatePlaybackAvailability()
+        }
         .onDisappear(perform: handleDisappearance)
     }
 
@@ -1555,7 +1754,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                                 selection: multiviewSelection, cancel: finishMultiviewSelection)
                         }
                         searchScopePicker
-                        if searchScope == .channels {
+                        if searchScope == .channels || model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             PrototypeSearchSummary(channelCount: model.visibleChannels.count, category: model.category)
                         }
                         searchResults(closeSearch: dismissSearch)
@@ -1570,7 +1769,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             }
             .transition(.opacity)
         } else {
-            PrototypeGuidePlacement(frame: layout.browseFrame, canvasWidth: canvasWidth) {
+            PrototypeGuidePlacement(frame: layout.contentFrame, canvasWidth: canvasWidth) {
                 browsingContent(layout)
             }
             .transition(.opacity)
@@ -1649,9 +1848,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         } else {
                             LiveTVScanSourcesView(
                                 coordinator: scanBinding.coordinator,
-                                sourceNames: Dictionary(uniqueKeysWithValues: imports.configuration.playlists.map {
-                                    ($0.id, $0.name)
-                                })
+                                sourceNames: LiveTVScanSourcesView.sourceNames(for: imports.configuration),
+                                filterOptions: model.scanFilterOptions()
                             )
                         }
                     }
@@ -1662,7 +1860,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private func requestServerConnection() {
-        pendingSheetWatch = nil
+        pendingTuneID = nil
         pendingServerConnection = true
         sheet = nil
     }
@@ -1770,7 +1968,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         guard homeModel.consume(request) else { return }
         // Reuse the coordinator's explicit watch path, including mobile network
         // policy, source approval, lease ownership and watched-only recents.
-        tune(request.route.channelID, fromGuide: false)
+        tune(request.route.channelID)
     }
 
     /// Before its first visit a preloading destination reads the lineup once; after that only
@@ -1786,6 +1984,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var loadsCatalog: Bool { catalogActivation.loadsCatalog }
 
     private func reloadCatalog() async {
+        #if DEBUG && os(tvOS)
+        LiveTVOpenTrace.mark("view.reloadCatalogEntry")
+        #endif
         recordSourceDiagnostics(.guideReload)
         defer { recordSourceDiagnostics(.guideReloaded) }
         guard loadsCatalog, isProfileAuthorized(), loadedRequest != reloadRequest else { return }
@@ -1913,7 +2114,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         ) {
             browsingHeader(layout)
         } sidebar: {
-            browsingSidebar
+            // The glass guide never reveals the category pane. Avoid mounting its menus,
+            // focus controls and category list; a temporarily collapsed pane still stays live.
+            if !Self.hidesCategorySidebar {
+                browsingSidebar
+            }
         } guide: {
             VStack(spacing: PrototypeLayout.toolbarGuideGap) {
                 #if os(tvOS)
@@ -1938,8 +2143,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 } else {
                     guideBrowser(
                         closeSearch: closeSearch,
-                        leadingExit: layout.availableSidebarWidth > 0 && categorySidebarCollapsed
-                            ? revealCategories : nil
+                        leadingExit: !Self.hidesCategorySidebar && layout.availableSidebarWidth > 0
+                            && categorySidebarCollapsed ? revealCategories : nil
                     )
                     .prototypeFocusGate(usesNativeFullscreen && controlsActive && !categorySidebarCollapsed)
                 }
@@ -1954,7 +2159,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 PrototypeLoadingSidebar()
             } else {
                 PrototypeBrowseSidebar(
-                    model: model, configuration: browseConfiguration, serverChoices: serverChoices, active: $controlsActive,
+                    model: model, configuration: browseConfiguration, active: $controlsActive,
                     lastFocusedControl: $sidebarLastFocusedControl,
                     focusRequest: toolbarFocusRequest, isSearching: isSearching,
                     categoryFocusRequest: categoryFocusRequest,
@@ -1989,31 +2194,39 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         #else
         ZStack(alignment: .bottomLeading) {
-            PrototypePreviewHero(
-                channel: heroChannel, program: heroProgram, layout: layout,
-                watch: { if let id = heroChannel?.id { tune(id) } },
-                watchTitle: multiviewSelection?.title,
-                isLoading: isInitialCatalogLoading,
-                activityLabel: previewActivity?.channelID == heroChannel?.id ? previewActivity?.label : nil,
-                showsProgrammeArtwork: !showsGuideVideo && !isSearching,
-                reservesPhysicalRightCorner: previewStyle == .topRight
-            )
+            LiveTVGuideHeroSlot(selection: heroSelection) {
+                let channel = heroChannel, program = heroProgram
+                return PrototypePreviewHero(
+                    channel: channel, program: program, layout: layout,
+                    watch: { if let id = heroChannel?.id { tune(id) } },
+                    watchTitle: multiviewSelection?.title,
+                    isLoading: isInitialCatalogLoading,
+                    activityLabel: previewActivity?.channelID == channel?.id ? previewActivity?.label : nil,
+                    glass: glassHeroInputs(channel: channel, program: program)
+                )
+            }
             .opacity(isSearching ? 0 : 1)
             .allowsHitTesting(!isSearching)
             .accessibilityHidden(isSearching)
-            .onGeometryChange(for: CGFloat?.self) { [previewStyle] geometry in
-                previewStyle == .topRight ? geometry.size.height : nil
-            } action: { cornerHeaderHeight = $0 }
+            // The guide, not the heading, takes entry focus (the first programme cell).
+            .disabled(blocksBrowseControls || heroHoldsBackFocus)
         }
+        .frame(height: layout.heroHeight, alignment: layout.heroAlignment)
         #endif
         if let multiviewSelection {
             LiveTVMultiviewGuideSelectionHeader(
                 selection: multiviewSelection, cancel: finishMultiviewSelection)
         }
-        if heroIsGuideOnly && !isSearching {
-            Text("Guide only · This server's Live TV playback mode isn't supported yet.")
-                .font(.caption)
-                .foregroundStyle(palette.secondaryText)
+        if !isSearching {
+            LiveTVGuideHeroSlot(selection: heroSelection) {
+                Group {
+                    if heroIsGuideOnly {
+                        Text("Guide only · This server's Live TV playback mode isn't supported yet.")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                }
+            }
         }
         if blockedPlaylistCount > 0 && !isSearching {
             Text("Some IPTV sources need parental approval in Sources.")
@@ -2044,44 +2257,47 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     ) -> some View {
         PrototypeBrowser(
             model: model, imports: imports,
-            selectedID: $selectedChannelID, selectedRowID: $selectedRowID,
-            railActive: $controlsActive, focusedProgram: $focusedProgram, hasFocus: $guideHasFocus,
-            topRequest: topRequest, nowRequest: nowRequest, guideOffset: $guideOffset,
+            lineupNotice: model.favoriteFilters.selectedFilter.flatMap { lineup.missingCountryNoticeResource(forTagIDs: $0.tagIDs) },
+            selection: heroSelection,
+            railActive: $controlsActive, hasFocus: $guideHasFocus,
+            topRequest: topRequest, topRequestMovesFocus: topRequestMovesFocus, nowRequest: nowRequest, guideOffset: $guideOffset,
             timeAnchor: $timeAnchor, timelineOffset: $timelineOffset,
             restoreFocusRequest: preview.focusRestoreRequest,
             isPresented: isActive && isGuidePresented && sheet == nil,
             isRestoringFocus: preview.isRestoringGuideFocus,
-            restoresPlaybackFocus: preview.restoresPlaybackFocus, watchOrigin: preview.watchOrigin,
+            restoresPlaybackFocus: preview.restoresPlaybackFocus, guideFocusMayScroll: preview.guideFocusMayScroll,
+            watchOrigin: preview.watchOrigin,
             focusRestored: {
                 preview.completeGuideFocusRestore($0, focusedChannelID: selectedChannelID)
             },
             tune: { tune($0.channelID, origin: $0) },
-            details: { sheet = .program($0) },
-            replay: { tune($0.channelID, archiveProgram: $0) }, openControls: openSearch,
+            details: { sheet = .program($0) }, openControls: openSearch,
             openSources: { sheet = .sources }, openGuideTime: { sheet = .guideTime },
             openToolbar: usesNativeFullscreen && !isSearching && multiviewSelection == nil
-                && playback.pendingWatchChannelID == nil ? nil : {
-                if playback.pendingWatchChannelID != nil {
-                    playback.cancelWatch()
-                    return
+                && !hasPendingWatch ? nil : {
+                #if os(tvOS)
+                let toHeading = guideLeadingExit(fallback: nil)
+                #else
+                let toHeading: (() -> Void)? = nil
+                #endif
+                switch LiveTVPrototypeGuideBrowseBack.resolve(
+                    hasPendingWatch: hasPendingWatch,
+                    isRestoringFocus: preview.isRestoringGuideFocus, isSearching: isSearching,
+                    isSelectingMultiview: multiviewSelection != nil, headingAvailable: toHeading != nil
+                ) {
+                case .cancelWatch: cancelPendingWatch()
+                case .ignore: break
+                case .closeSearch: closeSearch()
+                case .finishMultiviewSelection: finishMultiviewSelection()
+                case .focusHeading:
+                    TVBackDiagnostics.notice("guide back: guide -> heading")
+                    toHeading?()
+                case .focusToolbar:
+                    controlsActive = true
+                    sidebarRestoresCategoryFocus = false
+                    categorySidebarCollapsed = false
+                    toolbarFocusRequest &+= 1
                 }
-                guard !preview.isRestoringGuideFocus else { return }
-                if isSearching {
-                    closeSearch()
-                    return
-                }
-                if multiviewSelection != nil {
-                    finishMultiviewSelection()
-                    return
-                }
-                if let leadingExit {
-                    leadingExit()
-                    return
-                }
-                controlsActive = true
-                sidebarRestoresCategoryFocus = false
-                categorySidebarCollapsed = false
-                toolbarFocusRequest &+= 1
             },
             isLoading: isInitialCatalogLoading,
             loadFailed: interruptedRequest == reloadRequest || imports.catalogPhase == .failed || libraryIssue != nil || libraryGuideIssue != nil,
@@ -2093,10 +2309,80 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             libraryCatalog: libraryCatalogRevision,
             loadLibraryGuide: publishLibraryGuide,
             openLibraryItem: onOpenTitle == nil ? nil : openLibraryItem,
-            leadingExit: leadingExit,
-            previewChannel: previewChannelSelection
+            leadingExit: guideLeadingExit(fallback: leadingExit),
+            topExit: guideTopExit,
+            plateRequest: guidePlateRequest,
+            previewChannel: previewChannelSelection,
+            onChannelSelect: glassChannelSelect,
+            onProgramHold: glassProgramHold,
+            onProgramRemind: guideProgramRemind
         )
+        .environment(\.liveTVGuideDensity, guideDensity)
     }
+
+    private var guideProgramRemind: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram) -> Void)? {
+        #if os(tvOS)
+        glassProgramRemind
+        #else
+        nil
+        #endif
+    }
+
+    #if os(tvOS)
+    private var glassChannelSelect: ((LiveTVPrototypeChannel) -> Void)? {
+        { channel in
+            infoOpenedFromButton = false
+            infoProgramID = nil
+            glassTransition(.openRightPanel(channelID: channel.id))
+        }
+    }
+
+    /// G7: Select on a programme that starts later is a reminder, not its details.
+    private var glassProgramRemind: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram) -> Void)? {
+        { _, program in remind(program) }
+    }
+
+    /// G7 and I1: the first reminder of the session opens "Turn On Reminders"; afterwards Select toggles the programme's reminder
+    /// (one per start time: another at the same time is moved here). UI and session state only: nothing is scheduled.
+    private func remind(_ program: LiveTVPrototypeProgram) {
+        guard LiveTVProgramPhase(program: program, now: model.now) == .upcoming else { return }
+        switch model.reminders.select(program) {
+        case .needsSetup:
+            reminderSetupProgram = program
+            glassTransition(.openReminderSetup(channelID: program.channelID, programID: program.id))
+        case let .changed(change):
+            announceReminder(change, for: program)
+        }
+    }
+
+    /// S4: Turn On turns reminders on, sets this programme's reminder and closes the sheet onto the cell it came from.
+    private func turnOnReminders() {
+        guard let program = reminderSetupProgram else {
+            glassTransition(.back)
+            return
+        }
+        let change = model.reminders.turnOn(setting: program)
+        glassTransition(.back)
+        announceReminder(change, for: program)
+    }
+
+    private func announceReminder(_ change: LiveTVReminders.Change, for program: LiveTVPrototypeProgram) {
+        let toast = LiveTVReminderToast.make(for: change, entry: .init(program), locale: locale)
+        statusPresenter?.present(icon: toast.icon, text: toast.text)
+    }
+
+    /// G9: Hold Select on any programme or plate opens the filter list on the current filter. (The per-cell context menu it used to
+    /// open is gone: Change Logo lives in the Info panel, and the rest is on the menu row.)
+    private var glassProgramHold: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram?, CGRect) -> Void)? {
+        { _, _, _ in
+            quickMenuReturnFocusID = nil
+            glassTransition(.toggleQuickMenu)
+        }
+    }
+    #else
+    private var glassChannelSelect: ((LiveTVPrototypeChannel) -> Void)? { nil }
+    private var glassProgramHold: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram?, CGRect) -> Void)? { nil }
+    #endif
 
     private var previewChannelSelection: ((LiveTVGuideRowID) -> Void)? {
         #if os(iOS)
@@ -2104,6 +2390,36 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             leaveSearchForChannel(row.channelID)
             tune(row.channelID, origin: row, expandsPlayer: false)
         }
+        #else
+        nil
+        #endif
+    }
+
+    private var guidePlateRequest: Binding<PrototypeGuidePlateRequest?>? {
+        #if os(tvOS)
+        if isSearching || glassPresentation.trapsFocus { return nil }
+        return $horizontalPlateRequest
+        #else
+        return nil
+        #endif
+    }
+
+    private func guideLeadingExit(fallback: (() -> Void)?) -> (() -> Void)? {
+        #if os(tvOS)
+        guard LiveTVPrototypeBackAction.canReachHeading(
+            guideFocused: guideHasFocus, hasPlate: guidePlateRequest != nil,
+            holdingEntryFocus: heroHoldsBackFocus, blocked: blocksBrowseControls || isSearching || glassPresentation.trapsFocus
+        ) else { return nil }
+        return { menuRowFocus = .heading }
+        #else
+        return fallback
+        #endif
+    }
+
+    /// Up from the guide's first row: the menu row's heading (G4), under the same conditions as Left from a plate.
+    private var guideTopExit: (() -> Void)? {
+        #if os(tvOS)
+        guideLeadingExit(fallback: nil)
         #else
         nil
         #endif
@@ -2130,15 +2446,42 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #if os(tvOS)
     private var searchScopePicker: some View {
         Picker("Search in", selection: $searchScope) {
+            Text("Guide").tag(PrototypeSearchScope.guide)
+            Text("All").tag(PrototypeSearchScope.all)
             Text("Channels").tag(PrototypeSearchScope.channels)
             Text("Programs").tag(PrototypeSearchScope.programs)
         }
         .pickerStyle(.segmented)
-        .frame(maxWidth: 640, alignment: .leading)
+        .frame(maxWidth: 840, alignment: .leading)
         .accessibilityIdentifier("live-tv-search-scope")
-        .onChange(of: searchScope) { _, _ in
+        .onChange(of: searchScope) { _, scope in
             focusedProgram = nil
             playback.focus(nil)
+            if scope != .guide { model.setSearchGuide(nil) }
+        }
+    }
+
+    /// The time the search guide covers: the viewer's choice, else the time the words say ("smurfs now"), else now and
+    /// the next three hours.
+    private var searchWindow: Binding<LiveTVSearchWindow> {
+        Binding(
+            get: { searchWindowChoice ?? LiveTVSearchPhrase(model.query).window ?? .standard },
+            set: { searchWindowChoice = $0 }
+        )
+    }
+
+    /// The guide answering the search: channels airing a programme it names in `searchWindow`, then channel-name matches.
+    private func searchGuide(closeSearch: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
+            PrototypeSearchGuideHeader(
+                guide: model.searchGuide, subject: LiveTVSearchPhrase.subject(of: model.query),
+                window: searchWindow, now: model.now)
+            guideBrowser(closeSearch: closeSearch)
+        }
+        .searchGuideUpdates(model: model, imports: imports, query: model.query, window: searchWindow.wrappedValue)
+        .onChange(of: LiveTVSearchPhrase(model.query).window) { _, _ in
+            // Saying a time in the words ("… tonight") overrides the one picked before.
+            searchWindowChoice = nil
         }
     }
     #endif
@@ -2164,7 +2507,33 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             )
         }
         #else
-        if searchScope == .channels {
+        if searchScope == .guide, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            searchGuide(closeSearch: closeSearch)
+        } else if searchScope == .all, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
+                    if !model.matchingCategories.isEmpty {
+                        PrototypeCategorySearchResults(categories: model.matchingCategoryResults) { category in
+                            guard model.matchingCategories.contains(category) else { return }
+                            pendingSearchCategory = category
+                            closeSearch()
+                        }
+                    }
+                    PrototypeChannelSearchResults(
+                        channels: model.visibleChannels, model: model,
+                        watch: { tune($0.id) },
+                        showAll: { searchScope = .channels }
+                    )
+                    LiveTVProgramSearchView(
+                        imports: imports, model: model, query: model.query,
+                        watch: { tune($0.id) },
+                        showDetails: { sheet = .program($0) }
+                    )
+                }
+                .padding(PrototypeLayout.sectionGap)
+            }
+            .accessibilityIdentifier("live-tv-search-all-results")
+        } else if searchScope != .programs {
             VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
                 if !model.matchingCategories.isEmpty {
                     PrototypeCategorySearchResults(categories: model.matchingCategoryResults) { category in
@@ -2175,7 +2544,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
                 guideBrowser(closeSearch: closeSearch)
             }
-            .background { LiveTVGuidePanel().allowsHitTesting(false).accessibilityHidden(true) }
         } else if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ContentUnavailableView {
                 Label("Search programs", systemImage: "magnifyingglass")
@@ -2199,6 +2567,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var hidesAppNavigation: Bool {
         #if os(tvOS)
         if multiview.isEnabled { return isActive }
+        // A tray or context menu over playback, and the guide's own pages (Smart Guides, the filter editor, Set Up My Channels)
+        // always, leave only the picture (or the plain background) and the popup: the shell rail hides through the same
+        // `onExpandedChange` path as full-screen playback and returns when the popup closes.
+        if isActive, glassPresentation.hidesAppSidebar(isPlaying: isPlayingBehindGuide) { return true }
         return preview.suppressesNavigation(isActive: isActive, isSearching: isSearching)
         #else
         if showingMultiview { return isActive }
@@ -2217,21 +2589,39 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         false
         #endif
     }
-    private var isGuidePresented: Bool { !showingMultiview && !preview.isExpanded }
+    private var isGuidePresented: Bool { !showingMultiview && !presentsExpandedPlayer }
 
-    #if os(tvOS)
-    private var guideHandoff: LiveTVPreviewHandoff {
-        guard preview.isExpanded, !multiview.isEnabled, let guideSlideID else { return .none }
-        guard completedGuideSlide == guideSlideID else { return .dismissingGuide }
-        return previewStyle == .behindGuide ? .readyForCover : .none
+    /// Watch from the guide leaves the guide up, with the channel starting under it, until the channel's first frame
+    /// is on screen; the full-screen player then takes over. Otherwise the player stood empty and black for the
+    /// seconds a stream takes to start. Back meanwhile cancels the channel. Channel changes inside the full-screen
+    /// player, multiview and other platforms are unchanged.
+    private var holdsGuideForFirstFrame: Bool {
+        #if os(tvOS)
+        LiveTVFirstFrameHold.holdsGuide(
+            isExpanded: preview.isExpanded, isMultiview: multiview.isEnabled,
+            playerRevealed: revealedExpandedPlayer,
+            preparationID: playback.preparation.current?.id, framedPreparationID: framedPreparationID)
+        #else
+        false
+        #endif
     }
-    #endif
+
+    /// The full-screen player is what the viewer sees (`preview.isExpanded` once the first frame allows it).
+    private var presentsExpandedPlayer: Bool { preview.isExpanded && !holdsGuideForFirstFrame }
+
+    /// Back while a channel is starting from the guide: a Watch still being prepared, or one held for its first frame.
+    private var hasPendingWatch: Bool { playback.pendingWatchChannelID != nil || holdsGuideForFirstFrame }
+
+    private func cancelPendingWatch() {
+        if holdsGuideForFirstFrame {
+            leavePlaybackForGuide()
+        } else {
+            playback.cancelWatch()
+        }
+    }
 
     private func beginMultiviewSelection(_ selection: LiveTVMultiviewSelection) {
         guard activity.acceptsInteraction, multiview.isEnabled else { return }
-        #if os(tvOS)
-        guideSlideID = nil
-        #endif
         multiviewSelection = selection
         returnToGuide()
         if !preview.isRestoringGuideFocus { enterGuide() }
@@ -2265,7 +2655,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var blocksBrowseControls: Bool {
         #if os(tvOS)
-        if !preview.hasRequestedInitialGuideFocus,
+        if !preview.hasRequestedInitialGuideFocus, !guideHasFocus, menuRowFocus == nil,
            model.guideChannels.first != nil || imports.catalogPhase == .idle || imports.catalogPhase == .loading {
             return true
         }
@@ -2273,27 +2663,757 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         return preview.isRestoringGuideFocus
     }
 
+    #if os(tvOS)
+    /// A pending provider refresh must not trap Back on a focused row.
+    private var heroHoldsBackFocus: Bool {
+        !heroAcceptsFocus && imports.catalogPhase == .loading && !model.guideChannels.isEmpty
+    }
+    #endif
+
     private func focusInitialChannelIfNeeded() {
         #if os(tvOS)
         if startsWithCategories && preview.requestInitialCategoryFocus(
             isActive: isActive, hasOverlay: isSearching || sheet != nil || needsPreviewChoice
         ) {
             controlsActive = true
-            sidebarLastFocusedControl = .category(model.category)
             sidebarRestoresCategoryFocus = true
             categoryFocusRequest &+= 1
             return
         }
         guard let row = preview.requestInitialGuideFocus(
             isActive: isActive, hasOverlay: isSearching || sheet != nil || needsPreviewChoice,
-            preferredRow: selectedRowID
+            preferredRow: selectedRowID ?? imports.restoredGuideViewport.map { $0.focus ?? $0.anchor }
         ) else { return }
         selectedRowID = row
         selectedChannelID = row.channelID
         focusedProgram = nil
         controlsActive = false
+        initialFocusGoesToHeading = true
         #endif
     }
+
+    /// The category sidebar has no place on the tvOS glass screen: the guide takes the full width.
+    private static var hidesCategorySidebar: Bool {
+        #if os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
+    /// A video picture is mounted under the guide (a preview, a pending Watch or multiview).
+    private var hasMountedPicture: Bool {
+        playback.preparation.current != nil || playback.pendingWatchChannelID != nil
+            || multiview.panes.contains { $0.preparation.current != nil }
+    }
+
+    /// A picture is actually on screen under the guide: its first frame has been shown. While a channel is still starting
+    /// (Watch holds the guide for the first frame) there is only black behind the guide, so it keeps the look it has
+    /// without a picture rather than turning to clear glass and scrims over nothing.
+    private var hasPictureFrame: Bool {
+        guard let framedPreparationID else { return false }
+        return playback.preparation.current?.id == framedPreparationID
+            || multiview.panes.contains { $0.preparation.current?.id == framedPreparationID }
+    }
+
+    /// The layout the guide is placed with. The same with or without a picture playing: the guide has no sheet to sit on, so
+    /// starting playback must not move, resize or re-row it.
+    private var guideGlassLayout: LiveTVGlassLayout { glassLayout }
+
+    #if os(tvOS)
+    /// A picture plays under the guide and the system glass can carry it: the times and rows sit on one glass sheet and the dark edge
+    /// scrims give way to Plozz's own. Reduce Transparency, increased contrast and tvOS before 26 keep the scrims.
+    private var usesGuideSheet: Bool {
+        var sdkHasLiquidGlass = false
+        if #available(tvOS 26.0, *) { sdkHasLiquidGlass = true }
+        return PrototypePlayingGlass.usesSDKGlass(
+            hasPicture: hasPictureFrame, isMultiview: multiview.isEnabled, reduceTransparency: reduceTransparency,
+            increasedContrast: colorContrast == .increased, sdkHasLiquidGlass: sdkHasLiquidGlass)
+    }
+
+    private var showsIdleBackdrop: Bool {
+        PrototypePlayingGlass.showsIdleBackdrop(
+            guideVisible: isGuidePresented && showsGuideFrost && !isSearching && !model.guideRowIDs.isEmpty,
+            hasMountedPicture: hasMountedPicture,
+            retainingPicture: multiview.panes.contains { $0.preparation.retainedForReplacement != nil })
+    }
+
+    /// The rows sit on the frosted sheet, with or without a picture (see `PrototypePlayingGlass.showsGuideFrost`).
+    private var showsGuideFrost: Bool {
+        PrototypePlayingGlass.showsGuideFrost(
+            isMultiview: multiview.isEnabled, reduceTransparency: reduceTransparency,
+            increasedContrast: colorContrast == .increased)
+    }
+
+    private func requestPlateFromMenuRow(_ request: PrototypeGuidePlateRequest) {
+        guard isActive, isGuidePresented, sheet == nil, !preview.isRestoringGuideFocus,
+              guidePlateRequest != nil, pinnedSidebarInteraction?.railIsExpanded != true else { return }
+        // Native menu-row focus can coexist with the legacy category/toolbar gate.
+        // Release it before the browser consumes Down's plate request.
+        controlsActive = false
+        horizontalPlateRequest = request
+    }
+
+    private func glassHeroInputs(
+        channel: LiveTVPrototypeChannel?, program heroProgram: LiveTVPrototypeProgram?
+    ) -> PrototypeGlassHeroInputs {
+        let channelID = channel?.id
+        return PrototypeGlassHeroInputs(
+            headingTitle: glassHeadingTitle,
+            headingCount: LiveTVMenuRowHeading.count(model.visibleChannels.count),
+            isHeadingOpen: glassPresentation.showsFilterList || glassPresentation == .favouriteFilters || glassPresentation == .lineup,
+            openHeading: { glassTransition(.toggleQuickMenu) },
+            focusScope: glassFocusScope,
+            prefersFocus: glassReturnsFocusToHeading,
+            navigation: .init(
+                focus: $menuRowFocus,
+                openSidebar: pinnedSidebarInteraction.map { interaction in { interaction.requestOpen() } },
+                requestPlate: requestPlateFromMenuRow
+            ),
+            isPlaying: channelID != nil && channelID == model.playingChannelID,
+            now: model.now,
+            isFavorite: channelID.map { model.favoriteIDs.contains($0) } ?? false,
+            toggleFavorite: { if let channelID { model.toggleFavoriteWithFeedback(channelID) } },
+            multiview: multiviewSelection == nil ? { presentSheetAfterGlassCloses(.multiviewFavorites) } : nil,
+            info: {
+                if let channelID {
+                    infoOpenedFromButton = true
+                    // I1: the panel headlines the focused programme when it starts later (its Select is a reminder).
+                    infoProgramID = heroProgram.flatMap {
+                        $0.channelID == channelID && LiveTVProgramPhase(program: $0, now: model.now) == .upcoming ? $0.id : nil
+                    }
+                    glassTransition(.openRightPanel(channelID: channelID))
+                }
+            },
+            hasReminder: heroProgram.map { model.reminders.contains(channelID: $0.channelID, programID: $0.id) } ?? false,
+            glassBacking: usesGuideSheet
+        )
+    }
+
+    /// The panels above the guide: tray, right channel panel and context menu.
+    /// Pure views; this screen owns what they present and what their entries do.
+    @ViewBuilder
+    private func glassPresentationLayer(canvas: CGSize) -> some View {
+        ZStack {
+            LiveTVPrototypeGlassScrim(dimming: glassPresentation.dimming, reduceTransparency: reduceTransparency)
+            glassPanel(canvas: canvas)
+        }
+        .frame(width: canvas.width, height: canvas.height)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: glassPresentation.dimming)
+    }
+
+    @ViewBuilder
+    private func glassPanel(canvas: CGSize) -> some View {
+        switch glassPresentation {
+        case .none, .rail:
+            EmptyView()
+        case .favouriteFilters:
+            // Laid out in 1080p units and drawn scaled, like the tray. It opens where the tray's heading was: its "‹ title" row takes
+            // the heading's place, 14 pt (1080p) above the pill (mockup `y = head.top − 14`), at the tray's top.
+            let scale = glassLayout.uiScale
+            let top = (glassLayout.heroBlockBottom - glassLayout.ui(54.5)) / scale
+            let size = LiveTVGlassFavouriteFiltersPlan.size(rowCount: model.favoriteFilterList.count, maxHeight: canvas.height / scale - top - 30)
+            LiveTVGlassUnitScale(scale: scale) {
+                LiveTVGlassFavouriteFiltersPage(
+                    model: model, top: top, canvasHeight: canvas.height / scale, preferredFocusID: filtersPageFocusID,
+                    onNew: {
+                        filtersPageFocusID = LiveTVGlassFavouriteFiltersPlan.newRowID
+                        glassTransition(.openTagPicker(editing: nil))
+                    },
+                    onEdit: { id in
+                        filtersPageFocusID = id
+                        glassTransition(.openTagPicker(editing: id))
+                    },
+                    onBack: { glassTransition(.back) })
+            }
+            .position(x: glassLayout.headingLeadingX - glassLayout.ui(16) + size.width * scale / 2, y: top * scale + size.height * scale / 2)
+            .frame(width: canvas.width, height: canvas.height)
+        case .lineup:
+            // The whole screen with the same margin all round, as the tag sheet: each section's name beside its chips.
+            let scale = glassLayout.uiScale
+            let margin = LiveTVGlassTagSheetMetrics.margin
+            let size = LiveTVGlassTagSheetMetrics.size(canvas: canvas, scale: scale)
+            LiveTVGlassUnitScale(scale: scale) {
+                LiveTVGlassLineupSheet(state: lineup, size: size, onApply: applyGlassLineup, onBack: backFromGlassLineup)
+            }
+            .position(x: margin + size.width * scale / 2, y: margin + size.height * scale / 2)
+            .frame(width: canvas.width, height: canvas.height)
+        case let .tagPicker(editing, _):
+            // The whole screen with the same margin all round (mockup `tagLayout`), in 1080p units drawn scaled.
+            let scale = glassLayout.uiScale
+            let margin = LiveTVGlassTagSheetMetrics.margin
+            let size = LiveTVGlassTagSheetMetrics.size(canvas: canvas, scale: scale)
+            LiveTVGlassUnitScale(scale: scale) {
+                LiveTVGlassTagPicker(
+                    model: model, size: size, editingID: editing,
+                    onSave: { saveGlassFilter($0, name: $1, editing: editing) },
+                    onDelete: editing.map { id in { deleteGlassFilter(id) } },
+                    onBack: { glassTransition(.back) })
+            }
+            .position(x: margin + size.width * scale / 2, y: margin + size.height * scale / 2)
+            .frame(width: canvas.width, height: canvas.height)
+        case .quickMenu, .filterOptions, .filterMove:
+            filterListPanel(canvas: canvas)
+        case let .rightPanel(channelID):
+            if let content = glassChannelPanelContent(channelID) {
+                LiveTVGlassChannelPanel(
+                    content: content,
+                    canvasHeight: canvas.height,
+                    onWatch: { glassTransition(.close); tune(channelID) },
+                    onMultiview: { presentSheetAfterGlassCloses(.multiviewFavorites) },
+                    onToggleFavorite: { model.toggleFavoriteWithFeedback(channelID) },
+                    onChangeLogo: content.canChangeLogo ? {
+                        guard let channel = model.channel(id: channelID) else { return }
+                        presentSheetAfterGlassCloses(.changeLogo(channel))
+                    } : nil,
+                    onRemind: content.reminder == nil ? nil : {
+                        if let program = glassInfoPrograms(channelID).headline { remind(program) }
+                    },
+                    onClose: { glassTransition(.back) }
+                )
+                .padding(.trailing, glassLayout.panelMargin)
+                // As in the mockup: the panel is as tall as its content and centred between the screen's margins.
+                .frame(width: canvas.width, height: canvas.height, alignment: .trailing)
+            }
+        case .reminderSetup:
+            // Centred over the dimmed guide (mockup `.sheet`), laid out in 1080p units and drawn scaled.
+            let scale = glassLayout.uiScale
+            LiveTVGlassUnitScale(scale: scale) {
+                LiveTVGlassReminderSetupSheet(
+                    lead: model.reminders.lead, action: model.reminders.action,
+                    onCycleLead: { model.reminders.cycleLead() }, onCycleAction: { model.reminders.cycleAction() },
+                    onTurnOn: turnOnReminders, onNotNow: { glassTransition(.back) })
+            }
+            .frame(width: canvas.width, height: canvas.height, alignment: .center)
+        case let .context(channelID, programID):
+            let entries = glassContextEntries(channelID, programID: programID)
+            // Placed in 1080p units and drawn scaled, like the tray.
+            let scale = glassLayout.uiScale
+            let origin = LiveTVGlassContextMenuGeometry.origin(
+                forCellFrame: CGRect(
+                    x: glassCellFrame.minX / scale, y: glassCellFrame.minY / scale,
+                    width: glassCellFrame.width / scale, height: glassCellFrame.height / scale),
+                canvas: CGSize(width: canvas.width / scale, height: canvas.height / scale), entryCount: entries.count)
+            LiveTVGlassUnitScale(scale: scale) {
+                LiveTVGlassContextMenu(
+                    entries: entries,
+                    onSelect: { selectGlassContextEntry($0, channelID: channelID, programID: programID) },
+                    onClose: { glassTransition(.back) }
+                )
+                .fixedSize()
+            }
+            .position(x: (origin.x + LiveTVGlassListMetrics.contextMenu.width / 2) * scale,
+                      y: (origin.y + LiveTVGlassContextMenuGeometry.height(entryCount: entries.count) / 2) * scale)
+            .frame(width: canvas.width, height: canvas.height)
+        }
+    }
+
+    /// The only writer of `glassPresentation`. An event that is invalid for the current
+    /// presentation is dropped (and logged in DEBUG); focus returns to the anchor when a
+    /// presentation closes, because the guide behind it was out of the focus chain.
+    private func glassTransition(_ event: LiveTVPrototypeGlassEvent) {
+        #if os(tvOS)
+        // A `.rail` the shell no longer shows would refuse every open: the shell's live state decides.
+        if let interaction = pinnedSidebarInteraction, glassPresentation == .rail, event != .railOpened, event != .railClosed,
+           !interaction.railIsExpanded {
+            TVBackDiagnostics.notice("glass stale rail cleared before \(String(describing: event))")
+            glassPresentation = .none
+        }
+        #endif
+        let previous = glassPresentation
+        guard let next = previous.applying(event, canPresent: glassCanPresent) else {
+            if let reason = previous.dropReason(of: event, canPresent: glassCanPresent) {
+                TVBackDiagnostics.notice("event=glassInputDropped reason=\(reason) input=\(String(describing: event)) state=\(String(describing: previous)) active=\(isActive) sheet=\(sheet != nil) expandedPicture=\(preview.isExpanded) multiview=\(multiview.isEnabled) intro=\(showsPreviewIntroduction)")
+            }
+            return
+        }
+        glassPresentation = next
+        // The tray remembers its opener only while it is being returned to; a fresh opening starts at the top.
+        if next == .none {
+            quickMenuReturnFocusID = nil
+            filterOptionsConfirmsDelete = false
+            infoProgramID = nil
+            reminderSetupProgram = nil
+        }
+        TVBackDiagnostics.notice("glass event=\(String(describing: event)) \(String(describing: previous)) -> \(String(describing: next))")
+        // The rail stays out of the focus chain while a panel is open and until focus is back in the page, so removing the panel's
+        // focused view cannot hand focus to the sidebar (which then expands).
+        if next.trapsFocus { pinnedSidebarInteraction?.setPageHoldsFocus(true) }
+        if next == .none, previous.focusReturn != nil {
+            glassReturnsFocusToHeading = previous.focusReturn == .heading
+            // I3: the Info panel closes onto the Info button when it was opened from it. A sheet that follows takes focus itself.
+            let returnsToInfoButton: Bool = if case .rightPanel = previous { infoOpenedFromButton } else { false }
+            infoOpenedFromButton = false
+            // S5/S4: the reminder sheet gives focus back to the programme cell that asked (the guide's own "last focused item"
+            // return, as Back from the menu row uses), not to whatever the scope's default is.
+            let returnsToCell: Bool = if case .reminderSetup(_, _, .guide) = previous { true } else { false }
+            Task { @MainActor in
+                await Task.yield()
+                if returnsToCell { requestPlateFromMenuRow(.lastFocusedItem) } else { resetFocus(in: glassFocusScope) }
+                glassReturnsFocusToHeading = false
+                if returnsToInfoButton, sheet == nil { menuRowFocus = .info }
+                await Task.yield()
+                TVBackDiagnostics.notice("glass closed: focus after reset = \(TVBackDiagnostics.focusSummary()) expectedReturn=\(String(describing: previous.focusReturn))")
+                // A panel opened again meanwhile keeps its hold; only a closed page releases the sidebar.
+                if !glassPresentation.trapsFocus { pinnedSidebarInteraction?.setPageHoldsFocus(false) }
+            }
+        } else if !next.trapsFocus {
+            pinnedSidebarInteraction?.setPageHoldsFocus(false)
+        }
+    }
+
+    /// The shell asks before it treats Back as its own: with search or a panel open the press closes it (and only it).
+    private func performGlassPageBack() -> Bool {
+        if isSearching {
+            TVBackConsumption.closePanel("search") { closeSearch() }
+            return true
+        }
+        // Back on the menu row opens the rail (R6).
+        if glassPresentation == .none, menuRowFocus != nil {
+            performMenuRowBack()
+            return true
+        }
+        // The shell may see the press before the guide's own exit command: Back in the guide still steps to the heading.
+        if guideHasFocus, guideBackAction == .focusHeading {
+            performGuideBack(.focusHeading)
+            return true
+        }
+        guard glassPresentation.handlesBack else {
+            TVBackDiagnostics.notice("page back: no panel open (presentation=\(String(describing: glassPresentation)))")
+            return false
+        }
+        TVBackConsumption.closePanel("page:\(String(describing: glassPresentation))") { glassBack() }
+        return true
+    }
+
+    /// Back on a panel. On the delete question (O2) it returns to the options, not to the list.
+    private func glassBack() {
+        if filterOptionsConfirmsDelete, case .filterOptions = glassPresentation {
+            filterOptionsConfirmsDelete = false
+        } else {
+            glassTransition(.back)
+        }
+    }
+
+    /// R6: Back on the menu row opens the rail, as Left from the heading does; whatever plays under the guide keeps playing.
+    /// Without a rail it returns to the guide item focus came from (the same destination as Down, R4).
+    private func performMenuRowBack() {
+        TVBackConsumption.closePanel("menuRow") {
+            if let interaction = pinnedSidebarInteraction {
+                TVBackDiagnostics.notice("guide back: heading -> rail")
+                interaction.requestOpen()
+            } else {
+                requestPlateFromMenuRow(.lastFocusedItem)
+            }
+        }
+    }
+
+    /// Play/Pause is the Watch action for the focused channel wherever the guide owns the press (G8, R7, I2); full-screen
+    /// playback, Multiview, search and sheets keep their own (X1).
+    private func performPlayPause() {
+        let infoChannelID: String? = if case let .rightPanel(channelID) = glassPresentation { channelID } else { nil }
+        let channel = infoChannelID.flatMap { model.channel(id: $0) } ?? heroChannel
+        let program = infoChannelID != nil && channel?.id != heroChannel?.id
+            ? channel.flatMap { model.currentProgram(for: $0.id) } : heroProgram
+        let actions = LiveTVHeroActions(
+            program: program, isPlayingChannel: channel?.id != nil && channel?.id == model.playingChannelID, now: model.now)
+        let route = LiveTVPlayPauseRoute.resolve(
+            isActive: isActive, showsPreviewIntroduction: showsPreviewIntroduction,
+            isFullScreenPicture: preview.isExpanded, isMultiview: multiview.isEnabled,
+            ownsGuide: sheet == nil && !isSearching && !blocksBrowseControls && !heroHoldsBackFocus,
+            presentation: glassPresentation,
+            hasWatchAction: channel != nil && actions.primary != .none)
+        switch route {
+        case .ignore: break
+        case .multiviewPlayPause: multiview.requestPlayPause()
+        case .watch:
+            guard let id = channel?.id else { return }
+            if infoChannelID != nil { glassTransition(.close) }
+            tune(id)
+        }
+    }
+
+    /// Search and sheets present only after the presentation has closed, never in its transaction.
+    private func presentSheetAfterGlassCloses(_ presented: PrototypeSheet) {
+        afterGlassCloses { sheet = presented }
+    }
+
+    private func afterGlassCloses(_ action: @escaping @MainActor () -> Void) {
+        glassTransition(.closeForSheet)
+        Task { @MainActor in
+            await Task.yield()
+            guard glassPresentation == .none else { return }
+            action()
+        }
+    }
+
+    /// Whether a presentation may open: the screen is live and nothing else owns the picture or a sheet.
+    private var glassCanPresent: Bool {
+        isActive && sheet == nil && !preview.isExpanded && !multiview.isEnabled && !showsPreviewIntroduction
+    }
+
+    /// The presentation's content still exists; otherwise it resets at once.
+    private var glassContentIsAvailable: Bool {
+        switch glassPresentation {
+        case .none, .rail, .favouriteFilters: true
+        case .filterOptions, .filterMove: !glassQuickMenuEntries.isEmpty
+        case .lineup: allowsManagingChannels
+        case let .tagPicker(editing, _): editing.map { id in model.favoriteFilterList.contains { $0.id == id } } ?? true
+        case .quickMenu: !glassQuickMenuEntries.isEmpty
+        case let .rightPanel(id), let .context(id, _), let .reminderSetup(id, _, _): model.channel(id: id) != nil
+        }
+    }
+
+    /// The heading capsule's centre, above the hero block's bottom (1080p): above its count line, which ends on the buttons' line.
+    private static var glassHeadingCenterAboveHeroBottom: CGFloat {
+        PrototypeGlassHeading.centerAboveButtonsBottom - PrototypeGlassHero.headingDrop
+    }
+
+    private var glassQuickMenuHeadingWidth: CGFloat {
+        LiveTVGlassQuickMenuLayout.headingWidth(
+            title: glassHeadingTitle, count: LiveTVMenuRowHeading.count(model.visibleChannels.count))
+    }
+
+    private var glassQuickMenuLayout: LiveTVGlassQuickMenuLayout {
+        LiveTVGlassQuickMenuLayout(
+            entries: glassQuickMenuEntries, headingWidth: glassQuickMenuHeadingWidth,
+            caption: LiveTVGlassQuickMenuCaption.updated(imports.lastGuideRefresh, locale: locale))
+    }
+
+    /// L1: My Channels, the saved Smart Guides (1 to 50, scrolling), New Smart Guide, Set Up My Channels, then Search. A Kids
+    /// profile has one list (the channels a grown-up approved) and Search. Multiview is on the menu row; Set Up My Channels is also My
+    /// Channels' hold option, and Edit is a filter's. There is no Events row: Live Events is a tag of a Smart Guide.
+    private var glassQuickMenuEntries: [LiveTVGlassQuickMenuEntry] {
+        LiveTVFilterList.entries(
+            allowsManaging: allowsManagingChannels,
+            myChannelsCount: model.myChannelsLineupCount, mergedTotal: lineup.totalCount, showsTotal: model.source == nil,
+            filters: model.favoriteFilterList.map {
+                LiveTVFilterListFilter(id: $0.id, name: model.favoriteFilterName($0), channelCount: model.favoriteFilterCount($0))
+            },
+            selectedFilterID: model.selectedFavoriteFilterID, categoryIsSelected: model.category != nil,
+            providerGroups: channelFilterStyle == .providerGroups
+                ? model.browsingCategories
+                    .filter { $0.name != LiveTVEventSlotClassifier.filterName }
+                    .map { LiveTVFilterListGroup(name: $0.name, channelCount: $0.channelCount) }
+                : nil,
+            selectedCategory: model.category, locale: locale)
+    }
+
+    /// The list, and beside it the held row's options (OPTIONS) or its move mode (MOVE). Laid out at 1080p and drawn scaled
+    /// (`LiveTVGlassUnitScale`). The list opens over the heading: the ticked row is centred on the heading pill (as a pop-up opens on
+    /// its current choice), so the pill itself is not drawn while it is open.
+    @ViewBuilder
+    private func filterListPanel(canvas: CGSize) -> some View {
+        let menuScale = glassLayout.uiScale
+        let entries = glassQuickMenuEntries
+        let layout = glassQuickMenuLayout
+        let top = layout.top(headingCenter: glassLayout.heroBlockBottom / menuScale - Self.glassHeadingCenterAboveHeroBottom)
+        let height = layout.height(available: canvas.height / menuScale - top - LiveTVGlassQuickMenuLayout.bottomMargin)
+        let optionsRowID: String? = if case let .filterOptions(rowID) = glassPresentation { rowID } else { nil }
+        let movingRowID: String? = if case let .filterMove(rowID) = glassPresentation { rowID } else { nil }
+        let moveGap = LiveTVGlassFavouriteFiltersPlan.holdMenuGap
+        LiveTVGlassUnitScale(scale: menuScale) {
+            ZStack(alignment: .topLeading) {
+                LiveTVGlassQuickMenu(
+                    entries: entries,
+                    headingWidth: glassQuickMenuHeadingWidth,
+                    maxHeight: height,
+                    initialFocusID: quickMenuReturnFocusID,
+                    onSelect: selectGlassQuickMenuEntry,
+                    onHold: holdGlassQuickMenuEntry,
+                    movingID: movingRowID,
+                    onMoveRow: moveGlassFilter,
+                    onEndMove: { glassTransition(.back) },
+                    onClose: { glassTransition(.back) }
+                )
+                // The list keeps its place while the options are up; only they take focus.
+                .disabled(optionsRowID != nil)
+                if let optionsRowID, let row = LiveTVFilterListRow(entryID: optionsRowID),
+                   let frame = layout.frames[optionsRowID] {
+                    let rowTop = frame.minY - layout.scrollOffset(focusedID: optionsRowID, height: height)
+                    filterOptionsMenu(row: row)
+                        .offset(x: layout.width + moveGap, y: LiveTVGlassFilterHoldMenu.top(
+                            rowTop: top + rowTop, content: filterOptionsContent(row), canvasHeight: canvas.height / menuScale) - top)
+                }
+            }
+            .frame(
+                width: layout.width + (optionsRowID == nil ? 0 : moveGap + LiveTVGlassFilterHoldMenu.metrics.width),
+                height: height, alignment: .topLeading)
+        }
+        .position(
+            x: glassLayout.headingLeadingX - glassLayout.ui(16) + (layout.width
+                + (optionsRowID == nil ? 0 : moveGap + LiveTVGlassFilterHoldMenu.metrics.width)) * menuScale / 2,
+            y: top * menuScale + height * menuScale / 2)
+        .frame(width: canvas.width, height: canvas.height)
+    }
+
+    private func filterOptionsContent(_ row: LiveTVFilterListRow) -> LiveTVGlassFilterHoldMenu.Content {
+        if filterOptionsConfirmsDelete, case let .filter(id) = row,
+           let filter = model.favoriteFilterList.first(where: { $0.id == id }) {
+            return LiveTVGlassFilterHoldMenu.confirmation(name: model.favoriteFilterName(filter), locale: locale)
+        }
+        let options = LiveTVFilterOptions.options(for: row, allowsManaging: allowsManagingChannels)
+        return .init(title: nil, entries: options.map(\.entry), initialFocusID: options.first?.rawValue ?? "")
+    }
+
+    private func filterOptionsMenu(row: LiveTVFilterListRow) -> some View {
+        let content = filterOptionsContent(row)
+        return LiveTVGlassContextMenu(
+            entries: content.entries, title: content.title, metrics: LiveTVGlassFilterHoldMenu.metrics,
+            initialFocusID: content.initialFocusID,
+            onSelect: { selectFilterOption($0, row: row) },
+            // O2: Back or Left on the options returns to the list, same row; on the delete question, to the options.
+            onClose: {
+                if filterOptionsConfirmsDelete { filterOptionsConfirmsDelete = false } else { glassTransition(.back) }
+            })
+        .id(filterOptionsConfirmsDelete)
+    }
+
+    /// L6: Hold Select on a row. Rows with no options (New Smart Guide, Search) do nothing.
+    private func holdGlassQuickMenuEntry(_ id: String) {
+        guard let row = LiveTVFilterListRow(entryID: id),
+              !LiveTVFilterOptions.options(for: row, allowsManaging: allowsManagingChannels).isEmpty else { return }
+        quickMenuReturnFocusID = id
+        filterOptionsConfirmsDelete = false
+        glassTransition(.openFilterOptions(rowID: id))
+    }
+
+    /// O1: Edit, Move, Delete (after its question) or Set Up My Channels.
+    private func selectFilterOption(_ id: String, row: LiveTVFilterListRow) {
+        if id == LiveTVGlassFilterHoldMenu.confirmDeleteID {
+            guard case let .filter(filterID) = row else { return }
+            let ids = model.favoriteFilterList.map(\.id)
+            guard model.deleteFavoriteFilter(id: filterID) else { return }
+            quickMenuReturnFocusID = LiveTVFilterList.focusEntryID(afterDeleting: filterID, filterIDs: ids)
+            filterOptionsConfirmsDelete = false
+            glassTransition(.back)
+            return
+        }
+        if id == LiveTVGlassFilterHoldMenu.cancelID {
+            filterOptionsConfirmsDelete = false
+            return
+        }
+        guard let option = LiveTVFilterOption(rawValue: id) else { return }
+        switch (option, row) {
+        case let (.edit, .filter(filterID)): glassTransition(.openTagPicker(editing: filterID))
+        case (.move, .filter): glassTransition(.beginFilterMove)
+        case (.delete, .filter): filterOptionsConfirmsDelete = true
+        case (.setUp, .myChannels):
+            lineup.beginEditing()
+            glassTransition(.openLineup)
+        default: break
+        }
+    }
+
+    /// M1: Up or Down swaps the row with its neighbour; the first filter does not go above My Channels. The ticked filter stays ticked.
+    private func moveGlassFilter(_ direction: LiveTVFavoriteFilterState.Direction) {
+        guard case let .filterMove(rowID) = glassPresentation, case let .filter(filterID)? = LiveTVFilterListRow(entryID: rowID),
+              LiveTVFilterMove.canMove(direction, filterID: filterID, order: model.favoriteFilterList.map(\.id)) else { return }
+        model.moveFavoriteFilter(id: filterID, direction)
+    }
+
+    /// A row of the list was chosen. Choosing a filter or My Channels applies it and closes the list with focus on the heading (L2);
+    /// Down then enters the new guide.
+    private func selectGlassQuickMenuEntry(_ id: String) {
+        guard let row = LiveTVFilterListRow(entryID: id) else { glassTransition(.close); return }
+        quickMenuReturnFocusID = LiveTVFilterList.returnFocusID(afterOpening: row)
+        switch row {
+        case .newFilter: glassTransition(.openTagPicker(editing: nil))
+        case .setUpMyChannels:
+            lineup.beginEditing()
+            glassTransition(.openLineup)
+        case let .filter(filterID):
+            glassTransition(.close)
+            showFavoriteFilter(filterID, leavesFocus: true)
+        case let .providerGroup(name):
+            glassTransition(.close)
+            showCategory(name, enteringGuide: false, leavesFocus: true)
+        case .myChannels:
+            glassTransition(.close)
+            showCategory(nil, enteringGuide: false, leavesFocus: true)
+        case .search: afterGlassCloses { openSearch(fromQuickMenu: true) }
+        }
+    }
+
+    /// Apply on Set Up My Channels: saves it and, when it changed, reloads the catalogue (the existing progress UI) with the guide back at its
+    /// first row. Back to the tray either way.
+    private func applyGlassLineup() {
+        let changed = lineup.apply()
+        glassTransition(.back)
+        guard changed else { return }
+        showCategory(model.category, enteringGuide: false, keepsFavoriteFilter: true)
+        reloadRequest &+= 1
+    }
+
+    /// Back on Set Up My Channels drops what was changed.
+    private func backFromGlassLineup() {
+        lineup.discard()
+        glassTransition(.back)
+    }
+
+    /// Save from the tag picker: a new filter, or the edit of one. Back to where the picker was opened from on success.
+    private func saveGlassFilter(_ tagIDs: [String], name: String?, editing: String?) -> Bool {
+        if let editing {
+            guard model.updateFavoriteFilter(id: editing, tagIDs: tagIDs, name: name) else { return false }
+        } else {
+            guard let created = model.createFavoriteFilter(tagIDs: tagIDs, name: name) else { return false }
+            filtersPageFocusID = created.id
+            // The mockup returns to the menu with the new filter in effect.
+            if model.selectFavoriteFilter(created.id) { showCategory(model.category, enteringGuide: false, keepsFavoriteFilter: true) }
+        }
+        glassTransition(.back)
+        return true
+    }
+
+    private func deleteGlassFilter(_ id: String) {
+        let rows = model.favoriteFilterList.map { LiveTVGlassFilterRow(id: $0.id, name: "", count: 0) }
+        guard model.deleteFavoriteFilter(id: id) else { return }
+        filtersPageFocusID = LiveTVGlassFavouriteFiltersPlan.focusID(afterDeleting: id, rows: rows)
+        glassTransition(.back)
+    }
+
+    /// What the Info panel headlines and lists: the programme on now (or, none airing, the next), or the later programme the menu row's
+    /// Info button was pressed on (I1), and what follows it.
+    private struct GlassInfoPrograms {
+        var current: LiveTVPrototypeProgram?
+        var upcoming: [LiveTVPrototypeProgram]
+        var headline: LiveTVPrototypeProgram?
+        var later: [LiveTVPrototypeProgram]
+    }
+
+    private func glassInfoPrograms(_ channelID: String) -> GlassInfoPrograms {
+        let now = model.now
+        let current = model.currentProgram(for: channelID)
+        let upcoming = model.programs(for: channelID, from: now, hours: 72)
+            .filter { $0.start > now }
+            .sorted { $0.start < $1.start }
+        if let infoProgramID, infoProgramID != current?.id, let focused = upcoming.first(where: { $0.id == infoProgramID }) {
+            return GlassInfoPrograms(
+                current: current, upcoming: upcoming, headline: focused, later: upcoming.filter { $0.start > focused.start })
+        }
+        // The mockup's panel: the programme on now, or (none airing) the next one as "Starts 7:00"; Upcoming is what follows it.
+        let split = LiveTVGlassChannelPanelLayout.headlineAndLater(current: current, next: upcoming)
+        return GlassInfoPrograms(current: current, upcoming: upcoming, headline: split.headline, later: split.later)
+    }
+
+    /// "Starts 6:00", and "Starts 6:00 · Reminder set" once the viewer has asked to be reminded.
+    private func startsMeta(_ program: LiveTVPrototypeProgram) -> String {
+        let starts = LiveTVDisplayText.resolve("Starts \(LiveTVGlassFormatting.clock(program.start))", locale: locale)
+        guard model.reminders.contains(channelID: program.channelID, programID: program.id) else { return starts }
+        return "\(starts) · \(LiveTVDisplayText.resolve("Reminder set", locale: locale))"
+    }
+
+    private func glassChannelPanelContent(_ channelID: String) -> LiveTVGlassChannelPanelContent? {
+        guard let channel = model.channel(id: channelID) else { return nil }
+        let now = model.now
+        let infoPrograms = glassInfoPrograms(channelID)
+        let current = infoPrograms.current
+        let upcoming = infoPrograms.upcoming
+        let calendar = Calendar.current
+        let split = (headline: infoPrograms.headline, later: infoPrograms.later)
+        let headlineIsLater = split.headline.map { LiveTVProgramPhase(program: $0, now: now) == .upcoming } ?? false
+        let nowContent = split.headline.map { program -> LiveTVGlassChannelPanelContent.Now in
+            let isAiring = program.id == current?.id
+            return LiveTVGlassChannelPanelContent.Now(
+                title: program.title,
+                meta: !isAiring ? startsMeta(program)
+                    : program.isContinuousLoop ? LiveTVPrototypeProgram.loopTag
+                    : LiveTVGlassFormatting.leftLong(remaining: program.end.timeIntervalSince(now))
+                        .map { LiveTVDisplayText.resolve($0, locale: locale) } ?? "",
+                progress: isAiring && program.end > program.start && !program.isContinuousLoop
+                    ? now.timeIntervalSince(program.start) / program.end.timeIntervalSince(program.start) : nil,
+                description: program.details?.description)
+        }
+        let matchup = model.sportsMatchup(for: channel).map { matchup in
+            LiveTVGlassMatchup(
+                leftTeam: matchup.leftTeam, rightTeam: matchup.rightTeam, crests: model.sportsCrests(for: channel),
+                leagueBadgeURL: model.effectiveLogoURL(for: channel), glyphSymbol: matchup.league.glyphSymbolName,
+                hasAwayHome: matchup.hasAwayHome, isLive: current != nil,
+                startText: current == nil ? upcoming.first.map { $0.start.formatted(date: .omitted, time: .shortened) } : nil)
+        }
+        let isEvent = channel.eventSlot != nil
+        return LiveTVGlassChannelPanelContent(
+            // An event slot's name is the whole playlist line (title, date, service): the panel shows the service, and the title once.
+            channelName: isEvent ? (LiveTVEventSlotClassifier.service(in: channel.name) ?? "") : channel.name,
+            matchup: matchup, logoURL: isEvent ? nil : model.effectiveLogoURL(for: channel),
+            logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
+            placeholderScreeningKey: model.placeholderScreeningKey(for: channel),
+            qualityBadge: channel.guideQualityBadgeText(),
+            isEvent: isEvent,
+            numberText: LiveTVGlassChannelPanelContent.numberText(forChannelNumber: channel.number, isEvent: isEvent),
+            sourceNames: LiveTVGlassChannelPanelContent.sourceNames(
+                playlistSourceID: channel.playlistSourceID,
+                playlists: imports.configuration.playlists.map { (id: $0.id, name: $0.name) }),
+            now: nowContent,
+            isFavorite: model.favoriteIDs.contains(channelID),
+            canChangeLogo: model.canChangeLogo(of: channel),
+            reminder: headlineIsLater ? split.headline.map {
+                .init(isSet: model.reminders.contains(channelID: channelID, programID: $0.id))
+            } : nil,
+            watchTitle: headlineIsLater ? "Watch Live" : channelID == model.playingChannelID ? "Resume" : "Watch",
+            canWatch: channel.eventSlot?.isIdle != true,
+            upcoming: LiveTVGlassChannelPanelLayout.mergingConsecutiveTitles(split.later.map { program in
+                LiveTVGlassUpcomingProgram(
+                    id: program.id, title: program.title,
+                    timeText: LiveTVGlassFormatting.clock(program.start),
+                    startsTomorrow: !calendar.isDate(program.start, inSameDayAs: now))
+            }).prefix(LiveTVGlassChannelPanelLayout.maxUpcoming).map { $0 })
+    }
+
+    private func glassContextEntries(_ channelID: String, programID: String?) -> [LiveTVGlassContextEntry] {
+        let program = programID.flatMap { id in
+            model.programs(for: channelID, from: model.now.addingTimeInterval(-6 * 3_600), hours: 36).first { $0.id == id }
+        }
+        let ended = program.map { LiveTVProgramPhase(program: $0, now: model.now) == .ended } ?? false
+        let channel = model.channel(id: channelID)
+        return LiveTVGlassContextEntry.entries(
+            // An idle event slot and an ended programme have nothing to watch.
+            offersWatch: channel?.eventSlot?.isIdle != true && !ended,
+            isPlayingChannel: channelID == model.playingChannelID,
+            offersMultiview: multiviewSelection == nil,
+            isFavorite: model.favoriteIDs.contains(channelID),
+            canChangeLogo: channel.map { model.canChangeLogo(of: $0) } ?? false)
+    }
+
+    private func selectGlassContextEntry(_ id: String, channelID: String, programID: String?) {
+        switch id {
+        case "watch": glassTransition(.close); tune(channelID, origin: model.guideRow(for: channelID))
+        case "multiview": presentSheetAfterGlassCloses(.multiviewFavorites)
+        case "favorite": glassTransition(.close); model.toggleFavoriteWithFeedback(channelID)
+        case "logo":
+            if let channel = model.channel(id: channelID) { presentSheetAfterGlassCloses(.changeLogo(channel)) }
+        case "details":
+            if let program = programID.flatMap({ id in
+                model.programs(for: channelID, from: model.now.addingTimeInterval(-6 * 3_600), hours: 36)
+                    .first { $0.id == id }
+            }) {
+                presentSheetAfterGlassCloses(.program(program))
+            } else {
+                afterGlassCloses { glassTransition(.openRightPanel(channelID: channelID)) }
+            }
+        default: glassTransition(.close)
+        }
+    }
+
+    /// The guide's heading: the category (or My Channels) and the filters in effect.
+    private var glassHeadingTitle: String {
+        // Width measurement and VoiceOver use the same joined heading as the visible label.
+        var parts = [model.showsEvents ? LiveTVDisplayText.resolve("Events", locale: locale)
+                     : model.favoriteFilterHeadingTitle ?? model.category ?? LiveTVDisplayText.resolve("My Channels", locale: locale)]
+        if let source = model.source {
+            switch source {
+            case .iptv: parts.append("IPTV")
+            case .jellyfin: parts.append("Jellyfin")
+            case .plex: parts.append("Plex")
+            case .emby: parts.append("Emby")
+            case .plozz: parts.append(LiveTVDisplayText.resolve("Plozz channels", locale: locale))
+            }
+        }
+        if let language = model.language { parts.append(language) }
+        if let country = model.country { parts.append(country) }
+        return parts.joined(separator: " · ")
+    }
+    #endif
 
     private var heroChannel: LiveTVPrototypeChannel? {
         (selectedChannelID ?? model.playingChannelID).flatMap { model.channel(id: $0) }
@@ -2311,24 +3431,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         return heroChannel.flatMap { model.currentProgram(for: $0.id) }
     }
 
-    #if os(tvOS)
-    private var showsGuideVideo: Bool {
-        guard previewStyle != .off, !isSearching, let current = playback.preparation.current,
-              current.archiveProgram == nil, current.id == previewVideoID else { return false }
-        if preview.isHoldingWatchedChannel { return true }
-        guard current.channel.id == heroChannel?.id else { return false }
-        guard let focusedProgram else { return true }
-        return focusedProgram.channelID == current.channel.id
-            && focusedProgram.id == model.currentProgram(for: current.channel.id)?.id
-    }
-    #endif
-
     private var heroIsGuideOnly: Bool {
         guard let channel = heroChannel, let reference = imports.serverChannelReferences[channel.id] else {
             return false
         }
-        return imports.serverSources.first(where: { $0.id == reference.sourceID })?
-            .availability?.status == .unsupportedPlaybackMode
+        return imports.serverSourceSummaries[reference.sourceID]?.availability?.status == .unsupportedPlaybackMode
     }
 
     private func updatePreviewAvailability() {
@@ -2430,30 +3537,291 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         if !isActive, !(await restoreDestination()) { return false }
         guard pane.preparation.current?.id == preparedID, allowsPlayback, !sourceApplicationFailed,
               authorizesPlayback(prepared) else { return false }
-        #if os(tvOS)
-        if !preview.isExpanded { guideSlideID = nil }
-        #endif
         preview.watch(prepared.channel.id)
         return true
     }
 
-    /// Leaving fullscreen for the guide. Without Preview after watching the
-    /// channel stops rather than carrying on behind the guide, and auto-preview
-    /// leaves it alone until focus moves to another channel.
+    /// A popup stands alone (`showsGuideChrome`): the guide chrome is not drawn (it stays mounted, so closing restores its focus).
+    private var hidesGuideForPopup: Bool {
+        #if os(tvOS)
+        !glassPresentation.showsGuideChrome(isPlaying: isPlayingBehindGuide)
+        #else
+        false
+        #endif
+    }
+
+    #if os(tvOS)
+    /// Something plays in the picture under the guide (not multiview, which owns its own Back).
+    private var isPlayingBehindGuide: Bool {
+        !multiview.isEnabled && playback.preparation.current != nil && model.playingChannelID != nil
+    }
+
+    private var guideBackAction: LiveTVPrototypeBackAction {
+        .resolve(
+            presentation: glassPresentation, isStartingWatch: holdsGuideForFirstFrame,
+            isFullScreen: presentsExpandedPlayer || multiview.isEnabled,
+            isSearching: isSearching, headingAvailable: guideLeadingExit(fallback: nil) != nil,
+            isOnHeading: menuRowFocus != nil)
+    }
+
+    /// Back on the guide: a presentation closes first, then focus steps to the Smart Guide heading, and from the
+    /// heading to the rail (R6). A picture playing under the guide is never stopped or taken full-screen.
+    private func performGuideBack(_ action: LiveTVPrototypeBackAction) {
+        guard !TVBackConsumption.wasJustConsumed() else {
+            TVBackDiagnostics.notice("guide back ignored: a panel spent this press")
+            return
+        }
+        if glassPresentation == .none, menuRowFocus != nil {
+            performMenuRowBack()
+            return
+        }
+        TVBackDiagnostics.notice("guide back entered action=\(String(describing: action)) presentation=\(String(describing: glassPresentation))")
+        switch action {
+        case .closeSearch:
+            TVBackConsumption.closePanel("search") { closeSearch() }
+        case .closePresentation:
+            glassBack()
+        case .cancelStartingWatch:
+            TVBackDiagnostics.notice("guide back: cancel the channel starting under the guide")
+            leavePlaybackForGuide()
+        case .focusHeading:
+            TVBackDiagnostics.notice("guide back: guide -> heading")
+            TVBackConsumption.closePanel("guideToHeading") { guideLeadingExit(fallback: nil)?() }
+        case .shell, .player:
+            break
+        }
+    }
+    #endif
+
+    #if os(tvOS)
+    /// What a waiting outside request (`LiveTVLinkRouter`) needs before it can be carried out; a change tries it again.
+    private struct LinkReadiness: Equatable {
+        let isActive: Bool
+        let isAuthorized: Bool
+        let isLoading: Bool
+        let catalogRevision: Int
+        let smartGuideIDs: [String]
+    }
+
+    private var linkReadiness: LinkReadiness {
+        LinkReadiness(
+            isActive: isActive && activity.acceptsInteraction, isAuthorized: isProfileAuthorized(),
+            isLoading: isInitialCatalogLoading, catalogRevision: model.catalogRevision,
+            smartGuideIDs: model.favoriteFilterList.map(\.id)
+        )
+    }
+
+    /// Carries out a `plozz://livetv/…` link, a Siri request or a Shortcut through the same paths as the remote: the activity,
+    /// profile and playback checks all still apply. Waits (`retry`) while Live TV is off screen or its catalogue is loading.
+    private func performLink(_ link: LiveTVLink) -> LiveTVLinkReceiver<LinkReadiness>.Outcome {
+        guard isActive, activity.acceptsInteraction else { return .retry }
+        guard isProfileAuthorized() else { return .refused("profile-not-authorized") }
+        if case .open = link { return .done }
+        if isInitialCatalogLoading { return .retry }
+        guard !multiview.isEnabled else { return .refused("multiview") }
+        // From full-screen playback, the guide comes back with the picture behind it, as Back does.
+        func showGuide() {
+            glassTransition(.close)
+            sheet = nil
+            if presentsExpandedPlayer, playback.ownsPlayerPresentation(playback.presentationID) {
+                leavePlaybackForGuide()
+            }
+        }
+        switch link {
+        case .open:
+            return .done
+        case let .search(query):
+            showGuide()
+            openSearch()
+            searchScope = .guide
+            searchWindowChoice = nil
+            model.query = query
+            return .done
+        case let .watch(channelID):
+            guard model.unhiddenCatalogChannels.contains(where: { $0.id == channelID }) else {
+                return .refused("channel-not-available")
+            }
+            if isSearching { closeSearch() }
+            glassTransition(.close)
+            sheet = nil
+            tune(channelID)
+            return .done
+        case let .smartGuide(id):
+            guard model.favoriteFilterList.contains(where: { $0.id == id }) else { return .refused("smart-guide-not-found") }
+            showGuide()
+            if isSearching { closeSearch() }
+            showFavoriteFilter(id)
+            return .done
+        case .myChannels:
+            showGuide()
+            if isSearching { closeSearch() }
+            showCategory(nil)
+            return .done
+        }
+    }
+
+    /// What Siri can name changes with the lineup and the Smart Guides; the snapshot is rewritten after a pause.
+    private var siriSnapshotKey: String {
+        "\(profileID)|\(model.catalogRevision)|\(model.favoriteFilterList.map { "\($0.id)=\(model.favoriteFilters.name(of: $0))" })"
+    }
+
+    private func saveSiriSnapshot() async {
+        guard isProfileAuthorized(), !isInitialCatalogLoading, !model.channels.isEmpty else { return }
+        try? await Task.sleep(for: .seconds(3))
+        guard !Task.isCancelled, isProfileAuthorized() else { return }
+        let snapshot = LiveTVSiriSnapshot(
+            channels: model.unhiddenCatalogChannels.map { (id: $0.id, name: $0.name) },
+            favoriteIDs: model.favoriteIDs,
+            smartGuides: model.favoriteFilterList.map { (id: $0.id, name: model.favoriteFilters.name(of: $0)) }
+        )
+        do {
+            if try LiveTVSiriSnapshotStore.save(snapshot) { LiveTVSiriSnapshotStore.didSave?() }
+        } catch {
+            LiveTVLinkRouter.logSnapshotFailure()
+        }
+    }
+    #endif
+
+    #if DEBUG && os(tvOS)
+    /// DEBUG, launch argument `-PlozzLiveTVCatalogChurn`: while search is open, hides and shows again, once a second, a channel
+    /// the search doesn't name, and moves the clock on, as the channel scan, a guide refresh and programme boundaries do on a
+    /// real lineup. Remote tests use it to check results keep focus while the catalogue changes under them.
+    private func churnCatalogForTesting() async {
+        guard ProcessInfo.processInfo.arguments.contains("-PlozzLiveTVCatalogChurn") else { return }
+        var hidden = false
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            guard isSearching else { continue }
+            let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !query.isEmpty,
+                  let bystander = model.channels.last(where: { !$0.name.lowercased().contains(query) }) else { continue }
+            hidden.toggle()
+            model.setScanHiddenChannelIDs(hidden ? [bystander.id] : [])
+            // A new minute, but never past the half-hour, so the same programmes stay on now.
+            let later = model.now.addingTimeInterval(61)
+            if LiveTVGuideClock.windowStart(for: later) == LiveTVGuideClock.windowStart(for: model.now) {
+                model.synchronizeClock(to: later)
+            }
+        }
+    }
+
+    /// The DEBUG URL channel (`plozz-debug://livetv/…`, see `LiveTVDebugRemote`). Each command goes through the same paths as the
+    /// matching remote press; nothing here bypasses the activity, profile or playback authorization checks.
+    private func performDebugRemote(_ command: LiveTVDebugRemoteCommand) -> LiveTVDebugRemoteOutcome {
+        guard isActive else { return .ignored("live-tv-inactive") }
+        guard isProfileAuthorized() else { return .ignored("profile-not-authorized") }
+        switch command {
+        case .open:
+            return .ok
+        case let .tune(name, group):
+            switch debugRemoteChannel(name: name, group: group) {
+            case let .failure(refusal): return .ignored(refusal.reason)
+            case let .success(id):
+                glassTransition(.close)
+                tune(id)
+                return .ok
+            }
+        case .guide:
+            guard preview.isExpanded, !multiview.isEnabled else { return .ignored("not-full-screen") }
+            guard playback.ownsPlayerPresentation(playback.presentationID) else { return .ignored("player-not-presented") }
+            leavePlaybackForGuide()
+            return .ok
+        case .quickMenu:
+            guard glassPresentation != .quickMenu else { return .ignored("already-open") }
+            return debugRemoteGlass(.toggleQuickMenu)
+        case .context:
+            guard guideHasFocus, let channelID = selectedRowID?.channelID else { return .ignored("no-focused-row") }
+            let program = focusedProgram?.channelID == channelID ? focusedProgram : nil
+            glassCellFrame = LiveTVDebugRemote.focusedFrame() ?? glassCellFrame
+            return debugRemoteGlass(.openContext(channelID: channelID, programID: program?.id))
+        case .panel:
+            guard guideHasFocus, let channelID = selectedRowID?.channelID else { return .ignored("no-focused-row") }
+            return debugRemoteGlass(.openRightPanel(channelID: channelID))
+        case let .focus(name, group):
+            guard !preview.isExpanded, !multiview.isEnabled else { return .ignored("full-screen") }
+            guard glassPresentation == .none else { return .ignored("presentation-open") }
+            switch debugRemoteChannel(name: name, group: group) {
+            case let .failure(refusal): return .ignored(refusal.reason)
+            case let .success(id):
+                guard let row = model.guideRow(for: id) else { return .ignored("not-in-guide") }
+                selectedChannelID = id
+                selectedRowID = row
+                focusedProgram = nil
+                preview.requestBrowsingFocus()
+                return .ok
+            }
+        case .back:
+            if multiview.isEnabled { return .ignored("multiview") }
+            if preview.isExpanded {
+                guard playback.ownsPlayerPresentation(playback.presentationID) else { return .ignored("player-not-presented") }
+                leavePlaybackForGuide()
+                return .ok
+            }
+            let action = guideBackAction
+            guard action.handledByGuide else { return .ignored("back-belongs-to-shell") }
+            performGuideBack(action)
+            return .ok
+        case .stop:
+            glassTransition(.reset)
+            pendingTuneID = nil
+            externalPlayback = nil
+            multiviewSelection = nil
+            preview.stop()
+            multiview.stop()
+            playback.stop()
+            onExpandedChange(false)
+            updatePlaybackAvailability()
+            return .ok
+        }
+    }
+
+    private func debugRemoteChannel(name: String, group: String?) -> Result<String, LiveTVDebugRemoteRefusal> {
+        let keys = model.visibleChannels.map {
+            LiveTVDebugRemoteChannelKey(id: $0.id, name: $0.name, groups: $0.categories)
+        }
+        switch LiveTVDebugRemoteParser.resolve(name: name, group: group, in: keys) {
+        case let .match(id): return .success(id)
+        case .missing: return .failure(LiveTVDebugRemoteRefusal("channel-not-found"))
+        case .ambiguous: return .failure(LiveTVDebugRemoteRefusal("channel-ambiguous"))
+        }
+    }
+
+    private func debugRemoteGlass(_ event: LiveTVPrototypeGlassEvent) -> LiveTVDebugRemoteOutcome {
+        let before = glassPresentation
+        glassTransition(event)
+        return glassPresentation == before ? .ignored("presentation-refused") : .ok
+    }
+    #endif
+
+    /// Ends a Back timing at the next Core Animation commit, once the destination is on screen.
+    private func markBackPresented(_ transition: BackLatencyProbe.Transition) {
+        #if DEBUG && canImport(QuartzCore)
+        CATransaction.setCompletionBlock {
+            MainActor.assumeIsolated { _ = BackLatencyProbe.shared.presented(transition) }
+        }
+        #endif
+    }
+
+    /// Leaving fullscreen for the guide: the channel keeps playing behind it. Back never stops the video.
     private func leavePlaybackForGuide() {
-        let prepared = playback.preparation.current ?? playback.preparation.retainedForReplacement
-        let leaving = prepared?.channel.id
-        returnToGuide()
-        guard (!previewAfterWatching || prepared?.archiveProgram != nil),
-              !multiview.isEnabled, !hasAuthorizedExternalPlayback else { return }
-        playback.stop(returningToGuideFrom: leaving)
-        multiview.stop()
-        updatePlaybackAvailability()
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { returnToGuide() }
     }
 
     private func returnToGuide() {
         playback.cancelWatch()
-        model.synchronizeClock()
+        // The guide stays mounted behind the picture, so Back only changes presentation. A clock
+        // that is fresh catches up one turn later instead of ahead of the first frame.
+        switch model.returnCatchUp() {
+        case .immediate:
+            catchUpGuideClock()
+        case .deferred:
+            Task { @MainActor in
+                await Task.yield()
+                catchUpGuideClock()
+            }
+        }
         controlsActive = false
         #if os(tvOS)
         preview.returnToGuide()
@@ -2463,12 +3831,19 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private func openSearch() {
+        openSearch(fromQuickMenu: false)
+    }
+
+    private func openSearch(fromQuickMenu: Bool) {
         playback.cancelWatch()
         guard !isSearching else {
             searchFocusRequest &+= 1
             return
         }
         #if os(tvOS)
+        searchScope = .guide
+        searchWindowChoice = nil
+        searchOpenedFromQuickMenu = fromQuickMenu
         // Exclude both native and custom shell navigation before UIKit presents
         // its keyboard and claims focus.
         onExpandedChange(true)
@@ -2483,7 +3858,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         #endif
         guideOffset = 0
         timelineOffset = 0
-        timeAnchor = Date(timeIntervalSince1970: floor(model.now.timeIntervalSince1970 / 1_800) * 1_800)
+        model.alignGuideWindowToNow()
+        timeAnchor = model.guideWindowStart
         #if os(tvOS)
         selectedRowID = model.guideChannels.first?.id
         selectedChannelID = selectedRowID?.channelID
@@ -2506,6 +3882,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             model.matchingCategories.contains($0) ? $0 : nil
         }
         pendingSearchCategory = nil
+        model.setSearchGuide(nil)
         if let selectedCategory {
             showCategory(selectedCategory)
             return
@@ -2528,26 +3905,53 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         searchOrigin = nil
         isSearching = false
         #if os(tvOS)
-        sidebarLastFocusedControl = .search
-        revealCategories()
+        let destination = LiveTVSearchCloseDestination.resolve(
+            openedFromQuickMenu: searchOpenedFromQuickMenu,
+            canPresentQuickMenu: glassCanPresent && !glassQuickMenuEntries.isEmpty
+        )
+        searchOpenedFromQuickMenu = false
+        switch destination {
+        case let .quickMenu(focusEntryID):
+            quickMenuReturnFocusID = focusEntryID
+            glassTransition(.toggleQuickMenu)
+        case .guide:
+            sidebarLastFocusedControl = .search
+            revealCategories()
+        }
         #else
         enterGuide()
         #endif
     }
 
-    private func showCategory(_ category: String?, enteringGuide: Bool = true) {
+    /// Narrows the guide to a saved Smart Guide (`nil`: all channels), starting the guide at its top.
+    private func showFavoriteFilter(_ id: String?, leavesFocus: Bool = false) {
+        guard model.selectFavoriteFilter(id) else { return }
+        showCategory(model.category, enteringGuide: !leavesFocus, keepsFavoriteFilter: true, leavesFocus: leavesFocus)
+    }
+
+    /// `leavesFocus`: the guide goes to its first row but focus stays where it is (the heading, after a choice in the filter list).
+    private func showCategory(
+        _ category: String?, enteringGuide: Bool = true, keepsFavoriteFilter: Bool = false, leavesFocus: Bool = false
+    ) {
         playback.cancelWatch()
+        model.setSearchGuide(nil)
         model.query = ""
+        // A provider group or Events and a Smart Guide are separate ways to narrow the guide.
+        if !keepsFavoriteFilter { model.selectFavoriteFilter(nil) }
         model.category = category
         categoryDirectoryReturnID = category
         showsCategoryDirectory = false
         isSearching = false
+        #if os(tvOS)
+        searchOpenedFromQuickMenu = false
+        #endif
         searchOrigin = nil
         guideOffset = 0
         timelineOffset = 0
         selectedRowID = model.guideChannels.first?.id
         selectedChannelID = selectedRowID?.channelID
         focusedProgram = nil
+        topRequestMovesFocus = !leavesFocus
         topRequest &+= 1
         if enteringGuide { enterGuide() }
     }
@@ -2593,6 +3997,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         model.query = ""
         model.category = nil
         isSearching = false
+        #if os(tvOS)
+        searchOpenedFromQuickMenu = false
+        #endif
         searchOrigin = nil
         showsCategoryDirectory = true
         searchFocusRequest = 0
@@ -2630,23 +4037,24 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             if settings.startsWithCategories { model.category = nil }
         }
         model.sort = settings.sortByName ? .name : .channelNumber
-        model.cleanChannelNames = settings.cleanChannelNames
-        model.favoritesOnly = settings.favoritesOnly
-        model.guideOnly = settings.guideOnly
-        model.showsRecentChannels = settings.showsRecentChannels
-        preview.setKeepWatchingWhileBrowsing(settings.keepWatchingWhileBrowsing)
+        // The tvOS glass guide has no pinned Recently watched row or section labels.
         #if os(tvOS)
-        let wasPreviewing = preview.followsFocus
-        previewStyle = settings.previewStyle
-        previewAfterWatching = settings.previewAfterWatching && settings.allowsAutomaticPreview
-        needsPreviewChoice = !settings.hasChosenAutoPreview
-        preview.setFollowsFocus(settings.allowsAutomaticPreview)
-        if wasPreviewing && !settings.allowsAutomaticPreview && !preview.isExpanded
-            && playback.pendingWatchChannelID == nil && !multiview.isEnabled && !hasAuthorizedExternalPlayback {
-            playback.stop()
-        }
+        model.showsRecentChannels = false
         #else
-        previewAfterWatching = settings.previewAfterWatching
+        model.showsRecentChannels = settings.showsRecentChannels
+        #endif
+        if channelFilterStyle != settings.channelFilterStyle {
+            channelFilterStyle = settings.channelFilterStyle
+            // The list no longer offers what is applied (a Smart Guide, or a provider group): back to My Channels.
+            if model.selectedFavoriteFilterID != nil || model.category != nil { showCategory(nil, enteringGuide: false) }
+        }
+        preview.setKeepWatchingWhileBrowsing(settings.keepWatchingWhileBrowsing)
+        if guideDensity != settings.guideDensity { guideDensity = settings.guideDensity }
+        #if os(tvOS)
+        needsPreviewChoice = !settings.hasChosenAutoPreview
+        // The glass guide is the flat guide until Watch: nothing connects, and no picture is
+        // mounted behind it, because focus no longer starts a preview.
+        preview.setFollowsFocus(false)
         #endif
     }
 
@@ -2660,13 +4068,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         #endif
     }
 
-    private func choosePreviews(_ style: LiveTVPreviewStyle) {
+    private func choosePreviews(_ enabled: Bool) {
         guard isActive, scenePhase == .active, isProfileAuthorized(),
               needsPreviewChoice, let viewSettingsStore else { return }
         var settings = viewSettingsStore.load()
-        settings.choosePreviewStyle(style)
+        settings.chooseAutoPreview(enabled)
         viewSettingsStore.save(settings)
-        applyViewSettings()
+        needsPreviewChoice = false
     }
 
     private func persistViewFilters() {
@@ -2674,13 +4082,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         let current = viewSettingsStore.load()
         var settings = current
         settings.sortByName = model.sort == .name
-        settings.favoritesOnly = model.favoritesOnly
-        settings.guideOnly = model.guideOnly
         if settings != current { viewSettingsStore.save(settings) }
     }
 
-    private func tune(_ id: String, origin: LiveTVGuideRowID? = nil, expandsPlayer: Bool = true,
-                      archiveProgram: LiveTVPrototypeProgram? = nil, fromGuide: Bool = true) {
+    private func tune(_ id: String, origin: LiveTVGuideRowID? = nil, expandsPlayer: Bool = true) {
         guard activity.acceptsInteraction else {
             let phase = scenePhase == .active ? "active" : scenePhase == .background ? "background" : "inactive"
             HandoffDiagnostics.emit(
@@ -2692,11 +4097,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             )
             return
         }
+        guard model.channel(id: id)?.eventSlot?.isIdle != true else { return }
         showsCategoryDirectory = false
-        if let archiveProgram {
-            guard multiviewSelection == nil, !multiview.isEnabled, id == archiveProgram.channelID,
-                  imports.isProgramSearchResultAvailable(archiveProgram, catalog: model) else { return }
-        }
         if let selection = multiviewSelection {
             guard let channel = model.channel(id: id) else {
                 multiviewFavoriteIssue = "This channel is no longer available."
@@ -2706,24 +4108,17 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             finishMultiviewSelection()
             return
         }
-        let selectedOrigin = !preview.isExpanded && selectedRowID?.channelID == id ? selectedRowID : nil
-        let shouldUpdateSequence = !preview.isExpanded
-        #if os(tvOS)
-        if !preview.isExpanded, expandsPlayer {
-            guideSlideID = fromGuide && !isSearching && !multiview.isEnabled && archiveProgram == nil ? UUID() : nil
-            let playingBehindGuide = previewStyle == .behindGuide && showsGuideVideo
-                && playback.preparation.current?.channel.id == id && archiveProgram == nil
-            HandoffDiagnostics.emit("LIVE_TV event=watchSelect playingBehindGuide=\(playingBehindGuide) slidesGuide=\(guideSlideID != nil)")
-        }
-        #endif
+        let selectedOrigin = !presentsExpandedPlayer && selectedRowID?.channelID == id ? selectedRowID : nil
+        let shouldUpdateSequence = !presentsExpandedPlayer
         // Kick off playback preparation immediately; compute large channel-up/down sequences off
         // @MainActor so scanning thousands of channels never delays player launch or load.
-        playback.watch(id, origin: origin ?? selectedOrigin, expandsPlayer: expandsPlayer, archiveProgram: archiveProgram)
+        playback.watch(id, origin: origin ?? selectedOrigin, expandsPlayer: expandsPlayer)
         if shouldUpdateSequence {
             cancelChannelSequenceTask()
             let revision = channelSequenceRevision
             #if os(tvOS)
-            let isProgramSearch = isSearching && searchScope == .programs
+            // The search guide's own rows are the sequence; the result lists step through every channel the search could tune.
+            let isProgramSearch = isSearching && searchScope != .channels && searchScope != .guide
             let programSearchAllowed = isProgramSearch ? model.programmeSearchChannelIDs : []
             let unhiddenCatalog = isProgramSearch ? model.unhiddenCatalogChannels : []
             let guideSnapshot = isProgramSearch ? [] : model.guideChannels
@@ -2845,5 +4240,51 @@ struct PrototypeImportStatus: View {
                 }
             }
         }
+    }
+}
+
+#if os(tvOS)
+/// Reports the shell's rail opening and closing so the page's presentation follows it.
+private struct LiveTVRailExpansionObserver: ViewModifier {
+    @Environment(\.plozzPinnedSidebarInteraction) private var interaction
+    let onChange: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        content.background {
+            if let interaction {
+                RailObserver(interaction: interaction, onChange: onChange)
+            }
+        }
+    }
+
+    private struct RailObserver: View {
+        @ObservedObject var interaction: PlozzPinnedSidebarInteraction
+        let onChange: (Bool) -> Void
+        var body: some View {
+            Color.clear.frame(width: 0, height: 0)
+                .onChange(of: interaction.railIsExpanded) { _, expanded in onChange(expanded) }
+        }
+    }
+}
+#endif
+
+/// Quick-menu entry ids of the saved Smart Guides are this prefix and the filter's id.
+private let glassFilterEntryPrefix = "filter:"
+
+/// Republishes the Home screen's Live TV snapshot when the catalogue it shows changes. Its own body reads the model, so
+/// listings arriving (each one a new `catalogRevision`) re-run only this, not the screen.
+private struct LiveTVHomeSnapshotObserver: View {
+    let model: LiveTVPrototypeModel
+    let publish: () -> Void
+
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: model.catalogRevision) { _, _ in publish() }
+            .onChange(of: model.recentChannelIDs) { _, _ in publish() }
+            .onChange(of: model.favoriteOrder) { _, _ in publish() }
+            .onChange(of: model.hiddenChannels) { _, _ in publish() }
+            .onChange(of: model.preferencesIssue) { _, _ in publish() }
+            .onChange(of: model.logoRevision) { _, _ in publish() }
     }
 }

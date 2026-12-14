@@ -660,6 +660,23 @@ final class AppearanceConsistencyHostedTests: XCTestCase {
             state.reduceTransparency = false
             try await Task.sleep(for: .milliseconds(150))
             let disabled = try capture(fixture.window)
+            let disabledSamples = try points.map { try pixel(disabled, x: $0.0, y: $0.1) }
+            XCTAssertTrue(disabledSamples.allSatisfy { $0 == disabledSamples[0] })
+            #if os(tvOS)
+            if theme == .dark {
+                // Dark deliberately lifts the opaque gradient fallback above the plain raised fill.
+                // Compare both against swatches rendered in the panels' colour space.
+                fixture.host.rootView = AnyView(HStack(spacing: 0) {
+                    palette.raised.fill
+                    palette.opaqueGradientSurface.fill
+                }.ignoresSafeArea())
+                let reference = try capture(fixture.window)
+                XCTAssertEqual(disabledSamples[0], try pixel(reference, x: 0.25, y: 0.5))
+                XCTAssertEqual(solidSamples[0], try pixel(reference, x: 0.75, y: 0.5))
+                XCTAssertGreaterThan(solidSamples[0][0], disabledSamples[0][0])
+                continue
+            }
+            #endif
             XCTAssertEqual(try pixel(disabled, x: 0.3, y: 0.3), try pixel(solid, x: 0.3, y: 0.3))
         }
     }

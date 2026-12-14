@@ -144,13 +144,19 @@ public struct MediaLibraryMarkView: View {
     public var body: some View {
         let symbol = Image(systemName: mark.systemImage).resizable().scaledToFit()
         Group {
-            if mark == .requested {
-                // Keep the native hands, not the symbol's outer ring.
+            if mark == .requested || mark == .requestable {
+                // Both symbols use the same face, including its antialiased rim.
                 Circle().fill(Self.secondaryLayer)
                     .overlay {
-                        symbol.symbolRenderingMode(.monochrome)
-                            .foregroundStyle(.white)
-                            .mask { Circle().scaleEffect(0.72) }
+                        if mark == .requested {
+                            // Keep the native hands, not the symbol's outer ring.
+                            symbol.symbolRenderingMode(.monochrome)
+                                .foregroundStyle(.white)
+                                .mask { Circle().scaleEffect(0.72) }
+                        } else {
+                            symbol.symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .clear)
+                        }
                     }
             } else {
                 symbol.symbolRenderingMode(.palette)
