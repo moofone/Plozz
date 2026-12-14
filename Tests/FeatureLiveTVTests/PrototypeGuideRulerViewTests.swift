@@ -50,11 +50,12 @@ final class PrototypeGuideRulerViewTests: XCTestCase {
         return shown.sorted { $0.frame.minX < $1.frame.minX }
     }
 
+    /// The tick at the timeline's leading edge has no label: the Smart Guide's name sits there, and its time is inferred.
     func testHalfHourLabelsSitAtTheirTicksPastTheStationColumn() throws {
         let labels = shownLabels(makeRuler())
-        XCTAssertGreaterThanOrEqual(labels.count, 4, "\(labels)")
+        XCTAssertGreaterThanOrEqual(labels.count, 3, "\(labels)")
         let first = try XCTUnwrap(labels.first)
-        XCTAssertEqual(first.frame.minX, 210 + PrototypeLayout.rulerLabelInset, accuracy: 0.5)
+        XCTAssertEqual(first.frame.minX, 210 + 197.5 + PrototypeLayout.rulerLabelInset, accuracy: 0.5)
         XCTAssertEqual(labels[1].frame.minX - first.frame.minX, 197.5, accuracy: 0.5)
         XCTAssertNotEqual(first.text, labels[1].text)
     }
@@ -64,10 +65,10 @@ final class PrototypeGuideRulerViewTests: XCTestCase {
         let before = shownLabels(ruler)
         ruler.move(to: 197.5, animated: false)
         let after = shownLabels(ruler)
-        // The first label scrolled off; the second now leads at the edge, as the rows' first column does.
+        // The first shown label now leads at the edge, where labels are left out; the next one is first.
         let lead = try XCTUnwrap(after.first)
         XCTAssertEqual(lead.text, before[1].text)
-        XCTAssertEqual(lead.frame.minX, 210 + PrototypeLayout.rulerLabelInset, accuracy: 0.5)
+        XCTAssertEqual(lead.frame.minX, 210 + 197.5 + PrototypeLayout.rulerLabelInset, accuracy: 0.5)
         XCTAssertFalse(after.contains { $0.text == before[0].text })
     }
 
@@ -93,8 +94,8 @@ final class PrototypeGuideRulerViewTests: XCTestCase {
         }
         shown.sort { $0.1.maxX > $1.1.maxX }
         let first = try XCTUnwrap(shown.first)
-        // The timeline area is 0...790 in RTL; the first tick's label is inset from its trailing edge.
-        XCTAssertEqual(first.1.maxX, 790 - PrototypeLayout.rulerLabelInset, accuracy: 0.5)
+        // The timeline area is 0...790 in RTL; the leading tick is unlabelled, so the next tick's label comes first.
+        XCTAssertEqual(first.1.maxX, 790 - 197.5 - PrototypeLayout.rulerLabelInset, accuracy: 0.5)
         XCTAssertEqual(first.0, shownLabels(makeRuler()).first?.text)
     }
 

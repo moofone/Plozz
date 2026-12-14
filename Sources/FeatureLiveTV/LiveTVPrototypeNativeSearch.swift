@@ -206,8 +206,9 @@ final class PrototypeSearchController: UISearchController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        // Fade the actual presented view, not the SwiftUI representable behind it.
-        UIView.animate(withDuration: fadeDuration, delay: fadeDuration, options: [.curveEaseInOut, .beginFromCurrentState]) {
+        // Fade the actual presented view, not the SwiftUI representable behind it. At once: the guide has already gone, so a
+        // pause would show the bare page between them.
+        UIView.animate(withDuration: fadeDuration, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
             self.view.alpha = 1
         }
     }

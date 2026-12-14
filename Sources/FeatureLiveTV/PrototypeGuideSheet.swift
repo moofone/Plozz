@@ -29,8 +29,8 @@ enum PrototypePlayingGlass {
     }
     /// Liquid Glass's lit edge on the guide sheet: a soft white glow just inside the rim, brighter along the top than the bottom,
     /// so the outside edges read lighter than the middle. Drawn on both styles; Reduce Transparency keeps the plain sheet.
-    static let edgeSheenTopOpacity = 0.12
-    static let edgeSheenBottomOpacity = 0.06
+    static let edgeSheenTopOpacity = 0.07
+    static let edgeSheenBottomOpacity = 0.035
     /// How far in from the rim the glow reaches, in points.
     static let edgeSheenWidth: CGFloat = 18
     /// The panels' 1 pt rim, `PanelGlassBackground`'s `.white.opacity(0.12)` (FeaturePlayback/PlayerControlsSupport.swift).
@@ -45,8 +45,8 @@ enum PrototypePlayingGlass {
     static let rulerShortening: CGFloat = 14
     /// The sheet ends this far above the screen's bottom edge, as `ui(n)`, or at the last row that fits (mockup `H - z(28) - sheetGapB`).
     static let bottomMargin: CGFloat = 28
-    /// The heading pill's bottom edge below the hero block's bottom, in px: none, so it sits on Watch's line.
-    static let headingDrop: CGFloat = 0
+    /// The room between the sheet's top edge and the filter heading on its time row, as `ui(n)`.
+    static let headingTopMargin: CGFloat = 14
 
     /// The cell fills, a touch lighter than `ThemePalette.dark`'s (fill 11%, fillSubtle 6%) so they read as glass; the ink tiers of
     /// Plozz's player chrome (secondary 60%, tertiary 36%), and the focus card.
@@ -118,8 +118,18 @@ struct PrototypeGuideSheetPlan: Equatable {
         canvasWidth = canvas.width
         padding = PrototypePlayingGlass.sheetPadding * px
         rulerHeight = glass.rulerHeight - glass.ui(PrototypePlayingGlass.rulerShortening)
+        #if os(tvOS)
+        // The time row is centred on the Smart Guide heading at its start (placed the same playing or not), and the sheet's
+        // top clears the heading's focused capsule by `headingTopMargin`, as on the idle guide's sheet.
+        let headingCenter = PrototypeGlassHeading.centerY(glass)
+        let guideTop = headingCenter - rulerHeight / 2
+        let top = min(
+            guideTop - glass.ui(PrototypePlayingGlass.rulerInset),
+            headingCenter - glass.ui(PrototypeGlassHeading.height) / 2 - glass.ui(PrototypePlayingGlass.headingTopMargin))
+        #else
         let top = glass.heroBlockBottom + glass.heroBottomGap + glass.ui(12)
         let guideTop = top + glass.ui(PrototypePlayingGlass.rulerInset)
+        #endif
         rowsTop = guideTop + rulerHeight + glass.rulerRowGap
         let per = (rowHeight.map { PrototypeLayout.pixelAligned($0, scale: displayScale) } ?? glass.rowHeight) + glass.rowGap
         rowPitch = per
@@ -150,13 +160,20 @@ extension EnvironmentValues {
 #if os(tvOS)
 struct IdleGuideBackdrop: View {
     var body: some View {
+        // More range than a mid-grey wash: two lighter bands, and pools that fall to true black between and around them.
         LinearGradient(
-            colors: [Color(white: 0.035), Color(white: 0.22), Color(white: 0.06),
-                     Color(white: 0.25), Color(white: 0.03)],
+            colors: [Color(white: 0.01), Color(white: 0.24), Color(white: 0.02),
+                     Color(white: 0.27), Color(white: 0.005)],
             startPoint: .topLeading, endPoint: .bottomTrailing
         )
         .overlay {
-            EllipticalGradient(colors: [.black.opacity(0.76), .clear], center: UnitPoint(x: 0.7, y: 0.3))
+            EllipticalGradient(colors: [.black.opacity(0.9), .clear], center: UnitPoint(x: 0.7, y: 0.3))
+            EllipticalGradient(colors: [.black.opacity(0.95), .black.opacity(0.6), .clear],
+                               center: UnitPoint(x: 0.06, y: 0.04), endRadiusFraction: 0.42)
+            EllipticalGradient(colors: [.black.opacity(0.92), .clear],
+                               center: UnitPoint(x: 0.42, y: 0.82), endRadiusFraction: 0.38)
+            EllipticalGradient(colors: [.black.opacity(0.85), .clear],
+                               center: UnitPoint(x: 0.97, y: 0.97), endRadiusFraction: 0.3)
             EllipticalGradient(colors: [.cyan.opacity(0.25), .clear],
                                center: UnitPoint(x: 0.99, y: 0.46), endRadiusFraction: 0.14)
             EllipticalGradient(colors: [.pink.opacity(0.18), .clear],
@@ -245,7 +262,10 @@ struct PrototypeGuideBacking: View {
     static func placement(glass: LiveTVGlassLayout, canvas: CGSize, rowsBottom: CGFloat?) -> (frame: CGRect, cornerRadius: CGFloat) {
         let padding = PrototypePlayingGlass.sheetPadding * glass.pixelScale
         let radius = glass.cellRadius + padding
-        let top = glass.guideTop - glass.ui(PrototypePlayingGlass.rulerInset)
+        // Above the ruler, and far enough above the filter heading at its start to hold it.
+        let headingTop = PrototypeGlassHeading.centerY(glass) - glass.ui(PrototypeGlassHeading.height) / 2
+        let top = min(glass.guideTop - glass.ui(PrototypePlayingGlass.rulerInset),
+                      headingTop - glass.ui(PrototypePlayingGlass.headingTopMargin))
         // From the plates' leading edge less the gap, to the programmes' trailing edge plus it.
         let left = glass.leadingInset - padding
         let right = canvas.width - glass.trailingInset - glass.cellGap + padding

@@ -667,6 +667,7 @@ struct PlozziOSDetailHeroSection: View {
     /// the full-size backdrop resolves.
     var seedArtwork: UIImage? = nil
     let playableItem: MediaItem?
+    var upgradeItem: MediaItem? = nil
     var showsPlayPlaceholder: Bool = false
     var onRetryPlaybackInventory: (() -> Void)?
     var isRetryingPlaybackInventory = false
@@ -724,6 +725,7 @@ struct PlozziOSDetailHeroSection: View {
                 item: item,
                 rootItem: backdropItem,
                 playableItem: playableItem,
+                upgradeItem: upgradeItem,
                 showsPlayPlaceholder: showsPlayPlaceholder,
                 onRetryPlaybackInventory: onRetryPlaybackInventory,
                 isRetryingPlaybackInventory: isRetryingPlaybackInventory,
@@ -2573,6 +2575,7 @@ struct PlozziOSDetailHeroForeground: View {
     let item: MediaItem
     let rootItem: MediaItem
     let playableItem: MediaItem?
+    var upgradeItem: MediaItem? = nil
     var showsPlayPlaceholder: Bool = false
     var onRetryPlaybackInventory: (() -> Void)?
     var isRetryingPlaybackInventory = false
@@ -2656,11 +2659,24 @@ struct PlozziOSDetailHeroForeground: View {
         }
     }
 
+    private var heroUpgradeItem: MediaItem? {
+        guard playableItem != nil,
+              onRetryPlaybackInventory == nil,
+              let upgradeItem,
+              !upgradeItem.opensExternalSource,
+              actionHandler.canRequestBetterVersion(for: upgradeItem)
+        else { return nil }
+        return upgradeItem
+    }
+
     private var contextActions: [ActionEntry] {
         let entries = actions
         let parentID = entries.first { $0.action == .goToSeason }?.id
+        let hidesUpgrade = heroUpgradeItem != nil
         return entries.filter {
-            !$0.action.isPrimaryDetailAction && $0.id != parentID
+            !$0.action.isPrimaryDetailAction
+                && $0.id != parentID
+                && !(hidesUpgrade && $0.action == .searchForUpgrade)
         }
     }
 
@@ -2880,6 +2896,7 @@ struct PlozziOSDetailHeroForeground: View {
             alignment: style == .compactPortrait ? .center : .leading
         ) {
             playActionButton(resume: resume)
+            heroUpgradeButton
             heroRequestButton
             ForEach(inline) { extra in
                 inlineExtraButton(extra)
@@ -2898,6 +2915,7 @@ struct PlozziOSDetailHeroForeground: View {
             alignment: style == .compactPortrait ? .center : .leading
         ) {
             playActionButton(wrapsText: true)
+            heroUpgradeButton
             heroRequestButton
             if !extras.isEmpty || hasSourceVersionOptions || fileBrowserAction != nil {
                 WrappingHStackLayout(alignment: style == .compactPortrait ? .center : .leading) {
@@ -2937,6 +2955,20 @@ struct PlozziOSDetailHeroForeground: View {
     private var heroRequestButton: some View {
         if let heroRequest {
             PlozziOSHeroRequestButton(item: item, request: heroRequest)
+        }
+    }
+
+    @ViewBuilder
+    private var heroUpgradeButton: some View {
+        if let upgradeItem = heroUpgradeItem {
+            let action = MediaItemAction.searchForUpgrade
+            Button {
+                actionHandler.perform(action, on: upgradeItem, context: .none)
+            } label: {
+                Label(action.title, systemImage: action.systemImage)
+            }
+            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
+            .accessibilityIdentifier("detail-hero-upgrade")
         }
     }
 

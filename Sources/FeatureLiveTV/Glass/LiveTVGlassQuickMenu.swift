@@ -3,9 +3,12 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// The filter list that opens over the heading: one list on one sheet of glass (the mockup's native `listPanel`). My Channels and
-/// the Smart Guides are the large rows, each with its count right after the name; a divider, then New Smart Guide and
-/// Search. The ticked row opens exactly over the heading, so the heading itself is not drawn. Only the entries supplied are drawn.
+/// The filter list that opens over the heading: one list on one sheet of glass (the mockup's native `listPanel`). A search field
+/// first (type, or hold the remote's mic to dictate: the host narrows the rows to the names that match), then My Channels and the
+/// Smart Guides as the large rows, each with its count right after the name; a divider, then New Smart Guide. The ticked row
+/// opens exactly over the heading, so the heading itself is not drawn. Only the entries supplied are drawn. A long list scrolls
+/// under soft edges; Back from inside it goes to the search field first (the quick way to the top), then clears the words, then
+/// closes.
 /// Hold Select on a row asks the host for that row's options (`onHold`); in move mode (`movingID`) only that row takes focus, Up and
 /// Down move it (`onMoveRow`) and Select, Hold, Left and Back end the mode (`onEndMove`). Left otherwise closes the list like Back.
 struct LiveTVGlassQuickMenu: View {
@@ -26,6 +29,8 @@ struct LiveTVGlassQuickMenu: View {
     var onEndMove: (() -> Void)?
     /// Menu button / Back / Left: the host closes the menu and refocuses the heading.
     let onClose: () -> Void
+    /// The search field's words; the host narrows `entries` by them. Nil without a field.
+    var query: Binding<String>?
 
     /// Held Select, in seconds (the guide's hold).
     private static let holdDuration = 0.45
@@ -54,9 +59,18 @@ struct LiveTVGlassQuickMenu: View {
                     .offset(x: captionFrame.minX, y: captionFrame.minY)
             }
             ForEach(layout.entries) { entry in
-                if let frame = layout.frames[entry.id] {
+                if let frame = layout.frames[entry.id], entry.kind == .searchField, let query {
+                    LiveTVGlassQuickMenuSearchField(
+                        placeholder: entry.title, query: query, isFocused: focusedID == entry.id)
+                        .focused($focusedID, equals: entry.id)
+                        .disabled(movingID != nil)
+                        .accessibilityIdentifier("live-tv-filter-search")
+                        .frame(width: frame.width, height: frame.height)
+                        .offset(x: frame.minX, y: frame.minY)
+                } else if let frame = layout.frames[entry.id], entry.kind != .searchField {
                     Button { select(entry.id) } label: {
-                        LiveTVGlassQuickMenuLabel(entry: entry, isMoving: entry.id == movingID)
+                        LiveTVGlassQuickMenuLabel(
+                            entry: entry, isMoving: entry.id == movingID, highlight: query?.wrappedValue ?? "")
                     }
                     .buttonStyle(LiveTVGlassButtonStyle())
                     .focusEffectDisabled()
@@ -77,8 +91,9 @@ struct LiveTVGlassQuickMenu: View {
         .offset(y: -scroll)
         .frame(width: layout.width, height: height, alignment: .topLeading)
         .clipped()
-        .mask(alignment: .top) { fade(overflows: layout.contentHeight > height) }
-        .liveTVGlassSurface(cornerRadius: LiveTVGlassQuickMenuLayout.cornerRadius)
+        .mask(alignment: .top) { fade(overflows: layout.contentHeight > height, scrolled: scroll > 0) }
+        // Plain, bright Liquid Glass (no dark tint): over the guide with nothing playing, over the bare picture while one plays.
+        .liveTVGlassSurface(cornerRadius: LiveTVGlassQuickMenuLayout.cornerRadius, tinted: false)
         .animation(.easeOut(duration: 0.2), value: scroll)
         .focusSection()
         .onMoveCommand { direction in
@@ -90,9 +105,21 @@ struct LiveTVGlassQuickMenu: View {
             }
         }
         .onExitCommand {
-            TVBackConsumption.closePanel("quickMenu") { if movingID != nil { onEndMove?() } else { onClose() } }
+            TVBackConsumption.closePanel("quickMenu") {
+                if movingID != nil {
+                    onEndMove?()
+                } else if let field = layout.searchFieldID, focusedID != field {
+                    // Back from anywhere in a long list: to the top, where the search field is.
+                    focusedID = field
+                } else if let query, !query.wrappedValue.isEmpty {
+                    query.wrappedValue = ""
+                } else {
+                    onClose()
+                }
+            }
         }
         .onAppear { focusedID = initialFocusID ?? layout.initialFocusID }
+        .onDisappear { query?.wrappedValue = "" }
         .onChange(of: focusedID) { _, id in
             if let id { lastFocusedID = id }
         }
@@ -126,11 +153,15 @@ struct LiveTVGlassQuickMenu: View {
         }
     }
 
-    /// Fades the bottom 80 pt only when the list overflows.
+    /// Fades the bottom 80 pt only when the list overflows, and the top as much once it has scrolled.
     @ViewBuilder
-    private func fade(overflows: Bool) -> some View {
+    private func fade(overflows: Bool, scrolled: Bool) -> some View {
         if overflows {
             VStack(spacing: 0) {
+                if scrolled {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: LiveTVGlassListMetrics.bottomFade)
+                }
                 Rectangle().fill(.black)
                 LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
                     .frame(height: LiveTVGlassListMetrics.bottomFade)
@@ -158,9 +189,65 @@ struct LiveTVGlassQuickMenu: View {
     }
 }
 
+/// The list's search field: the magnifier, the words (or "Search 39 Smart Guides"), and the mic that says dictation works.
+/// Select opens the system keyboard; the words narrow the list as they are typed or said. The system field takes focus and
+/// opens the keyboard but draws nothing (its own platter would sit inside the row): the row is drawn here, like the others.
+private struct LiveTVGlassQuickMenuSearchField: View {
+    let placeholder: String
+    @Binding var query: String
+    let isFocused: Bool
+
+    private static let fontSize: CGFloat = 28
+    private static let glyphSize: CGFloat = (28 * 1.14).rounded()
+
+    var body: some View {
+        ZStack {
+            TextField(text: $query) { Text(verbatim: placeholder) }
+                .autocorrectionDisabled()
+                .focusEffectDisabled()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Kept in the focus engine and the accessibility tree, but not drawn.
+                .opacity(0.011)
+            HStack(spacing: 16) {
+                // The icon column of the rows that lead with one (New Smart Guide's plus).
+                LiveTVGlassQuickMenuGlyphView(glyph: .search, size: Self.glyphSize)
+                    .frame(width: (Self.fontSize * 1.14 * 1.2).rounded())
+                Group {
+                    if query.isEmpty {
+                        Text(verbatim: placeholder)
+                            .foregroundStyle(isFocused ? Color.black.opacity(0.45) : LiveTVGlassInk.menuTertiary)
+                    } else {
+                        Text(verbatim: query)
+                    }
+                }
+                .font(.system(size: Self.fontSize, weight: .medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "mic")
+                    .font(.system(size: 24, weight: .medium))
+                    .opacity(isFocused ? 0.55 : 0.5)
+                    .frame(width: 28)
+            }
+            .foregroundStyle(isFocused ? LiveTVGlassInk.menuFocusedInk : .white)
+            .padding(.horizontal, LiveTVGlassQuickMenuLayout.rowInset)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: (Self.fontSize * 0.6).rounded(), style: .continuous)
+                .fill(isFocused ? LiveTVGlassInk.menuFocusedFill : .clear)
+                .shadow(color: .black.opacity(isFocused ? 0.45 : 0), radius: 15, x: 0, y: 12)
+        }
+        .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+}
+
 private struct LiveTVGlassQuickMenuLabel: View {
     let entry: LiveTVGlassQuickMenuEntry
     var isMoving = false
+    /// The list's search words: where a row's name matches them, that part is bold and underlined.
+    var highlight = ""
     @Environment(\.isFocused) private var isFocused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var wiggles = false
@@ -190,6 +277,17 @@ private struct LiveTVGlassQuickMenuLabel: View {
     }
 
     private var isLarge: Bool { entry.kind != .facet }
+
+    /// `title` with the part matching `highlight` bold and underlined.
+    static func marked(_ title: String, highlight: String) -> AttributedString {
+        var text = AttributedString(title)
+        let words = highlight.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty,
+              let range = text.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) else { return text }
+        text[range].inlinePresentationIntent = .stronglyEmphasized
+        text[range].underlineStyle = .single
+        return text
+    }
     /// New Smart Guide, Set Up My Channels and Search lead with their glyph (the plus, the sliders, the magnifier); the filters
     /// lead with their name.
     private var leadsWithGlyph: Bool { entry.kind == .newFilter || entry.kind == .setUpMyChannels || entry.kind == .search }
@@ -215,7 +313,7 @@ private struct LiveTVGlassQuickMenuLabel: View {
                     .frame(width: (Self.rowFontSize * 1.14 * 1.2).rounded())
             }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(entry.title)
+                Text(Self.marked(entry.title, highlight: highlight))
                     .font(.system(size: fontSize, weight: isFocused ? .semibold : (isLarge ? .semibold : .medium)))
                     .foregroundStyle(isLarge || isFocused ? ink : ink.opacity(0.92))
                     .lineLimit(1)

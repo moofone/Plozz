@@ -19,6 +19,8 @@ enum LiveTVFilterListRow: Equatable {
     static let newFilterID = "newFilter"
     static let setUpMyChannelsID = "setUpMyChannels"
     static let searchID = "search"
+    /// The list's search field (not a row: it narrows the rows).
+    static let searchFieldID = "findSmartGuide"
     static let filterPrefix = "filter:"
     static let providerGroupPrefix = "group:"
 
@@ -72,16 +74,28 @@ enum LiveTVFilterList {
     static func entries(
         allowsManaging: Bool, myChannelsCount: Int, mergedTotal: Int, showsTotal: Bool,
         filters: [LiveTVFilterListFilter], selectedFilterID: String?, categoryIsSelected: Bool,
-        providerGroups: [LiveTVFilterListGroup]? = nil, selectedCategory: String? = nil, locale: Locale = .current
+        providerGroups: [LiveTVFilterListGroup]? = nil, selectedCategory: String? = nil, query: String = "",
+        locale: Locale = .current
     ) -> [LiveTVGlassQuickMenuEntry] {
         // The quick menu measures the same titles it draws.
         func title(_ copy: LocalizedStringResource) -> String { LiveTVDisplayText.resolve(copy, locale: locale) }
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The search field narrows My Channels and the Smart Guides (or the provider's groups) to the names that match.
+        func matches(_ entry: LiveTVGlassQuickMenuEntry) -> Bool {
+            guard !words.isEmpty, entry.kind == .myChannels || entry.kind == .favoriteFilter else { return true }
+            return entry.title.range(of: words, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) != nil
+        }
         var entries: [LiveTVGlassQuickMenuEntry]
         if allowsManaging {
-            entries = [LiveTVGlassQuickMenuEntry.myChannels(
+            let searchable = providerGroups?.count ?? filters.count
+            entries = [LiveTVGlassQuickMenuEntry(
+                id: LiveTVFilterListRow.searchFieldID, kind: .searchField,
+                title: providerGroups == nil ? title("Search \(searchable) Smart Guides") : title("Search \(searchable) Groups"),
+                glyph: .search)]
+            entries.append(LiveTVGlassQuickMenuEntry.myChannels(
                 id: LiveTVFilterListRow.myChannelsID, title: title("My Channels"), count: myChannelsCount,
                 mergedTotal: mergedTotal, showsTotal: showsTotal,
-                isSelected: !categoryIsSelected && selectedFilterID == nil)]
+                isSelected: !categoryIsSelected && selectedFilterID == nil))
             if let providerGroups {
                 entries += providerGroups.map { group in
                     LiveTVGlassQuickMenuEntry(
@@ -102,12 +116,13 @@ enum LiveTVFilterList {
             entries.append(.init(
                 id: LiveTVFilterListRow.setUpMyChannelsID, kind: .setUpMyChannels, title: title(LiveTVFilterOption.setUp.title),
                 glyph: .sliders))
+            entries = entries.filter(matches)
         } else {
             entries = [LiveTVGlassQuickMenuEntry(
                 id: LiveTVFilterListRow.myChannelsID, kind: .myChannels, title: title("Kids' Channels"),
                 count: LiveTVGlassFormatting.shortCount(myChannelsCount), isSelected: true)]
         }
-        entries.append(.init(id: LiveTVFilterListRow.searchID, kind: .search, title: title("Search"), glyph: .search))
+        // Search is beside the heading now, not a row of the list.
         return entries
     }
 

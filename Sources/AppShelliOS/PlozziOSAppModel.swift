@@ -750,7 +750,17 @@ final class PlozziOSAppModel {
                 }
             },
             makeActionConfirmation: { [unowned self] in self.makeLibraryActionFeedback() },
-            makeWatchlistFailureFeedback: { [unowned self] in self.makeLibraryActionFeedback(onCompletion: .error) }
+            makeWatchlistFailureFeedback: { [unowned self] in self.makeLibraryActionFeedback(onCompletion: .error) },
+            upgradeSearch: MediaUpgradeMenuRuntime(
+                seer: seerService,
+                accounts: accountsProviders,
+                preferredTarget: { [weak self] item in
+                    self?.settings.playback.settings.betterVersions.target(for: item.kind)
+                },
+                feedback: { [weak self] icon, text in
+                    self?.transientStatusPresenter.present(icon: icon, text: text)
+                }
+            )
         )
 
     /// Internal (not private) so the KeychainSync extension in another file can read
@@ -787,6 +797,7 @@ final class PlozziOSAppModel {
     @ObservationIgnored var universalWatchlistDestinationIDs:
         Set<WatchlistDestinationID> = []
     @ObservationIgnored var universalWatchlistRefreshGeneration: UInt64 = 0
+    @ObservationIgnored var nativeWatchlistRefreshInFlight: WatchlistReconciler?
     @ObservationIgnored var universalWatchlistNativeViewLoaded = false
     @ObservationIgnored var universalWatchlistProfileID: String?
     @ObservationIgnored var universalWatchlistRetryScheduler:
@@ -911,7 +922,8 @@ final class PlozziOSAppModel {
         let seerService = suppliedSeerService ?? SeerServiceFactory.make(
             connectionStore: HouseholdSeerConnectionStore(
                 secureStore: KeychainStore(service: "com.plozz.app.household")
-            )
+            ),
+            upgradeStore: KeychainStore(service: "com.plozz.app.arr-upgrades", userIndependent: false)
         )
         let trackerNamespace = profiles.activeNamespace
         TraktSharedRefreshBootstrap.install()
@@ -1133,6 +1145,10 @@ final class PlozziOSAppModel {
         SeerProfileAuthentication.configure(
             service: seerService, profiles: profiles, accounts: accountsProviders, plex: plexHomeUsers
         )
+        seerService.allowsUpgradeManagement = { [weak self] in
+            guard let self else { return false }
+            return isActiveProfileAuthorized && !managementRequiresParentalPIN
+        }
         Task {
             guard !isOfflineMode else { return }
             await seerService.refreshStatus()
@@ -1398,7 +1414,13 @@ final class PlozziOSAppModel {
             applicationIsActive = transition.isActive
             refreshTrackerHistoryAdmission()
             if !transition.isActive { portableCredentialPublisher.cancelPendingPublication() }
-            if transition.isActive { retryWatchOutboxIfAllowed() }
+            if transition.isActive {
+                retryWatchOutboxIfAllowed()
+                Task {
+                    guard applicationIsActive, allowsHomeContentAccess, !isChangingOfflineMode else { return }
+                    await refreshWatchlistOnRevisit()
+                }
+            }
         }
     }
 

@@ -3,11 +3,12 @@ import FeatureLiveTVCore
 import SwiftUI
 
 #if os(tvOS)
-/// What the tvOS search page shows. `guide` is the default: the guide, listing the channels that air a programme the search
+/// What the tvOS search looks in; each answers as a guide. `all` is the default: the channels that air a programme the search
 /// names within the chosen time (`LiveTVSearchGuide`), then the channels whose name matches, so a spoken request ("find
-/// channels with hockey", "smurfs now") answers without choosing a tab first. `all` lists the same answers as results.
+/// channels with hockey", "smurfs now") answers without choosing first. `channels` is only the name matches; `programs` only
+/// the channels airing a match.
 enum PrototypeSearchScope {
-    case guide, all, channels, programs
+    case all, channels, programs
 }
 #endif
 

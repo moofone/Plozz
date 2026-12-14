@@ -977,8 +977,18 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
         if suspended {
             if presentingUpNext { exitUpNext() }
             if presentingSkipButton { exitSkipButton() }
+            // A dismissed panel cannot hand focus back while its host is disabled.
+            // Release its ownership now, including the surface's Menu recognizer.
+            if focusContext == .controlBar { returnFocusToSurface() }
         }
         view.isUserInteractionEnabled = !suspended
+        #if os(tvOS)
+        playerInputView.allowsFocus = !suspended && focusContext == .surface
+        if !suspended {
+            setNeedsFocusUpdate()
+            updateFocusIfNeeded()
+        }
+        #endif
     }
 
     /// Returns focus to the scrub surface after the Up Next card is used,
@@ -1550,6 +1560,8 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
     @objc func handleMenu() {
         if model.isScrubbing {
             cancelScrub()
+        } else if model.betterVersions.isPromptVisible, !model.controlBarVisible, !model.betterVersions.isDialogPresented {
+            model.betterVersions.dismissAutomaticPrompt()
         } else if model.controlsVisible {
             hideControls()
         } else {
@@ -1596,6 +1608,11 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
         }
         if presentingUpNext, model.upNextActive {
             enterUpNext(stealFocus: true)
+            return
+        }
+        if model.betterVersions.isPromptVisible, !model.controlBarVisible, !model.betterVersions.isDialogPresented {
+            model.betterVersions.pauseCountdown()
+            model.betterVersions.isBannerFocused = true
             return
         }
         // Falls back to a plain transport flash when this source has no track

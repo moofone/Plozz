@@ -69,6 +69,17 @@ enum PrototypeGuideCellMetrics {
         return past <= tickWidth - labelWidth ? past : nil
     }
 
+    /// The gap the filter heading keeps before the second time label (1080p `ui` units).
+    static let rulerLabelGap: CGFloat = 24
+
+    /// Whether this time is the first one showing (its half hour holds the timeline's leading edge). It is left out: the filter
+    /// heading sits there, and the window's start is implied by the rows.
+    static func isLeadingRulerLabel(offset: CGFloat, tickX: CGFloat, tickWidth: CGFloat) -> Bool {
+        guard offset.isFinite, tickX.isFinite, tickWidth > 0 else { return false }
+        let edge = max(0, offset) + 0.5
+        return tickX <= edge && edge < tickX + tickWidth
+    }
+
     /// Room a ruler time ("12:30 PM", or "Mon 12:00 AM" at midnight scaled to fit) takes, inset included.
     static func rulerLabelWidth(fontSize: CGFloat) -> CGFloat { fontSize * 5.5 }
 

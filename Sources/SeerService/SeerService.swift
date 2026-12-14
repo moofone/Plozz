@@ -352,13 +352,30 @@ public final class SeerService {
 
     /// Uses only already known request preferences; rendering an owned title
     /// must not query either service. An unknown Best Available stays unknown.
-    public func upgradeQualityTarget(for item: MediaItem) -> MediaUpgradeQualityTarget? {
+    public func upgradeQualityTarget(
+        for item: MediaItem,
+        preferredTarget: BetterVersionQualityTarget? = nil
+    ) -> MediaUpgradeQualityTarget? {
         guard upgradeSearchProfile(for: item) != nil else { return nil }
         let isMovie = item.kind == .movie
+        let video: MediaRequestVideo = {
+            if let preferredTarget, preferredTarget.video != .bestAvailable {
+                return preferredTarget.video
+            }
+            return requestVideo(for: item)
+        }()
+        let audio: MediaRequestAudio = {
+            guard isMovie else { return .bestAvailable }
+            if let preferredTarget, preferredTarget.audio != .bestAvailable {
+                return preferredTarget.audio
+            }
+            return requestAudio(for: item)
+        }()
         return .init(
-            video: requestVideo(for: item),
-            audio: isMovie ? requestAudio(for: item) : .bestAvailable,
-            catalog: requestQualityCatalogs[isMovie ? "movie" : "tv"]
+            video: video,
+            audio: audio,
+            catalog: requestQualityCatalogs[isMovie ? "movie" : "tv"],
+            excludeDiscImages: preferredTarget?.excludeDiscImages ?? false
         )
     }
 
@@ -1094,12 +1111,17 @@ public final class SeerService {
 
     // MARK: - Request video
 
-    /// The default resolution for the active Plozz profile's requests.
+    /// The default resolution for the active Plozz profile's movie requests.
     public var requestVideoDefault: MediaRequestVideo {
         profileConnections.requestVideoDefault
     }
 
-    /// Saves the active Plozz profile's default request resolution. It never
+    /// The default resolution for the active Plozz profile's TV requests.
+    public var requestTVVideoDefault: MediaRequestVideo {
+        profileConnections.requestTVVideoDefault
+    }
+
+    /// Saves the active Plozz profile's default movie request resolution. It never
     /// changes the connection itself.
     public func setRequestVideoDefault(_ video: MediaRequestVideo, upgradeProfileID: String? = nil) throws {
         if let upgradeProfileID, upgradeSettingsProfileID != upgradeProfileID {
@@ -1113,6 +1135,19 @@ public final class SeerService {
         profileConnections = state
     }
 
+    /// Saves the active Plozz profile's default TV request resolution separately from movies.
+    public func setRequestTVVideoDefault(_ video: MediaRequestVideo, upgradeProfileID: String? = nil) throws {
+        if let upgradeProfileID, upgradeSettingsProfileID != upgradeProfileID {
+            throw ArrUpgradeFailure.unauthorized
+        }
+        synchronizeProfile()
+        guard let activeProfileID else { throw AppError.unauthorized }
+        var state = profileConnections
+        state.requestTVVideo = video.rawValue
+        try accountConnectionStore.save(state, profileID: activeProfileID)
+        profileConnections = state
+    }
+
     /// Picks the resolution for the next request of `item` only; `nil`
     /// returns to the profile default. Cleared once the request is sent.
     public func selectRequestVideo(_ video: MediaRequestVideo?, for item: MediaItem) {
@@ -1120,20 +1155,147 @@ public final class SeerService {
         requestVideoPicks[key] = video
     }
 
-    /// The resolution the next request of `item` asks for: its pick, else the default.
+    /// The resolution the next request of `item` asks for: its pick, else the per-kind default.
     public func requestVideo(for item: MediaItem) -> MediaRequestVideo {
-        requestQualityKey(for: item).flatMap { requestVideoPicks[$0] } ?? requestVideoDefault
+        requestQualityKey(for: item).flatMap { requestVideoPicks[$0] }
+            ?? profileConnections.requestVideoDefault(for: item.kind)
     }
 
-    /// The default Radarr server's quality profiles. `nil` when Seerr isn't
+    /// The default Radarr or Sonarr server's quality profiles. `nil` when Seerr isn't
     /// connected or the account can't choose a quality profile.
-    public func requestQualityCatalog() async -> MediaRequestQualityCatalog? {
+    public func requestQualityCatalog(for mediaType: String = "movie") async -> MediaRequestQualityCatalog? {
         synchronizeProfile()
         guard profileConnections.selected?.requiresRelink != true,
               case let .available(destinations) = await requestDestinations(
-            mediaType: "movie", config: config, revision: connectionRevision
+            mediaType: mediaType, config: config, revision: connectionRevision
         ), let server = destinations.first else { return nil }
         return server.qualityCatalog
+    }
+
+    /// Queries Seerr asynchronously during playback to see whether a better-quality request
+    /// option can be offered for `item` (resolving by TMDB ID or falling back to a title+year
+    /// search for IPTV / unmapped copies). Strictly fenced to the active profile and connection.
+    public func lookupBetterVersionOption(
+        for item: MediaItem,
+        target: BetterVersionQualityTarget,
+        replacesExisting: Bool
+    ) async -> BetterVersionRequestInput? {
+        synchronizeProfile()
+        let activeConfig = config
+        let activeRevision = connectionRevision
+        let generation = requestAuthorizationGeneration
+        guard Self.hasUsableEndpoint(activeConfig),
+              profileConnections.selected?.requiresRelink != true,
+              !refusesAdminRequests(),
+              !item.isExtra, !item.isTrailer, !item.isYouTubeTrailer, !item.isPersonalVideo
+        else { return nil }
+
+        let mediaType: String
+        switch item.kind {
+        case .movie: mediaType = "movie"
+        case .episode, .series, .season: mediaType = "tv"
+        default: return nil
+        }
+
+        let client = SeerClient(config: activeConfig, http: http)
+        var resolvedTMDBID: Int? = {
+            if mediaType == "movie" {
+                return SeerMapper.tmdbID(for: item)
+            }
+            if let seriesRaw = item.providerIDs["SeriesTmdb"] ?? item.providerIDs["seriesTmdb"],
+               let id = Int(seriesRaw), id > 0 {
+                return id
+            }
+            return item.kind == .series ? SeerMapper.tmdbID(for: item) : nil
+        }()
+
+        // Fall back to Seerr title search when the playing item (e.g. an IPTV movie) carries no TMDB ID.
+        if resolvedTMDBID == nil {
+            let queryTitle: String = {
+                if mediaType == "tv", let parent = item.parentTitle, !parent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return parent
+                }
+                return item.title
+            }()
+            let trimmed = queryTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               let page = try? await client.search(query: trimmed, page: 1) {
+                guard !Task.isCancelled,
+                      isCurrentRequestConfiguration(activeRevision, generation: generation),
+                      !refusesAdminRequests()
+                else { return nil }
+                let normalizedTarget = MediaItemIdentity.normalizedTitle(trimmed)
+                let matching = page.results.filter { result in
+                    guard result.mediaType == mediaType else { return false }
+                    let candidateTitle = result.title ?? result.name ?? ""
+                    guard MediaItemIdentity.normalizedTitle(candidateTitle) == normalizedTarget else { return false }
+                    if let expectedYear = item.productionYear {
+                        let dateStr = result.releaseDate ?? result.firstAirDate ?? ""
+                        if let year = Int(dateStr.prefix(4)), abs(year - expectedYear) > 1 {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                if matching.count == 1 {
+                    resolvedTMDBID = matching[0].id
+                }
+            }
+        }
+
+        guard let tmdbID = resolvedTMDBID, tmdbID > 0 else { return nil }
+        guard !Task.isCancelled,
+              isCurrentRequestConfiguration(activeRevision, generation: generation),
+              !refusesAdminRequests()
+        else { return nil }
+
+        let availability: MediaAvailabilityStatus
+        if let details = try? await client.mediaDetails(mediaType: mediaType, tmdbID: tmdbID) {
+            guard !Task.isCancelled,
+                  isCurrentRequestConfiguration(activeRevision, generation: generation),
+                  !refusesAdminRequests()
+            else { return nil }
+            availability = SeerMapper.requestAvailability(from: details).status
+        } else {
+            availability = .unknown
+        }
+
+        let serverName = profileConnections.selected?.name
+        return BetterVersionRequestInput(
+            channel: .seer(
+                tmdbID: tmdbID,
+                mediaType: mediaType,
+                serverName: serverName,
+                availability: availability
+            ),
+            video: target.video,
+            audio: mediaType == "movie" ? target.audio : .bestAvailable,
+            replacesExisting: replacesExisting
+        )
+    }
+
+    /// Submits a Seerr request for a better-version candidate using explicit video/audio targets.
+    @discardableResult
+    public func requestBetterVersion(
+        tmdbID: Int,
+        mediaType: String,
+        title: String,  // l10n:content — media title for request metadata
+        seasonNumber: Int?,
+        video: MediaRequestVideo,
+        audio: MediaRequestAudio
+    ) async -> SeerRequestOutcome {
+        let syntheticItem = MediaItem(
+            id: "seer-\(mediaType)-\(tmdbID)",
+            title: title,
+            kind: mediaType == "movie" ? .movie : .series,
+            providerIDs: ["Tmdb": String(tmdbID)]
+        )
+        selectRequestVideo(video, for: syntheticItem)
+        if mediaType == "movie" {
+            selectRequestAudio(audio, for: syntheticItem)
+        }
+        let seasons: [Int]? = mediaType == "tv" ? (seasonNumber.map { [$0] }) : nil
+        return await request(syntheticItem, seasons: seasons)
     }
 
     /// The audio formats the default Radarr server has a profile for at the

@@ -43,7 +43,7 @@ public struct LiveTVViewSettings: Equatable, Sendable {
     public var guideUpdateInterval: LiveTVGuideUpdateInterval
     /// What the guide's filter list offers: Smart Guides (the default) or the provider's groups.
     public var channelFilterStyle: LiveTVChannelFilterStyle
-    /// How the Apple TV guide draws programme titles: Normal (the default) or Dense.
+    /// How the Apple TV guide draws programme titles: Dense (the default: a short slot's title takes a second line) or Normal.
     public var guideDensity: LiveTVGuideDensity
 
     public init(
@@ -56,7 +56,7 @@ public struct LiveTVViewSettings: Equatable, Sendable {
         startsWithCategories: Bool = true,
         guideUpdateInterval: LiveTVGuideUpdateInterval = .twelveHours,
         channelFilterStyle: LiveTVChannelFilterStyle = .favouriteFilters,
-        guideDensity: LiveTVGuideDensity = .normal
+        guideDensity: LiveTVGuideDensity = .dense
     ) {
         self.channelFilterStyle = channelFilterStyle
         self.guideDensity = guideDensity

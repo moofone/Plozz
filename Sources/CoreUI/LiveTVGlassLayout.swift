@@ -87,7 +87,7 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
         rowHeight: 82, rowGap: 10, cellGap: 12, cellRadius: 24, rulerHeight: 52, rulerRowGap: 14, rulerFontSize: 22, plateWidth: 204,
         plateLeadingInset: 8, plateLogoTrailingInset: 30, cellFontSize: 28, windowMinutes: 120,
         leadingInset: sideMargin(trailingInset: 80, cellGap: 12), trailingInset: 80, heroBlockBottom: 330, heroBottomGap: 28,
-        headingLeadingX: sideMargin(trailingInset: 80, cellGap: 12) - 14,
+        headingLeadingX: sideMargin(trailingInset: 80, cellGap: 12) - 4,
         uiScale: 1, panelWidth: 600, panelMargin: 40, pixelScale: 1)
 
     /// How far the 4K hero, heading and guide sit below the mockup's `hb` (owner: the nine rows left too much empty screen under them).
@@ -96,8 +96,8 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
 
     /// The 4K guide layout in 1920×1080 pt (every 2560-space value × 0.75, and `z(n)` = round(n × 1.2) × 0.75):
     /// rowH 82 (tuned up from the mockup's 74 for one fewer visible row: 10 browsing / 9 on the playing sheet), rowGap 10, cg 10,
-    /// cellR 24, rulerH 50, plateW 202 + 8 (the mockup's 250 + 8, 48 narrower), numW 49, pPad 8, logoPad 22, fsCell 27, fsRuler 24, win 180,
-    /// LX = PX + cg (the rail is hidden, so both sides match), PX 96, hb z(330), gy − hb z(28), the heading at LX + pPad − z(22),
+    /// cellR 24, rulerH 72 (the mockup's 50, raised to the filter heading's height, which now sits at the start of the time row), plateW 202 + 8 (the mockup's 250 + 8, 48 narrower), numW 49, pPad 8, logoPad 22, fsCell 27, fsRuler 24, win 180,
+    /// LX = PX + cg (the rail is hidden, so both sides match), PX 96, hb z(330), gy − hb z(28), the heading at LX − 4 (its focused capsule stays inside the guide sheet),
     /// the panel 760 wide and 40 from the edges.
     public static let uhd4K: LiveTVGlassLayout = {
         let u = uhdScale
@@ -107,11 +107,11 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
         let leading = sideMargin(trailingInset: 96 * u, cellGap: 10 * u)
         return LiveTVGlassLayout(
             rowHeight: row, rowGap: 10 * u, cellGap: 10 * u, cellRadius: 24 * u,
-            rulerHeight: 50 * u, rulerRowGap: 14 * u, rulerFontSize: 24 * u, plateWidth: (202 + 8) * u,
+            rulerHeight: 72 * u, rulerRowGap: 14 * u, rulerFontSize: 24 * u, plateWidth: (202 + 8) * u,
             plateLeadingInset: 8 * u / referenceScale,
             plateLogoTrailingInset: 22 * u / referenceScale, cellFontSize: 28 * u, windowMinutes: 180,
             leadingInset: leading, trailingInset: 96 * u, heroBlockBottom: z(330) * u + uhdBlockDrop, heroBottomGap: z(28) * u,
-            headingLeadingX: leading + (8 - z(22)) * u,
+            headingLeadingX: leading - 4 * u,
             uiScale: uhdUIFactor * u, panelWidth: 760 * u, panelMargin: 40 * u, pixelScale: u)
     }()
 

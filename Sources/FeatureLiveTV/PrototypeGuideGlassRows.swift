@@ -44,6 +44,10 @@ struct PrototypeGuideGlassRowModel: Equatable {
     let reminders: Set<String>
     /// The programmes the open search names (`LiveTVSearchGuide`): their cells are marked.
     var searchMatches: Set<String> = []
+    /// A search guide is open: everything but its matches recedes (the other programmes and every channel logo).
+    var dimsUnmatched = false
+    /// The channel answers the search (it airs a match, or its name matches): its logo stays lit among the dimmed ones.
+    var channelMatches = false
     /// The rail or a focus handoff owns directional entry: only `returnTarget` may take focus.
     let gatesFocus: Bool
     let returnTarget: LiveTVGuideFocusTarget?
@@ -110,7 +114,8 @@ struct PrototypeGuideGlassRowModel: Equatable {
             && rowHeight == other.rowHeight && fontSize == other.fontSize && favorite == other.favorite
             && playing == other.playing && gapState == other.gapState && selectionAction == other.selectionAction
             && selectionMarked == other.selectionMarked && offersReminders == other.offersReminders
-            && reminders == other.reminders && searchMatches == other.searchMatches && plate == other.plate && animatesBars == other.animatesBars
+            && reminders == other.reminders && searchMatches == other.searchMatches
+            && dimsUnmatched == other.dimsUnmatched && channelMatches == other.channelMatches && plate == other.plate && animatesBars == other.animatesBars
             && isRightToLeft == other.isRightToLeft && locale == other.locale && timeZone == other.timeZone
             && calendar == other.calendar && titleLines == other.titleLines
     }
@@ -244,6 +249,15 @@ final class PrototypeGuideGlassRow {
     /// Called whenever the owning cell lays out: the timeline may have moved.
     func setOffset(_ value: CGFloat) {
         let changed = abs(value - offset) > 0.25
+        // Inside the timeline's animated shift, each cell's frame animates from where it is to its new cut. A cell
+        // narrowed to its minimum title width starts left of the visible edge, so the guide's square clip cut its rounded
+        // leading corners until the shift ended. Starting every cell at the visible edge keeps its own corners on screen.
+        if changed, UIView.inheritedAnimationDuration > 0, let model {
+            let from = offset
+            UIView.performWithoutAnimation {
+                for cell in shown.values { alignLeadToEdge(cell, model: model, at: from) }
+            }
+        }
         offset = value
         guard changed || window == nil else { return }
         // While the cells built already cover the screen, moving the window (building the cells further on, recycling
@@ -349,6 +363,16 @@ final class PrototypeGuideGlassRow {
     /// A cell that began before the visible edge starts at that edge instead (`PrototypeGuideCellMetrics.titleLead`
     /// of it is cut), so it keeps its title on screen and its rounded leading corners: the timeline clip would otherwise
     /// cut it flat. Set with the row's offset, so a timeline shift's animation carries the frame along with it.
+    /// The cell's frame from the visible edge at `edge` (no minimum title width), so no part of it sits under the clip.
+    private func alignLeadToEdge(_ cell: PrototypeGuideGlassCell, model: PrototypeGuideGlassRowModel, at edge: CGFloat) {
+        guard let slot = cell.slot else { return }
+        let full = frame(for: slot, model: model)
+        let cut = min(max(0, edge - model.x(slot.start)), full.width)
+        let visible = CGRect(x: model.isRightToLeft ? full.minX : full.minX + cut, y: full.minY,
+                             width: full.width - cut, height: full.height)
+        if cell.frame != visible { cell.frame = visible }
+    }
+
     private func updateLead(_ cell: PrototypeGuideGlassCell, model: PrototypeGuideGlassRowModel) {
         guard let slot = cell.slot else { return }
         let full = frame(for: slot, model: model)
@@ -813,13 +837,15 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let matched = isSearchMatch(model)
+        // In a search guide the matches are a little brighter and everything else recedes; no edge marks either.
+        let receded = model.dimsUnmatched && !matched
         backgroundColor = lit ? .white : UIColor.white.withAlphaComponent(
-            tone.fillOpacity + (matched ? PrototypeSearchGuideMark.extraFillOpacity : 0))
-        // A resting cell's glass edge; the white card has none. A programme the search names has a bright edge.
-        let rimWidth: CGFloat = lit ? 0 : (matched ? PrototypeSearchGuideMark.rimWidth : 1)
+            matched ? tone.fillOpacity + PrototypeSearchGuideMark.extraFillOpacity
+                : receded ? PrototypeSearchGuideMark.recededFillOpacity : tone.fillOpacity)
+        // A resting cell's glass edge; the white card has none, nor does a search guide's cell.
+        let rimWidth: CGFloat = lit || model.dimsUnmatched ? 0 : 1
         if layer.borderWidth != rimWidth { layer.borderWidth = rimWidth }
-        let rim = UIColor.white.withAlphaComponent(
-            matched ? PrototypeSearchGuideMark.rimOpacity : PrototypePlayingGlass.cellRimOpacity).cgColor
+        let rim = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
         if layer.borderColor != rim { layer.borderColor = rim }
         if lit && tone == .onNow {
             if track == nil {
@@ -835,7 +861,9 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         }
         let weight: UIFont.Weight = lit && isProgram ? .semibold : .medium
         Self.setFont(Self.font(model.fontSize, weight), on: title)
-        let ink = Self.ink(tone: tone, lit: lit, idleEvent: !isProgram && model.isIdleEvent)
+        let ink = !lit && receded ? UIColor.white.withAlphaComponent(PrototypeSearchGuideMark.recededInkOpacity)
+            : !lit && matched ? UIColor.white
+            : Self.ink(tone: tone, lit: lit, idleEvent: !isProgram && model.isIdleEvent)
         if title.textColor != ink { title.textColor = ink }
         if let loopTag {
             let tagInk = ink.withAlphaComponent(ink.cgColor.alpha * 0.7)
@@ -1567,6 +1595,12 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         backgroundColor = lit ? UIColor.white.withAlphaComponent(PrototypePlayingGlass.focusedPlateFillOpacity) : .clear
+        // A search guide dims the logos of channels with no match; a channel with one, or focus, keeps it lit.
+        let markAlpha: CGFloat = model?.dimsUnmatched == true && model?.channelMatches != true && !lit
+            ? PrototypeSearchGuideMark.recededLogoOpacity : 1
+        for view in [logo, name, nameBadge, glyph].compactMap({ $0 }) as [UIView] where view.alpha != markAlpha {
+            view.alpha = markAlpha
+        }
         CATransaction.commit()
     }
 

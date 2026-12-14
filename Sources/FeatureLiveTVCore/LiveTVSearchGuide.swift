@@ -20,6 +20,12 @@ public struct LiveTVSearchGuide: Equatable, Sendable {
     public let programIDsByChannel: [String: Set<String>]
     /// The programmes have been found (false while the first search for these words runs).
     public let isComplete: Bool
+    /// The guide lists the channels whose name matches after those airing a match (search scope All); false lists only
+    /// the channels airing one (Programs).
+    public var includesNamedChannels = true
+    /// The channels whose name matched when the programmes were found, in guide order. Held with the answer, so the rows
+    /// change once, when an answer lands, not again with each word typed while it is searched.
+    public var namedChannelIDs: [String] = []
 
     /// Waiting for the first search for `query` in `window`.
     public init(pending query: String, window: LiveTVSearchWindow, interval: DateInterval) {

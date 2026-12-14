@@ -94,6 +94,10 @@ public final class ProfileSettingsModel {
     /// schedule. Scoped per profile (rebuilt on profile switch) like the theme;
     /// its overlay is installed at the app root in `RootView`.
     public private(set) var nightShiftModel: NightShiftSettingsModel
+    /// Profile-scoped store for deferred resume handoffs when requesting or
+    /// triggering a higher-quality replacement during playback. Rebuilt on
+    /// profile switch.
+    @ObservationIgnored public private(set) var betterVersionResumeStore: BetterVersionResumeStore
 
     /// True when settings models were injected by the caller (tests) and so must
     /// not be rebuilt on profile switch.
@@ -134,7 +138,8 @@ public final class ProfileSettingsModel {
         navigationStyleModel: NavigationStyleSettingsModel? = nil,
         transparencyModel: TransparencyPreferenceModel? = nil,
         heroSettingsModel: HeroSettingsModel? = nil,
-        nightShiftModel: NightShiftSettingsModel? = nil
+        nightShiftModel: NightShiftSettingsModel? = nil,
+        betterVersionResumeStore: BetterVersionResumeStore? = nil
     ) {
         // If the caller supplied any settings model, treat them all as injected
         // (test path) and don't rebuild them on profile switch. Otherwise build
@@ -150,7 +155,7 @@ public final class ProfileSettingsModel {
             || uiDensityModel != nil || cardStyleModel != nil
             || watchStatusIndicatorModel != nil || navigationStyleModel != nil
             || transparencyModel != nil || heroSettingsModel != nil
-            || nightShiftModel != nil
+            || nightShiftModel != nil || betterVersionResumeStore != nil
         self.usesInjectedModels = injected
         self.namespace = ns
         self.allowsDiscovery = allowsDiscovery
@@ -183,7 +188,8 @@ public final class ProfileSettingsModel {
             navigationStyleModel: navigationStyleModel,
             transparencyModel: transparencyModel,
             heroSettingsModel: heroSettingsModel,
-            nightShiftModel: nightShiftModel
+            nightShiftModel: nightShiftModel,
+            betterVersionResumeStore: betterVersionResumeStore
         )
         self.subtitleBehaviorModel = models.subtitleBehaviorModel
         self.subtitleStyleModel = models.subtitleStyleModel
@@ -207,6 +213,7 @@ public final class ProfileSettingsModel {
         self.navigationStyleModel = models.navigationStyleModel
         self.transparencyModel = models.transparencyModel
         self.nightShiftModel = models.nightShiftModel
+        self.betterVersionResumeStore = models.betterVersionResumeStore
     }
 
     /// Rebuilds the settings models scoped to the active profile's namespace.
@@ -238,6 +245,7 @@ public final class ProfileSettingsModel {
         navigationStyleModel = models.navigationStyleModel
         transparencyModel = models.transparencyModel
         nightShiftModel = models.nightShiftModel
+        betterVersionResumeStore = models.betterVersionResumeStore
     }
 
     /// Aggregate of the per-profile sub-models, used to funnel `init` and
@@ -262,6 +270,7 @@ public final class ProfileSettingsModel {
         var navigationStyleModel: NavigationStyleSettingsModel
         var transparencyModel: TransparencyPreferenceModel
         var nightShiftModel: NightShiftSettingsModel
+        var betterVersionResumeStore: BetterVersionResumeStore
     }
 
     private struct HeroModels {
@@ -299,7 +308,8 @@ public final class ProfileSettingsModel {
         navigationStyleModel: NavigationStyleSettingsModel? = nil,
         transparencyModel: TransparencyPreferenceModel? = nil,
         heroSettingsModel: HeroSettingsModel? = nil,
-        nightShiftModel: NightShiftSettingsModel? = nil
+        nightShiftModel: NightShiftSettingsModel? = nil,
+        betterVersionResumeStore: BetterVersionResumeStore? = nil
     ) -> Models {
         Models(
             appLanguageModel: appLanguageModel ?? AppLanguageSettingsModel(store: AppLanguageSettingsStore(namespace: ns)),
@@ -341,7 +351,8 @@ public final class ProfileSettingsModel {
                 librariesSnapshotStore: NavigationLibrariesSnapshotStore(namespace: ns)
             ),
             transparencyModel: transparencyModel ?? TransparencyPreferenceModel(store: TransparencyPreferenceStore(namespace: ns)),
-            nightShiftModel: nightShiftModel ?? NightShiftSettingsModel(store: NightShiftSettingsStore(namespace: ns))
+            nightShiftModel: nightShiftModel ?? NightShiftSettingsModel(store: NightShiftSettingsStore(namespace: ns)),
+            betterVersionResumeStore: betterVersionResumeStore ?? BetterVersionResumeStore(namespace: ns)
         )
     }
 }

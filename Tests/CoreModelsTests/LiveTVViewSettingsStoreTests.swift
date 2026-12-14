@@ -23,19 +23,19 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         XCTAssertTrue(settings.startsWithCategories)
         XCTAssertEqual(settings.guideUpdateInterval, .twelveHours)
         XCTAssertEqual(settings.channelFilterStyle, .favouriteFilters, "Smart Guides are the default")
-        XCTAssertEqual(settings.guideDensity, .normal, "The guide keeps its usual look until Dense is chosen")
+        XCTAssertEqual(settings.guideDensity, .dense, "Dense is the default: a short slot's title takes a second line")
     }
 
     func testGuideDensityPersistsForEachProfileAndIgnoresUnknownValues() {
         let defaults = makeDefaults()
         let store = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a")
         var settings = store.load()
-        settings.guideDensity = .dense
+        settings.guideDensity = .normal
         store.save(settings)
-        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDensity, .dense)
-        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-b").load().guideDensity, .normal)
-        defaults.set("compact", forKey: SettingsKey.scoped(LiveTVViewSettingsStore.guideDensityKey, namespace: "profile-a"))
         XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDensity, .normal)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-b").load().guideDensity, .dense)
+        defaults.set("compact", forKey: SettingsKey.scoped(LiveTVViewSettingsStore.guideDensityKey, namespace: "profile-a"))
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDensity, .dense)
     }
 
     func testChannelFilterStylePersistsForEachProfileAndIgnoresUnknownValues() {

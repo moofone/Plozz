@@ -16,7 +16,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         let l = LiveTVGlassLayout.uhd4K
         let table: [(String, CGFloat, CGFloat)] = [
             ("rowH", l.rowHeight, 82), ("rowGap", l.rowGap, 10), ("cg", l.cellGap, 10), ("cellR", l.cellRadius, 24),
-            ("rulerH", l.rulerHeight, 50), ("ruler to first row", l.rulerRowGap, 14), ("plateW (+8, as appleScreen)", l.plateWidth, 202 + 8),
+            ("rulerH (the mockup's 50, raised to hold the filter heading)", l.rulerHeight, 72), ("ruler to first row", l.rulerRowGap, 14), ("plateW (+8, as appleScreen)", l.plateWidth, 202 + 8),
             ("fsCell", l.cellFontSize, 28), ("fsRuler", l.rulerFontSize, 24)]
         for (name, value, mockup) in table { XCTAssertEqual(value, mockup * u, accuracy: 0.001, name) }
         // The plate scales its parts by rowHeight / 82, so the reference values give pPad 8 and logoPad 22 once scaled.
@@ -33,7 +33,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         XCTAssertEqual(l.trailingInset, 96 * u, accuracy: 0.001, "PX")
         XCTAssertEqual(l.heroBlockBottom, z(330) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "hb, lowered by the block drop")
         XCTAssertEqual(l.guideTop, (z(330) + z(28)) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "gy")
-        XCTAssertEqual(l.headingLeadingX, (96 + 10 + 8 - z(22)) * u, accuracy: 0.001, "heading")
+        XCTAssertEqual(l.headingLeadingX, (96 + 10 - 4) * u, accuracy: 0.001, "heading, inside the guide sheet")
         XCTAssertEqual(l.panelWidth, 760 * u, accuracy: 0.001)
         XCTAssertEqual(l.panelMargin, 40 * u, accuracy: 0.001)
         XCTAssertEqual(l.uiScale, 1.2 * u, accuracy: 0.0001)
@@ -42,7 +42,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         XCTAssertEqual(l.ui(52), z(52) * u, accuracy: 0.5, "hero title")
         let hd = LiveTVGlassLayout.hd1080
         XCTAssertEqual([hd.leadingInset, hd.trailingInset, hd.guideTop, hd.headingLeadingX, hd.panelWidth, hd.panelMargin, hd.uiScale],
-                       [92, 80, 358, 78, 600, 40, 1])
+                       [92, 80, 358, 88, 600, 40, 1])
     }
 
     func testChooserPicksUHDFromThe3840By2160Mode() {
