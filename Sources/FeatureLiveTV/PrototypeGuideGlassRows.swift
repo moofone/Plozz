@@ -847,14 +847,18 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         if layer.borderWidth != rimWidth { layer.borderWidth = rimWidth }
         let rim = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
         if layer.borderColor != rim { layer.borderColor = rim }
-        if lit && tone == .onNow {
+        // What has aired of the programme on now: black 10% on the focus card, a white wash at rest (the old UIKit guide's).
+        if tone == .onNow && (lit || !receded) {
             if track == nil {
                 let fill = UIView()
                 fill.isUserInteractionEnabled = false
-                fill.backgroundColor = UIColor.black.withAlphaComponent(PrototypePlayingGlass.focusedTrackOpacity)
                 insertSubview(fill, belowSubview: title)
                 track = fill
             }
+            let wash = lit ? UIColor.black.withAlphaComponent(PrototypePlayingGlass.focusedTrackOpacity)
+                : UIColor.white.withAlphaComponent(UIAccessibility.isDarkerSystemColorsEnabled
+                    ? PrototypePlayingGlass.restingTrackOpacity * 2 : PrototypePlayingGlass.restingTrackOpacity)
+            if track?.backgroundColor != wash { track?.backgroundColor = wash }
             track?.isHidden = false
         } else {
             track?.isHidden = true

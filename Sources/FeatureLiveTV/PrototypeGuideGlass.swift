@@ -45,6 +45,11 @@ enum PrototypeGuideCellMetrics {
 
     /// Width of the progress track drawn inside a focused cell: `elapsed` points from the cell's leading edge, so its right edge is
     /// where "now" is. The cell does not scale on focus.
+    /// The ruler's now triangle, sized from the ruler's type (20 x 12 at the 1080p ruler's 22 pt).
+    static func nowMarkerSize(fontSize: CGFloat) -> CGSize {
+        CGSize(width: (fontSize * 0.9).rounded(), height: (fontSize * 0.55).rounded())
+    }
+
     static func elapsedFillWidth(elapsed: CGFloat, cellWidth: CGFloat) -> CGFloat {
         guard elapsed > 0, cellWidth > 0 else { return 0 }
         return min(elapsed, cellWidth)

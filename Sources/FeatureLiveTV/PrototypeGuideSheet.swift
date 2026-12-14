@@ -58,6 +58,8 @@ enum PrototypePlayingGlass {
     /// Focus is a solid white card with black ink; a finished programme's title is black at 45%, the played track black at 10%.
     static let focusedEndedInkOpacity = 0.45
     static let focusedTrackOpacity = 0.1
+    /// The aired part of a resting programme on now, over its 13% fill.
+    static let restingTrackOpacity = 0.08
     static let rulerInkOpacity = 0.6
     static let quietInkOpacity = 0.36
     static let heroMetaOpacity = 0.6

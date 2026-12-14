@@ -117,6 +117,9 @@ final class PrototypeGuideRulerView: UIView {
     private let maskRamp = CAGradientLayer()
     private var fadesLeading: Bool?
     private var laidOutSize: CGSize = .zero
+    /// The current time: a small triangle at the ruler's foot, pointing down at the rows. It lives on the plane, so
+    /// timeline moves carry it with the labels at no extra cost; only a new minute or layout places it again.
+    private let nowMarker = CAShapeLayer()
 
     init(offset: CGFloat) {
         self.offset = offset
@@ -125,6 +128,13 @@ final class PrototypeGuideRulerView: UIView {
         area.clipsToBounds = true
         addSubview(area)
         area.addSubview(plane)
+        nowMarker.fillColor = UIColor.white.cgColor
+        nowMarker.shadowColor = UIColor.black.cgColor
+        nowMarker.shadowOpacity = 0.5
+        nowMarker.shadowRadius = 1.5
+        nowMarker.shadowOffset = CGSize(width: 0, height: 1)
+        nowMarker.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull(), "hidden": NSNull()]
+        plane.layer.addSublayer(nowMarker)
         maskSolid.backgroundColor = UIColor.white.cgColor
         maskRamp.startPoint = CGPoint(x: 0, y: 0.5)
         maskRamp.endPoint = CGPoint(x: 1, y: 0.5)
@@ -212,6 +222,7 @@ final class PrototypeGuideRulerView: UIView {
             syncLabels(range: ticks(around: configuration.tickAnchor, live: offset), removing: animator == nil)
             if animator == nil { place(at: offset) } else { placeNew(at: offset) }
         }
+        placeNowMarker()
         updateFade(animated: false)
         updateDay()
     }
@@ -282,6 +293,32 @@ final class PrototypeGuideRulerView: UIView {
         label.frame = CGRect(x: labelX, y: 0, width: max(1, tw - inset), height: bounds.height)
         let isLeading = PrototypeGuideCellMetrics.isLeadingRulerLabel(offset: value, tickX: CGFloat(tick) * tw, tickWidth: tw)
         label.alpha = lead == nil || (isLeading && !configuration.showsLeadingLabel) ? 0 : 1
+    }
+
+    // MARK: Now
+
+    private func placeNowMarker() {
+        guard let configuration, tickWidth > 0, configuration.span > 0 else { nowMarker.isHidden = true; return }
+        let seconds = configuration.now.timeIntervalSince(configuration.start)
+        guard seconds >= 0, seconds <= configuration.span else { nowMarker.isHidden = true; return }
+        let size = PrototypeGuideCellMetrics.nowMarkerSize(fontSize: configuration.fontSize)
+        let along = CGFloat(seconds / 1_800) * tickWidth
+        let x = configuration.isRTL ? contentWidth - along : along
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if nowMarker.bounds.size != size {
+            let path = UIBezierPath()
+            path.move(to: .zero)
+            path.addLine(to: CGPoint(x: size.width, y: 0))
+            path.addLine(to: CGPoint(x: size.width / 2, y: size.height))
+            path.close()
+            nowMarker.bounds = CGRect(origin: .zero, size: size)
+            nowMarker.path = path.cgPath
+            nowMarker.shadowPath = path.cgPath
+        }
+        nowMarker.position = CGPoint(x: x, y: bounds.height - size.height / 2)
+        nowMarker.isHidden = false
+        CATransaction.commit()
     }
 
     // MARK: Labels
