@@ -37,14 +37,12 @@ public extension View {
                 Color.clear
                     .frame(width: bounds.width, height: bounds.height)
                     .allowsHitTesting(false)
-                    .resumePromptDialog(request: request, mediaItem: mediaItem, onChoose: onChoose)
+                    .modifier(ActionAwarePlaybackResumePrompt(request: request, mediaItem: mediaItem, onChoose: onChoose))
                     .position(x: bounds.midX, y: bounds.midY)
             }
         }
-        #elseif os(tvOS)
-        modifier(TVPlaybackResumePrompt(request: request, mediaItem: mediaItem, onChoose: onChoose))
         #else
-        resumePromptDialog(request: request, mediaItem: mediaItem, onChoose: onChoose)
+        modifier(ActionAwarePlaybackResumePrompt(request: request, mediaItem: mediaItem, onChoose: onChoose))
         #endif
     }
 
@@ -124,8 +122,7 @@ public extension View {
     }
 }
 
-#if os(tvOS)
-private struct TVPlaybackResumePrompt<Request>: ViewModifier {
+private struct ActionAwarePlaybackResumePrompt<Request>: ViewModifier {
     @Environment(\.mediaItemActionHandler) private var actions
     @Environment(\.mediaItemActionContext) private var context
     let request: Binding<Request?>
@@ -143,4 +140,3 @@ private struct TVPlaybackResumePrompt<Request>: ViewModifier {
         )
     }
 }
-#endif

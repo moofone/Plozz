@@ -10,13 +10,17 @@ public struct MediaUpgradeQualityTarget: Equatable, Sendable {
     /// `nil` when Best Available has no identifiable resolution.
     public let video: MediaRequestVideo?
     public let audio: MediaRequestAudio
+    /// When `true`, `.iso` / disc-image copies do not satisfy the quality target.
+    public let excludeDiscImages: Bool
 
     public init(
         video: MediaRequestVideo,
         audio: MediaRequestAudio,
-        catalog: MediaRequestQualityCatalog? = nil
+        catalog: MediaRequestQualityCatalog? = nil,
+        excludeDiscImages: Bool = false
     ) {
         self.audio = audio
+        self.excludeDiscImages = excludeDiscImages
         if video != .bestAvailable {
             self.video = video
         } else if let catalog {
@@ -68,9 +72,13 @@ public struct MediaUpgradeQualityTarget: Equatable, Sendable {
     /// resolution of one copy with the audio of another.
     public func assess<Copies: Sequence>(ofAccessibleCopies copies: Copies) -> Assessment
     where Copies.Element == MediaVersion {
-        guard video != nil || audio != .bestAvailable else { return .unknown }
+        guard video != nil || audio != .bestAvailable || excludeDiscImages else { return .unknown }
         var hasShortfall = false
         for copy in copies where !copy.isExternalSource && copy.externalLink == nil {
+            if excludeDiscImages && copy.isDiscImage {
+                hasShortfall = true
+                continue
+            }
             let rich = copy.sourceMetadata
             let flattened = copy.flattenedSourceMetadata
             let picture = assessVideo(rich?.video ?? flattened.video)

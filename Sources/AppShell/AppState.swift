@@ -479,7 +479,13 @@ public final class AppState {
             seedLegacyUniversalWatchlist: { [weak self] _ in
                 try? await self?.seedLegacyUniversalWatchlist()
             },
-            upgradeSearch: MediaUpgradeMenuRuntime(seer: seerService, accounts: accountsProviders) { [weak self] icon, text in
+            upgradeSearch: MediaUpgradeMenuRuntime(
+                seer: seerService,
+                accounts: accountsProviders,
+                preferredTarget: { [weak self] item in
+                    self?.profileSettings.playbackModel.settings.betterVersions.target(for: item.kind)
+                }
+            ) { [weak self] icon, text in
                 self?.transientStatusPresenter.present(icon: icon, text: text)
             }
         )

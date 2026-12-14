@@ -869,7 +869,7 @@ public struct RootView: View {
                         completeLibraryChannelPlayback: makeLibraryChannelCompletionHandler(
                             profileID: appState.profilesModel.activeProfileID
                         ),
-                        isLiveTVProfileAuthorized: { appState.isLiveTVProfileAuthorized },
+                        isLiveTVProfileAuthorized: { [appState] in appState.isLiveTVProfileAuthorized },
                         watchBridge: appState.makePlaybackWatchBridge(),
                         pendingWatchMutations: { await appState.pendingWatchMutations() },
                         appliedWatchRecency: { await appState.appliedWatchRecency() },

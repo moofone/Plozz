@@ -61,6 +61,9 @@ struct SeerConnectionsContent: View {
     /// The default Radarr server's quality profiles; `nil` until loaded or
     /// when the account can't choose a profile.
     @State private var qualityCatalog: MediaRequestQualityCatalog?
+    /// The default Sonarr server's quality profiles; `nil` until loaded or
+    /// when the account can't choose a profile.
+    @State private var tvQualityCatalog: MediaRequestQualityCatalog?
 
     var body: some View {
         if let message = seer.storageFailure {
@@ -135,10 +138,22 @@ struct SeerConnectionsContent: View {
                     ))
                 }
                 videoDefaultRow
+                tvVideoDefaultRow
+                if showsMovieVideoDefaultRow || showsTVVideoDefaultRow {
+                    Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
+                        .font(.footnote).plozzForeground(.secondary)
+                }
                 audioDefaultRow
                 if let error { Text(error).foregroundStyle(.red) }
             }
-            .task(id: seer.connectionRevision) { qualityCatalog = await seer.requestQualityCatalog() }
+            .task(id: seer.connectionRevision) {
+                async let movieCatalog = seer.requestQualityCatalog(for: "movie")
+                async let tvCatalog = seer.requestQualityCatalog(for: "tv")
+                let (loadedMovie, loadedTV) = await (movieCatalog, tvCatalog)
+                guard !Task.isCancelled else { return }
+                qualityCatalog = loadedMovie
+                tvQualityCatalog = loadedTV
+            }
         }
         if let profileID = seer.upgradeSettingsProfileID {
             ArrUpgradeSettings(seer: seer, profileID: profileID).id(profileID)
@@ -146,6 +161,7 @@ struct SeerConnectionsContent: View {
                ArrManager.allCases.contains(where: { seer.upgradeAddress(for: $0) != nil }) {
                 SettingsSectionGroup("Upgrade Comparison") {
                     videoDefaultPicker(choices: MediaRequestVideo.allCases, upgradeProfileID: profileID)
+                    tvVideoDefaultPicker(choices: MediaRequestVideo.allCases, upgradeProfileID: profileID)
                     Text("Choose a resolution to compare with your files. This does not change the manager’s quality profile.")
                         .font(.footnote).plozzForeground(.secondary)
                     if let error { Text(error).foregroundStyle(.red) }
@@ -153,6 +169,21 @@ struct SeerConnectionsContent: View {
             }
         }
     }
+
+    private var shownMovieVideoChoices: [MediaRequestVideo] {
+        let current = seer.requestVideoDefault
+        let choices = qualityCatalog?.videoChoices ?? [.bestAvailable]
+        return choices.contains(current) ? choices : choices + [current]
+    }
+
+    private var shownTVVideoChoices: [MediaRequestVideo] {
+        let current = seer.requestTVVideoDefault
+        let choices = tvQualityCatalog?.videoChoices ?? [.bestAvailable]
+        return choices.contains(current) ? choices : choices + [current]
+    }
+
+    private var showsMovieVideoDefaultRow: Bool { shownMovieVideoChoices.count > 1 }
+    private var showsTVVideoDefaultRow: Bool { shownTVVideoChoices.count > 1 }
 
     /// The audio movie requests ask for by default. Shown when Radarr has a
     /// profile for a specific format, or to undo a saved default.
@@ -163,8 +194,8 @@ struct SeerConnectionsContent: View {
             ?? [.bestAvailable]
         let shown = choices.contains(current) ? choices : choices + [current]
         if shown.count > 1 {
-            SettingsMenuRow(title: "Audio", value: current.displayTitle) {
-                Picker("Audio", selection: Binding(
+            SettingsMenuRow(title: "Movie audio", value: current.displayTitle) {
+                Picker("Movie audio", selection: Binding(
                     get: { current },
                     set: { audio in
                         do {
@@ -183,23 +214,27 @@ struct SeerConnectionsContent: View {
         }
     }
 
-    /// The resolution movie and series requests ask for by default. Shown when
+    /// The resolution movie requests ask for by default. Shown when
     /// Radarr has a profile for another resolution, or to undo a saved default.
     @ViewBuilder
     private var videoDefaultRow: some View {
-        let current = seer.requestVideoDefault
-        let choices = qualityCatalog?.videoChoices ?? [.bestAvailable]
-        let shown = choices.contains(current) ? choices : choices + [current]
-        if shown.count > 1 {
-            videoDefaultPicker(choices: shown)
-            Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
-                .font(.footnote).plozzForeground(.secondary)
+        if showsMovieVideoDefaultRow {
+            videoDefaultPicker(choices: shownMovieVideoChoices)
+        }
+    }
+
+    /// The resolution TV requests ask for by default. Shown when
+    /// Sonarr has a profile for another resolution, or to undo a saved default.
+    @ViewBuilder
+    private var tvVideoDefaultRow: some View {
+        if showsTVVideoDefaultRow {
+            tvVideoDefaultPicker(choices: shownTVVideoChoices)
         }
     }
 
     private func videoDefaultPicker(choices: [MediaRequestVideo], upgradeProfileID: String? = nil) -> some View {
-        SettingsMenuRow(title: "Video", value: seer.requestVideoDefault.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo)) {
-            Picker("Video", selection: Binding(
+        SettingsMenuRow(title: "Movie video", value: seer.requestVideoDefault.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo)) {
+            Picker("Movie video", selection: Binding(
                 get: { seer.requestVideoDefault },
                 set: { video in
                     do {
@@ -210,6 +245,24 @@ struct SeerConnectionsContent: View {
             )) {
                 ForEach(choices) { video in
                     video.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo).tag(video)
+                }
+            }
+        }
+    }
+
+    private func tvVideoDefaultPicker(choices: [MediaRequestVideo], upgradeProfileID: String? = nil) -> some View {
+        SettingsMenuRow(title: "TV video", value: seer.requestTVVideoDefault.displayTitle(defaultVideo: tvQualityCatalog?.bestAvailableVideo)) {
+            Picker("TV video", selection: Binding(
+                get: { seer.requestTVVideoDefault },
+                set: { video in
+                    do {
+                        try seer.setRequestTVVideoDefault(video, upgradeProfileID: upgradeProfileID)
+                        error = nil
+                    } catch { self.error = "Couldn’t save the Seerr preferences." }
+                }
+            )) {
+                ForEach(choices) { video in
+                    video.displayTitle(defaultVideo: tvQualityCatalog?.bestAvailableVideo).tag(video)
                 }
             }
         }
