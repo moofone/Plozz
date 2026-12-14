@@ -14,6 +14,8 @@ struct PrototypeGlassHeroInputs {
     var headingCount: String
     var isHeadingOpen: Bool
     var openHeading: () -> Void
+    /// Search beside the heading: opens the search page (channels and programmes, typed or dictated). Nil: no button.
+    var openSearch: (() -> Void)? = nil
     /// The guide's focus scope, and whether the heading is where focus returns when the tray closes.
     var focusScope: Namespace.ID?
     var prefersFocus = false
@@ -217,7 +219,8 @@ struct PrototypeGlassHero: View {
             hasChannel: channel != nil,
             showsMultiview: actions.showsMultiview && inputs.multiview != nil,
             primary: actions.primary,
-            watchIsEnabled: channel?.eventSlot?.isIdle != true)
+            watchIsEnabled: channel?.eventSlot?.isIdle != true,
+            showsSearch: inputs.openSearch != nil)
     }
 
     /// The hero column's stops of the menu row, after the heading: Watch, Multiview, Favourite, Info.
@@ -350,6 +353,9 @@ struct PrototypeGlassHeading: View {
     static let fontSize: CGFloat = 30
     /// The chevron's ink: darker than the hero's secondary words, so the name leads.
     static let chevronOpacity = 0.42
+    /// The channel count after the name: smaller, and as dim as the chevron.
+    static let countFontSize: CGFloat = 22
+    static let countGap: CGFloat = 6
     /// The focusable block: Watch's height, so it sits in the buttons' row.
     static let height = PrototypeGlassHero.buttonHeight
     static let chevronGap: CGFloat = 8
@@ -369,9 +375,19 @@ struct PrototypeGlassHeading: View {
     var items: [LiveTVMenuRowItem] = [.heading]
     @Environment(\.liveTVGlassLayout) private var glass
 
+    /// Search's gap after the heading: room for the focused capsule, which grows to the right (from its leading edge).
+    static let searchGap: CGFloat = 30
+
     var body: some View {
         PrototypeGuideMenuRowFocus(
-            content: PrototypeGlassHeadingButton(inputs: inputs, glass: glass).menuRowFocus(.heading, inputs.navigation),
+            content: HStack(spacing: glass.ui(Self.searchGap)) {
+                PrototypeGlassHeadingButton(inputs: inputs, glass: glass).menuRowFocus(.heading, inputs.navigation)
+                if let openSearch = inputs.openSearch {
+                    PrototypeGlassHeadingSearchButton(glass: glass, action: openSearch)
+                        .menuRowFocus(.search, inputs.navigation)
+                        .layoutPriority(1)
+                }
+            },
             navigation: inputs.navigation, items: items)
         .modifier(PrototypeGlassHeadingFocusPreference(scope: inputs.focusScope, prefers: inputs.prefersFocus))
     }
@@ -385,9 +401,17 @@ private struct PrototypeGlassHeadingButton: View {
         Button(action: inputs.openHeading) {
             // The name in bold, then the chevron. A long name ends in "…" before the second time label.
             HStack(spacing: glass.ui(PrototypeGlassHeading.chevronGap)) {
-                Text(verbatim: inputs.headingTitle)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HStack(alignment: .firstTextBaseline, spacing: glass.ui(PrototypeGlassHeading.countGap)) {
+                    Text(verbatim: inputs.headingTitle)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(verbatim: inputs.headingCount)
+                        .font(.system(size: glass.ui(PrototypeGlassHeading.countFontSize), weight: .medium))
+                        .monospacedDigit()
+                        .opacity(PrototypeGlassHeading.chevronOpacity)
+                        .fixedSize()
+                        .layoutPriority(1)
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: glass.ui(PrototypeGlassHeading.chevronSize), weight: .semibold))
                     .rotationEffect(.degrees(inputs.isHeadingOpen ? 180 : 0))
@@ -402,6 +426,34 @@ private struct PrototypeGlassHeadingButton: View {
         .accessibilityLabel(Text(verbatim: inputs.headingTitle))
         .accessibilityValue(Text("\(inputs.headingCount) channels"))
         .accessibilityIdentifier(LiveTVMenuRowItem.heading.accessibilityIdentifier)
+    }
+}
+
+/// Search beside the heading: the magnifier alone at rest, lifted onto the heading's capsule (here a circle) on focus.
+private struct PrototypeGlassHeadingSearchButton: View {
+    let glass: LiveTVGlassLayout
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Glyph(glass: glass)
+        }
+        .buttonStyle(PrototypeGlassHeadingStyle())
+        .accessibilityLabel(Text("Search"))
+        .accessibilityIdentifier(LiveTVMenuRowItem.search.accessibilityIdentifier)
+    }
+
+    /// The chevron's grey at rest, so the Smart Guide's name leads; full ink on focus.
+    private struct Glyph: View {
+        let glass: LiveTVGlassLayout
+        @Environment(\.isFocused) private var isFocused
+
+        var body: some View {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: glass.ui(26), weight: .semibold))
+                .opacity(isFocused ? 1 : PrototypeGlassHeading.chevronOpacity)
+                .frame(width: glass.ui(PrototypeGlassHeading.height), height: glass.ui(PrototypeGlassHeading.height))
+        }
     }
 }
 
@@ -563,31 +615,18 @@ private struct PrototypeGlassHeadingFocusPreference: ViewModifier {
 
 private struct PrototypeGlassHeadingStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
-    @Environment(\.plozzReduceTransparency) private var reduceTransparency
 
-    /// At rest the heading is text and its chevron only; focus lifts it onto a capsule of system glass. Reduce Transparency and
-    /// systems without Liquid Glass keep the solid white capsule with black ink.
-    private var focusUsesGlass: Bool {
-        guard !reduceTransparency else { return false }
-        if #available(tvOS 26.0, *) { return true }
-        return false
-    }
-
+    /// At rest the heading is text and its chevron only; focus lifts it onto Plozz's focus look, a white capsule with black ink.
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(isFocused && !focusUsesGlass ? Color.black : Color.white)
+            .foregroundStyle(isFocused ? Color.black : Color.white)
             .background {
-                if isFocused {
-                    // The buttons' shape: a capsule of their height.
-                    if focusUsesGlass, #available(tvOS 26.0, *) {
-                        Capsule().fill(.clear).glassEffect(.regular.tint(.white.opacity(0.12)), in: Capsule())
-                    } else {
-                        Capsule().fill(Color.white)
-                    }
-                }
+                // The buttons' shape: a capsule of their height.
+                if isFocused { Capsule().fill(Color.white) }
             }
             .shadow(color: .black.opacity(isFocused ? 0 : 0.45), radius: 10, y: 1)
-            .scaleEffect(isFocused ? 1.07 : 1)
+            // Grows from its leading edge: it sits just inside the guide sheet, which it must not cross.
+            .scaleEffect(isFocused ? 1.07 : 1, anchor: .leading)
             .animation(.easeOut(duration: 0.18), value: isFocused)
     }
 }

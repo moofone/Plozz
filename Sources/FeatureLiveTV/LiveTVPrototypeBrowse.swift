@@ -369,7 +369,8 @@ struct PrototypeBrowser: View {
                         isActive: sheetPlan == nil,
                         pitch: rowPitch(width: geometry.size.width),
                         gap: PrototypeLayout.rowGap,
-                        maxRows: PrototypeLayout.guideVisibleRows))
+                        // A short Smart Guide ends at its last row: the sheet behind follows, with no empty space under it.
+                        maxRows: max(1, min(PrototypeLayout.guideVisibleRows, model.guideRowIDs.count))))
                     .onChange(of: topRequest) { _, _ in
                         goToTop(scrollTo: nativeScroll.scrollTo, movesFocus: !railActive && topRequestMovesFocus)
                     }
@@ -1063,6 +1064,8 @@ struct PrototypeBrowser: View {
             offersReminders: onProgramRemind != nil,
             reminders: onProgramRemind == nil ? [] : model.reminders.programIDs(on: channel.id),
             searchMatches: model.searchGuideProgramIDs(on: channel.id),
+            dimsUnmatched: model.searchGuide?.isComplete == true,
+            channelMatches: model.searchGuideChannelMatches(channel.id),
             gatesFocus: gatesFocus,
             returnTarget: gatesFocus && returnTarget?.rowID == row ? returnTarget : nil,
             plate: PrototypeGuideGlassPlateModel(

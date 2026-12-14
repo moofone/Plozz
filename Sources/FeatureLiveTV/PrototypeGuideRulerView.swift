@@ -26,6 +26,7 @@ struct PrototypeGuideRuler: View {
     @Environment(\.timeZone) private var timeZone
     @Environment(\.prototypeGuideSheetPlan) private var sheetPlan
     @Environment(\.layoutDirection) private var direction
+    @Environment(\.liveTVRulerShowsLeadingTime) private var showsLeadingTime
     @ScaledMetric(relativeTo: .caption) private var scaledHeight: CGFloat = PrototypeLayout.rulerHeight
 
     var body: some View {
@@ -35,7 +36,7 @@ struct PrototypeGuideRuler: View {
                 start: start, now: now, width: width, tickAnchor: tickAnchor, span: span,
                 viewportSeconds: PrototypeLayout.viewportSeconds(for: width),
                 stationWidth: PrototypeLayout.stationWidth(for: width), columnGap: PrototypeLayout.columnGap,
-                fontSize: PrototypeLayout.rulerFontSize, showsDay: !isLoading,
+                fontSize: PrototypeLayout.rulerFontSize, showsDay: !isLoading, showsLeadingLabel: showsLeadingTime,
                 isRTL: direction == .rightToLeft, calendar: calendar, locale: locale, timeZone: timeZone,
                 dayInk: UIColor(palette.primaryText), dayFill: UIColor(palette.cardOpaqueSurface)))
             .frame(height: sheetPlan?.rulerHeight ?? scaledHeight)
@@ -84,6 +85,8 @@ final class PrototypeGuideRulerView: UIView {
         var columnGap: CGFloat
         var fontSize: CGFloat
         var showsDay: Bool
+        /// The label at the timeline's leading edge is drawn; otherwise it is left out where the Smart Guide's name sits.
+        var showsLeadingLabel = false
         var isRTL: Bool
         var calendar: Calendar
         var locale: Locale
@@ -278,7 +281,7 @@ final class PrototypeGuideRulerView: UIView {
         let labelX = configuration.isRTL ? cellX : cellX + inset
         label.frame = CGRect(x: labelX, y: 0, width: max(1, tw - inset), height: bounds.height)
         let isLeading = PrototypeGuideCellMetrics.isLeadingRulerLabel(offset: value, tickX: CGFloat(tick) * tw, tickWidth: tw)
-        label.alpha = lead == nil || isLeading ? 0 : 1
+        label.alpha = lead == nil || (isLeading && !configuration.showsLeadingLabel) ? 0 : 1
     }
 
     // MARK: Labels

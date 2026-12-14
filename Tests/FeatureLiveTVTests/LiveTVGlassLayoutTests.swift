@@ -33,7 +33,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         XCTAssertEqual(l.trailingInset, 96 * u, accuracy: 0.001, "PX")
         XCTAssertEqual(l.heroBlockBottom, z(330) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "hb, lowered by the block drop")
         XCTAssertEqual(l.guideTop, (z(330) + z(28)) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "gy")
-        XCTAssertEqual(l.headingLeadingX, (96 + 10 + 8 - z(22)) * u, accuracy: 0.001, "heading")
+        XCTAssertEqual(l.headingLeadingX, (96 + 10 - 4) * u, accuracy: 0.001, "heading, inside the guide sheet")
         XCTAssertEqual(l.panelWidth, 760 * u, accuracy: 0.001)
         XCTAssertEqual(l.panelMargin, 40 * u, accuracy: 0.001)
         XCTAssertEqual(l.uiScale, 1.2 * u, accuracy: 0.0001)
@@ -42,7 +42,7 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         XCTAssertEqual(l.ui(52), z(52) * u, accuracy: 0.5, "hero title")
         let hd = LiveTVGlassLayout.hd1080
         XCTAssertEqual([hd.leadingInset, hd.trailingInset, hd.guideTop, hd.headingLeadingX, hd.panelWidth, hd.panelMargin, hd.uiScale],
-                       [92, 80, 358, 78, 600, 40, 1])
+                       [92, 80, 358, 88, 600, 40, 1])
     }
 
     func testChooserPicksUHDFromThe3840By2160Mode() {

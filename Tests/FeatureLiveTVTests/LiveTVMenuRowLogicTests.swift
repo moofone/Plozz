@@ -17,21 +17,25 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
             canOpenSidebar: canOpenSidebar)
     }
 
-    func testRowOrderIsHeadingWatchMultiviewFavouriteInfo() {
-        XCTAssertEqual(row().items, [.heading, .watch, .multiview, .favourite, .info])
+    func testRowOrderIsHeadingSearchWatchMultiviewFavouriteInfo() {
+        XCTAssertEqual(row().items, [.heading, .search, .watch, .multiview, .favourite, .info])
+        XCTAssertEqual(
+            Row.items(hasChannel: true, showsMultiview: true, primary: .watch(resumes: false), showsSearch: false),
+            [.heading, .watch, .multiview, .favourite, .info], "without Search the heading stands alone")
     }
 
     func testHiddenStopsAreNotInTheRow() {
-        XCTAssertEqual(row(showsMultiview: false).items, [.heading, .watch, .favourite, .info], "no Multiview")
-        XCTAssertEqual(row(primary: .none).items, [.heading, .multiview, .favourite, .info], "an ended programme has no Watch")
-        XCTAssertEqual(row(watchIsEnabled: false).items, [.heading, .multiview, .favourite, .info], "an idle event cannot be watched")
-        XCTAssertEqual(row(hasChannel: false).items, [.heading], "no channel, only the heading")
-        XCTAssertEqual(row(primary: .upcoming).items.prefix(2), [.heading, .watch], "a later programme is Watch Live")
+        XCTAssertEqual(row(showsMultiview: false).items, [.heading, .search, .watch, .favourite, .info], "no Multiview")
+        XCTAssertEqual(row(primary: .none).items, [.heading, .search, .multiview, .favourite, .info], "an ended programme has no Watch")
+        XCTAssertEqual(row(watchIsEnabled: false).items, [.heading, .search, .multiview, .favourite, .info], "an idle event cannot be watched")
+        XCTAssertEqual(row(hasChannel: false).items, [.heading, .search], "no channel, only the heading and Search")
+        XCTAssertEqual(row(primary: .upcoming).items.prefix(3), [.heading, .search, .watch], "a later programme is Watch Live")
     }
 
     func testR2R3RightAndLeftWalkTheRowAndRightOnInfoStays() {
         let row = row()
-        XCTAssertEqual(row.move(from: .heading, .trailing), .focus(.watch), "R3 the heading crosses to Watch")
+        XCTAssertEqual(row.move(from: .heading, .trailing), .focus(.search), "R3 the heading's Search is beside it")
+        XCTAssertEqual(row.move(from: .search, .trailing), .focus(.watch), "R3 Search crosses to Watch")
         XCTAssertEqual(row.move(from: .watch, .trailing), .focus(.multiview))
         XCTAssertEqual(row.move(from: .multiview, .trailing), .focus(.favourite))
         XCTAssertEqual(row.move(from: .favourite, .trailing), .focus(.info))
@@ -39,7 +43,8 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
         XCTAssertEqual(row.move(from: .info, .leading), .focus(.favourite))
         XCTAssertEqual(row.move(from: .favourite, .leading), .focus(.multiview))
         XCTAssertEqual(row.move(from: .multiview, .leading), .focus(.watch))
-        XCTAssertEqual(row.move(from: .watch, .leading), .focus(.heading), "R3 Left from Watch is the heading")
+        XCTAssertEqual(row.move(from: .watch, .leading), .focus(.search), "R3 Left from Watch is Search")
+        XCTAssertEqual(row.move(from: .search, .leading), .focus(.heading))
     }
 
     func testR2R3SkipHiddenStopsInBothDirections() {
@@ -47,13 +52,13 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
         XCTAssertEqual(noMultiview.move(from: .watch, .trailing), .focus(.favourite))
         XCTAssertEqual(noMultiview.move(from: .favourite, .leading), .focus(.watch))
         let noWatch = row(primary: .none)
-        XCTAssertEqual(noWatch.move(from: .heading, .trailing), .focus(.multiview), "R3 the first visible hero button")
-        XCTAssertEqual(noWatch.move(from: .multiview, .leading), .focus(.heading))
+        XCTAssertEqual(noWatch.move(from: .search, .trailing), .focus(.multiview), "R3 the first visible hero button")
+        XCTAssertEqual(noWatch.move(from: .multiview, .leading), .focus(.search))
         let neither = row(showsMultiview: false, primary: .none)
-        XCTAssertEqual(neither.move(from: .heading, .trailing), .focus(.favourite))
-        XCTAssertEqual(neither.move(from: .favourite, .leading), .focus(.heading))
+        XCTAssertEqual(neither.move(from: .search, .trailing), .focus(.favourite))
+        XCTAssertEqual(neither.move(from: .favourite, .leading), .focus(.search))
         let alone = row(hasChannel: false)
-        XCTAssertEqual(alone.move(from: .heading, .trailing), .stay, "no channel, nothing to cross to")
+        XCTAssertEqual(alone.move(from: .search, .trailing), .stay, "no channel, nothing to cross to")
     }
 
     func testR1LeftFromTheHeadingOpensTheSidebarOnlyWhenThereIsOne() {
@@ -66,15 +71,19 @@ final class LiveTVMenuRowLogicTests: XCTestCase {
         for item in row.items { XCTAssertEqual(row.move(from: item, .down), .returnToGuide, "\(item)") }
     }
 
-    func testR5UpFromTheHeadingGoesToWatchAndDoesNothingOnTheHerosButtons() {
+    func testR5UpFromTheHeadingOrSearchGoesToWatchAndDoesNothingOnTheHerosButtons() {
         let row = row()
-        // The heading sits on the guide's time row, below and left of the hero: Up reaches Watch, as Right does.
+        // The heading and Search sit on the guide's time row, below and left of the hero: Up reaches Watch.
         XCTAssertEqual(row.move(from: .heading, .up), .focus(.watch))
-        XCTAssertEqual(row.move(from: .heading, .up), row.move(from: .heading, .trailing))
-        for item in row.items where item != .heading { XCTAssertEqual(row.move(from: item, .up), .stay, "\(item)") }
-        // Alone (no channel), Up from the heading has nowhere to go.
-        let alone = LiveTVMenuRowNavigation(items: [.heading], canOpenSidebar: true)
+        XCTAssertEqual(row.move(from: .search, .up), .focus(.watch))
+        for item in row.items where item != .heading && item != .search {
+            XCTAssertEqual(row.move(from: item, .up), .stay, "\(item)")
+        }
+        XCTAssertEqual(row(primary: .none).move(from: .heading, .up), .focus(.multiview), "no Watch: the first hero button")
+        // Alone (no channel), Up has nowhere to go.
+        let alone = LiveTVMenuRowNavigation(items: [.heading, .search], canOpenSidebar: true)
         XCTAssertEqual(alone.move(from: .heading, .up), .stay)
+        XCTAssertEqual(alone.move(from: .search, .up), .stay)
     }
 
     func testAStopOutsideTheRowIsLeftToTheFocusEngine() {

@@ -486,6 +486,15 @@ public final class LiveTVPrototypeModel {
         }
     }
 
+    /// Search is open: it looks in all of My Channels, whatever Smart Guide is open. The Smart Guide stays selected (and
+    /// saved), so closing search returns to it without choosing it again.
+    public var searchesMyChannels = false {
+        didSet {
+            guard searchesMyChannels != oldValue, favoriteFilters.selectedFilterID != nil else { return }
+            refreshVisibleChannels()
+        }
+    }
+
     /// Whether the guide opens with a Recently watched row. Recents are still
     /// recorded while it is off, so turning it back on restores the row.
     public var showsRecentChannels = true {
@@ -2466,7 +2475,7 @@ public final class LiveTVPrototypeModel {
         if searchIndex == nil, !query.isEmpty || sort == .name { searchIndex = SearchIndex(channels) }
         filteredCatalog = Self.filteredCatalog(
             channels: channels, searchIndex: searchIndex, filter: browseFilter, hidden: effectiveHiddenChannelIDs, favoriteIDs: favoriteIDs,
-            tagMembers: favoriteFilters.selectedMembers(
+            tagMembers: searchesMyChannels ? nil : favoriteFilters.selectedMembers(
                 channels: channels, live: LiveTVLiveTagMembers(favouriteIDs: favoriteIDs, recentIDs: Set(recentChannelIDs))),
             categories: categories, categoryIndices: categoryChannelIndices, previous: filteredCatalog,
             refreshCategoryCounts: refreshCategoryCounts, hasGuide: { hasGuide(for: $0) }
@@ -2860,8 +2869,8 @@ public final class LiveTVPrototypeModel {
         ))
     }
 
-    /// The guide a search shows (`LiveTVSearchGuide`), while one is open: its channels airing a match, then the channels
-    /// whose name matches. Recents and favourites are not repeated above them. Nil leaves the ordinary guide.
+    /// The guide a search shows (`LiveTVSearchGuide`), while one is open: its channels airing a match, then (unless it leaves
+    /// them out) the channels whose name matches. Recents and favourites are not repeated above them. Nil leaves the ordinary guide.
     public var searchGuide: LiveTVSearchGuide? { searchGuideState.guide }
     private let searchGuideState = LiveTVSearchGuideState()
 
@@ -2869,6 +2878,13 @@ public final class LiveTVPrototypeModel {
         guard guide != searchGuide else { return }
         searchGuideState.guide = guide
         refreshGuideChannels()
+    }
+
+    /// Whether the open search answers with `channelID`: it airs a match, or (scope All) its name matches.
+    public func searchGuideChannelMatches(_ channelID: String) -> Bool {
+        guard let searchGuide else { return false }
+        return !searchGuide.programIDs(on: channelID).isEmpty
+            || guideEntries[LiveTVGuideRowID(channelID: channelID, section: .channels)] != nil
     }
 
     /// The programmes the open search marks on `channelID`.
@@ -2884,7 +2900,9 @@ public final class LiveTVPrototypeModel {
         let airing = guide.ordered(byLineup: { channels.ordinals[$0] })
             .compactMap { id in hidden.contains(id) ? nil : channels[id] }
         let airingIDs = Set(airing.map(\.id))
-        let named = visible.filter { !airingIDs.contains($0.id) }
+        let named = guide.includesNamedChannels
+            ? guide.namedChannelIDs.compactMap { id in airingIDs.contains(id) || hidden.contains(id) ? nil : channels[id] }
+            : []
         var rows: [LiveTVGuideChannel] = []
         rows.reserveCapacity(airing.count + named.count)
         for (section, list) in [(LiveTVGuideSection.airing, airing), (.channels, named)] {

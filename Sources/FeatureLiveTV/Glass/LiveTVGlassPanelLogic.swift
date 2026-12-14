@@ -122,6 +122,8 @@ struct LiveTVGlassListMetrics: Equatable {
 
 /// What a quick-menu entry is. The menu draws only the entries it is given.
 enum LiveTVGlassQuickMenuKind: Equatable {
+    /// The list's own search field, first: typing (or dictating) narrows the rows below to the names that match.
+    case searchField
     /// Saved Smart Guide row (large).
     case favoriteFilter
     /// "New Smart Guide": a large row with a leading plus, after the filters.
@@ -236,6 +238,8 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
     static let captionFontSize: CGFloat = 24
     /// Bottom margin kept below the menu on screen.
     static let bottomMargin: CGFloat = 30
+    /// Space between the search field and the first row under it.
+    static let searchFieldGap: CGFloat = 8
 
     let width: CGFloat
     /// Height of everything; the sheet is `min(contentHeight, available)` and scrolls beyond that.
@@ -273,6 +277,10 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
         let width = tools.isEmpty ? max(Self.minWidth, headingWidth + 2 * pad) : max(Self.minWidth, headingWidth + 2 * pad, toolsWidth.rounded(.up))
         let inner = width - 2 * pad
 
+        for entry in supplied where entry.kind == .searchField {
+            row(entry, height: Self.largeRowHeight, width: inner)
+            y += Self.searchFieldGap
+        }
         for entry in supplied where entry.kind == .myChannels { row(entry, height: Self.largeRowHeight, width: inner) }
         for entry in supplied where entry.kind == .favoriteFilter { row(entry, height: Self.largeRowHeight, width: inner) }
         for entry in supplied where entry.kind == .facet { row(entry, height: Self.rowHeight, width: inner) }
@@ -309,7 +317,7 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
         self.dividerFrame = dividerFrame
         self.entries = order
         self.anchorID = order.first { $0.isSelected && $0.kind != .tool && $0.kind != .facet }?.id
-            ?? order.first { $0.kind != .tool }?.id
+            ?? order.first { $0.kind != .tool && $0.kind != .searchField }?.id
     }
 
     /// The sheet's height when `available` is all the screen leaves below its top.
@@ -328,17 +336,22 @@ struct LiveTVGlassQuickMenuLayout: Equatable {
         return min(max(wanted, 0), contentHeight - height)
     }
 
-    /// The entry to focus first: the selected entry, else the first drawn.
+    /// The entry to focus first: the selected entry, else the first row (the search field only when there is nothing else).
     var initialFocusID: String? {
-        entries.first(where: \.isSelected)?.id ?? entries.first?.id
+        entries.first(where: \.isSelected)?.id ?? entries.first { $0.kind != .searchField }?.id ?? entries.first?.id
     }
 
+    /// The search field's entry, if the list has one.
+    var searchFieldID: String? { entries.first { $0.kind == .searchField }?.id }
+
     /// The heading pill's width as the guide draws it (name, chevron, padding), for sizing the sheet over it.
-    static func headingWidth(title: String) -> CGFloat {
+    static func headingWidth(title: String, count: String = "") -> CGFloat {
         #if os(tvOS)
-        // One line: the name, then the chevron.
+        // One line: the name, its count, then the chevron.
         let name = LiveTVGlassTextMeasure.width(title, size: PrototypeGlassHeading.fontSize, weight: .bold)
-        return (2 * PrototypeGlassHeading.horizontalPadding + name
+        let countWidth = count.isEmpty ? 0 : PrototypeGlassHeading.countGap
+            + LiveTVGlassTextMeasure.width(count, size: PrototypeGlassHeading.countFontSize, weight: .medium)
+        return (2 * PrototypeGlassHeading.horizontalPadding + name + countWidth
             + PrototypeGlassHeading.chevronGap + PrototypeGlassHeading.chevronSize).rounded(.up)
         #else
         (2 * 22 + LiveTVGlassTextMeasure.width(title, size: 28, bold: true) + 4 + 21).rounded(.up)

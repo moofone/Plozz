@@ -118,8 +118,18 @@ struct PrototypeGuideSheetPlan: Equatable {
         canvasWidth = canvas.width
         padding = PrototypePlayingGlass.sheetPadding * px
         rulerHeight = glass.rulerHeight - glass.ui(PrototypePlayingGlass.rulerShortening)
+        #if os(tvOS)
+        // The time row is centred on the Smart Guide heading at its start (placed the same playing or not), and the sheet's
+        // top clears the heading's focused capsule by `headingTopMargin`, as on the idle guide's sheet.
+        let headingCenter = PrototypeGlassHeading.centerY(glass)
+        let guideTop = headingCenter - rulerHeight / 2
+        let top = min(
+            guideTop - glass.ui(PrototypePlayingGlass.rulerInset),
+            headingCenter - glass.ui(PrototypeGlassHeading.height) / 2 - glass.ui(PrototypePlayingGlass.headingTopMargin))
+        #else
         let top = glass.heroBlockBottom + glass.heroBottomGap + glass.ui(12)
         let guideTop = top + glass.ui(PrototypePlayingGlass.rulerInset)
+        #endif
         rowsTop = guideTop + rulerHeight + glass.rulerRowGap
         let per = (rowHeight.map { PrototypeLayout.pixelAligned($0, scale: displayScale) } ?? glass.rowHeight) + glass.rowGap
         rowPitch = per
@@ -150,13 +160,20 @@ extension EnvironmentValues {
 #if os(tvOS)
 struct IdleGuideBackdrop: View {
     var body: some View {
+        // More range than a mid-grey wash: two lighter bands, and pools that fall to true black between and around them.
         LinearGradient(
-            colors: [Color(white: 0.035), Color(white: 0.22), Color(white: 0.06),
-                     Color(white: 0.25), Color(white: 0.03)],
+            colors: [Color(white: 0.01), Color(white: 0.24), Color(white: 0.02),
+                     Color(white: 0.27), Color(white: 0.005)],
             startPoint: .topLeading, endPoint: .bottomTrailing
         )
         .overlay {
-            EllipticalGradient(colors: [.black.opacity(0.76), .clear], center: UnitPoint(x: 0.7, y: 0.3))
+            EllipticalGradient(colors: [.black.opacity(0.9), .clear], center: UnitPoint(x: 0.7, y: 0.3))
+            EllipticalGradient(colors: [.black.opacity(0.95), .black.opacity(0.6), .clear],
+                               center: UnitPoint(x: 0.06, y: 0.04), endRadiusFraction: 0.42)
+            EllipticalGradient(colors: [.black.opacity(0.92), .clear],
+                               center: UnitPoint(x: 0.42, y: 0.82), endRadiusFraction: 0.38)
+            EllipticalGradient(colors: [.black.opacity(0.85), .clear],
+                               center: UnitPoint(x: 0.97, y: 0.97), endRadiusFraction: 0.3)
             EllipticalGradient(colors: [.cyan.opacity(0.25), .clear],
                                center: UnitPoint(x: 0.99, y: 0.46), endRadiusFraction: 0.14)
             EllipticalGradient(colors: [.pink.opacity(0.18), .clear],
