@@ -797,6 +797,7 @@ final class PlozziOSAppModel {
     @ObservationIgnored var universalWatchlistDestinationIDs:
         Set<WatchlistDestinationID> = []
     @ObservationIgnored var universalWatchlistRefreshGeneration: UInt64 = 0
+    @ObservationIgnored var nativeWatchlistRefreshInFlight: WatchlistReconciler?
     @ObservationIgnored var universalWatchlistNativeViewLoaded = false
     @ObservationIgnored var universalWatchlistProfileID: String?
     @ObservationIgnored var universalWatchlistRetryScheduler:
@@ -1413,7 +1414,13 @@ final class PlozziOSAppModel {
             applicationIsActive = transition.isActive
             refreshTrackerHistoryAdmission()
             if !transition.isActive { portableCredentialPublisher.cancelPendingPublication() }
-            if transition.isActive { retryWatchOutboxIfAllowed() }
+            if transition.isActive {
+                retryWatchOutboxIfAllowed()
+                Task {
+                    guard applicationIsActive, allowsHomeContentAccess, !isChangingOfflineMode else { return }
+                    await refreshWatchlistOnRevisit()
+                }
+            }
         }
     }
 
