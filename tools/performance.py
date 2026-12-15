@@ -465,6 +465,14 @@ SCENARIOS = {
                      "cachedReads", "maximumCachedReadMicroseconds", "mainActorSamples",
                      "mainActorMaxDelayMicroseconds"],
     },
+    "m3u-public-playlists": {
+        "suite": "core", "target": "ProviderIPTVTests",
+        "test": "IPTVPublicPlaylistTests/testPerformanceFrozenPublicPlaylistParsing",
+        "file": "Tests/ProviderIPTVTests/IPTVPublicPlaylistTests.swift",
+        "description": "Parse all 2,190 frozen FAST entries ten times, separately as Data and a drained 16-KiB catalogue stream; no network or fixture I/O in timing.",
+        "reports": ["m3u-public-data", "m3u-public-catalog"],
+        "counters": ["records", "bytes", "playlists"],
+    },
     "catalog-import": {
         "suite": "core", "target": "ProviderIPTVTests",
         "test": "IPTVPerformanceProbeTests/testPerformanceCatalogImport",
