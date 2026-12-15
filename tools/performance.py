@@ -465,6 +465,14 @@ SCENARIOS = {
                      "cachedReads", "maximumCachedReadMicroseconds", "mainActorSamples",
                      "mainActorMaxDelayMicroseconds"],
     },
+    "xtream-private-live": {
+        "suite": "core", "explicitOnly": True, "target": "ProviderIPTVTests",
+        "test": "IPTVPrivateCorpusTests/testPerformancePrivateXtreamLive",
+        "file": "Tests/ProviderIPTVTests/IPTVPrivateCorpusTests.swift",
+        "description": "Offline private live-catalogue replay: stream/decode, cold import and 20 cached lineup reads; requires owner-only external captures.",
+        "reports": ["xtream-live-json", "xtream-live-import", "xtream-live-cached"],
+        "counters": ["channels", "records", "requests", "bytes"],
+    },
     "m3u-public-playlists": {
         "suite": "core", "target": "ProviderIPTVTests",
         "test": "IPTVPublicPlaylistTests/testPerformanceFrozenPublicPlaylistParsing",

@@ -3,6 +3,7 @@ import CoreNetworking
 import CryptoKit
 import Foundation
 @testable import ProviderIPTV
+@testable import TestSupportPerformance
 import XCTest
 
 /// Private exports are opt-in host files, never package resources or network sources.
@@ -26,6 +27,143 @@ final class IPTVPrivateCorpusTests: XCTestCase {
         } catch {
             // Decoder/transport error descriptions can contain private record values.
             XCTFail("Private corpus validation failed; error details withheld.")
+        }
+    }
+
+    @MainActor
+    func testPerformancePrivateXtreamLive() async throws {
+        try PerformanceProbe.requireEnabled()
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath()
+        let control = repository.appendingPathComponent(".build/iptv-private-corpus.json")
+        guard FileManager.default.fileExists(atPath: control.path) else {
+            throw XCTSkip("Private live benchmark requires an external capture.")
+        }
+        do {
+            let configuration = try JSONDecoder().decode(Control.self, from: Data(contentsOf: control))
+            let directory = URL(fileURLWithPath: configuration.directory).resolvingSymlinksInPath()
+            guard directory.path != repository.path, !directory.path.hasPrefix(repository.path + "/"),
+                  try permissions(directory) == 0o700 else { throw CocoaError(.fileReadNoPermission) }
+            let live = try privateData(directory.appendingPathComponent("get_live_streams.json"))
+            let categories = try privateData(directory.appendingPathComponent("get_live_categories.json"))
+            let oracle = try JSONDecoder().decode(
+                Oracle.self, from: privateData(directory.appendingPathComponent("expected-live.json"))
+            )
+            let expectedIDs = Set(oracle.records.map(\.id))
+            XCTAssertEqual(expectedIDs.count, oracle.sourceRecords)
+            XCTAssertEqual(oracle.excludedRecords, 0)
+            let chunks = stride(from: 0, to: live.count, by: 65_536).map {
+                live.subdata(in: $0..<min($0 + 65_536, live.count))
+            }
+            let auth = Data(#"{"user_info":{"auth":1,"status":"Active","allowed_output_formats":["ts"]}}"#.utf8)
+            IPTVFixture.state.reset()
+            defer { IPTVFixture.state.reset() }
+            IPTVFixture.state.handler = { request in
+                guard request.url?.host == "provider.test", request.url?.path == "/player_api.php" else {
+                    throw URLError(.unsupportedURL)
+                }
+                let action = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                    .queryItems?.first { $0.name == "action" }?.value
+                switch action {
+                case nil: return (200, [:], auth)
+                case "get_live_categories": return (200, [:], categories)
+                case "get_live_streams": return (200, [:], live)
+                default: throw URLError(.unsupportedURL)
+                }
+            }
+            try await PerformanceProbe.measure(self, scenario: "xtream-live-json") {
+                var parser = IPTVJSONArrayStream()
+                var count = 0
+                for chunk in chunks {
+                    // Match bounded transport chunks rather than retaining a whole
+                    // synchronous replay's autoreleased decoder intermediates.
+                    try autoreleasepool {
+                        try parser.append(chunk) { bytes in
+                            let object = try JSONDecoder().decode(IPTVObject.self, from: bytes)
+                            XCTAssertNotNil(object.text("stream_id"))
+                            count += 1
+                        }
+                    }
+                }
+                try parser.finish()
+                XCTAssertEqual(count, expectedIDs.count)
+                return ["channels": count, "records": count, "requests": 0, "bytes": live.count]
+            }
+            // A host-side bounded sampler can attribute the import without recording
+            // any private values. This marker contains only this test process's PID.
+            let marker = repository.appendingPathComponent(".build/xtream-profile-ready.json")
+            try JSONSerialization.data(withJSONObject: ["pid": ProcessInfo.processInfo.processIdentifier])
+                .write(to: marker, options: .atomic)
+            defer {
+                do { try FileManager.default.removeItem(at: marker) }
+                catch { XCTFail("Could not remove the owned profiling marker.") }
+            }
+            try await PerformanceProbe.measure(self, scenario: "xtream-live-import") {
+                let root = directory.appendingPathComponent("benchmark-" + UUID().uuidString)
+                try FileManager.default.createDirectory(
+                    at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+                )
+                defer {
+                    do { try FileManager.default.removeItem(at: root) }
+                    catch { XCTFail("Could not remove the owned benchmark catalogue.") }
+                }
+                let credential = try IPTVCredential(
+                    mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test")),
+                    username: "fixture", password: "fixture"
+                )
+                let requestsBefore = IPTVFixture.state.requests.count
+                let client = try IPTVClient(credential: credential, directory: root, configuration: IPTVFixture.configuration())
+                do {
+                    let channels = try await client.liveChannels()
+                    XCTAssertEqual(channels.count, expectedIDs.count)
+                    XCTAssertTrue(Set(channels.map(\.id)) == expectedIDs, "Live identities differ (values withheld)")
+                    await client.cancel()
+                    let requests = IPTVFixture.state.requests.count - requestsBefore
+                    XCTAssertEqual(requests, 3)
+                    return ["channels": channels.count, "records": channels.count,
+                            "requests": requests, "bytes": live.count + categories.count + auth.count]
+                } catch {
+                    await client.cancel()
+                    throw error
+                }
+            }
+            let root = directory.appendingPathComponent("benchmark-" + UUID().uuidString)
+            try FileManager.default.createDirectory(
+                at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+            )
+            defer {
+                do { try FileManager.default.removeItem(at: root) }
+                catch { XCTFail("Could not remove the owned cached-read catalogue.") }
+            }
+            let credential = try IPTVCredential(
+                mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test")),
+                username: "fixture", password: "fixture"
+            )
+            let client = try IPTVClient(credential: credential, directory: root, configuration: IPTVFixture.configuration())
+            do {
+                let verified = try await client.liveChannels()
+                XCTAssertTrue(Set(verified.map(\.id)) == expectedIDs, "Live identities differ (values withheld)")
+                try await PerformanceProbe.measure(self, scenario: "xtream-live-cached") {
+                    let requestsBefore = IPTVFixture.state.requests.count
+                    var records = 0
+                    for _ in 0..<20 {
+                        let channels = try await client.liveChannels()
+                        XCTAssertEqual(channels.count, expectedIDs.count)
+                        XCTAssertTrue(channels.first?.id == verified.first?.id && channels.last?.id == verified.last?.id)
+                        records += channels.count
+                    }
+                    let requests = IPTVFixture.state.requests.count - requestsBefore
+                    XCTAssertEqual(requests, 0)
+                    XCTAssertEqual(records, expectedIDs.count * 20)
+                    return ["channels": expectedIDs.count, "records": records, "requests": requests, "bytes": 0]
+                }
+                await client.cancel()
+            } catch {
+                await client.cancel()
+                throw error
+            }
+        } catch {
+            XCTFail("Private live benchmark failed; error details withheld.")
         }
     }
 

@@ -252,6 +252,16 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(phase=phase), self.assertRaises(performance.Failure):
                 performance.validate_report(incomplete, performance.SCENARIOS[name])
 
+    def test_private_xtream_benchmark_is_explicit_only(self):
+        name = "xtream-private-live"
+        self.assertEqual(performance.select(None, [name]), [name])
+        for suite in (None, "core", "all"):
+            self.assertNotIn(name, performance.select(suite, None))
+        reports = performance.expected_reports([name])
+        self.assertEqual(set(reports), {"xtream-live-json", "xtream-live-import", "xtream-live-cached"})
+        for spec in reports.values():
+            self.assertEqual(spec["counters"], ["channels", "records", "requests", "bytes"])
+
     def test_public_playlist_benchmark_requires_both_complete_parser_reports(self):
         name = "m3u-public-playlists"
         self.assertEqual(performance.select(None, [name]), [name])

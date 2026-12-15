@@ -10,7 +10,9 @@ struct IPTVJSONArrayStream {
     private var depth = 0
     private var quoted = false
     private var escaped = false
-    private var record = Data()
+    // Native byte storage avoids a Foundation Data mutation for every input byte.
+    // Materialize Data only at the complete-record boundary required by the decoder.
+    private var record: [UInt8] = []
     private let maximumRecordBytes = 8 * 1_024 * 1_024
 
     mutating func append(_ data: Data, consume: (Data) throws -> Void) throws {
@@ -47,7 +49,7 @@ struct IPTVJSONArrayStream {
             else if byte == 125 || byte == 93 {
                 depth -= 1
                 if depth == 0 {
-                    try consume(record)
+                    try consume(Data(record))
                     record.removeAll(keepingCapacity: true)
                     expectsValue = false
                     hasValue = true
