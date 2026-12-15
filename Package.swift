@@ -1118,7 +1118,8 @@ let package = Package(
         ),
         .testTarget(
             name: "ProviderIPTVTests",
-            dependencies: ["ProviderIPTV", "CoreModels", "CoreNetworking", "FeatureLiveTVCore", "TestSupportPerformance"]
+            dependencies: ["ProviderIPTV", "CoreModels", "CoreNetworking", "FeatureLiveTVCore", "TestSupportPerformance"],
+            resources: [.copy("Fixtures")]
         ),
         .testTarget(
             name: "ProviderPlexTests",
