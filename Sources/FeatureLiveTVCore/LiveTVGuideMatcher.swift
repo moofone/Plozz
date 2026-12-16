@@ -355,10 +355,12 @@ public struct LiveTVGuideMatcher: Sendable {
         var brands: [String: Set<URL>] = [:]
         var affiliates: [String: [URL: Set<String>]] = [:]
         var regional = LiveTVRegionalArtwork()
+        var markets = LiveTVMarketAffiliate.Index()
         var declaredBrands: [URL: Set<String>] = [:]
         for (id, url) in icons {
             let stem = LiveTVGuideStationIndex.stem(of: id)
             guard let country = stem.country, let key = LiveTVGuideStationIndex.key(of: stem.name) else { continue }
+            if country == "US" { markets.add(stem: stem.name, names: names[id] ?? [], icon: url) }
             for label in [stem.name] + (names[id] ?? []) {
                 if let title = artworkKey(label) { titles[country + title, default: []].insert(url) }
             }
@@ -387,6 +389,13 @@ public struct LiveTVGuideMatcher: Sendable {
         var classifier = LiveTVLineupClassifier()
         for row in channels where result[row.id] == nil {
             try Task.checkCancellation()
+            if let affiliate = LiveTVMarketAffiliate(row.name) {
+                if row.eventSlot == nil, let icon = markets.icon(for: affiliate),
+                   (declaredBrands[icon] ?? []).isSubset(of: [affiliate.network]) {
+                    result[row.id] = icon
+                }
+                continue
+            }
             guard let country = LiveTVGuideStationIndex.country(of: row, classifier: &classifier) else { continue }
             let label = row.name
             if let title = artworkKey(label), let candidates = titles[country + title] {

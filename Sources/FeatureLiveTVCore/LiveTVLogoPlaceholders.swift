@@ -42,6 +42,7 @@ public enum LiveTVLogoPlaceholders {
     // Don't depend on the city dictionary knowing every market. This grouping is for rejection
     // only: it neither supplies artwork nor changes identity keys used by the logo cache.
     private static func placeholderBrand(_ name: String) -> String {
+        if let affiliate = LiveTVMarketAffiliate(name) { return affiliate.network }
         let primary = LiveTVTMDbLogoMatcher.primaryKey(name)
         let words = LiveTVGuideStationIndex.words(of: primary)
         if words.count >= 2, let network = LiveTVCallSignData.networks[words[0]],

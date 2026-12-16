@@ -17,6 +17,36 @@ final class RegionalArtworkTests: XCTestCase {
         XCTAssertTrue(rejected(variants + ["US: NBC Sports", "US: NBC News"]))
     }
 
+    func testMarketRequiresPrimaryDialStationAndNetwork() throws {
+        let title = "CA: Los Angeles: Univision 34 KZZZ"
+        let affiliate = try XCTUnwrap(LiveTVMarketAffiliate(title))
+        var index = LiveTVMarketAffiliate.Index()
+        index.add(stem: "KZZZDT342", names: ["KZZZ HDTV Univision 34"], icon: second)
+        XCTAssertNil(index.icon(for: affiliate))
+        index.add(stem: "KZZZDT341", names: ["UNI (KZZZ) Los Angeles, CA"], icon: first)
+        XCTAssertEqual(index.icon(for: affiliate), first)
+        for mismatch in ["UniMás 34 KZZZ", "Univision 33 KZZZ", "Univision 34 KYYY"] {
+            let other = try XCTUnwrap(LiveTVMarketAffiliate("CA| Los Angeles| " + mismatch))
+            XCTAssertNil(index.icon(for: other))
+        }
+        for suffix in ["-CD", "-DT2", " +1", " Sports", " 2"] {
+            XCTAssertNil(LiveTVMarketAffiliate(title + suffix))
+        }
+        XCTAssertNil(LiveTVMarketAffiliate("CA: Toronto: Univision 34 KZZZ"))
+        index.add(stem: "KZZZ341", names: ["KZZZ HDTV Univision 34"], icon: second)
+        XCTAssertNil(index.icon(for: affiliate))
+    }
+
+    func testMarketPlaceholderGroupingKeepsNetworkConflicts() {
+        let names = ["CA: Fresno: UniMás 41 KAAA-DT", "CA| Sacramento| UniMás 33 KBBB", "CA: Los Angeles: UniMás 55 KCCC"]
+        func rejected(_ titles: [String]) -> Bool {
+            let entries = titles.map { (sourceID: "fixture", url: first, name: $0) }
+            return !LiveTVLogoPlaceholders.placeholders(in: entries).isEmpty
+        }
+        XCTAssertFalse(rejected(names))
+        XCTAssertTrue(rejected(names + ["NBC News", "ABC Sports"]))
+    }
+
     func testCanadianCityEditionsRequireLocalOrRepeatedBrandEvidence() {
         var index = LiveTVRegionalArtwork()
         index.addCanadianLabel("Fixture (CBLT) Toronto, ON", icon: first)
