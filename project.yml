@@ -869,6 +869,9 @@ targets:
     sources:
       - path: Tests/PlaybackPresentationSupport/FLACMusicPlaybackHostedTests.swift
       - path: Tests/FocusIntegrationTests
+      - path: Tests/EnginePlozzigenTests/Fixtures/LiveHDR
+        type: folder
+        buildPhase: resources
       - path: Tests/DiscoverPresentationSupport/SearchStudioFixture.swift
       - path: Tests/EnginePlozzigenTests/HLSSampleDecryptionTests.swift
       - path: Tests/PlaybackPresentationSupport/PlayerSongLayoutPreviewTests.swift

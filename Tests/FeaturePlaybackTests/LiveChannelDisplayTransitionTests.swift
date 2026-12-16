@@ -195,6 +195,30 @@ final class LiveChannelDisplayTransitionTests: XCTestCase {
         XCTAssertEqual(window.veilOpacity, 1, "Root continues to cover the HDMI handoff")
     }
 
+    func testHDRExitRestoresOutputWithFadesDisabled() async throws {
+        let settings = PlaybackSettings(fadeOnDynamicRangeChange: false, fadeOnFrameRateChange: false)
+        for range in [SourceDynamicRange.hdr10, .hlg, .dolbyVision] {
+            let transition = LiveChannelDisplayTransition()
+            defer { transition.reset() }
+            let playback = transition.beginPlayback(
+                isFullscreen: true, changesSource: false, range: range, settings: settings)
+            let prepared = await transition.preparePlayback(playback)
+            XCTAssertTrue(prepared)
+            transition.update(range: range, hasPresentedFrame: true, failed: false)
+
+            let kind = LiveChannelDisplayTransition.exitKind(range: range, settings: settings)
+            XCTAssertNil(kind, "Fade preferences affect the veil, not output restoration.")
+            let exit = try XCTUnwrap(transition.beginExit(kind: kind))
+            var actions: [String] = []
+            await transition.finishExit(
+                exit, kind: kind, windowVeil: nil,
+                restoreOutput: { actions.append("restore") },
+                dismiss: { actions.append("dismiss") })
+            XCTAssertEqual(actions, ["restore", "dismiss"], "HDR must be released even without a fade or root veil.")
+            XCTAssertFalse(transition.veil.isVeiled)
+        }
+    }
+
     func testStandaloneExitWaitsForSettleOrBoundedFallback() async throws {
         for settles in [true, false] {
             let sleeper = DisplayTransitionSleeper()
