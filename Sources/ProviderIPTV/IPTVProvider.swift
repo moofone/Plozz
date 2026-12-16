@@ -300,7 +300,10 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     }
 
     public func cachedLiveTVCatalog() async throws -> ServerLiveTVCatalogSnapshot? {
-        try await client.cachedLiveTVCatalog()
+        guard let saved = try await client.cachedLiveTVCatalog() else { return nil }
+        return ServerLiveTVCatalogSnapshot(
+            channels: try await applyingExtraGuideIcons(to: saved.channels), supportsGuide: saved.supportsGuide
+        )
     }
 
     public func refreshLiveTVAvailability() async throws -> ServerLiveTVAvailability {
@@ -432,7 +435,52 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     }
 
     public func liveTVChannels() async throws -> [ServerLiveTVChannel] {
-        try await client.liveChannels()
+        let channels = try await client.liveChannels()
+        try Task.checkCancellation()
+        return try await applyingExtraGuideIcons(to: channels)
+    }
+
+    private func applyingExtraGuideIcons(to channels: [ServerLiveTVChannel]) async throws -> [ServerLiveTVChannel] {
+        let extraURLs = client.credential.extraGuideURLs
+        guard let guideIndex, !extraURLs.isEmpty, !channels.isEmpty else { return channels }
+        var icons: [String: URL] = [:]
+        for url in extraURLs {
+            // Resolve conflicts against the whole lineup even when a higher-priority guide has supplied some icons.
+            if icons.count == channels.count { break }
+            try Task.checkCancellation()
+            do {
+                let found = try await guideIndex.cachedGuideIcons(
+                    url: url, channels: channels, trustsGuideIDs: false
+                )
+                try Task.checkCancellation()
+                for (id, icon) in found where icons[id] == nil {
+                    icons[id] = icon
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                PlozzLog.networking.info("IPTV_GUIDE event=extraGuideIconsUnavailable")
+            }
+        }
+        try Task.checkCancellation()
+        guard !icons.isEmpty else { return channels }
+        return channels.map { channel in
+            guard channel.guideLogoURL == nil, let icon = icons[channel.id] else { return channel }
+            return ServerLiveTVChannel(
+                id: channel.id,
+                name: channel.name,
+                number: channel.number,
+                imageURL: channel.imageURL,
+                isRadio: channel.isRadio,
+                groups: channel.groups,
+                currentProgramme: channel.currentProgramme,
+                guideID: channel.guideID,
+                guideName: channel.guideName,
+                guideCountry: channel.guideCountry,
+                guideLogoURL: icon
+            )
+        }
     }
 
     public func cachedLiveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme]? {

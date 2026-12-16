@@ -309,6 +309,67 @@ final class LiveTVGuideIndexTests: XCTestCase {
               permitsPersistence: metadata.permitsPersistence, cacheMetadata: metadata)
     }
 
+    func testRegionArtwork() throws {
+        let icon = try XCTUnwrap(URL(string: "https://fixture.test/north.png"))
+        let other = try XCTUnwrap(URL(string: "https://fixture.test/south.png"))
+        let names = ["FixtureOne.ca": ["Fixture One"], "FixtureOne.us": ["Fixture One"]]
+        let rows = ["", "obsolete"].map { id in
+            LiveTVPrototypeChannel(id: "row" + id, number: 1, name: "CA EN: FIXTURE ONE HD", category: "Live TV",
+                                   symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: id.isEmpty ? nil : id)
+        }
+        let result = try LiveTVGuideMatcher().channelIcons(
+            channels: rows, names: names, icons: ["FixtureOne.ca": icon, "FixtureOne.us": other], trustsGuideIDs: false
+        )
+        XCTAssertEqual(result, ["row": icon, "rowobsolete": icon])
+    }
+
+    func testNetworkArtworkRequiresIndependentAffiliatesAndNeverCreatesListings() throws {
+        let logo = try XCTUnwrap(URL(string: "https://fixture.test/network.png"))
+        let names = ["NBC.us": ["NBC"], "KAAA.us": ["NBC (KAAA)"], "WBBB.us": ["NBC (WBBB)"]]
+        let channels = ["US: NBC 7 North", "CA: NBC 7 North", "US: NBC Sports", "US: NBC 7.2", "US: NBC 24/7", "US: NBC 8 Sports"].map {
+            LiveTVPrototypeChannel(id: $0, number: 0, name: $0, category: "Live TV", symbol: "tv",
+                                   accent: 0, source: .iptv, tagline: "")
+        }
+        let matcher = LiveTVGuideMatcher()
+        let icons = names.mapValues { _ in logo }
+        let result = try matcher.channelIcons(channels: channels, names: names, icons: icons, trustsGuideIDs: false)
+        XCTAssertEqual(result, [channels[0].id: logo])
+        XCTAssertNil(matcher.matching(channels: channels, guideChannels: names).assignments[channels[0].id])
+        let partial = try matcher.channelIcons(
+            channels: channels, names: names, icons: icons.filter { $0.key != "WBBB.us" }, trustsGuideIDs: false
+        )
+        XCTAssertTrue(partial.isEmpty)
+    }
+
+    func testCachedChannelIconsMatchCurrentRowsOnlyWithoutDownloading() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let index = LiveTVGuideIndex(cache: fixture.cache, clock: { Date(timeIntervalSince1970: 100) })
+        let empty = try await index.cachedChannelIcons(from: url, trustsGuideIDs: false) {
+            XCTFail("No saved guide should require a lineup")
+            return []
+        }
+        XCTAssertTrue(empty.isEmpty)
+        let icon = try XCTUnwrap(URL(string: "https://fixture.test/art.png"))
+        let xml = String(decoding: document(), as: UTF8.self).replacingOccurrences(
+            of: "<channel id=\"news\">", with: "<channel id=\"news\"><icon src=\"\(icon)\"/>"
+        )
+        let saved = response(Data(xml.utf8))
+        let original = [channel("old")]
+        _ = try await index.programs(from: url, catalog: original, channels: original, range: range) { saved }
+        let lineup = [channel("new"), channel("old", guideID: "sport", name: "Sport")]
+        let icons = try await index.cachedChannelIcons(from: url, trustsGuideIDs: false) { lineup }
+        XCTAssertEqual(icons, ["new": icon])
+        let other = url.appendingPathExtension("other")
+        let isolated = try await index.cachedChannelIcons(from: other, trustsGuideIDs: false) { lineup }
+        XCTAssertTrue(isolated.isEmpty)
+        await index.cancel()
+        do {
+            _ = try await index.cachedChannelIcons(from: url, trustsGuideIDs: false) { lineup }
+            XCTFail("Cancelled account must not supply artwork")
+        } catch is CancellationError {}
+    }
+
     func testSavedListingsAreReadWithoutADownloadAndNeverLapseByAge() async throws {
         let fixture = try CacheFixture()
         defer { fixture.removeOwnedFiles() }

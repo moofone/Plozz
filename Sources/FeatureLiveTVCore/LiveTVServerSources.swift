@@ -285,7 +285,8 @@ struct LiveTVServerCatalog: Sendable {
                     name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
                     symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
                     tagline: "", guideID: channel.guideID, guideName: channel.guideName,
-                    configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups
+                    configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups,
+                    guideLogoURL: channel.guideLogoURL
                 ),
                 reference: LiveTVServerChannelReference(
                     sourceID: source.id, accountID: source.accountID,
