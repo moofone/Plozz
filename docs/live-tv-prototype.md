@@ -2040,6 +2040,12 @@ the corpus test when no snapshot manifest exists. Captured catalogues stay out o
 Git. These are import/routing checks, not a claim that every listed stream is
 online, playable in every country, or fast on every physical device.
 
+For reproducible programme availability rather than playlist import counts, use
+the [offline guide coverage audit](guide-coverage-audit.md). It replays explicitly
+supplied local snapshots, reports per-channel source outcomes and 24-hour/seven-day
+coverage, and keeps unresolved Canadian guide gaps visible. It performs no source
+acquisition or artwork selection.
+
 ## Developer test inputs and artwork
 
 These public addresses are developer test inputs only. They are not offered

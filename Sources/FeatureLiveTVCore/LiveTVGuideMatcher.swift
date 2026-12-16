@@ -207,6 +207,34 @@ public struct LiveTVGuideMatcher: Sendable {
             }
         }
 
+        // A broadcast station may be the ID's stem or a network's explicit affiliate.
+        // Use that identity only within its country, never a network or city-name guess.
+        if provider == nil {
+            let stations = Dictionary(grouping: guideChannels.keys.compactMap { id in
+                broadcastStation(in: id).map { ($0, id) }
+            }, by: \.0)
+            for channel in channels where assignments[channel.id] == nil && overrides[channel.id] == nil {
+                guard identities[channel.id]?.provider == nil,
+                      let playlistID = channel.guideID,
+                      let station = broadcastStation(in: playlistID),
+                      playlistID.split(separator: "@").last?.replacingOccurrences(of: "-", with: "") == station.callSign,
+                      channel.name.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "-" })
+                          .contains(where: { $0.replacingOccurrences(of: "-", with: "") == station.callSign }),
+                      channel.name.range(of: #"\+\s*\d"#, options: .regularExpression) == nil,
+                      let candidates = stations[station], candidates.count == 1,
+                      let guideID = candidates.first?.1,
+                      channel.country == nil || channel.country?.lowercased() == station.country,
+                      shareOneIdentity(playlistIDs[playlistID]?.map(\.1) ?? []),
+                      feedQualifiersAreCompatible(
+                          playlistID: playlistID, playlistName: channel.name,
+                          guideID: guideID, guideName: (guideChannels[guideID] ?? []).joined(separator: " "),
+                          broadcastCallSign: station.callSign
+                      ) else { continue }
+                result[guideID, default: []].append(channel)
+                assignments[channel.id] = LiveTVGuideMatch(guideChannelID: guideID, method: .nativeID)
+            }
+        }
+
         let matchedIDs = Set(result.values.flatMap { $0.map(\.id) })
         // Prepare station names only when the requested set needs name matching.
         let unmatched = channels.filter {
@@ -333,6 +361,45 @@ public struct LiveTVGuideMatcher: Sendable {
             )
         }
         return result ?? channels
+    }
+
+    private struct BroadcastStation: Hashable {
+        let country: String
+        let callSign: String
+    }
+
+    private static let broadcastID = try? NSRegularExpression(
+        pattern: #"^([A-Za-z0-9-]+)\.([A-Za-z]{2})(?:@([A-Za-z0-9-]+))?$"#
+    )
+    private static let broadcastCallSign = try? NSRegularExpression(
+        pattern: #"^(?:[KW][A-Z]{3}(?:-?(?:DT|TV))?|C[A-Z]{2,4}-?(?:DT|TV))$"#
+    )
+
+    private func broadcastStation(in identifier: String) -> BroadcastStation? {
+        guard let expression = Self.broadcastID,
+              let match = expression.firstMatch(in: identifier, range: NSRange(identifier.startIndex..., in: identifier)),
+              let stemRange = Range(match.range(at: 1), in: identifier),
+              let countryRange = Range(match.range(at: 2), in: identifier) else { return nil }
+        let stem = String(identifier[stemRange]).uppercased()
+        let suffix = Range(match.range(at: 3), in: identifier).map { String(identifier[$0]).uppercased() }
+        func callSign(_ value: String) -> String? {
+            guard Self.broadcastCallSign?.firstMatch(
+                in: value, range: NSRange(value.startIndex..., in: value)
+            ) != nil else { return nil }
+            return value.replacingOccurrences(of: "-", with: "")
+        }
+        let stemStation = callSign(stem)
+        let suffixStation = suffix.flatMap(callSign)
+        let station: String
+        if let suffixStation {
+            guard stemStation == nil || stemStation == suffixStation else { return nil }
+            station = suffixStation
+        } else if let stemStation {
+            // An unknown suffix could be a language, territory, relay or shifted feed.
+            guard suffix == nil || suffix.map(Self.resolutionQualifiers.contains) == true else { return nil }
+            station = stemStation
+        } else { return nil }
+        return BroadcastStation(country: identifier[countryRange].lowercased(), callSign: station)
     }
 
     private func shareOneIdentity(_ channels: [LiveTVPrototypeChannel]) -> Bool {
@@ -469,12 +536,25 @@ public struct LiveTVGuideMatcher: Sendable {
         return identifier[range].lowercased()
     }
 
+    private static let resolutionQualifiers: Set<String> = [
+        "SD", "HD", "FHD", "UHD", "4K", "2160P", "1080P", "720P", "576P", "480P", "360P", "240P"
+    ]
+
     private func feedQualifiersAreCompatible(
         playlistID: String?,
         playlistName: String,
         guideID: String,
-        guideName: String
+        guideName: String,
+        broadcastCallSign: String? = nil
     ) -> Bool {
+        func qualifier(_ id: String) -> String? {
+            guard let separator = id.lastIndex(of: "@") else { return nil }
+            let value = String(id[id.index(after: separator)...]).uppercased()
+            if Self.resolutionQualifiers.contains(value) { return nil }
+            if let broadcastCallSign, value.replacingOccurrences(of: "-", with: "") == broadcastCallSign { return nil }
+            return value
+        }
+        if let playlistID, qualifier(playlistID) != qualifier(guideID) { return false }
         if let playlistID,
            feedQualifiers(in: playlistID) != feedQualifiers(in: guideID) {
             return false

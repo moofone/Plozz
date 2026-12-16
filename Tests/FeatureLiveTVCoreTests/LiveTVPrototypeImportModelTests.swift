@@ -82,6 +82,10 @@ final class LiveTVPrototypeImportModelTests: XCTestCase {
         let options = try await imports.guideChannelOptions(sourceID: source.id, query: "Alternate")
         XCTAssertEqual(options.map(\.id), ["one", "two"])
         XCTAssertEqual(options.map(\.name), ["Primary name", "Regional name"])
+        let regional = try await imports.guideChannelOptions(sourceID: source.id, query: "Alternate Regional")
+        XCTAssertEqual(regional.map(\.id), ["two"])
+        let absent = try await imports.guideChannelOptions(sourceID: source.id, query: "Alternate West")
+        XCTAssertTrue(absent.isEmpty)
         XCTAssertTrue(imports.mappingOverrides.isEmpty)
         XCTAssertNil(model.currentProgram(for: LiveTVPrototypeCatalog.channels[0].id))
     }
