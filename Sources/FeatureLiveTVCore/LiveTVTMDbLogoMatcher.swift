@@ -135,9 +135,16 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     /// name with generic words dropped; then the longest known brand followed only by variant words (``familyCandidates``);
     /// then the same after a leading carrier word (Rogers, Bell…); last the provider group's brand.
     public func candidates(for query: LiveTVTMDbChannelQuery) -> [LiveTVTMDbCandidate] {
-        guard !LiveTVChannelKind.isEventForLogos(name: query.name, groups: query.groups) else { return [] }
         let primary = Self.primaryKey(query.name)
         guard !primary.isEmpty else { return [] }
+        if let service = Self.numberedService(primary, query: query) {
+            return directoryCandidates(service, rule: .family)
+        }
+        guard !LiveTVChannelKind.isEventForLogos(name: query.name, groups: query.groups) else { return [] }
+        if Self.isRegionalSportsMarket(primary, query: query) {
+            let local = directoryCandidates(primary, rule: .exactName)
+            return local.isEmpty ? directoryCandidates("Fox Sports Networks", rule: .family) : local
+        }
         let alternate = Self.alternateKey(query.name)
         var found = curatedCandidates(Self.curatedEntry(for: query))
         if found.isEmpty { found = nameCandidates(primary: primary, alternate: alternate) }
@@ -150,6 +157,59 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         if found.isEmpty { found = groupBrandCandidates(alternate: alternate, groups: query.groups) }
         if found.isEmpty { found = curatedCandidates(Self.curatedEntry(for: query, descriptors: true)) }
         return found.sorted { ($0.confidence, $1.networkID) > ($1.confidence, $0.networkID) }
+    }
+
+    // Only an explicit regional name can use the former US regional network family.
+    // The national brand, numbered channels and overseas namesakes are not that family.
+    private static let regionalSportsMarkets: Set<String> = [
+        "arizona", "carolinas", "detroit", "florida", "kansas city", "midwest", "mid west", "north",
+        "ohio", "oklahoma", "san diego", "south", "southeast", "south east", "southwest", "south west",
+        "sun", "tennessee", "west", "wisconsin"
+    ]
+
+    private static func isRegionalSportsMarket(_ primary: String, query: LiveTVTMDbChannelQuery) -> Bool {
+        let prefix = "fox sports "
+        let name = primary.lowercased()
+        return name.hasPrefix(prefix) && regionalSportsMarkets.contains(String(name.dropFirst(prefix.count)))
+            && consistentCountry(query) == "US"
+    }
+
+    private static func consistentCountry(_ query: LiveTVTMDbChannelQuery) -> String? {
+        var codes = Set(query.groups.compactMap(prefixCountry))
+        if let code = prefixCountry(query.name) { codes.insert(code) }
+        if let declared = query.country, !declared.isEmpty {
+            for token in declared.split(whereSeparator: { ";,/".contains($0) }) {
+                guard let code = declaredCountry(String(token)) else { return nil }
+                codes.insert(code)
+            }
+        }
+        return codes.count == 1 ? codes.first : nil
+    }
+
+    /// A service slot names its entire brand before PPV, not a team, programme or generic event.
+    private static func numberedService(_ primary: String, query: LiveTVTMDbChannelQuery) -> String? {
+        guard primary.last?.isNumber == true else { return nil }
+        let words = primary.split(separator: " ")
+        guard (3...6).contains(words.count) else { return nil }
+        let isPPV = words[words.count - 2].uppercased() == "PPV"
+        let isViXSports = words.count == 3 && words[0].lowercased() == "vix+" && words[1].lowercased() == "deportes"
+        guard isPPV || isViXSports, let slot = words.last,
+              slot.count <= 3, slot.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let number = Int(slot), number > 0, let country = consistentCountry(query),
+              country == "US" || country == "CA",
+              LiveTVChannelKind.showLoopTitle(name: query.name, groups: query.groups) == nil else { return nil }
+        // ViX+ was the premium tier of ViX. Only its explicitly numbered US sports
+        // slots may use the parent service; never strip '+' from an arbitrary brand.
+        if isViXSports { return country == "US" ? "ViX" : nil }
+        let brand = words.dropLast(2).joined(separator: " ")
+        return isUsableBrandPrefix(brand) ? brand : nil
+    }
+
+    private func directoryCandidates(_ name: String, rule: LiveTVTMDbMatchRule) -> [LiveTVTMDbCandidate] {
+        let confidence = rule == .exactName ? Self.exactConfidence : Self.familyConfidence
+        return (networksByKey[Self.normalized(name)] ?? []).map {
+            LiveTVTMDbCandidate(networkID: $0.id, networkName: $0.name, confidence: confidence, rule: rule)
+        }.sorted { $0.networkID < $1.networkID }
     }
 
     /// Exact curated Wikidata QID (`descriptors: false`), runs before country-list matching.
@@ -181,10 +241,23 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     /// The curated entry for the channel's brand, if the table has one. An exact entry matches the brand key (or the brand followed
     /// only by variant words); a descriptor entry matches a brand followed by any other words and is meant as a last resort.
     public static func curatedEntry(for query: LiveTVTMDbChannelQuery, descriptors: Bool = false) -> LiveTVCuratedBrand? {
+        let primary = primaryKey(query.name)
+        if descriptors, primary.lowercased().hasPrefix("vix+ "), numberedService(primary, query: query) == "ViX" {
+            return LiveTVCuratedBrand(key: "vix", tmdbNetworkID: nil, wikidataQID: "Q111560476",
+                                      acceptsDescriptors: true, country: "US")
+        }
         guard !LiveTVChannelKind.isEventForLogos(name: query.name, groups: query.groups) else { return nil }
         let alternate = alternateKey(query.name)
         let country = country(for: query)
+        if isRegionalSportsMarket(primary, query: query) {
+            // The generic national Fox Sports item is not the former regional family.
+            return descriptors ? LiveTVCuratedBrand(key: "foxsportsnetworks", tmdbNetworkID: nil,
+                wikidataQID: "Q46578", acceptsDescriptors: true, country: "US") : nil
+        }
         func entry(_ key: String) -> LiveTVCuratedBrand? {
+            if key == "spectrumnews1" || key == "foxsports" {
+                guard consistentCountry(query) == "US" else { return nil }
+            }
             guard let entry = LiveTVCuratedBrands.entries[key], entry.country == nil || entry.country == country else { return nil }
             return entry
         }
@@ -272,6 +345,9 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
             guard !networks.isEmpty else { continue }
             guard Self.isUsableBrandPrefix(prefix),
                   Self.isVariantTail(Array(words[size...]), allowBareCallSigns: false) else { return [] }
+            if Self.normalized(prefix) == "foxsports" {
+                return directoryCandidates(prefix, rule: .family)
+            }
             return networks.map {
                 LiveTVTMDbCandidate(networkID: $0.id, networkName: $0.name, confidence: Self.familyConfidence, rule: .family)
             }

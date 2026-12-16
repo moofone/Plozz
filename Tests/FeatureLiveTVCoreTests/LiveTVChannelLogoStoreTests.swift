@@ -44,6 +44,31 @@ final class LiveTVChannelLogoStoreTests: XCTestCase {
         )
     }
 
+    func testServiceMatcherUpgradeRetiresStaleFamiliesAndMissesButKeepsUserChoices() throws {
+        let store = LiveTVChannelLogoStore(fileURL: fileURL)
+        func row(_ name: String) -> LiveTVChannelLogoIdentity {
+            .init(key: .init(sourceID: "fixture", channelID: name), nameKey: name)
+        }
+        let news = row("spectrumnews13"), regional = row("foxsportsohio"), national = row("foxsports")
+        let missed = row("fixturevalleyppv1")
+        let nationalLogo = LiveTVWikidataLogoMatch.logo(qid: "Q75776", file: "National.svg")
+        store.recordWikidataMatches([news: .logo(qid: "Q8045983", file: "One.svg"),
+                                     regional: nationalLogo, national: nationalLogo])
+        store.recordMatches([missed: .none(directoryDate: .distantPast), identity: .network(id: 110, filePath: "/ctv.png")])
+        store.setOverride(.tmdbNetwork(110), for: news.key)
+        store.flush()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
+        object["matcherVersion"] = 3
+        try JSONSerialization.data(withJSONObject: object).write(to: fileURL)
+        let reopened = LiveTVChannelLogoStore(fileURL: fileURL)
+        XCTAssertNil(reopened.wikidataMatch(for: news))
+        XCTAssertNil(reopened.wikidataMatch(for: regional))
+        XCTAssertNil(reopened.match(for: missed))
+        XCTAssertEqual(reopened.wikidataMatch(for: national), nationalLogo)
+        XCTAssertEqual(reopened.match(for: identity), .network(id: 110, filePath: "/ctv.png"))
+        XCTAssertEqual(reopened.override(for: news.key), .tmdbNetwork(110))
+    }
+
     func testMatchAppliesOnlyWhileTheChannelNameIsUnchanged() {
         let store = LiveTVChannelLogoStore(fileURL: fileURL)
         store.recordMatches([identity: .network(id: 1, filePath: "/a.png")])

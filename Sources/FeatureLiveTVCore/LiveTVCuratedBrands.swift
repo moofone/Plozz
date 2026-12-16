@@ -98,8 +98,9 @@ public enum LiveTVCuratedBrands {
         row("NBC GOLF", tmdb: 420),                                    // TMDB 420 "Golf Channel", US, logo ("NBC GOLF" and "NBC GOLF CHANNEL")
         row("NBC MS NOW", tmdb: 8703),                                 // TMDB 8703 "MS NOW", US, logo
         // US: carriers and regional sports
-        row("SPECTRUM NEWS", qid: "Q8045983", descriptors: true),       // Wikidata Q8045983 "Spectrum News 1 Rochester", US, P154 (the brand's logo); TMDB has no Spectrum News; 25+6 channels
-        row("FOX SPORTS", qid: "Q75776", descriptors: true),            // Wikidata Q75776 "Fox Sports", US, P154; TMDB 338 "Fox Sports" is Australian; 25 regional channels
+        // Rochester's P154 is the shared Spectrum News 1 mark, not NY1, News 13 or the parent service.
+        row("SPECTRUM NEWS 1", qid: "Q8045983", descriptors: true, country: "US"),
+        row("FOX SPORTS", qid: "Q75776", descriptors: true, country: "US"), // US national brand, not the regional family
         row("FOX SOUL", qid: "Q105081974"),                            // Wikidata Q105081974 "Fox Soul", US, P154
         row("FOX WEATHER", qid: "Q107431409"),                         // Wikidata Q107431409 "Fox Weather", P154; 7 channels
         row("MSG", tmdb: 227, descriptors: true),                       // TMDB 227 "MSG", US, logo; "MSG ALT-1…3", "MSG SPORTSNET"

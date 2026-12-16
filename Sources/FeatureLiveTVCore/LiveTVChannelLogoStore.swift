@@ -86,7 +86,7 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
     static let version = 2
     /// Bumped whenever matcher/curated/Wikidata query improvements should re-evaluate previously negative matches
     /// (and purge legacy bad QIDs) while keeping user overrides and valid matches.
-    static let matcherVersion = 3
+    static let matcherVersion = 4
     private static let invalidatedLegacyQIDs: Set<String> = [
         "Q15995586", // WHUT-TV building photo wrongly matched to PBS affiliates
         "Q1032175",  // CFL 2006 Grey Cup photo instead of a logo
@@ -102,6 +102,8 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         case "Q249892": return nameKey == "max"
         case "Q5864523": return nameKey == "fueltv"
         case "Q2877016": return nameKey == "bfm"
+        case "Q8045983": return nameKey.hasPrefix("spectrumnews")
+        case "Q75776": return nameKey.hasPrefix("foxsports") && nameKey != "foxsports"
         default: return false
         }
     }
