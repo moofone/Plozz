@@ -12,6 +12,7 @@ enum LiveTVRegionParser {
         let name = body(of: raw)
         guard !name.isEmpty, !raw.drop(while: \.isWhitespace).hasPrefix("24/7") else { return [] }
         var tokens = tokenize(name)
+        guard mayContainPlace(tokens, lexemes: northAmericanLexemes) else { return [] }
         if let leading = leadingCityWithState(in: tokens) { return leading }
         let hadBrandSuffix = stripTrailingNoise(&tokens)
         let words = tokens.filter { !separators.contains($0) }.joined(separator: " ")
@@ -21,6 +22,7 @@ enum LiveTVRegionParser {
 
     private struct CountryRule {
         let index: [String: Entry]
+        let lexemes: Set<String>
         let maxWords: Int
         let brandExclusions: [String]
         let extraNoiseWords: Set<String>
@@ -49,7 +51,7 @@ enum LiveTVRegionParser {
         ) -> CountryRule {
             let idx = buildIndex(from: LiveTVPlaceNames.countryTables[code] ?? "")
             return CountryRule(
-                index: idx,
+                index: idx, lexemes: lexemes(in: idx),
                 maxWords: idx.values.map(\.words).max() ?? 1,
                 brandExclusions: exclusions,
                 extraNoiseWords: commonCountryNoiseWords.union(extraNoise),
@@ -98,6 +100,7 @@ enum LiveTVRegionParser {
         let name = body(of: raw)
         guard !name.isEmpty, !raw.drop(while: \.isWhitespace).hasPrefix("24/7") else { return [] }
         var tokens = tokenize(name)
+        guard mayContainPlace(tokens, lexemes: rule.lexemes) else { return [] }
         let rawWords = tokens.filter { !separators.contains($0) }.joined(separator: " ")
         if rule.brandExclusions.contains(where: { rawWords.contains($0) }) { return [] }
         var hadServiceSuffix = false
@@ -158,9 +161,14 @@ enum LiveTVRegionParser {
     /// Upper case, accent-free, compatibility-folded (superscript quality tags become plain letters) and without the provider's
     /// "CA EN:" style prefix.
     static func body(of raw: String) -> String {
-        var text = raw.decomposedStringWithCompatibilityMapping
-            .replacingOccurrences(of: "Ł", with: "L").replacingOccurrences(of: "ł", with: "l")
-            .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
+        var text: String
+        if raw.utf8.allSatisfy({ $0 < 128 }) {
+            text = raw.uppercased()
+        } else {
+            text = raw.decomposedStringWithCompatibilityMapping
+                .replacingOccurrences(of: "Ł", with: "L").replacingOccurrences(of: "ł", with: "l")
+                .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
+        }
         if let colon = text.firstIndex(of: ":") {
             let prefix = text[..<colon]
             if prefix.count <= 8, prefix.allSatisfy({ $0.isLetter || $0.isNumber || " &/".contains($0) }) {
@@ -287,6 +295,24 @@ enum LiveTVRegionParser {
     }
 
     private static let maximumWords: Int = index.values.map(\.words).max() ?? 1
+    private static let northAmericanLexemes = lexemes(in: index)
+
+    private static func lexemes(in index: [String: Entry]) -> Set<String> {
+        Set(index.keys.flatMap { tokenize($0).filter { !separators.contains($0) } })
+    }
+
+    /// A match must contain at least one word from its country table. This only rejects impossible names; positional,
+    /// brand and kind rules still decide every possible match. Account for the parser's glued quality suffixes too.
+    private static func mayContainPlace(_ tokens: [String], lexemes: Set<String>) -> Bool {
+        tokens.contains { token in
+            if lexemes.contains(token) { return true }
+            guard token.hasSuffix("D") else { return false }
+            for suffix in ["FHD", "UHD", "HD", "SD"] where token.hasSuffix(suffix) {
+                if lexemes.contains(String(token.dropLast(suffix.count))) { return true }
+            }
+            return false
+        }
+    }
 
     static func normalizedKey(_ term: String) -> String {
         let text = term.decomposedStringWithCompatibilityMapping

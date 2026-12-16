@@ -222,38 +222,99 @@ struct LiveTVServerCatalog: Sendable {
     init(
         source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider, channels: [ServerLiveTVChannel]
     ) throws {
-        isProvisional = false
-        let nativeChannelIDs = Set(channels.map(\.id))
-        self.nativeChannelIDs = nativeChannelIDs
-        guard nativeChannelIDs.count == channels.count,
+        let nativeIDs = try Self.validate(channels)
+        let rows = try Self.mapRows(channels, indices: channels.indices, source: source, context: context)
+        self.init(source: source, context: context, channels: channels, nativeIDs: nativeIDs, chunks: [rows])
+    }
+
+    /// Large saved lineups are foreground work. Bound the child tasks and join them in source order, without blocking
+    /// the cooperative executor or sharing mutable dictionaries. Chunk buffers are released after catalog assembly.
+    static func build(
+        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider, channels: [ServerLiveTVChannel]
+    ) async throws -> Self {
+        try Task.checkCancellation()
+        let workers = max(1, min(8, min(ProcessInfo.processInfo.activeProcessorCount, channels.count / 4_096)))
+        guard workers > 1 else { return try Self(source: source, context: context, channels: channels) }
+        let nativeIDs = try validate(channels)
+        let chunks = try await withThrowingTaskGroup(of: (Int, [MappedRow]).self) { group in
+            for worker in 0..<workers {
+                let indices = (worker * channels.count / workers)..<((worker + 1) * channels.count / workers)
+                group.addTask {
+                    (worker, try mapRows(channels, indices: indices, source: source, context: context))
+                }
+            }
+            var chunks = [[MappedRow]](repeating: [], count: workers)
+            for try await (worker, rows) in group { chunks[worker] = rows }
+            return chunks
+        }
+        try Task.checkCancellation()
+        return Self(source: source, context: context, channels: channels, nativeIDs: nativeIDs, chunks: chunks)
+    }
+
+    private static func validate(_ channels: [ServerLiveTVChannel]) throws -> Set<String> {
+        let ids = Set(channels.map(\.id))
+        guard ids.count == channels.count,
               channels.allSatisfy({ !$0.id.isEmpty && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw LiveTVServerImportError.invalidCatalog }
-        authorizationID = context.authorizationID
-        viewerScopeID = context.viewerScopeID
-        kind = context.kind
-        var references: [String: LiveTVServerChannelReference] = [:]
-        references.reserveCapacity(channels.count)
-        // Every channel shares the source prefix; hash it once and extend a copy per channel.
+        return ids
+    }
+
+    private struct MappedRow: Sendable {
+        let channel: LiveTVPrototypeChannel
+        let reference: LiveTVServerChannelReference
+    }
+
+    private static func mapRows(
+        _ channels: [ServerLiveTVChannel], indices: Range<Int>,
+        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider
+    ) throws -> [MappedRow] {
+        try Task.checkCancellation()
+        // Every channel shares the source prefix; hash it once per worker and extend a copy per channel.
         var prefix = SHA256()
         prefix.update(data: Data((source.id + "\u{1F}" + source.accountID + "\u{1F}").utf8))
-        self.channels = try channels.enumerated().map { index, channel in
+        return try indices.map { index in
             if index.isMultiple(of: 1_000) { try Task.checkCancellation() }
+            let channel = channels[index]
             var hasher = prefix
             hasher.update(data: Data(channel.id.utf8))
             let id = "server-channel-" + Self.hex(hasher.finalize())
-            references[id] = LiveTVServerChannelReference(
-                sourceID: source.id, accountID: source.accountID,
-                authorizationID: context.authorizationID, channelID: channel.id
-            )
-            return LiveTVPrototypeChannel(
-                id: id,
-                number: Int(channel.number ?? "") ?? index + 1,
-                name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
-                symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
-                tagline: "", guideID: channel.guideID, guideName: channel.guideName,
-                configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups
+            return MappedRow(
+                channel: LiveTVPrototypeChannel(
+                    id: id,
+                    number: Int(channel.number ?? "") ?? index + 1,
+                    name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
+                    symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
+                    tagline: "", guideID: channel.guideID, guideName: channel.guideName,
+                    configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups
+                ),
+                reference: LiveTVServerChannelReference(
+                    sourceID: source.id, accountID: source.accountID,
+                    authorizationID: context.authorizationID, channelID: channel.id
+                )
             )
         }
+    }
+
+    private init(
+        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider, channels: [ServerLiveTVChannel],
+        nativeIDs: Set<String>, chunks: [[MappedRow]]
+    ) {
+        isProvisional = false
+        nativeChannelIDs = nativeIDs
+        authorizationID = context.authorizationID
+        viewerScopeID = context.viewerScopeID
+        kind = context.kind
+        var mapped: [LiveTVPrototypeChannel] = []
+        var references: [String: LiveTVServerChannelReference] = [:]
+        mapped.reserveCapacity(channels.count)
+        references.reserveCapacity(channels.count)
+        for chunk in chunks {
+            for row in chunk {
+                mapped.append(row.channel)
+                references[row.channel.id] = row.reference
+            }
+        }
+        self.channels = mapped
         self.references = references
         programs = []
         inlineGuideFailure = nil
@@ -313,14 +374,17 @@ struct LiveTVServerCatalog: Sendable {
     }
 
     private static func hex(_ digest: SHA256.Digest) -> String {
-        String(unsafeUninitializedCapacity: SHA256.byteCount * 2) { buffer in
-            digest.withUnsafeBytes { bytes in
-                for (index, byte) in bytes.enumerated() {
-                    buffer[index * 2] = hexDigits[Int(byte >> 4)]
-                    buffer[index * 2 + 1] = hexDigits[Int(byte & 15)]
+        // Borrow once: repeated access to the shared array adds contended ARC operations in parallel Debug builds.
+        hexDigits.withUnsafeBufferPointer { digits in
+            String(unsafeUninitializedCapacity: SHA256.byteCount * 2) { buffer in
+                digest.withUnsafeBytes { bytes in
+                    for (index, byte) in bytes.enumerated() {
+                        buffer[index * 2] = digits[Int(byte >> 4)]
+                        buffer[index * 2 + 1] = digits[Int(byte & 15)]
+                    }
                 }
+                return SHA256.byteCount * 2
             }
-            return SHA256.byteCount * 2
         }
     }
 

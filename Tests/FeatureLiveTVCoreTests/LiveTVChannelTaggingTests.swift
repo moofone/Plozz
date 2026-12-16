@@ -14,6 +14,27 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         return Set(LiveTVChannelTagIndex.storedTagIDs(of: named, measured: measured))
     }
 
+    func testParallelIndexMatchesSerialIndex() {
+        let fixtures = LiveTVPrototypeModel(channels: [
+            channel("ca", "CA EN: CBC HALIFAX HD", groups: ["CA| GENERAL EN"]),
+            channel("fr", "FR: FRANCE 3 BRETAGNE", groups: ["FR| GENERAL"]),
+            channel("sport", "CA FR: RDS UHD", groups: ["CA| SPORTS FR"]),
+            channel("loop", "24/7 FRIENDS", groups: ["24/7 TV SHOWS"]),
+            channel("radio", "BBC RADIO 1", groups: ["UK| RADIO"]),
+            channel("news", "US: CNN", groups: ["US| NEWS"])
+        ]).channels + [channel("marker", "##### SPORTS #####", groups: ["CA| SPORTS"])]
+        let channels = (0..<20_000).map { fixtures[$0 % fixtures.count] }
+        let serial = LiveTVChannelTagIndex.build(channels: channels)
+        let parallel = LiveTVChannelTagIndex.buildInParallel(channels: channels)
+        XCTAssertEqual(parallel.channelCount, channels.count)
+        XCTAssertEqual(parallel.postings, serial.postings)
+        XCTAssertTrue(parallel.postings.values.allSatisfy { $0 == $0.sorted() })
+        XCTAssertTrue(LiveTVChannelTagIndex.buildInParallel(channels: []).postings.isEmpty)
+        XCTAssertEqual(
+            LiveTVChannelTagIndex.buildInParallel(channels: fixtures).postings,
+            LiveTVChannelTagIndex.build(channels: fixtures).postings)
+    }
+
     func testCanadianEnglishChannelGetsCountryLanguageAndNetwork() {
         let result = tags("CA EN: CTV HD", groups: ["CA| CANADA ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ"])
         XCTAssertTrue(result.isSuperset(of: ["canada", "english", "ctv"]), "\(result)")

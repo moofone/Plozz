@@ -385,11 +385,11 @@ public struct LiveTVBrowseCategory: Identifiable, Equatable, Sendable {
 }
 
 @MainActor
-/// The guide a search shows (`LiveTVPrototypeModel.searchGuide`): its own observable facet, so the model's tracked state
-/// does not grow with it.
+/// The search's guide and scope: their own observable facet, so the model's tracked state does not grow with them.
 @Observable
 private final class LiveTVSearchGuideState {
     var guide: LiveTVSearchGuide?
+    var searchesMyChannels = false
 }
 
 @Observable
@@ -488,9 +488,12 @@ public final class LiveTVPrototypeModel {
 
     /// Search is open: it looks in all of My Channels, whatever Smart Guide is open. The Smart Guide stays selected (and
     /// saved), so closing search returns to it without choosing it again.
-    public var searchesMyChannels = false {
-        didSet {
-            guard searchesMyChannels != oldValue, favoriteFilters.selectedFilterID != nil else { return }
+    public var searchesMyChannels: Bool {
+        get { searchGuideState.searchesMyChannels }
+        set {
+            guard newValue != searchGuideState.searchesMyChannels else { return }
+            searchGuideState.searchesMyChannels = newValue
+            guard favoriteFilters.selectedFilterID != nil else { return }
             refreshVisibleChannels()
         }
     }
@@ -699,17 +702,29 @@ public final class LiveTVPrototypeModel {
         }
     }
     public var programmeSearchChannelIDs: Set<String> {
+        // Request construction and the search both read this projection. Observe the filters once, not once per channel;
+        // this also keeps the first query cheap without remembering a previous query's eligibility.
         let hidden = effectiveHiddenChannelIDs
-        return Set(channels.filter {
+        let category = self.category
+        let showsEvents = category == LiveTVEventSlotClassifier.filterName
+        let selectedCategory = category.map(Self.normalized)
+        let source = self.source
+        let playlistSourceID = self.playlistSourceID
+        let language = self.language.map(Self.normalized)
+        let country = self.country.map(Self.normalized)
+        let favoritesOnly = self.favoritesOnly
+        let favoriteIDs = favoritesOnly ? self.favoriteIDs : []
+        let guideOnly = self.guideOnly
+        return Set(channels.lazy.filter {
             !hidden.contains($0.id)
                 && ($0.eventSlot != nil) == showsEvents
-                && (category == nil || showsEvents || $0.categories.contains { Self.normalized($0) == category.map(Self.normalized) })
+                && (selectedCategory == nil || showsEvents || $0.categories.contains { Self.normalized($0) == selectedCategory })
                 && (source == nil || $0.source == source)
                 && (playlistSourceID == nil || $0.playlistSourceID == playlistSourceID)
-                && (language == nil || $0.languages.contains { Self.normalized($0) == language.map(Self.normalized) })
-                && (country == nil || $0.countries.contains { Self.normalized($0) == country.map(Self.normalized) })
+                && (language == nil || $0.languages.contains { Self.normalized($0) == language })
+                && (country == nil || $0.countries.contains { Self.normalized($0) == country })
                 && (!favoritesOnly || favoriteIDs.contains($0.id))
-                && (!guideOnly || hasGuide(for: $0))
+                && (!guideOnly || self.hasGuide(for: $0))
         }.map(\.id))
     }
     public private(set) var languages: [String] = []
@@ -2283,6 +2298,18 @@ public final class LiveTVPrototypeModel {
         var timing = CatalogPreparationTiming()
         let channels = named(inputs.supplied, overrides: inputs.overrides)
         timing.mark("named")
+        // These indexes depend only on the named rows, not organization or category derivation. Join before filtering;
+        // no partially built index is published, and the caller still validates the complete catalog inputs.
+        let indexes = OSAllocatedUnfairLock<(tags: LiveTVChannelTagIndex, search: SearchIndex)?>(initialState: nil)
+        let pendingIndexes = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: pendingIndexes) {
+            var timing = CatalogPreparationTiming()
+            let tags = LiveTVChannelTagIndex.buildInParallel(channels: channels)
+            let search = SearchIndex(channels)
+            indexes.withLock { $0 = (tags, search) }
+            timing.mark("tagAndSearchIndexes")
+            timing.emit(stage: "indexes", count: channels.count)
+        }
         let index = LiveTVCatalogIndex(channels)
         timing.mark("catalogIndex")
         let manuallyHidden = Set(inputs.hiddenChannels.map(\.id))
@@ -2295,14 +2322,15 @@ public final class LiveTVPrototypeModel {
         let categories = categoryResult(channels: channels, hidden: hidden)
         timing.mark("categories")
         let favoriteIDs = inputs.explicitFavorites.union(organization.favorites)
-        let tagIndex = LiveTVChannelTagIndex.build(channels: channels)
-        timing.mark("tagIndex")
+        pendingIndexes.wait()
+        guard let (tagIndex, searchIndex) = indexes.withLock({ $0 }) else {
+            preconditionFailure("Catalog indexes must finish before filtering")
+        }
+        timing.mark("awaitIndexes")
         let tagMembers = inputs.filter.tagIDs.isEmpty ? nil : LiveTVFavoriteFilterState.memberIDs(
             of: inputs.filter.tagIDs, index: tagIndex, channels: channels,
             live: LiveTVLiveTagMembers(favouriteIDs: favoriteIDs, recentIDs: Set(inputs.watchedIDs)))
         timing.mark("tagMembers")
-        let searchIndex = SearchIndex(channels)
-        timing.mark("searchIndex")
         let filtered = filteredCatalog(
             channels: channels, searchIndex: searchIndex, filter: inputs.filter, hidden: hidden, favoriteIDs: favoriteIDs, tagMembers: tagMembers,
             categories: categories.categories, categoryIndices: categories.indices,
@@ -2387,6 +2415,7 @@ public final class LiveTVPrototypeModel {
         eventZones: (candidates: Set<String>, zones: [String?: TimeZone]), builtAt: Date
     ) -> [LiveTVPrototypeChannel] {
         var loopGroups: [String: Bool] = [:]
+        var splitter = IPTVChannelName.BatchSplitter()
         return channels.compactMap { channel -> LiveTVPrototypeChannel? in
             let value = channelOverrides[channel.id]
             var name = channel.name
@@ -2403,7 +2432,7 @@ public final class LiveTVPrototypeModel {
                     : nil
                 loopTitle = eventSlot == nil ? LiveTVChannelKind.catalogLoopTitle(
                     name: channel.name, groups: channel.categories, loopGroups: &loopGroups) : nil
-                let split = IPTVChannelName.split(channel.name, groups: channel.categories)
+                let split = splitter.split(channel.name, groups: channel.categories)
                 tags = split.tags
                 name = split.name
                 // The provider's own metadata wins over a prefix in the name.

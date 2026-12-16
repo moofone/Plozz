@@ -25,10 +25,13 @@ public enum LiveTVChannelRegion {
     }
 
     public static func places(name: String, groups: [String], country: String? = nil) -> [String] {
+        let resolved = country ?? inferredCountry(name: name, groups: groups)
+        let places = LiveTVRegionParser.places(inRawName: name, country: resolved)
+        // Most rows name no place. Only a potential region needs the more expensive kind exclusion rules.
+        guard !places.isEmpty else { return [] }
         switch LiveTVChannelKind.classify(name: name, groups: groups) {
         case .linear, .fast:
-            let resolved = country ?? inferredCountry(name: name, groups: groups)
-            return LiveTVRegionParser.places(inRawName: name, country: resolved)
+            return places
         case .sectionMarker, .event, .radio, .showLoop:
             return []
         }
