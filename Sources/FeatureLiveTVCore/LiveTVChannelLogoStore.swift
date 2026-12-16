@@ -40,6 +40,7 @@ public struct LiveTVChannelLogoIdentity: Hashable, Codable, Sendable {
     static func nameKey(for channel: LiveTVPrototypeChannel) -> String {
         let groups = channel.groups ?? []
         if LiveTVChannelKind.isEvent(name: channel.name, groups: groups) {
+            if let badge = LiveTVEventLogo.numberedTag(name: channel.name, groups: groups) { return "event:league:\(badge.rawValue)" }
             if let event = LiveTVSportsEventParser.parse(channel.name, groups: groups) { return "event:\(event.league.rawValue)" }
             if let broadcaster = LiveTVSportsBroadcaster.broadcaster(name: channel.name, groups: groups) {
                 return "event:" + LiveTVTMDbLogoMatcher.normalized(broadcaster.displayName)

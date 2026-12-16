@@ -33,6 +33,7 @@ public struct LiveTVLogoRequest: Equatable, Sendable {
     /// known keep their name: the league badge is looked up for them.
     static func broadcasterQuery(for query: LiveTVTMDbChannelQuery) -> LiveTVTMDbChannelQuery? {
         guard LiveTVChannelKind.isEvent(name: query.name, groups: query.groups),
+              LiveTVEventLogo.numberedTag(name: query.name, groups: query.groups) == nil,
               LiveTVSportsEventParser.parse(query.name, groups: query.groups) == nil,
               let broadcaster = LiveTVSportsBroadcaster.broadcaster(name: query.name, groups: query.groups) else { return nil }
         return LiveTVTMDbChannelQuery(
@@ -536,16 +537,22 @@ public actor LiveTVChannelLogoService {
         publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
     ) async -> Set<String> {
         var byLeague: [LiveTVSportsLeague: [LiveTVLogoRequest]] = [:]
+        var updates: [LiveTVChannelLogoIdentity: LiveTVWikidataLogoMatch] = [:]
+        var urls: [LiveTVChannelLogoKey: URL] = [:]
         for request in automatic {
             if tmdbEnabled, let match = store.match(for: request.identity), !Self.isNoMatch(match) { continue }
             if case .logo? = store.wikidataMatch(for: request.identity) { continue }
+            if let tag = LiveTVEventLogo.numberedTag(name: request.query.name, groups: request.query.groups),
+               let url = WikidataLogoDirectory.imageURL(file: tag.file) {
+                updates[request.identity] = .logo(qid: tag.qid, file: tag.file)
+                urls[request.key] = url
+                continue
+            }
             guard let event = LiveTVSportsEventParser.parse(request.query.name, groups: request.query.groups) else { continue }
             byLeague[event.league, default: []].append(request)
         }
-        guard !byLeague.isEmpty else { return [] }
-        let entries = await wikidata.items(byLeague.keys.map(\.wikidataItem))
-        var updates: [LiveTVChannelLogoIdentity: LiveTVWikidataLogoMatch] = [:]
-        var urls: [LiveTVChannelLogoKey: URL] = [:]
+        guard !byLeague.isEmpty || !updates.isEmpty else { return [] }
+        let entries = byLeague.isEmpty ? [] : await wikidata.items(byLeague.keys.map(\.wikidataItem))
         for (league, requests) in byLeague {
             guard let entry = entries.first(where: { $0.qid == league.wikidataItem }),
                   let url = WikidataLogoDirectory.imageURL(file: entry.file) else { continue }
