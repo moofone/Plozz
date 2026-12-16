@@ -33,7 +33,7 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
         let layout = PrototypePreviewLayout(size: CGSize(width: 1920, height: 1080))
         let now = Date()
         var firstTextBounds: [CGRect]?
-        let glass = PrototypeGlassHeroInputs(headingTitle: "My Channels", headingCount: "1",
+        let glass = PrototypeGlassHeroInputs(headingTitle: "My Channels",
             isHeadingOpen: false, openHeading: {}, isPlaying: false, now: now, isFavorite: false,
             toggleFavorite: {}, info: {})
         for url in [art as URL?, nil, logo] {
@@ -76,7 +76,7 @@ final class LiveTVInitialLoadingHostedTests: XCTestCase {
                                              symbol: "tv", accent: 0, source: .iptv, tagline: "")
         let now = Date()
         let layout = PrototypePreviewLayout(size: CGSize(width: 1920, height: 1080), glass: .hd1080)
-        let glass = PrototypeGlassHeroInputs(headingTitle: "My Channels", headingCount: "1",
+        let glass = PrototypeGlassHeroInputs(headingTitle: "My Channels",
             isHeadingOpen: false, openHeading: {}, isPlaying: false, now: now, isFavorite: false,
             toggleFavorite: {}, info: {})
         func program(_ summary: String?, upcoming: Bool = false) -> LiveTVPrototypeProgram {

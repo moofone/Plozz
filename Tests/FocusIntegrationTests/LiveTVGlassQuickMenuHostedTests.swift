@@ -139,7 +139,7 @@ private struct QuickMenuFixture: View {
 
     private var inputs: PrototypeGlassHeroInputs {
         PrototypeGlassHeroInputs(
-            headingTitle: "My Channels", headingCount: "1.5k",
+            headingTitle: "My Channels",
             isHeadingOpen: model.presentation == .quickMenu,
             openHeading: { model.apply(.toggleQuickMenu) },
             focusScope: scope, prefersFocus: model.returnsFocusToHeading,

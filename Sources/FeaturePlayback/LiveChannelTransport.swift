@@ -173,6 +173,8 @@ struct LiveChannelOverlay: View {
     let onControlActivity: () -> Void
     /// Touch only: a tap on the bare video with nothing open to put away.
     let onDismissControls: () -> Void
+    /// Remote only: Back with nothing open on the transport. Nil leaves the player (`onClose`).
+    var onBack: (() -> Void)?
     var hasTouchGestureSurface = false
     var touchBackgroundTapRevision = 0
     var touchTimelineOnly = false
@@ -1598,7 +1600,7 @@ struct LiveChannelOverlay: View {
             closeCard()
             focus = .timeline
         } else {
-            onClose()
+            (onBack ?? onClose)()
         }
     }
 }

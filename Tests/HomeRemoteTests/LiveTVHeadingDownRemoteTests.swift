@@ -161,15 +161,15 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
              "R4 after a filter without the row, the end and the roll: Down enters the first row's programme on now")
     }
 
-    func testAfterClosingTheListWithBack_DownReturnsToTheProgrammeHeld() {
+    func testAfterClosingTheChannelMenuWithBack_FocusReturnsToTheProgrammeHeld() {
         launch(filters: true)
         enterFirstPlate()
         let now = programmeOnNow(row: 1)
         step(.down, ID.programme(row: 2, start: now), "G5")
         step(.down, ID.programme(row: 3, start: now), "G5")
-        step(.hold, ID.listAll, "G9 Hold Select opens the list")
-        step(.menu, ID.heading, "L5 Back closes the list onto the heading")
-        step(.down, ID.programme(row: 3, start: now), "R4 after closing the list: Down returns to the programme held")
+        step(.hold, "live-tv-option-watch", "Hold Select opens the channel's menu on Watch")
+        XCTAssertTrue(app.buttons["live-tv-option-favorite"].exists, "the menu offers Add to Favorites")
+        step(.menu, ID.programme(row: 3, start: now), "Back closes the menu onto the programme held")
     }
 
     // MARK: After returning from playback
@@ -205,7 +205,8 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
         let now = programmeOnNow(row: 1)
         step(.left, ID.plate(1), "G1")
         for row in 2...20 { step(.down, ID.plate(row), "G5 down the plates") }
-        step(.hold, ID.listAll, "G9 Hold Select on row 20's plate opens the list")
+        step(.menu, ID.heading, "Back from the guide steps to the Smart Guide button")
+        step(.select, ID.listAll, "R8 Select on it opens the list")
         step(.down, ID.listAlpha, "L1")
         step(.select, ID.heading, "L2 the filter applies; the guide returns to its top with row 20 off screen")
         let rowTwenty = app.buttons[ID.plate(20)]
@@ -313,7 +314,7 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
         return start
     }
 
-    /// The owner's path: a programme that ends five minutes before the half hour is focused, Select held opens the list, a filter
+    /// The owner's path: a programme that ends five minutes before the half hour is focused, Back then Select opens the list, a filter
     /// is applied (L2: focus stays on the heading), the programme ends, then the guide rolls past it. Nothing plays. Returns the
     /// start of the half hour that rolled away; `rememberedRow` is the row the guide remembers after the filter.
     private func reachHeadingThroughAFilter(_ filter: String, rememberedRow: Int) -> Int {
@@ -325,7 +326,8 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
         record("zone GMT+\(zoneMinutes)m: row 1's programme ends in \(ends - Int(Date().timeIntervalSince1970))s, the window rolls in \(boundary - Int(Date().timeIntervalSince1970))s")
         XCTAssertEqual((start + zoneMinutes * 60) % Self.slot, 0, "harness: the app runs in the zone the test chose (TZ)")
         XCTAssertGreaterThan(ends, Int(Date().timeIntervalSince1970) + 20, "harness: the programme is still on when the filter is applied")
-        applyFilter(filter, from: .hold)
+        step(.menu, ID.heading, "Back from the guide steps to the Smart Guide button")
+        applyFilter(filter, from: .select)
         let cell = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "row-\(rememberedRow)@\(start)")).firstMatch
         XCTAssertTrue(cell.exists, "the remembered row's programme is in the filtered guide before the roll")
         let ended = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in Int(Date().timeIntervalSince1970) > ends + 5 }, object: nil)
@@ -339,9 +341,9 @@ final class LiveTVHeadingDownRemoteTests: XCTestCase {
         return start
     }
 
-    /// G9 (Hold Select on a cell) or R8 (Select on the heading) opens the list; L1 Down to `filter`; L2 Select applies it.
+    /// R8 (Select on the Smart Guide button) opens the list; L1 Down to `filter`; L2 Select applies it.
     private func applyFilter(_ filter: String, from press: Press) {
-        step(press, ID.listAll, press == .hold ? "G9 Hold Select opens the list" : "R8 Select on the heading opens the list")
+        step(press, ID.listAll, "R8 Select on the heading opens the list")
         for _ in 0..<8 where focusedIdentifier() != filter { step(.down, nil, "L1 down the list") }
         step(nil, filter, "on the filter")
         step(.select, ID.heading, "L2 the filter applies and focus stays on the heading")

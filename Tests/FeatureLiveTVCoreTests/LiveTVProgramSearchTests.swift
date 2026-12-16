@@ -7,6 +7,64 @@ import XCTest
 final class LiveTVProgramSearchTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_767_225_600)
 
+    func testFirstProgrammeSearchScopeForLargeLineup() {
+        let kinds: [LiveTVPrototypeSource] = [.jellyfin, .plex, .emby, .iptv, .plozz]
+        let channels = (0..<10_000).map { channel("channel-\($0)", source: kinds[$0 % kinds.count]) }
+        let model = LiveTVPrototypeModel(now: now, channels: channels)
+        model.query = "Hockey"
+        // No eligibility read before this point: a repeated projection must not stand in for first-search work.
+        let clock = ContinuousClock()
+        let start = clock.now
+        let cold = model.programmeSearchChannelIDs
+        let coldTime = start.duration(to: clock.now)
+        let repeatedStart = clock.now
+        let repeated = model.programmeSearchChannelIDs
+        let repeatedTime = repeatedStart.duration(to: clock.now)
+        func milliseconds(_ duration: Duration) -> Double {
+            Double(duration.components.seconds) * 1_000 + Double(duration.components.attoseconds) / 1e15
+        }
+        print("PROGRAMME_SEARCH_SCOPE channels=10000 cold_ms=\(milliseconds(coldTime)) repeated_ms=\(milliseconds(repeatedTime))")
+        XCTAssertEqual(cold, Set(channels.map(\.id)), "Programme search must not use the channel-name query as its scope.")
+        XCTAssertEqual(repeated, cold)
+        model.source = .plex
+        XCTAssertEqual(model.programmeSearchChannelIDs, Set(channels.filter { $0.source == .plex }.map(\.id)))
+    }
+
+    func testProgrammeSearchScopeReflectsFilterChangesWithoutRememberingAnEarlierAnswer() throws {
+        let channels = ["first", "second"].map { id in
+            LiveTVPrototypeChannel(
+                id: id, number: 1, name: id, category: "Régional", symbol: "tv", accent: 0, source: .jellyfin,
+                tagline: "", playlistSourceID: "server", language: "French", country: "Canada")
+        }
+        let model = LiveTVPrototypeModel(now: now, channels: channels)
+        model.category = "REGIONAL"
+        model.language = "FRENCH"
+        model.country = "CANADA"
+        model.playlistSourceID = "server"
+        XCTAssertEqual(model.programmeSearchChannelIDs, ["first", "second"])
+        model.language = "English"
+        XCTAssertTrue(model.programmeSearchChannelIDs.isEmpty)
+        model.language = nil
+        model.country = "USA"
+        XCTAssertTrue(model.programmeSearchChannelIDs.isEmpty)
+        model.country = nil
+        model.playlistSourceID = "another-server"
+        XCTAssertTrue(model.programmeSearchChannelIDs.isEmpty)
+        model.playlistSourceID = nil
+        model.favoritesOnly = true
+        XCTAssertTrue(model.programmeSearchChannelIDs.isEmpty)
+        model.toggleFavorite("first")
+        XCTAssertEqual(model.programmeSearchChannelIDs, ["first"])
+        model.guideOnly = true
+        XCTAssertTrue(model.programmeSearchChannelIDs.isEmpty)
+        try model.replacePrograms([program("slot", channelID: "first", title: "Hockey")])
+        XCTAssertEqual(model.programmeSearchChannelIDs, ["first"])
+        model.setScanHiddenChannelIDs(["first"])
+        XCTAssertTrue(model.programmeSearchChannelIDs.isEmpty)
+        model.setScanHiddenChannelIDs([])
+        XCTAssertEqual(model.programmeSearchChannelIDs, ["first"])
+    }
+
     func testGeneratedSearchLoadsRequestedRangeRatherThanPublishedWindow() async throws {
         let imports = LiveTVPrototypeImportModel(loader: ProgramSearchNoNetworkLoader())
         let model = LiveTVPrototypeModel(now: now, channels: [])

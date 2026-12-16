@@ -75,7 +75,36 @@ extension IPTVChannelName {
     /// `split(_:)` with the package prefix the row's groups corroborate taken off the name and kept as a `.package` tag
     /// (after any country and language tag, before the feed descriptors).
     public static func split(_ name: String, groups: [String]) -> (name: String, tags: [IPTVChannelTag]) {
-        guard let package = packagePrefix(in: name, groups: groups) else { return split(name) }
+        split(name, package: packagePrefix(in: name, groups: groups))
+    }
+
+    /// A lineup worker's one-entry memo for repeated non-package prefixes. It stores no row results: every name still
+    /// runs through the ordinary splitter, and a different prefix or group list gets the full package rules again.
+    public struct BatchSplitter: Sendable {
+        private var packageMiss: (prefix: String, groups: [String])?
+
+        public init() {}
+
+        public mutating func split(_ name: String, groups: [String]) -> (name: String, tags: [IPTVChannelTag]) {
+            guard let colon = name.firstIndex(of: ":"), name.utf8.distance(from: name.startIndex, to: colon) <= 16 else {
+                return IPTVChannelName.split(name, groups: groups)
+            }
+            let prefix = String(name[..<colon])
+            if let packageMiss, packageMiss.prefix == prefix, packageMiss.groups == groups {
+                return IPTVChannelName.split(name)
+            }
+            let package = IPTVChannelName.packagePrefix(in: name, groups: groups)
+            // An empty remainder alone can make a valid package fail. Never memoize that as a prefix/group decision.
+            if package == nil,
+               name[name.index(after: colon)...].unicodeScalars.contains(where: { !CharacterSet.whitespaces.contains($0) }) {
+                packageMiss = (prefix, groups)
+            }
+            return IPTVChannelName.split(name, package: package)
+        }
+    }
+
+    private static func split(_ name: String, package: (label: String, rest: String)?) -> (name: String, tags: [IPTVChannelTag]) {
+        guard let package else { return split(name) }
         var result = split(package.rest)
         let leading = result.tags.prefix { $0.country != nil || $0.language != nil }.count
         result.tags.insert(.package(package.label), at: leading)

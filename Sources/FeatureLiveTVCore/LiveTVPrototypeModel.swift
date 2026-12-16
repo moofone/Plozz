@@ -385,11 +385,11 @@ public struct LiveTVBrowseCategory: Identifiable, Equatable, Sendable {
 }
 
 @MainActor
-/// The guide a search shows (`LiveTVPrototypeModel.searchGuide`): its own observable facet, so the model's tracked state
-/// does not grow with it.
+/// The search's guide and scope: their own observable facet, so the model's tracked state does not grow with them.
 @Observable
 private final class LiveTVSearchGuideState {
     var guide: LiveTVSearchGuide?
+    var searchesMyChannels = false
 }
 
 @Observable
@@ -488,9 +488,12 @@ public final class LiveTVPrototypeModel {
 
     /// Search is open: it looks in all of My Channels, whatever Smart Guide is open. The Smart Guide stays selected (and
     /// saved), so closing search returns to it without choosing it again.
-    public var searchesMyChannels = false {
-        didSet {
-            guard searchesMyChannels != oldValue, favoriteFilters.selectedFilterID != nil else { return }
+    public var searchesMyChannels: Bool {
+        get { searchGuideState.searchesMyChannels }
+        set {
+            guard newValue != searchGuideState.searchesMyChannels else { return }
+            searchGuideState.searchesMyChannels = newValue
+            guard favoriteFilters.selectedFilterID != nil else { return }
             refreshVisibleChannels()
         }
     }
@@ -699,17 +702,29 @@ public final class LiveTVPrototypeModel {
         }
     }
     public var programmeSearchChannelIDs: Set<String> {
+        // Request construction and the search both read this projection. Observe the filters once, not once per channel;
+        // this also keeps the first query cheap without remembering a previous query's eligibility.
         let hidden = effectiveHiddenChannelIDs
-        return Set(channels.filter {
+        let category = self.category
+        let showsEvents = category == LiveTVEventSlotClassifier.filterName
+        let selectedCategory = category.map(Self.normalized)
+        let source = self.source
+        let playlistSourceID = self.playlistSourceID
+        let language = self.language.map(Self.normalized)
+        let country = self.country.map(Self.normalized)
+        let favoritesOnly = self.favoritesOnly
+        let favoriteIDs = favoritesOnly ? self.favoriteIDs : []
+        let guideOnly = self.guideOnly
+        return Set(channels.lazy.filter {
             !hidden.contains($0.id)
                 && ($0.eventSlot != nil) == showsEvents
-                && (category == nil || showsEvents || $0.categories.contains { Self.normalized($0) == category.map(Self.normalized) })
+                && (selectedCategory == nil || showsEvents || $0.categories.contains { Self.normalized($0) == selectedCategory })
                 && (source == nil || $0.source == source)
                 && (playlistSourceID == nil || $0.playlistSourceID == playlistSourceID)
-                && (language == nil || $0.languages.contains { Self.normalized($0) == language.map(Self.normalized) })
-                && (country == nil || $0.countries.contains { Self.normalized($0) == country.map(Self.normalized) })
+                && (language == nil || $0.languages.contains { Self.normalized($0) == language })
+                && (country == nil || $0.countries.contains { Self.normalized($0) == country })
                 && (!favoritesOnly || favoriteIDs.contains($0.id))
-                && (!guideOnly || hasGuide(for: $0))
+                && (!guideOnly || self.hasGuide(for: $0))
         }.map(\.id))
     }
     public private(set) var languages: [String] = []
@@ -936,10 +951,10 @@ public final class LiveTVPrototypeModel {
         if guideOnly || genresChanged { refreshVisibleChannels() }
     }
 
-    /// Re-reads the guide's programme categories into the genre tags. Returns whether the selected Smart Guide's
-    /// channel set may have changed (a filter is selected and the votes changed).
+    /// Adds the loaded listings' programme categories to the genre tags (a channel keeps its vote while its row is not loaded).
+    /// Returns whether the selected Smart Guide's channel set may have changed (a filter is selected and the votes changed).
     private func refreshGuideGenres() -> Bool {
-        let changed = favoriteFilters.setGuideGenres(LiveTVChannelTagging.guideGenreVotes(importedPrograms), channels: channels)
+        let changed = favoriteFilters.mergeGuideGenres(LiveTVChannelTagging.guideGenreVotes(importedPrograms), channels: channels)
         return changed && favoriteFilters.selectedFilter != nil
     }
 
@@ -2283,6 +2298,18 @@ public final class LiveTVPrototypeModel {
         var timing = CatalogPreparationTiming()
         let channels = named(inputs.supplied, overrides: inputs.overrides)
         timing.mark("named")
+        // These indexes depend only on the named rows, not organization or category derivation. Join before filtering;
+        // no partially built index is published, and the caller still validates the complete catalog inputs.
+        let indexes = OSAllocatedUnfairLock<(tags: LiveTVChannelTagIndex, search: SearchIndex)?>(initialState: nil)
+        let pendingIndexes = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: pendingIndexes) {
+            var timing = CatalogPreparationTiming()
+            let tags = LiveTVChannelTagIndex.buildInParallel(channels: channels)
+            let search = SearchIndex(channels)
+            indexes.withLock { $0 = (tags, search) }
+            timing.mark("tagAndSearchIndexes")
+            timing.emit(stage: "indexes", count: channels.count)
+        }
         let index = LiveTVCatalogIndex(channels)
         timing.mark("catalogIndex")
         let manuallyHidden = Set(inputs.hiddenChannels.map(\.id))
@@ -2295,14 +2322,15 @@ public final class LiveTVPrototypeModel {
         let categories = categoryResult(channels: channels, hidden: hidden)
         timing.mark("categories")
         let favoriteIDs = inputs.explicitFavorites.union(organization.favorites)
-        let tagIndex = LiveTVChannelTagIndex.build(channels: channels)
-        timing.mark("tagIndex")
+        pendingIndexes.wait()
+        guard let (tagIndex, searchIndex) = indexes.withLock({ $0 }) else {
+            preconditionFailure("Catalog indexes must finish before filtering")
+        }
+        timing.mark("awaitIndexes")
         let tagMembers = inputs.filter.tagIDs.isEmpty ? nil : LiveTVFavoriteFilterState.memberIDs(
             of: inputs.filter.tagIDs, index: tagIndex, channels: channels,
             live: LiveTVLiveTagMembers(favouriteIDs: favoriteIDs, recentIDs: Set(inputs.watchedIDs)))
         timing.mark("tagMembers")
-        let searchIndex = SearchIndex(channels)
-        timing.mark("searchIndex")
         let filtered = filteredCatalog(
             channels: channels, searchIndex: searchIndex, filter: inputs.filter, hidden: hidden, favoriteIDs: favoriteIDs, tagMembers: tagMembers,
             categories: categories.categories, categoryIndices: categories.indices,
@@ -2387,6 +2415,7 @@ public final class LiveTVPrototypeModel {
         eventZones: (candidates: Set<String>, zones: [String?: TimeZone]), builtAt: Date
     ) -> [LiveTVPrototypeChannel] {
         var loopGroups: [String: Bool] = [:]
+        var splitter = IPTVChannelName.BatchSplitter()
         return channels.compactMap { channel -> LiveTVPrototypeChannel? in
             let value = channelOverrides[channel.id]
             var name = channel.name
@@ -2403,7 +2432,7 @@ public final class LiveTVPrototypeModel {
                     : nil
                 loopTitle = eventSlot == nil ? LiveTVChannelKind.catalogLoopTitle(
                     name: channel.name, groups: channel.categories, loopGroups: &loopGroups) : nil
-                let split = IPTVChannelName.split(channel.name, groups: channel.categories)
+                let split = splitter.split(channel.name, groups: channel.categories)
                 tags = split.tags
                 name = split.name
                 // The provider's own metadata wins over a prefix in the name.
@@ -2860,7 +2889,8 @@ public final class LiveTVPrototypeModel {
     private func refreshGuideChannels() {
         if let searchGuide {
             install(Self.searchGuideRows(
-                searchGuide, visible: visibleChannels, channels: channelsByID, hidden: effectiveHiddenChannelIDs))
+                searchGuide, visible: visibleChannels, channels: channelsByID, hidden: effectiveHiddenChannelIDs,
+                includesLoops: searchIncludesLoopChannels))
             return
         }
         install(Self.guideRows(
@@ -2873,6 +2903,21 @@ public final class LiveTVPrototypeModel {
     /// them out) the channels whose name matches. Recents and favourites are not repeated above them. Nil leaves the ordinary guide.
     public var searchGuide: LiveTVSearchGuide? { searchGuideState.guide }
     private let searchGuideState = LiveTVSearchGuideState()
+
+    /// Whether the open search lists 24/7 channels (one show all day, `LiveTVPrototypeChannel.loopTitle`): the search's 24/7 menu.
+    /// Not observed: changing it rebuilds the search's rows, which redraws the menu that reads it.
+    @ObservationIgnored public var searchIncludesLoopChannels = true {
+        didSet {
+            guard searchIncludesLoopChannels != oldValue, searchGuide != nil else { return }
+            refreshGuideChannels()
+        }
+    }
+
+    /// The channels the open search lists as airing a match: those whose listings do, and the 24/7 channels it names (they air
+    /// their one show all the time). The count the search's summary gives.
+    public var searchGuideAiringCount: Int {
+        guideChannels.reduce(0) { $0 + ($1.section == .airing ? 1 : 0) }
+    }
 
     public func setSearchGuide(_ guide: LiveTVSearchGuide?) {
         guard guide != searchGuide else { return }
@@ -2889,19 +2934,38 @@ public final class LiveTVPrototypeModel {
 
     /// The programmes the open search marks on `channelID`.
     public func searchGuideProgramIDs(on channelID: String) -> Set<String> {
-        searchGuide?.programIDs(on: channelID) ?? []
+        guard let searchGuide else { return [] }
+        let ids = searchGuide.programIDs(on: channelID)
+        // A 24/7 channel the search names airs its show all the time: its one cell is a match.
+        if ids.isEmpty, channelsByID[channelID]?.loopTitle != nil,
+           guideEntries[LiveTVGuideRowID(channelID: channelID, section: .airing)] != nil {
+            return [LiveTVPrototypeProgram.loopID(channelID: channelID)]
+        }
+        return ids
     }
 
     private nonisolated static func searchGuideRows(
         _ guide: LiveTVSearchGuide, visible: [LiveTVPrototypeChannel],
-        channels: LiveTVCatalogIndex<LiveTVPrototypeChannel>, hidden: Set<String>
+        channels: LiveTVCatalogIndex<LiveTVPrototypeChannel>, hidden: Set<String>, includesLoops: Bool = true
     ) -> GuideRows {
+        func listed(_ id: String) -> LiveTVPrototypeChannel? {
+            guard !hidden.contains(id), let channel = channels[id] else { return nil }
+            return includesLoops || channel.loopTitle == nil ? channel : nil
+        }
         // Channels starting a match together (all those on now) keep their lineup order.
-        let airing = guide.ordered(byLineup: { channels.ordinals[$0] })
-            .compactMap { id in hidden.contains(id) ? nil : channels[id] }
-        let airingIDs = Set(airing.map(\.id))
+        var airing = guide.ordered(byLineup: { channels.ordinals[$0] }).compactMap(listed)
+        var airingIDs = Set(airing.map(\.id))
+        // A 24/7 channel the search names airs its one show all the time (it has no listings to match): it is airing too,
+        // after the channels whose listings match.
+        if guide.includesNamedChannels {
+            for id in guide.namedChannelIDs where !airingIDs.contains(id) {
+                guard let channel = listed(id), channel.loopTitle != nil else { continue }
+                airing.append(channel)
+                airingIDs.insert(id)
+            }
+        }
         let named = guide.includesNamedChannels
-            ? guide.namedChannelIDs.compactMap { id in airingIDs.contains(id) || hidden.contains(id) ? nil : channels[id] }
+            ? guide.namedChannelIDs.compactMap { id in airingIDs.contains(id) ? nil : listed(id) }
             : []
         var rows: [LiveTVGuideChannel] = []
         rows.reserveCapacity(airing.count + named.count)

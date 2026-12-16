@@ -1036,6 +1036,18 @@ actor IPTVClient: ApplicationStorageParticipant {
         return lineup
     }
 
+    struct SavedGuideInputs: Sendable {
+        let lineup: SavedGuideLineup
+        let providerURLs: [URL]
+    }
+
+    /// One actor visit for a saved-guide operation. Callers retain these inputs while searching and checking the shown
+    /// listings, then validate the lineup before publishing; a catalogue refresh cannot interleave these two reads.
+    func savedGuideInputs() throws -> SavedGuideInputs? {
+        guard let lineup = try savedGuideLineup() else { return nil }
+        return SavedGuideInputs(lineup: lineup, providerURLs: (try? savedGuideURLs()) ?? [])
+    }
+
     /// Guide addresses known without contacting the provider or refreshing the catalogue.
     func savedGuideURLs() throws -> [URL] {
         if !credential.explicitGuideURLs.isEmpty { return credential.explicitGuideURLs }

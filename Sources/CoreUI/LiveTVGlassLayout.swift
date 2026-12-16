@@ -79,6 +79,17 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
         return sheet
     }
 
+    /// The channel list's layout (`LiveTVGuideDisplay.channelList`): no details above the menu row, so the hero block is the row
+    /// alone near the top of the screen and the guide's sheet starts under it (1080p: the block ends at 134, not 330).
+    public func withChannelList() -> LiveTVGlassLayout {
+        var list = self
+        list.heroBlockBottom = heroBlockBottom - ui(Self.channelListRise)
+        return list
+    }
+
+    /// How far the channel list raises the hero block: the details' height above the menu row, at 1080p.
+    static let channelListRise: CGFloat = 196
+
     /// The guide's equal leading/trailing screen margin: the trailing gap plus the cell gap the last programme keeps.
     static func sideMargin(trailingInset: CGFloat, cellGap: CGFloat) -> CGFloat { trailingInset + cellGap }
 
@@ -86,9 +97,13 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
     public static let hd1080 = LiveTVGlassLayout(
         rowHeight: 82, rowGap: 10, cellGap: 12, cellRadius: 24, rulerHeight: 52, rulerRowGap: 14, rulerFontSize: 22, plateWidth: 204,
         plateLeadingInset: 8, plateLogoTrailingInset: 30, cellFontSize: 28, windowMinutes: 120,
-        leadingInset: sideMargin(trailingInset: 80, cellGap: 12), trailingInset: 80, heroBlockBottom: 330, heroBottomGap: 28,
+        leadingInset: sideMargin(trailingInset: 80, cellGap: 12), trailingInset: 80, heroBlockBottom: 330 - menuRowClearance, heroBottomGap: 28 + menuRowClearance,
         headingLeadingX: sideMargin(trailingInset: 80, cellGap: 12) - 4,
         uiScale: 1, panelWidth: 600, panelMargin: 40, pixelScale: 1)
+
+    /// How much higher the hero (and its menu row) sits than the mockup's `hb`, with the guide where it was: more room between
+    /// the buttons and the guide sheet's top edge, in the guide and the channel list alike.
+    public static let menuRowClearance: CGFloat = 10
 
     /// How far the 4K hero, heading and guide sit below the mockup's `hb` (owner: the nine rows left too much empty screen under them).
     /// The whole block moves, so the hero-to-guide spacing is unchanged.
@@ -110,7 +125,8 @@ public struct LiveTVGlassLayout: Equatable, Sendable {
             rulerHeight: 72 * u, rulerRowGap: 14 * u, rulerFontSize: 24 * u, plateWidth: (202 + 8) * u,
             plateLeadingInset: 8 * u / referenceScale,
             plateLogoTrailingInset: 22 * u / referenceScale, cellFontSize: 28 * u, windowMinutes: 180,
-            leadingInset: leading, trailingInset: 96 * u, heroBlockBottom: z(330) * u + uhdBlockDrop, heroBottomGap: z(28) * u,
+            leadingInset: leading, trailingInset: 96 * u, heroBlockBottom: (z(330) - menuRowClearance) * u + uhdBlockDrop,
+            heroBottomGap: (z(28) + menuRowClearance) * u,
             headingLeadingX: leading - 4 * u,
             uiScale: uhdUIFactor * u, panelWidth: 760 * u, panelMargin: 40 * u, pixelScale: u)
     }()

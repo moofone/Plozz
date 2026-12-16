@@ -176,4 +176,32 @@ final class LiveTVGuideTimelineTests: XCTestCase {
         XCTAssertEqual(slots.first?.start, start)
         XCTAssertEqual(slots.last?.end, start.addingTimeInterval(10_800))
     }
+
+    /// Boomerang's run of 10-minute cartoons: each too narrow for a title, so one title's run is one cell; a different title
+    /// and a longer airing keep their own cells.
+    func testShortAiringsOfOneTitleAreDrawnAsOneCell() {
+        let start = Date(timeIntervalSince1970: 0)
+        func airing(_ id: String, _ title: String, _ minute: Double, _ length: Double) -> LiveTVPrototypeProgram {
+            LiveTVPrototypeProgram(id: id, channelID: "c", title: title, subtitle: "", start: start.addingTimeInterval(minute * 60),
+                                   end: start.addingTimeInterval((minute + length) * 60))
+        }
+        let programs = [airing("t1", "Tom and Jerry", 0, 10), airing("t2", "Tom and Jerry", 10, 10),
+                        airing("t3", "Tom and Jerry", 20, 10), airing("l1", "Looney Tunes", 30, 10),
+                        airing("t4", "Tom and Jerry", 40, 30)]
+        let slots = LiveTVGuideTimeline.slots(programs: programs, from: start, to: start.addingTimeInterval(4_200),
+                                              minimumDuration: 0, titleDuration: 15 * 60)
+        XCTAssertEqual(slots.map { $0.program?.id }, ["t1", "l1", "t4"])
+        XCTAssertEqual(slots.first?.end, start.addingTimeInterval(30 * 60), "the run spans its three airings")
+    }
+
+    /// Boomerang files one block of shorts under several spellings of the series: they are one run.
+    func testOneSeriesSpelledSeveralWaysIsOneRun() {
+        XCTAssertEqual(LiveTVGuideTimeline.seriesKey("Tom & Jerry"), "tom and jerry")
+        XCTAssertEqual(LiveTVGuideTimeline.seriesKey("The Tom and Jerry Comedy Show"), "tom and jerry comedy show")
+        XCTAssertTrue(LiveTVGuideTimeline.sameSeries("tom and jerry", "tom and jerry tales"))
+        XCTAssertTrue(LiveTVGuideTimeline.sameSeries("tom and jerry comedy show", "tom and jerry"))
+        XCTAssertTrue(LiveTVGuideTimeline.sameSeries("new adventures of tom and jerry", "tom and jerry"))
+        XCTAssertFalse(LiveTVGuideTimeline.sameSeries("tom and jerry", "tomorrow"))
+        XCTAssertFalse(LiveTVGuideTimeline.sameSeries("news", "chowder"))
+    }
 }

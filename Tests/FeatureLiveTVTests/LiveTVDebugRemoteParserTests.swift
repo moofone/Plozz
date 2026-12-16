@@ -10,7 +10,7 @@ final class LiveTVDebugRemoteParserTests: XCTestCase {
     func testParsesEveryArgumentFreeCommand() {
         let expected: [(String, LiveTVDebugRemoteCommand)] = [
             ("open", .open), ("guide", .guide), ("quickmenu", .quickMenu), ("context", .context),
-            ("panel", .panel), ("back", .back), ("stop", .stop)
+            ("panel", .panel), ("back", .back), ("wake", .wake), ("stop", .stop)
         ]
         for (path, command) in expected {
             XCTAssertEqual(parse("plozz-debug://livetv/\(path)"), .command(command), path)
@@ -29,6 +29,25 @@ final class LiveTVDebugRemoteParserTests: XCTestCase {
             parse("plozz-debug://livetv/tune?name=CA%3A%20TSN%201%20%26%20More&group=Sports%20%7C%20CA"),
             .command(.tune(name: "CA: TSN 1 & More", group: "Sports | CA")))
         XCTAssertEqual(parse("plozz-debug://livetv/tune?name=A+B"), .command(.tune(name: "A+B", group: nil)))
+    }
+
+    func testSearchCarriesItsWords() {
+        XCTAssertEqual(parse("plozz-debug://livetv/search?q=CBC%20News"), .command(.search(query: "CBC News")))
+        XCTAssertEqual(parse("plozz-debug://livetv/search"), .rejected(command: "search", reason: "missing-query"))
+    }
+
+    func testSelectPressesARowTheTopByDefault() {
+        XCTAssertEqual(parse("plozz-debug://livetv/select"), .command(.select(row: 0)))
+        XCTAssertEqual(parse("plozz-debug://livetv/select?row=3"), .command(.select(row: 3)))
+        XCTAssertEqual(parse("plozz-debug://livetv/select?row=-1"), .rejected(command: "select", reason: "invalid-row"))
+        XCTAssertEqual(
+            parse("plozz-debug://livetv/select?row=1&row=2"), .rejected(command: "select", reason: "duplicate-row"))
+    }
+
+    func testDisplayShowsTheChannelListOrTheGuide() {
+        XCTAssertEqual(parse("plozz-debug://livetv/display?mode=list"), .command(.display(channelList: true)))
+        XCTAssertEqual(parse("plozz-debug://livetv/display?mode=guide"), .command(.display(channelList: false)))
+        XCTAssertEqual(parse("plozz-debug://livetv/display"), .rejected(command: "display", reason: "invalid-mode"))
     }
 
     func testOtherSchemesAndHostsAreNotOurs() {

@@ -88,6 +88,8 @@ public final class SeerService {
         let server: SeerServerIdentity
         let manager: ArrManager
         let externalID: Int
+        /// nil for a single movie/episode; a series search is keyed per scope.
+        var seriesScope: SeriesUpgradeScope? = nil
     }
 
     /// Shell authorization for both editing a manager credential and using it.
@@ -350,6 +352,13 @@ public final class SeerService {
         return upgradeSettingsProfileID
     }
 
+    /// Whole-series upgrade search is offered whenever Sonarr is configured for
+    /// this profile. There is no single file to assess, so no quality check runs.
+    public func upgradeSearchProfile(forSeries item: MediaItem) -> String? {
+        guard let manager = ArrManager(ownedSeries: item), upgradeAddress(for: manager) != nil else { return nil }
+        return upgradeSettingsProfileID
+    }
+
     /// Uses only already known request preferences; rendering an owned title
     /// must not query either service. An unknown Best Available stays unknown.
     public func upgradeQualityTarget(
@@ -390,6 +399,55 @@ public final class SeerService {
             throw ArrUpgradeFailure.unauthorized
         }
         guard let manager = ArrManager(ownedItem: item) else { throw ArrUpgradeFailure.noExactMatch }
+        let externalID = ArrManager.positiveID(item.providerID(manager == .radarr ? .tmdb : .tvdb))
+        guard let externalID else { throw ArrUpgradeFailure.noExactMatch }
+        try await runUpgradeSearch(
+            manager: manager, externalID: externalID, seriesScope: nil, expectedProfileID: expectedProfileID,
+            sourceIsAuthorized: sourceIsAuthorized, onStarted: onStarted
+        ) {
+            switch manager {
+            case .radarr:
+                return .movie(tmdbID: externalID)
+            case .sonarr:
+                guard let seriesID = item.seriesID, let season = item.seasonNumber, let number = item.episodeNumber
+                else { throw ArrUpgradeFailure.noExactMatch }
+                let series = try await resolveSeries(seriesID)
+                guard series.kind == .series, series.id == seriesID,
+                      let tvdbID = ArrManager.positiveID(series.providerID(.tvdb))
+                else { throw ArrUpgradeFailure.noExactMatch }
+                return .episode(seriesTVDBID: tvdbID, episodeTVDBID: externalID, season: season, number: number)
+            }
+        }
+    }
+
+    /// Searches all seasons, or one season, of an owned series through Sonarr.
+    /// Shares the profile, authorization and duplicate guards with item searches,
+    /// keyed per series and scope.
+    public func searchForUpgrade(
+        ofSeries series: MediaItem, scope: SeriesUpgradeScope, expectedProfileID: String,
+        sourceIsAuthorized: @MainActor () -> Bool,
+        onStarted: @MainActor () -> Void = {}
+    ) async throws {
+        try Task.checkCancellation()
+        guard upgradeSettingsProfileID == expectedProfileID, sourceIsAuthorized() else {
+            throw ArrUpgradeFailure.unauthorized
+        }
+        guard let manager = ArrManager(ownedSeries: series),
+              let tvdbID = ArrManager.positiveID(series.providerID(.tvdb))
+        else { throw ArrUpgradeFailure.noExactMatch }
+        try await runUpgradeSearch(
+            manager: manager, externalID: tvdbID, seriesScope: scope, expectedProfileID: expectedProfileID,
+            sourceIsAuthorized: sourceIsAuthorized, onStarted: onStarted
+        ) { .series(tvdbID: tvdbID, scope: scope) }
+    }
+
+    private func runUpgradeSearch(
+        manager: ArrManager, externalID: Int, seriesScope: SeriesUpgradeScope?,
+        expectedProfileID: String,
+        sourceIsAuthorized: @MainActor () -> Bool,
+        onStarted: @MainActor () -> Void,
+        makeTarget: @MainActor () async throws -> ArrUpgradeSearch.Target
+    ) async throws {
         guard let credential = try upgradeCredential(for: manager, profileID: expectedProfileID) else {
             throw ArrUpgradeFailure.notConfigured
         }
@@ -398,11 +456,11 @@ public final class SeerService {
         guard let server = SeerServerIdentity(baseURL: credential.baseURL) else {
             throw ArrUpgradeFailure.invalidConfiguration
         }
-        let externalID = ArrManager.positiveID(item.providerID(manager == .radarr ? .tmdb : .tvdb))
-        guard let externalID else { throw ArrUpgradeFailure.noExactMatch }
         // Shared across profiles pointing at the same manager. Neither switching
         // surfaces nor an immediate retry after an uncertain POST can double it.
-        let flightKey = UpgradeFlightKey(server: server, manager: manager, externalID: externalID)
+        let flightKey = UpgradeFlightKey(
+            server: server, manager: manager, externalID: externalID, seriesScope: seriesScope
+        )
         let now = ContinuousClock.now
         recentUpgradeSearches = recentUpgradeSearches.filter { $0.value > now }
         if recentUpgradeSearches[flightKey] != nil { throw ArrUpgradeFailure.recentlySubmitted }
@@ -417,19 +475,7 @@ public final class SeerService {
         }
         do {
             try authorize()
-            let target: ArrUpgradeSearch.Target
-            switch manager {
-            case .radarr:
-                target = .movie(tmdbID: externalID)
-            case .sonarr:
-                guard let seriesID = item.seriesID, let season = item.seasonNumber, let number = item.episodeNumber
-                else { throw ArrUpgradeFailure.noExactMatch }
-                let series = try await resolveSeries(seriesID)
-                guard series.kind == .series, series.id == seriesID,
-                      let tvdbID = ArrManager.positiveID(series.providerID(.tvdb))
-                else { throw ArrUpgradeFailure.noExactMatch }
-                target = .episode(seriesTVDBID: tvdbID, episodeTVDBID: externalID, season: season, number: number)
-            }
+            let target = try await makeTarget()
             try await ArrUpgradeSearch(credential: credential, http: http).submit(target, authorize: authorize)
             recentUpgradeSearches[flightKey] = ContinuousClock.now + .seconds(60)
             try authorize()

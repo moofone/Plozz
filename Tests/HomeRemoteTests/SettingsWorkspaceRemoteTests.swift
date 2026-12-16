@@ -3313,7 +3313,7 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
                      "live-tv-channel-visibility", "live-tv-automatic-enabled"] {
             XCTAssertFalse(app.descendants(matching: .any)[gone].exists, gone)
         }
-        for identifier in ["live-tv-channel-filter-style", "live-tv-channel-order", "live-tv-guide-update"] {
+        for identifier in ["live-tv-channel-filter-style", "live-tv-guide-display", "live-tv-channel-order", "live-tv-guide-update"] {
             let row = app.buttons[identifier]
             try focus(row, in: app)
             XCTAssertEqual(try assertStandardFormFocusFill(row), 74, accuracy: 1,

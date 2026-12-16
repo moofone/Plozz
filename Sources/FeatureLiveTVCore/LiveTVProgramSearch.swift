@@ -15,7 +15,12 @@ public struct LiveTVProgramSearchMatcher: Sendable {
 
     /// Every word in the programme's title or subtitle.
     public func matchesName(_ program: LiveTVPrototypeProgram) -> Bool {
-        matches(program.subtitle.isEmpty ? program.title : program.title + " " + program.subtitle)
+        guard !tokens.isEmpty else { return false }
+        // Most programmes hold none of the words: a substring search rejects them before the name is split into words.
+        guard tokens.allSatisfy({ token in
+            Self.mayContain(program.title, token) || (!program.subtitle.isEmpty && Self.mayContain(program.subtitle, token))
+        }) else { return false }
+        return matches(program.subtitle.isEmpty ? program.title : program.title + " " + program.subtitle)
     }
 
     /// Every word somewhere in what Plozz holds about the programme; the words may be in different fields.
@@ -79,12 +84,17 @@ struct LiveTVProgramSearchText {
 
 /// Bounded merge for already-cached native programmes; never sort/materialize a
 /// second full catalogue on the main actor just to display the first 100 matches.
-struct LiveTVProgramSearchResults: Sendable {
+public struct LiveTVProgramSearchResults: Sendable {
+    /// The most programmes one search returns. The search guide asks for this many so that every channel airing a match in
+    /// its window is listed: a common word ("news") names more than a page, and a page cut short lists whichever channels'
+    /// programmes happened to come first.
+    public static let maximumLimit = 2_000
+
     let limit: Int
     private var heap: [LiveTVPrototypeProgram] = []
     private var ids: Set<String> = []
 
-    init(limit: Int) { self.limit = min(max(0, limit), 500) }
+    init(limit: Int) { self.limit = min(max(0, limit), Self.maximumLimit) }
 
     mutating func insert(_ program: LiveTVPrototypeProgram) {
         guard limit > 0, !ids.contains(program.id) else { return }
@@ -128,7 +138,7 @@ struct LiveTVProgramSearchGroups: Sendable {
     private(set) var details: LiveTVProgramSearchResults
 
     init(limit: Int) {
-        self.limit = min(max(0, limit), 500)
+        self.limit = min(max(0, limit), LiveTVProgramSearchResults.maximumLimit)
         names = LiveTVProgramSearchResults(limit: self.limit)
         details = LiveTVProgramSearchResults(limit: self.limit)
     }

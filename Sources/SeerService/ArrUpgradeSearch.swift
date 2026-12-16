@@ -28,6 +28,16 @@ public enum ArrManager: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// A whole owned series (or one of its seasons) searched through Sonarr.
+    public init?(ownedSeries item: MediaItem) {
+        guard item.kind == .series, item.locallyValidatedPlayableSource, !item.isUpcomingUnaired,
+              !item.isExtra, !item.isTrailer, !item.isYouTubeTrailer,
+              !item.isPersonalVideo, !item.opensExternalSource,
+              Self.positiveID(item.providerID(.tvdb)) != nil
+        else { return nil }
+        self = .sonarr
+    }
+
     static func positiveID(_ raw: String?) -> Int? {
         guard let raw, let id = Int(raw), id > 0 else { return nil }
         return id
@@ -80,6 +90,7 @@ struct ArrUpgradeSearch: Sendable {
     enum Target: Sendable {
         case movie(tmdbID: Int)
         case episode(seriesTVDBID: Int, episodeTVDBID: Int, season: Int, number: Int)
+        case series(tvdbID: Int, scope: SeriesUpgradeScope)
     }
 
     private struct Movie: Decodable {
@@ -90,6 +101,13 @@ struct ArrUpgradeSearch: Sendable {
     private struct Series: Decodable {
         let id: Int
         let tvdbId: Int
+        var seasons: [SeriesSeason]? = nil
+        var statistics: Statistics? = nil
+    }
+    private struct Statistics: Decodable { let episodeFileCount: Int? }
+    private struct SeriesSeason: Decodable {
+        let seasonNumber: Int
+        var statistics: Statistics? = nil
     }
     private struct Episode: Decodable {
         let id: Int
@@ -103,6 +121,8 @@ struct ArrUpgradeSearch: Sendable {
         let name: String
         var movieIds: [Int]? = nil
         var episodeIds: [Int]? = nil
+        var seriesId: Int? = nil
+        var seasonNumber: Int? = nil
     }
     private struct Receipt: Decodable { let id: Int }
 
@@ -115,6 +135,25 @@ struct ArrUpgradeSearch: Sendable {
         try authorize()
         let command: Command
         switch target {
+        case let .series(tvdbID, scope):
+            guard tvdbID > 0 else { throw ArrUpgradeFailure.noExactMatch }
+            if case let .season(number) = scope, number < 0 { throw ArrUpgradeFailure.noExactMatch }
+            let shows = try await lookup([Series].self, route: "series", key: "tvdbId", id: tvdbID)
+            let matches = shows.filter { $0.tvdbId == tvdbID }
+            guard matches.count == 1, let series = matches.first, series.id > 0,
+                  shows.filter({ $0.id == series.id }).count == 1
+            else { throw ArrUpgradeFailure.noExactMatch }
+            switch scope {
+            case .allSeasons:
+                // Sonarr reports no files for the series: nothing exists to upgrade.
+                if let files = series.statistics?.episodeFileCount, files <= 0 { throw ArrUpgradeFailure.noExactMatch }
+                command = Command(name: "SeriesSearch", seriesId: series.id)
+            case let .season(number):
+                let matching = (series.seasons ?? []).filter { $0.seasonNumber == number }
+                guard matching.count == 1 else { throw ArrUpgradeFailure.noExactMatch }
+                if let files = matching[0].statistics?.episodeFileCount, files <= 0 { throw ArrUpgradeFailure.noExactMatch }
+                command = Command(name: "SeasonSearch", seriesId: series.id, seasonNumber: number)
+            }
         case let .movie(tmdbID):
             guard tmdbID > 0 else { throw ArrUpgradeFailure.noExactMatch }
             let movies = try await lookup([Movie].self, route: "movie", key: "tmdbId", id: tmdbID)

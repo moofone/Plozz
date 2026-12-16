@@ -37,6 +37,9 @@ public final class LiveTVSourcesCatalog {
     public let imports: LiveTVPrototypeImportModel
     public let catalog: LiveTVPrototypeModel
     public private(set) var isLoading = false
+    /// A load the user asked for (Refresh, Retry), not the quiet restore of the saved catalog when the page opens.
+    /// `activeRefresh` is set in the same step as `isLoading`, so observing `isLoading` covers it.
+    public var isRefreshing: Bool { isLoading && activeRefresh }
     /// Page-wide failures. Individual source failures remain on `imports`.
     public private(set) var issue: Issue?
     public var isCurrent: Bool { admission.isCurrent }

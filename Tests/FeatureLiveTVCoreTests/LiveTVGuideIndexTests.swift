@@ -102,6 +102,133 @@ final class LiveTVGuideIndexTests: XCTestCase {
         XCTAssertNil(invalidated, "A requested refresh is not answered from the saved copy.")
     }
 
+    /// A lineup read through two saved guides (an account's and an extra one) is searched in both, a search at a time, with
+    /// its channels in whatever order a set gives them. Each guide is opened and its stations matched to the lineup once:
+    /// searching one guide does not evict the other, and the order of the channels does not make them a different lineup.
+    func testSearchingTwoSavedGuidesInTurnMatchesEachGuidesStationsOnce() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let index = LiveTVGuideIndex(cache: fixture.cache, clock: { [now] in now }, updateInterval: { 3_600 })
+        let lineup = [channel("a"), channel("b", guideID: "sport", name: "Sport")]
+        let metadata = try httpMetadata()
+        func saved(_ title: String) -> XMLTVDownloadedDocument {
+            XMLTVDownloadedDocument(
+                data: Data("""
+                <tv><channel id="news"><display-name>News</display-name></channel>
+                <channel id="sport"><display-name>Sport</display-name></channel>
+                <programme channel="sport" start="19700101000300 +0000" stop="19700101000500 +0000">
+                <title>\(title)</title></programme></tv>
+                """.utf8),
+                expiresAt: metadata.expiresAt, permitsPersistence: metadata.permitsPersistence, cacheMetadata: metadata
+            )
+        }
+        let extra = URL(string: "https://fixture.test/extra.xml")!
+        _ = try await index.programs(from: url, catalog: lineup, channels: lineup, range: range) { saved("Match Day") }
+        _ = try await index.programs(from: extra, catalog: lineup, channels: lineup, range: range) { saved("Match Night") }
+        let window = DateInterval(start: now, duration: 7 * 86_400)
+        func search(_ guide: URL, _ channels: [LiveTVPrototypeChannel]) async throws -> [String]? {
+            try await index.searchPrograms(
+                from: guide, channels: channels, query: "match", range: window, catalogRevision: nil,
+                pinnedCatalog: { lineup }
+            )?.map(\.title)
+        }
+        let firstDay = try await search(url, lineup)
+        let firstNight = try await search(extra, lineup)
+        XCTAssertEqual(firstDay, ["Match Day"])
+        XCTAssertEqual(firstNight, ["Match Night"])
+        let decodes = await fixture.cache.guideDocumentDecodesForTesting
+        let matches = await fixture.cache.searchStationMatchesForTesting
+        for _ in 0..<2 {
+            let day = try await search(url, lineup.reversed())
+            let night = try await search(extra, lineup.reversed())
+            XCTAssertEqual(day, ["Match Day"])
+            XCTAssertEqual(night, ["Match Night"])
+        }
+        let laterDecodes = await fixture.cache.guideDocumentDecodesForTesting
+        let laterMatches = await fixture.cache.searchStationMatchesForTesting
+        XCTAssertEqual(laterDecodes, decodes, "Each guide stays open while the other is searched.")
+        XCTAssertEqual(laterMatches, matches, "The same channels in another order are matched to the stations once.")
+    }
+
+    /// The lineup matched to a saved guide's stations for one search is kept beside the catalogue: after a relaunch the first
+    /// search reads it rather than matching thousands of channels again, and finds the same airings.
+    func testAReopenedCacheSearchesWithTheStationsMatchedBefore() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let lineup = [channel("a"), channel("b", guideID: "sport", name: "Sport")]
+        let metadata = try httpMetadata()
+        let saved = XMLTVDownloadedDocument(
+            data: Data("""
+            <tv><channel id="news"><display-name>News</display-name></channel>
+            <channel id="sport"><display-name>Sport</display-name></channel>
+            <programme channel="sport" start="19700101000300 +0000" stop="19700101000500 +0000">
+            <title>Match Day</title></programme></tv>
+            """.utf8),
+            expiresAt: metadata.expiresAt, permitsPersistence: metadata.permitsPersistence, cacheMetadata: metadata
+        )
+        let index = LiveTVGuideIndex(cache: fixture.cache, clock: { [now] in now }, updateInterval: { 3_600 })
+        _ = try await index.programs(from: url, catalog: lineup, channels: lineup, range: range) { saved }
+        let window = DateInterval(start: now, duration: 7 * 86_400)
+        let first = try await index.searchPrograms(
+            from: url, channels: lineup, query: "match", range: window, catalogRevision: nil, pinnedCatalog: { lineup })
+        XCTAssertEqual(first?.map(\.title), ["Match Day"])
+        let matched = await fixture.cache.searchStationMatchesForTesting
+        XCTAssertEqual(matched, 1)
+
+        let reopened = fixture.reopen()
+        let relaunched = LiveTVGuideIndex(cache: reopened, clock: { [now] in now }, updateInterval: { 3_600 })
+        let again = try await relaunched.searchPrograms(
+            from: url, channels: lineup.reversed(), query: "match", range: window, catalogRevision: nil,
+            pinnedCatalog: { lineup })
+        XCTAssertEqual(again?.map(\.id), first?.map(\.id))
+        let rematched = await reopened.searchStationMatchesForTesting
+        XCTAssertEqual(rematched, 0, "The stations matched before the relaunch are read, not matched again.")
+
+        let otherLineup = lineup + [channel("c", guideID: "sport", name: "Sport 2")]
+        _ = try await relaunched.searchPrograms(
+            from: url, channels: otherLineup, query: "match", range: window, catalogRevision: nil,
+            pinnedCatalog: { lineup })
+        let changed = await reopened.searchStationMatchesForTesting
+        XCTAssertEqual(changed, 1, "Another lineup is matched afresh.")
+    }
+
+    /// "now its even SLOWER search is terrible": the provider's lineup changes between launches, and matching all of it again
+    /// took about 3 s. With trusted guide IDs each row is matched on its own, so a changed lineup matches only its new rows.
+    func testATrustedSearchMatchesOnlyTheRowsTheLineupGained() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let lineup = [channel("a", guideID: "news", name: "News"), channel("b", guideID: "sport", name: "Sport")]
+        let metadata = try httpMetadata()
+        let saved = XMLTVDownloadedDocument(
+            data: Data("""
+            <tv><channel id="news"><display-name>News</display-name></channel>
+            <channel id="sport"><display-name>Sport</display-name></channel>
+            <programme channel="sport" start="19700101000300 +0000" stop="19700101000500 +0000">
+            <title>Match Day</title></programme></tv>
+            """.utf8),
+            expiresAt: metadata.expiresAt, permitsPersistence: metadata.permitsPersistence, cacheMetadata: metadata
+        )
+        let index = LiveTVGuideIndex(cache: fixture.cache, clock: { [now] in now }, updateInterval: { 3_600 })
+        _ = try await index.programs(from: url, catalog: lineup, channels: lineup, range: range) { saved }
+        let window = DateInterval(start: now, duration: 7 * 86_400)
+        let first = try await index.searchPrograms(
+            from: url, channels: lineup, query: "match", range: window, trustsGuideIDs: true, catalogRevision: nil,
+            pinnedCatalog: { lineup })
+        XCTAssertEqual(first?.map(\.channelID), ["b"])
+        let firstRows = await fixture.cache.searchStationRowsMatchedForTesting
+        XCTAssertEqual(firstRows, 2)
+
+        let reopened = fixture.reopen()
+        let relaunched = LiveTVGuideIndex(cache: reopened, clock: { [now] in now }, updateInterval: { 3_600 })
+        let gained = lineup + [channel("c", guideID: "sport", name: "Sport")]
+        let again = try await relaunched.searchPrograms(
+            from: url, channels: gained, query: "match", range: window, trustsGuideIDs: true, catalogRevision: nil,
+            pinnedCatalog: { lineup })
+        XCTAssertEqual(Set(again?.map(\.channelID) ?? []), ["b", "c"])
+        let rows = await reopened.searchStationRowsMatchedForTesting
+        XCTAssertEqual(rows, 1, "Only the row the lineup gained is matched after the relaunch.")
+    }
+
     /// "nothing matches anything in searching programs": an account guide saved before programme words were indexed has
     /// no `program_text_*` table, and an unchanged guide (304, same digest) is never imported again to gain one. Search
     /// still finds its programmes, from what is saved, without a download.

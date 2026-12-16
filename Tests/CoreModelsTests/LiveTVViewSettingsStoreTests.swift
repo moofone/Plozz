@@ -24,6 +24,19 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         XCTAssertEqual(settings.guideUpdateInterval, .twelveHours)
         XCTAssertEqual(settings.channelFilterStyle, .favouriteFilters, "Smart Guides are the default")
         XCTAssertEqual(settings.guideDensity, .dense, "Dense is the default: a short slot's title takes a second line")
+        XCTAssertEqual(settings.guideDisplay, .guide, "The guide is the default; the channel list is chosen or used when there's no guide")
+    }
+
+    func testGuideDisplayPersistsForEachProfileAndIgnoresUnknownValues() {
+        let defaults = makeDefaults()
+        let store = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a")
+        var settings = store.load()
+        settings.guideDisplay = .channelList
+        store.save(settings)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDisplay, .channelList)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-b").load().guideDisplay, .guide)
+        defaults.set("grid", forKey: SettingsKey.scoped(LiveTVViewSettingsStore.guideDisplayKey, namespace: "profile-a"))
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDisplay, .guide)
     }
 
     func testGuideDensityPersistsForEachProfileAndIgnoresUnknownValues() {

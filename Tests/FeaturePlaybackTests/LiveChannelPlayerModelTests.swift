@@ -1734,6 +1734,27 @@ final class LiveChannelPlayerModelTests: XCTestCase {
     }
 }
 
+final class LiveChannelBackPolicyTests: XCTestCase {
+    func testBackHidesTheControlsBeforeLeavingAsTheStreamingPlayerDoes() {
+        for phase in [LiveChannelPlaybackPhase.playing, .paused] {
+            XCTAssertEqual(
+                LiveChannelBackPolicy.resolve(controlsVisible: true, hasInteractiveControls: true, phase: phase),
+                .hideControls)
+            XCTAssertEqual(
+                LiveChannelBackPolicy.resolve(controlsVisible: false, hasInteractiveControls: true, phase: phase), .leave)
+        }
+    }
+
+    func testBackLeavesWhenTheControlsCannotStayHidden() {
+        XCTAssertEqual(
+            LiveChannelBackPolicy.resolve(controlsVisible: true, hasInteractiveControls: true, phase: .loading), .leave)
+        XCTAssertEqual(
+            LiveChannelBackPolicy.resolve(controlsVisible: true, hasInteractiveControls: true, phase: nil), .leave)
+        XCTAssertEqual(
+            LiveChannelBackPolicy.resolve(controlsVisible: true, hasInteractiveControls: false, phase: .playing), .leave)
+    }
+}
+
 final class LiveChannelPlaybackFocusPolicyTests: XCTestCase {
     func testPlaybackPrefersTheTimelineWhateverElseIsAvailable() {
         for canPlayPause in [true, false] {

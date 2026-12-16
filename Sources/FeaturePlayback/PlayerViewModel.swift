@@ -3570,6 +3570,16 @@ public final class PlayerViewModel {
             }
         }
         subtitleController.selectSubtitleOption(id: id, userInitiated: userInitiated)
+        // A pick made while a rendition restart is in flight must survive it: the
+        // pending snapshot was taken before the pick and would otherwise reapply
+        // the older choice (or Off) once the replacement stream is ready.
+        if userInitiated, phase == .loading, streamingTrackSnapshot != nil {
+            if id == PlayerTrackOption.offID {
+                streamingTrackSnapshot?.primary = nil
+            } else if let chosen = subtitleController.subtitleTrack(id: id) {
+                streamingTrackSnapshot?.primary = chosen
+            }
+        }
     }
 
     // MARK: - Dual (secondary) subtitle

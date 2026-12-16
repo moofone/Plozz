@@ -54,7 +54,8 @@ final class LiveTVSearchWindowPhraseTests: XCTestCase {
         let evening = at(11, 19, 10)
 
         XCTAssertEqual(LiveTVSearchWindow.now.interval(at: evening, calendar: calendar), DateInterval(start: evening, end: at(11, 19, 30)))
-        XCTAssertEqual(LiveTVSearchWindow.standard.interval(at: evening, calendar: calendar).duration, 3 * 3_600)
+        // Three hours from the guide's 7:00 start, not from 7:10.
+        XCTAssertEqual(LiveTVSearchWindow.standard.interval(at: evening, calendar: calendar), DateInterval(start: evening, end: at(11, 22, 0)))
         XCTAssertEqual(LiveTVSearchWindow.tonight.interval(at: evening, calendar: calendar), DateInterval(start: evening, end: at(12, 0)))
         XCTAssertEqual(LiveTVSearchWindow.tonight.interval(at: at(11, 14), calendar: calendar), DateInterval(start: at(11, 18), end: at(12, 0)))
         XCTAssertEqual(LiveTVSearchWindow.today.interval(at: evening, calendar: calendar), DateInterval(start: evening, end: at(12, 0)))

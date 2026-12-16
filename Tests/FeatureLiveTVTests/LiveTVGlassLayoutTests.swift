@@ -31,7 +31,9 @@ final class LiveTVGlassLayoutTests: XCTestCase {
         let l = LiveTVGlassLayout.uhd4K
         XCTAssertEqual(l.leadingInset, (96 + 10) * u, accuracy: 0.001, "LX: PX + cg, both sides alike")
         XCTAssertEqual(l.trailingInset, 96 * u, accuracy: 0.001, "PX")
-        XCTAssertEqual(l.heroBlockBottom, z(330) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "hb, lowered by the block drop")
+        XCTAssertEqual(
+            l.heroBlockBottom, (z(330) - LiveTVGlassLayout.menuRowClearance) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001,
+            "hb, lowered by the block drop and raised clear of the guide sheet")
         XCTAssertEqual(l.guideTop, (z(330) + z(28)) * u + LiveTVGlassLayout.uhdBlockDrop, accuracy: 0.001, "gy")
         XCTAssertEqual(l.headingLeadingX, (96 + 10 - 4) * u, accuracy: 0.001, "heading, inside the guide sheet")
         XCTAssertEqual(l.panelWidth, 760 * u, accuracy: 0.001)

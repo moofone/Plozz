@@ -471,8 +471,16 @@ private struct NavigationRailShellContent<Content: View>: View {
     }
 
     private func handleBack() {
+        // A panel or search the page has open always closes, also while a hand-off waits: the user can see it, and a hand-off
+        // that never completes otherwise leaves Back doing nothing at all (the channel info panel staying open).
+        if isBackHandoffInProgress, !TVBackConsumption.wasJustConsumed(), pinnedSidebarInteraction.performPageBack(panelsOnly: true) {
+            TVBackDiagnostics.notice("shell handleBack: the page closed its panel during a hand-off")
+            return
+        }
         guard !isBackHandoffInProgress else {
-            TVBackDiagnostics.notice("shell handleBack ignored: handoff in progress")
+            TVBackDiagnostics.notice(
+                "shell handleBack ignored: handoff in progress transition=\(chrome.transitionSuppressesFocus) opening=\(isOpeningNavigation) waiting=\(destinationFocus.isWaiting) contentFocus=\(contentFocusRequest != nil) rail=\(railExpanded)"
+            )
             return
         }
         // A panel inside the page (Live TV's menus) already spent this press closing itself.

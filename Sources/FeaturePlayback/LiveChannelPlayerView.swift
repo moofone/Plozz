@@ -598,6 +598,7 @@ public struct LiveChannelPlayerView: View {
                             onTracksPresentationChange: { tracksArePresented = $0 },
                             onControlActivity: noteControlNavigation,
                             onDismissControls: dismissControls,
+                            onBack: backFromControls,
                             hasTouchGestureSurface: !hasInlineControls,
                             touchBackgroundTapRevision: touchBackgroundTapRevision,
                             touchTimelineOnly: !controlsVisible,
@@ -1310,6 +1311,22 @@ public struct LiveChannelPlayerView: View {
         controlsVisible = false
     }
 
+    /// Back with only the transport up puts it away, as the streaming player's Menu does; Back over the bare picture
+    /// leaves the player.
+    private func backFromControls() {
+        switch LiveChannelBackPolicy.resolve(
+            controlsVisible: controlsVisible, hasInteractiveControls: hasInteractiveControls,
+            phase: sourceMatchesCurrentModel ? model?.phase : nil
+        ) {
+        case .hideControls:
+            focusedControl = nil
+            controlsVisible = false
+            focusAfterPresentation(.surface)
+        case .leave:
+            dismissPlayer()
+        }
+    }
+
     private var allowsAutoHide: Bool {
         guard !autoHideVoiceOver, !switchControl, !tracksArePresented, !guidePresented,
               !touchScrubbing, !touchGestures.isActive, !diagnosticsEnabled,
@@ -1701,6 +1718,19 @@ struct LiveChannelFavoriteControlState: Equatable {
 
     var systemImage: String {
         isFavorite ? "star.fill" : "star"
+    }
+}
+
+/// What Back does on the full-screen player with no menu, card or scrub open (`CustomPlayerContainer.handleMenu` on VOD).
+enum LiveChannelBackPolicy: Equatable {
+    case hideControls
+    case leave
+
+    /// The transport is put away only once it can stay away: while a channel starts or is interrupted it returns at once,
+    /// so Back leaves instead of seeming to do nothing.
+    static func resolve(controlsVisible: Bool, hasInteractiveControls: Bool, phase: LiveChannelPlaybackPhase?) -> Self {
+        guard controlsVisible, hasInteractiveControls, phase == .playing || phase == .paused else { return .leave }
+        return .hideControls
     }
 }
 

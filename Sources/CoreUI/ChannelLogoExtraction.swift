@@ -193,11 +193,12 @@ enum ChannelLogoExtraction {
     }
 
     /// Guide-row geometry in points, derived from the 1080p reference row
-    /// (252 × 82 plate, 164 × 52 logo box, 18.5 badge font) scaled to the actual cell.
+    /// (252 × 82 plate, 164 × 52 logo box) scaled to the actual cell; the badge is the detail pages' 15 pt resolution chip.
     struct GuideGeometry: Equatable {
         static let referenceCellSize = CGSize(width: 252, height: 82)
         static let referenceBoxSize = CGSize(width: 164, height: 52)
-        static let referenceBadgeFontSize: CGFloat = 18.5
+        /// 15: the detail hero's resolution badge at its own size (`MediaBadgeChip`).
+        static let referenceBadgeFontSize: CGFloat = 15
         static let badgeWidthPerFontSize: CGFloat = 2.5
 
         let box: CGSize
@@ -217,18 +218,14 @@ enum ChannelLogoExtraction {
         var badgeWidth: CGFloat { (badgeFontSize * Self.badgeWidthPerFontSize).rounded() }
 
         /// A badge's height (see `QualityBadge`).
-        var badgeHeight: CGFloat { badgeFontSize * 1.34 }
+        var badgeHeight: CGFloat { GuideChannelLogoView.badgeSize("4K", fontSize: badgeFontSize).height }
 
         /// How far the badge rises above the logo's top edge, as a share of its own height (mockup `.pqc`: -22%).
         static let badgeRise: CGFloat = 0.22
 
         /// The width a badge draws at: its text, tracking and side padding (see `QualityBadge`).
         func badgeWidth(of text: String) -> CGFloat {
-            let font = UIFont.systemFont(ofSize: badgeFontSize, weight: .bold)
-            let textWidth = (text as NSString).size(withAttributes: [
-                .font: font, .kern: badgeFontSize * 0.03
-            ]).width
-            return ceil(textWidth + badgeFontSize * 0.4)
+            GuideChannelLogoView.badgeSize(text, fontSize: badgeFontSize).width
         }
 
         /// Logo size for `aspect`; a badge beside the logo takes its width from the box.

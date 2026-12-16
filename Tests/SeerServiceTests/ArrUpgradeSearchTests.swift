@@ -38,6 +38,53 @@ final class ArrUpgradeSearchTests: XCTestCase {
         try assertCommand(http, name: "EpisodeSearch", idsKey: "episodeIds", id: 51)
     }
 
+    func testSonarrPostsSeriesSearchWithoutEpisodeLookup() async throws {
+        let http = recorder()
+        http.stub(pathSuffix: seriesRoute, json: seriesJSON)
+        try await client(http).submit(.series(tvdbID: 200, scope: .allSeasons), authorize: {})
+
+        XCTAssertEqual(http.sentPaths, [seriesRoute, commandRoute])
+        XCTAssertEqual(http.lastSent(pathSuffix: seriesRoute)?.queryItems, [URLQueryItem(name: "tvdbId", value: "200")])
+        let body = try XCTUnwrap(http.lastSent(pathSuffix: commandRoute)?.json)
+        XCTAssertEqual(Set(body.keys), Set(["name", "seriesId"]))
+        XCTAssertEqual(body["name"] as? String, "SeriesSearch")
+        XCTAssertEqual(body["seriesId"] as? Int, 20)
+    }
+
+    func testSonarrPostsSeasonSearchForOneSeason() async throws {
+        let http = recorder()
+        http.stub(pathSuffix: seriesRoute, json: seriesJSON)
+        try await client(http).submit(.series(tvdbID: 200, scope: .season(2)), authorize: {})
+
+        XCTAssertEqual(http.sentPaths, [seriesRoute, commandRoute])
+        let command = try XCTUnwrap(http.lastSent(pathSuffix: commandRoute))
+        XCTAssertEqual(command.method, .post)
+        let body = try XCTUnwrap(command.json)
+        XCTAssertEqual(Set(body.keys), Set(["name", "seriesId", "seasonNumber"]))
+        XCTAssertEqual(body["name"] as? String, "SeasonSearch")
+        XCTAssertEqual(body["seriesId"] as? Int, 20)
+        XCTAssertEqual(body["seasonNumber"] as? Int, 2)
+    }
+
+    func testSeriesSearchRejectsWrongDuplicateEmptyOrUnknownSeason() async throws {
+        let cases: [(String, ArrUpgradeSearch.Target)] = [
+            ("[]", .series(tvdbID: 200, scope: .allSeasons)),
+            (#"[{"id":20,"tvdbId":201}]"#, .series(tvdbID: 200, scope: .allSeasons)),
+            ("[\(seriesJSON.dropFirst().dropLast()),\(seriesJSON.dropFirst().dropLast())]", .series(tvdbID: 200, scope: .allSeasons)),
+            (#"[{"id":20,"tvdbId":200,"statistics":{"episodeFileCount":0}}]"#, .series(tvdbID: 200, scope: .allSeasons)),
+            (seriesJSON, .series(tvdbID: 200, scope: .season(9))),
+            (seriesJSON, .series(tvdbID: 200, scope: .season(3))),
+            (seriesJSON, .series(tvdbID: 200, scope: .season(-1))),
+            (seriesJSON, .series(tvdbID: 0, scope: .allSeasons)),
+        ]
+        for (payload, target) in cases {
+            let http = recorder()
+            http.stub(pathSuffix: seriesRoute, json: payload)
+            await expect(.noExactMatch) { try await self.client(http).submit(target, authorize: {}) }
+            XCTAssertFalse(http.sentPaths.contains(commandRoute))
+        }
+    }
+
     func testRadarrRejectsMissingDuplicateWrongOrFilelessMovie() async throws {
         for payload in ["[]", "[\(movie),\(movie)]", "[\(movie.replacingOccurrences(of: "113", with: "114"))]",
                         "[\(movie.replacingOccurrences(of: "true", with: "false"))]"] {
@@ -100,6 +147,11 @@ final class ArrUpgradeSearchTests: XCTestCase {
             await expect(expected) { try await self.client(http).submit(self.movieTarget, authorize: {}) }
             XCTAssertEqual(http.sentPaths, [movieRoute, commandRoute])
         }
+    }
+
+    /// Season 3 exists in Sonarr but has no files; season 2 has files.
+    private var seriesJSON: String {
+        #"[{"id":20,"tvdbId":200,"statistics":{"episodeFileCount":12},"seasons":[{"seasonNumber":1,"statistics":{"episodeFileCount":10}},{"seasonNumber":2,"statistics":{"episodeFileCount":2}},{"seasonNumber":3,"statistics":{"episodeFileCount":0}}]}]"#
     }
 
     private func expect(_ failure: ArrUpgradeFailure, _ operation: () async throws -> Void) async {

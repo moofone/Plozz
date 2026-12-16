@@ -130,6 +130,62 @@ final class ArrUpgradeAuthorizationTests: XCTestCase {
         XCTAssertTrue(http.sentPaths.isEmpty)
     }
 
+    func testOwnedSeriesNeedsTVDBIDAndValidatedSourceAndUsesSonarrOnly() {
+        var series = MediaItem(id: "show", title: "Show", kind: .series, providerIDs: ["Tvdb": "200"])
+        XCTAssertEqual(ArrManager(ownedSeries: series), .sonarr)
+        XCTAssertNil(ArrManager(ownedItem: series), "Item-level upgrades never accept a series")
+        series.locallyValidatedPlayableSource = false
+        XCTAssertNil(ArrManager(ownedSeries: series))
+        XCTAssertNil(ArrManager(ownedSeries: MediaItem(id: "show", title: "Show", kind: .series)))
+        XCTAssertNil(ArrManager(ownedSeries: MediaItem(id: "movie", title: "M", kind: .movie, providerIDs: ["Tvdb": "200"])))
+    }
+
+    func testSeriesEligibilityNeedsSonarrAndNoQualityAssessment() throws {
+        let profile = owner
+        let service = SeerService(connectionStore: InMemorySeerConnectionStore(), http: SeerRecordingHTTPClient(), upgradeStore: UpgradeSecureStore())
+        service.configureProfiles(store: InMemorySeerAccountConnectionStore(), profiles: [profile], current: { profile })
+        let series = MediaItem(id: "show", title: "Show", kind: .series, providerIDs: ["Tvdb": "200"])
+        XCTAssertNil(service.upgradeSearchProfile(forSeries: series))
+        try service.saveUpgradeConnection(.radarr, address: server, apiKey: "fixture-only", expectedProfileID: profile.id)
+        XCTAssertNil(service.upgradeSearchProfile(forSeries: series), "Radarr alone does not enable a series")
+        try service.saveUpgradeConnection(.sonarr, address: server, apiKey: "fixture-only", expectedProfileID: profile.id)
+        XCTAssertEqual(service.upgradeSearchProfile(forSeries: series), profile.id)
+    }
+
+    func testSeriesSearchGuardsDuplicatesPerSeriesAndScope() async throws {
+        let http = SeerRecordingHTTPClient()
+        http.stub(pathSuffix: "/api/v3/series", json: #"[{"id":20,"tvdbId":200,"seasons":[{"seasonNumber":1},{"seasonNumber":2}]}]"#)
+        http.stub(pathSuffix: "/api/v3/command", json: #"{"id":99}"#, status: 201)
+        let profile = owner
+        let service = SeerService(connectionStore: InMemorySeerConnectionStore(), http: http, upgradeStore: UpgradeSecureStore())
+        service.configureProfiles(store: InMemorySeerAccountConnectionStore(), profiles: [profile], current: { profile })
+        try service.saveUpgradeConnection(.sonarr, address: server, apiKey: "fixture-only", expectedProfileID: profile.id)
+        let series = MediaItem(id: "show", title: "Show", kind: .series, providerIDs: ["Tvdb": "200"])
+        func send(_ scope: SeriesUpgradeScope) async -> ArrUpgradeFailure? {
+            do {
+                try await service.searchForUpgrade(ofSeries: series, scope: scope, expectedProfileID: profile.id, sourceIsAuthorized: { true })
+                return nil
+            } catch { return error as? ArrUpgradeFailure }
+        }
+        let first = await send(.season(1))
+        let repeated = await send(.season(1))
+        let other = await send(.season(2))
+        let all = await send(.allSeasons)
+        XCTAssertNil(first)
+        XCTAssertEqual(repeated, .recentlySubmitted)
+        XCTAssertNil(other)
+        XCTAssertNil(all)
+        let commands = http.sent.filter { $0.path.hasSuffix("/api/v3/command") }
+        XCTAssertEqual(commands.count, 3)
+        let denied = await { () -> ArrUpgradeFailure? in
+            do {
+                try await service.searchForUpgrade(ofSeries: series, scope: .allSeasons, expectedProfileID: "someone-else", sourceIsAuthorized: { true })
+                return nil
+            } catch { return error as? ArrUpgradeFailure }
+        }()
+        XCTAssertEqual(denied, .unauthorized)
+    }
+
     private func assertDenied(_ service: SeerService, profileID: String, sourceIsAuthorized: Bool = true) async {
         do {
             try await service.searchForUpgrade(of: movie, expectedProfileID: profileID, sourceIsAuthorized: { sourceIsAuthorized }) { _ in

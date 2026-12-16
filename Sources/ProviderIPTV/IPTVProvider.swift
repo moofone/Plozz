@@ -439,12 +439,28 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         guard from < to, to.timeIntervalSince(from) <= 172_800, channelIDs.count <= 2_000 else {
             throw ServerLiveTVError.invalidGuideWindow
         }
-        guard let guideIndex, !channelIDs.isEmpty,
-              let lineup = try await client.savedGuideLineup() else { return nil }
+        guard guideIndex != nil, !channelIDs.isEmpty,
+              let inputs = try await client.savedGuideInputs() else { return nil }
+        guard let result = try await cachedLiveTVGuide(channelIDs: channelIDs, from: from, to: to, inputs: inputs) else { return nil }
+        try Task.checkCancellation()
+        guard try await client.isCurrentGuideLineup(inputs.lineup) else { return nil }
+        return result
+    }
+
+    /// Reads listings for one saved snapshot. The public read and search each validate it once before returning; search
+    /// does not rejoin the catalogue actor for every verification page while a cold catalogue refresh is running.
+    private func cachedLiveTVGuide(
+        channelIDs: [String], from: Date, to: Date, inputs: IPTVClient.SavedGuideInputs
+    ) async throws -> [ServerLiveTVProgramme]? {
+        guard let guideIndex else { return nil }
+        let lineup = inputs.lineup
         var seen = Set<String>()
         let requestedIDs = channelIDs.filter { seen.insert($0).inserted }
         let channels = requestedIDs.compactMap { lineup.byID[$0] }
         guard !channels.isEmpty else { return nil }
+        // The same rule as `retrieveGuide`, from saved indexes only, so a later network read changes nothing it already shows:
+        // extra guides first, matched as `loadXMLTVGuide` matches them (`trustsGuideIDs`), then the provider's guide filling
+        // the rows and hours they leave empty (`channelsWithGaps`, `filling`).
         var result: [ServerLiveTVProgramme] = []
         var covered = Set<String>()
         var hitAnyIndex = false
@@ -455,7 +471,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             try Task.checkCancellation()
             if let rows = try? await guideIndex.cachedProgrammes(
                 url: url, channels: remaining, from: from, to: to,
-                trustsGuideIDs: false, catalogRevision: lineup.revision,
+                trustsGuideIDs: true, catalogRevision: lineup.revision,
                 pinnedCatalog: { lineup.ordered }
             ) {
                 hitAnyIndex = true
@@ -463,10 +479,13 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 covered.formUnion(rows.map(\.channelID))
             }
         }
-        let providerURLs = (try? await client.savedGuideURLs()) ?? []
+        let providerURLs = inputs.providerURLs
         let trustsProviderGuideIDs = client.credential.mode == .xtream && client.credential.explicitGuideURLs.isEmpty
+        let gapIDs = Set(Self.channelsWithGaps(requestedIDs, in: result, from: from, to: to))
+        var fill: [ServerLiveTVProgramme] = []
+        var filled = Set<String>()
         for url in providerURLs {
-            let remaining = channels.filter { !covered.contains($0.id) }
+            let remaining = channels.filter { gapIDs.contains($0.id) && !filled.contains($0.id) }
             if remaining.isEmpty { break }
             try Task.checkCancellation()
             if let rows = try? await guideIndex.cachedProgrammes(
@@ -475,13 +494,13 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 pinnedCatalog: { lineup.ordered }
             ) {
                 hitAnyIndex = true
-                result += rows
-                covered.formUnion(rows.map(\.channelID))
+                fill += rows
+                filled.formUnion(rows.map(\.channelID))
             }
         }
+        result = Self.filling(result, with: fill)
         try Task.checkCancellation()
-        guard hitAnyIndex, try await client.isCurrentGuideLineup(lineup) else { return nil }
-        return result
+        return hitAnyIndex ? result : nil
     }
 
     /// Searches the saved account and extra guides only: no network request, no refresh lock, no stream.
@@ -490,7 +509,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         query: String, channelIDs: [String]?, from: Date, to: Date, limit: Int
     ) async throws -> [ServerLiveTVProgramme] {
         guard from < to, to.timeIntervalSince(from) <= 32 * 86_400, limit > 0 else { return [] }
-        guard let guideIndex, let lineup = try await client.savedGuideLineup() else { return [] }
+        guard let guideIndex, let inputs = try await client.savedGuideInputs() else { return [] }
+        let lineup = inputs.lineup
         let channels: [IPTVGuideChannel]
         if let channelIDs {
             var seen = Set<String>()
@@ -499,12 +519,15 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             channels = lineup.ordered
         }
         guard !channels.isEmpty else { return [] }
-        let providerURLs = (try? await client.savedGuideURLs()) ?? []
+        let providerURLs = inputs.providerURLs
         let trustsProviderGuideIDs = client.credential.mode == .xtream && client.credential.explicitGuideURLs.isEmpty
-        let guides = client.credential.extraGuideURLs.map { ($0, false) } + providerURLs.map { ($0, trustsProviderGuideIDs) }
+        // Extra guides are matched as the guide itself matches them (`loadXMLTVGuide`, `cachedLiveTVGuide`).
+        let guides = client.credential.extraGuideURLs.map { ($0, true) } + providerURLs.map { ($0, trustsProviderGuideIDs) }
         var result: [ServerLiveTVProgramme] = []
+        var fromProvider: [ServerLiveTVProgramme] = []
         var seen = Set<String>()
-        for (url, trustsGuideIDs) in guides {
+        let extraCount = client.credential.extraGuideURLs.count
+        for (index, (url, trustsGuideIDs)) in guides.enumerated() {
             try Task.checkCancellation()
             guard let rows = try? await guideIndex.searchProgrammes(
                 url: url, channels: channels, query: query, from: from, to: to, limit: limit,
@@ -512,12 +535,53 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             ) else { continue }
             for row in rows {
                 let key = [row.channelID, String(row.startDate.timeIntervalSince1970), row.title].joined(separator: "\u{1F}")
-                if seen.insert(key).inserted { result.append(row) }
+                guard seen.insert(key).inserted else { continue }
+                if index < extraCount { result.append(row) } else { fromProvider.append(row) }
             }
         }
+        // The guide shows the provider's listings only where the extra guides list nothing (`filling`): a provider match in
+        // hours an extra guide covers is not what the guide shows there, so it would list a channel with nothing marked.
+        // What the guide shows for a channel is one station's listings, the extra guides first (`cachedLiveTVGuide`); a
+        // match from another station, or from hours an extra guide covers, would list the channel with nothing marked.
+        result = try await matchesShown(result + fromProvider, from: from, to: to, inputs: inputs)
         try Task.checkCancellation()
         guard try await client.isCurrentGuideLineup(lineup) else { return [] }
         return result
+    }
+
+    /// The guide's own airing for each of `matches` (same channel, start and title, as `cachedLiveTVGuide` shows it), in
+    /// order; matches the guide does not show are left out. Unchanged when no saved guide answers.
+    private func matchesShown(
+        _ matches: [ServerLiveTVProgramme], from: Date, to: Date, inputs: IPTVClient.SavedGuideInputs
+    ) async throws -> [ServerLiveTVProgramme] {
+        guard let earliest = matches.map(\.startDate).min(), let latest = matches.map(\.endDate).max() else { return matches }
+        var order: [String] = []
+        var listed = Set<String>()
+        for match in matches where listed.insert(match.channelID).inserted { order.append(match.channelID) }
+        var shown: [String: [ServerLiveTVProgramme]] = [:]
+        var answered = false
+        var start = max(from, earliest)
+        let end = min(to, latest)
+        while start < end {
+            let stop = min(end, start.addingTimeInterval(172_800))
+            for offset in stride(from: 0, to: order.count, by: 2_000) {
+                try Task.checkCancellation()
+                guard let rows = try await cachedLiveTVGuide(
+                    channelIDs: Array(order[offset..<min(order.count, offset + 2_000)]), from: start, to: stop, inputs: inputs
+                ) else { continue }
+                answered = true
+                for row in rows { shown[row.channelID, default: []].append(row) }
+            }
+            start = stop
+        }
+        guard answered else { return matches }
+        var seen = Set<String>()
+        return matches.compactMap { match in
+            guard let airing = shown[match.channelID]?.first(where: {
+                $0.startDate == match.startDate && $0.title == match.title
+            }), seen.insert(airing.id).inserted else { return nil }
+            return airing
+        }
     }
 
     public func liveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {

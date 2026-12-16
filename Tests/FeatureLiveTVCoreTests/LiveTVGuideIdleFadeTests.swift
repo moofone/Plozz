@@ -69,6 +69,18 @@ final class LiveTVGuideIdleFadeTests: XCTestCase {
         XCTAssertFalse(fade.input(at: start + 31))
     }
 
+    func testAFadedGuideStaysFadedWhenUIKitTakesItsFocus() {
+        var unfocused = playingUnderGuide()
+        unfocused.guideHasFocus = false
+        XCTAssertFalse(unfocused.allowsFading(isFaded: false), "a guide without focus does not start to fade")
+        XCTAssertTrue(unfocused.allowsFading(isFaded: true), "the transparent guide loses focus as it fades out")
+        XCTAssertTrue(LiveTVGuideIdleFade.Conditions.blocking.filter { $0.0 != \.guideHasFocus }.allSatisfy { keyPath, value in
+            var conditions = unfocused
+            conditions[keyPath: keyPath] = value
+            return !conditions.allowsFading(isFaded: true)
+        }, "every other condition still brings it back")
+    }
+
     func testRegainingTheConditionsWaitsAFullDelayFromThen() {
         var fade = LiveTVGuideIdleFade()
         fade.update(canFade: true, at: start)

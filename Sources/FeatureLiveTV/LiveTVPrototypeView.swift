@@ -211,6 +211,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var smartGuideQuery = ""
     @Namespace private var glassFocusScope
     @State private var glassReturnsFocusToHeading = false
+    /// Where the Smart Guide button sits on screen (reported by the hero): the panel drops from it.
+    @State private var smartGuideFrame: CGRect?
     /// The Info panel was opened from the menu row's Info button, so closing it returns focus there (I3), not to the guide.
     @State private var infoOpenedFromButton = false
     /// The filter list's row whose options are asking "Delete …?"; nil otherwise.
@@ -230,6 +232,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     /// Settings → Live TV → Filter channels by: Smart Guides (default) or the provider's groups in the filter list.
     @State private var channelFilterStyle = LiveTVChannelFilterStyle.favouriteFilters
     @State private var guideDensity = LiveTVGuideDensity.dense
+    /// Settings → Live TV → Show channels as: the guide (default) or the channel list.
+    @State private var preferredGuideDisplay = LiveTVGuideDisplay.guide
     @Environment(\.themePalette) private var palette
     @Environment(\.plozzNavigationContentInset) private var navigationInset
     /// The preparation whose picture is on screen, as the player last reported it.
@@ -239,6 +243,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #if os(tvOS)
     /// The menu row's focused stop (heading, Multiview, Favourite, Info, Watch); nil while focus is elsewhere.
     @FocusState private var menuRowFocus: LiveTVMenuRowItem?
+    /// The menu-row button focused when the guide faded for inactivity; nil when a guide cell had focus.
+    @State private var idleFadeMenuRowReturn: LiveTVMenuRowItem?
     /// Opening the guide lands on the filter heading (owner's design): set when the first guide focus is requested,
     /// honoured once the guide has placed itself on its starting row.
     @State private var initialFocusGoesToHeading = false
@@ -665,7 +671,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 // don't mount a second masked app background on an idle guide open.
                 if hasPictureFrame {
                     Group {
-                        if usesGuideSheet {
+                        if isSearching {
+                            // Search's field, keyboard and results run the screen's width over the picture, past the guide's
+                            // sheet: they sit on one pane of the panels' glass instead.
+                            PrototypePanelGlass(shape: Rectangle(), showsRim: false)
+                        } else if usesGuideSheet {
                             PrototypePlayingScrim()
                         } else {
                             PrototypePreviewScrim(layout: layout, reduceTransparency: reduceTransparency)
@@ -679,6 +689,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     )
                     .opacity(expanded || hidesGuideForPopup || model.channels.isEmpty ? 0 : 1)
                     .animation(isMultiviewWorkspace && expanded ? nil : playerTransition, value: expanded)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isSearching)
                     .modifier(LiveTVGuideIdleFadeOpacity(isFaded: guideIdle.isFaded, reduceMotion: reduceMotion))
                 }
                 #endif
@@ -697,10 +708,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 #if os(tvOS)
                 // Over a playing picture the times and rows sit on glass, placed from the same layout as without one.
                 .backgroundPreferenceValue(PrototypeGuideListBoundsKey.self, alignment: .topLeading) { list in
-                    if showsGuideFrost, !model.guideRowIDs.isEmpty, !isSearching {
+                    if showsGuideFrost, hasGuideSheetContent, !isSearching {
                         GeometryReader { proxy in
                             PrototypeGuideBacking(
-                                glass: glassLayout, canvas: layout.bounds.size, origin: layout.bounds.origin,
+                                glass: layout.glass, canvas: layout.bounds.size, origin: layout.bounds.origin,
                                 rowsBottom: list.map { proxy[$0].maxY - layout.bounds.minY }, isGlass: usesGuideSheet || showsIdleBackdrop)
                         }
                         .opacity(expanded || hidesGuideForPopup ? 0 : 1)
@@ -846,7 +857,22 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         #if os(tvOS)
         .onPlayPauseCommand { performPlayPause() }
         .background { LiveTVGuideRemoteInput(isEnabled: isActive, input: guideIdle.input) }
-        .onChange(of: guideIdleFadeAllowed, initial: true) { _, allowed in guideIdle.update(canFade: allowed) }
+        .onChange(of: guideIdleFadeAllowed, initial: true) { _, allowed in
+            #if DEBUG
+            HandoffDiagnostics.emit(
+                "LIVE_TV event=guideIdleFade allowed=\(allowed) faded=\(guideIdle.isFaded) blockers=\(guideIdleFadeBlockers)"
+                    + " guideFocus=\(guideHasFocus) menuRow=\(menuRowFocus.map { String(describing: $0) } ?? "nil")"
+                    + " focused=\(Self.debugFocusedItem)")
+            #endif
+            guideIdle.update(canFade: allowed)
+        }
+        .onChange(of: guideIdle.isFaded) { _, faded in
+            if faded {
+                idleFadeMenuRowReturn = menuRowFocus
+            } else {
+                restoreGuideFocusAfterIdleFade()
+            }
+        }
         #endif
     }
 
@@ -1220,7 +1246,15 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             // Opening, a turn later: the search page is up before the guide behind it rebuilds for My Channels. Closing, at
             // once: the Smart Guide is back as the search page leaves.
             guard searching else { model.searchesMyChannels = false; return }
-            Task { @MainActor in model.searchesMyChannels = isSearching }
+            Task { @MainActor in
+                #if os(tvOS)
+                // The native search page takes a moment to present: the guide stays as it was until it is covered.
+                try? await Task.sleep(for: .milliseconds(350))
+                guard isSearching else { return }
+                if model.category != nil { model.category = nil }
+                #endif
+                model.searchesMyChannels = isSearching
+            }
         }
         .onChange(of: sheet != nil) { _, _ in recordSourceDiagnostics(.sheetChanged) }
         // Opening Live TV while a hidden preload is under way joins that load; it does not
@@ -1516,7 +1550,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             TVBackDiagnostics.notice("page sees rail expanded=\(expanded) presentation=\(String(describing: glassPresentation)) focus=\(TVBackDiagnostics.focusSummary())")
             glassTransition(expanded ? .railOpened : .railClosed)
         })
-        .onAppear { pinnedSidebarInteraction?.pageBackHandler = { performGlassPageBack() } }
+        .onAppear { pinnedSidebarInteraction?.pageBackHandler = { performGlassPageBack(panelsOnly: $0) } }
         // Settings > Live TV > Set Up My Channels saved this profile's lineup: reload the channels from it, as Apply here does.
         .onReceive(NotificationCenter.default.publisher(for: LiveTVLineupStore.didSave)) { note in
             guard let identity = lineup.storeIdentity,
@@ -1575,7 +1609,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             guard !restoring, initialFocusGoesToHeading else { return }
             initialFocusGoesToHeading = false
             guard isActive, glassPresentation == .none, !preview.isExpanded, !isSearching, sheet == nil else { return }
-            menuRowFocus = .heading
+            menuRowFocus = menuRowEntryStop
         }
         .onChange(of: isActive) { _, active in if !active { initialFocusGoesToHeading = false } }
         #endif
@@ -1777,10 +1811,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                                 selection: multiviewSelection, cancel: finishMultiviewSelection)
                         }
                         // One row: what it looks in, when, and (once there are words) what it found.
-                        HStack(spacing: 16) {
+                        HStack(spacing: 14) {
                             searchScopePicker
                             PrototypeSearchGuideHeader(
                                 guide: searchScope == .channels ? nil : model.searchGuide,
+                                airingCount: model.searchGuideAiringCount,
                                 subject: searchScope == .channels ? "" : LiveTVSearchPhrase.subject(of: model.query),
                                 window: searchWindow, now: model.now, showsWindow: searchScope != .channels)
                         }
@@ -1788,7 +1823,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         if searchScope == .channels, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             PrototypeSearchSummary(channelCount: model.visibleChannels.count, category: model.category)
                         }
-                        searchResults(closeSearch: dismissSearch)
+                        searchResults(closeSearch: dismissSearch, layout: layout)
                     }
                     .ignoresSafeArea(.container, edges: [.bottom, .trailing])
                     .environment(\.themePalette, palette)
@@ -2140,6 +2175,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     private func browsingContent(_ layout: PrototypePreviewLayout) -> some View {
+        browsingLayout(layout)
+            .environment(\.liveTVGlassLayout, layout.glass)
+    }
+
+    private func browsingLayout(_ layout: PrototypePreviewLayout) -> some View {
         PrototypeBrowseLayout(
             layout: layout, extendsGuideToEdges: !usesCategoryDirectory(layout) && !isSearching
         ) {
@@ -2170,7 +2210,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     #if os(tvOS)
                     searchScopePicker
                     #endif
-                    searchResults(closeSearch: closeSearch)
+                    searchResults(closeSearch: closeSearch, layout: layout)
+                } else if showsChannelList {
+                    #if os(tvOS)
+                    channelList(layout)
+                    #endif
                 } else {
                     guideBrowser(
                         closeSearch: closeSearch,
@@ -2349,7 +2393,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             onProgramRemind: guideProgramRemind
         )
         .environment(\.liveTVGuideDensity, guideDensity)
+        #if os(tvOS)
+        // The first time (5:00) shows in search, and beside a Smart Guide name short enough to leave room for it.
+        .environment(\.liveTVRulerShowsLeadingTime,
+                     isSearching || PrototypeGlassHeading.captionLeavesFirstTime(glassHeadingTitle, glass: glassLayout))
+        #else
         .environment(\.liveTVRulerShowsLeadingTime, isSearching)
+        #endif
     }
 
     private var guideProgramRemind: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram) -> Void)? {
@@ -2403,12 +2453,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         statusPresenter?.present(icon: toast.icon, text: toast.text)
     }
 
-    /// G9: Hold Select on any programme or plate opens the filter list on the current filter. (The per-cell context menu it used to
-    /// open is gone: Change Logo lives in the Info panel, and the rest is on the menu row.)
+    /// Hold Select on any programme, plate or channel-list card: that channel's menu at the held item (Watch, Add to Multiview,
+    /// Add to / Remove from Favorites, Channel Details, Change Logo). The Smart Guide list is the menu row's Smart Guide button.
     private var glassProgramHold: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram?, CGRect) -> Void)? {
-        { _, _, _ in
-            quickMenuReturnFocusID = nil
-            glassTransition(.toggleQuickMenu)
+        { channel, program, frame in
+            glassCellFrame = frame
+            glassTransition(.openContext(channelID: channel.id, programID: program?.id))
         }
     }
     #else
@@ -2442,7 +2492,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             guideFocused: guideHasFocus, hasPlate: guidePlateRequest != nil,
             holdingEntryFocus: heroHoldsBackFocus, blocked: blocksBrowseControls || isSearching || glassPresentation.trapsFocus
         ) else { return nil }
-        return { menuRowFocus = .heading }
+        return { menuRowFocus = menuRowEntryStop }
         #else
         return fallback
         #endif
@@ -2477,9 +2527,18 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     #if os(tvOS)
     private var searchScopePicker: some View {
-        PrototypeSearchMenu(
-            items: [(value: .all, title: "All"), (value: .channels, title: "Channels"), (value: .programs, title: "Programs")],
-            selection: $searchScope, accessibilityIdentifier: "live-tv-search-scope")
+        HStack(spacing: 14) {
+            PrototypeSearchMenu(
+                items: [(value: .all, title: "All"), (value: .channels, title: "Channels"), (value: .programs, title: "Programs")],
+                selection: $searchScope, accessibilityIdentifier: "live-tv-search-scope")
+            // 24/7 channels (one show all day) in the answer, or not. The guide's answer only: Channels lists name matches.
+            if searchScope != .channels {
+                PrototypeSearchMenu(
+                    items: [(value: true, title: "Include 24/7"), (value: false, title: "Hide 24/7")],
+                    selection: Binding(get: { model.searchIncludesLoopChannels }, set: { model.searchIncludesLoopChannels = $0 }),
+                    accessibilityIdentifier: "live-tv-search-loops")
+            }
+        }
         .onChange(of: searchScope) { _, scope in
             focusedProgram = nil
             playback.focus(nil)
@@ -2510,8 +2569,20 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
     #endif
 
+    #if os(tvOS)
+    /// The channel list (`LiveTVGlassChannelList`): the channels the guide would show, Select watching one.
+    private func channelList(_ layout: PrototypePreviewLayout) -> some View {
+        LiveTVGlassChannelList(
+            channels: model.visibleChannels, model: model, layout: layout, selection: heroSelection,
+            hasFocus: $guideHasFocus, plateRequest: guidePlateRequest, exit: guideTopExit, hasCaptionBand: !isSearching,
+            watch: { tune($0.id, origin: LiveTVGuideRowID(channelID: $0.id)) },
+            hold: glassProgramHold.map { hold in { channel, frame in hold(channel, nil, frame) } }
+        )
+    }
+    #endif
+
     @ViewBuilder
-    private func searchResults(closeSearch: @escaping () -> Void) -> some View {
+    private func searchResults(closeSearch: @escaping () -> Void, layout: PrototypePreviewLayout) -> some View {
         #if os(iOS)
         if isInitialCatalogLoading || model.channels.isEmpty {
             guideBrowser(closeSearch: closeSearch)
@@ -2535,7 +2606,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             // Nothing to answer yet: no guide until there are words.
             Color.clear
         } else if searchScope != .channels {
-            // All and Programs: the guide of channels airing a match; All adds the channels whose name matches.
+            // All and Programs: the guide of channels airing a match; All adds the channels whose name matches. The channel
+            // list searches the same way, so a match looks the same whichever way the guide is shown.
             searchGuide(includesNamedChannels: searchScope == .all, closeSearch: closeSearch)
         } else {
             VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
@@ -2708,7 +2780,26 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     /// The layout the guide is placed with. The same with or without a picture playing: the guide has no sheet to sit on, so
     /// starting playback must not move, resize or re-row it.
-    private var guideGlassLayout: LiveTVGlassLayout { glassLayout }
+    private var guideGlassLayout: LiveTVGlassLayout {
+        showsChannelList && !isSearching ? glassLayout.withChannelList() : glassLayout
+    }
+
+    /// The channel list in place of the guide (tvOS): chosen in Settings, or the lineup has no guide at all. Choosing channels for
+    /// Multiview keeps the guide, which marks the channels already chosen.
+    private var showsChannelList: Bool {
+        #if os(tvOS)
+        guard multiviewSelection == nil else { return false }
+        return LiveTVGuideDisplay.shown(
+            preferred: preferredGuideDisplay, hasNoGuide: imports.guideAvailability == .none) == .channelList
+        #else
+        false
+        #endif
+    }
+
+    /// The guide has rows to put on its sheet: the channel list's cards, or the guide's rows.
+    private var hasGuideSheetContent: Bool {
+        showsChannelList ? !model.visibleChannels.isEmpty : !model.guideRowIDs.isEmpty
+    }
 
     #if os(tvOS)
     /// A picture plays under the guide and the system glass can carry it: the times and rows sit on one glass sheet and the dark edge
@@ -2723,7 +2814,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private var showsIdleBackdrop: Bool {
         PrototypePlayingGlass.showsIdleBackdrop(
-            guideVisible: isGuidePresented && showsGuideFrost && !isSearching && !model.guideRowIDs.isEmpty,
+            guideVisible: isGuidePresented && showsGuideFrost && !isSearching && hasGuideSheetContent,
             hasMountedPicture: hasMountedPicture,
             retainingPicture: multiview.panes.contains { $0.preparation.retainedForReplacement != nil })
     }
@@ -2744,16 +2835,30 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         horizontalPlateRequest = request
     }
 
+    /// Up from the guide's first row, and Back from it, land on the menu row's first stop: Watch (else the first button there is).
+    private var menuRowEntryStop: LiveTVMenuRowItem {
+        let actions = LiveTVHeroActions(
+            program: heroProgram, isPlayingChannel: heroChannel?.id != nil && heroChannel?.id == model.playingChannelID,
+            now: model.now)
+        return LiveTVMenuRowNavigation.items(
+            hasChannel: heroChannel != nil,
+            showsMultiview: actions.showsMultiview && multiviewSelection == nil,
+            primary: actions.primary,
+            watchIsEnabled: heroChannel?.eventSlot?.isIdle != true
+        ).first ?? .smartGuide
+    }
+
     private func glassHeroInputs(
         channel: LiveTVPrototypeChannel?, program heroProgram: LiveTVPrototypeProgram?
     ) -> PrototypeGlassHeroInputs {
         let channelID = channel?.id
         return PrototypeGlassHeroInputs(
             headingTitle: glassHeadingTitle,
-            headingCount: LiveTVMenuRowHeading.count(model.visibleChannels.count),
+            isFiltered: model.selectedFavoriteFilterID != nil || model.category != nil,
             isHeadingOpen: glassPresentation.showsFilterList || glassPresentation == .favouriteFilters || glassPresentation == .lineup,
             openHeading: { glassTransition(.toggleQuickMenu) },
             openSearch: { openSearch() },
+            reportSmartGuideFrame: { smartGuideFrame = $0 },
             focusScope: glassFocusScope,
             prefersFocus: glassReturnsFocusToHeading,
             navigation: .init(
@@ -2777,7 +2882,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
             },
             hasReminder: heroProgram.map { model.reminders.contains(channelID: $0.channelID, programID: $0.id) } ?? false,
-            glassBacking: usesGuideSheet
+            glassBacking: usesGuideSheet,
+            hidesDetails: showsChannelList,
+            awaitsListings: heroProgram == nil && channel.map {
+                let state = imports.gapState(for: $0)
+                return state == .loading || state == .unrequested
+            } ?? false
         )
     }
 
@@ -2931,7 +3041,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         // focused view cannot hand focus to the sidebar (which then expands).
         if next.trapsFocus { pinnedSidebarInteraction?.setPageHoldsFocus(true) }
         if next == .none, previous.focusReturn != nil {
-            glassReturnsFocusToHeading = previous.focusReturn == .heading
+            let returnsToHeading = previous.focusReturn == .heading
+            glassReturnsFocusToHeading = returnsToHeading
             // I3: the Info panel closes onto the Info button when it was opened from it. A sheet that follows takes focus itself.
             let returnsToInfoButton: Bool = if case .rightPanel = previous { infoOpenedFromButton } else { false }
             infoOpenedFromButton = false
@@ -2943,6 +3054,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 if returnsToCell { requestPlateFromMenuRow(.lastFocusedItem) } else { resetFocus(in: glassFocusScope) }
                 glassReturnsFocusToHeading = false
                 if returnsToInfoButton, sheet == nil { menuRowFocus = .info }
+                // The Smart Guide panel (and what opens from it) closes onto the Smart Guide button.
+                if returnsToHeading, !returnsToInfoButton, !returnsToCell, sheet == nil { menuRowFocus = .smartGuide }
                 await Task.yield()
                 TVBackDiagnostics.notice("glass closed: focus after reset = \(TVBackDiagnostics.focusSummary()) expectedReturn=\(String(describing: previous.focusReturn))")
                 // A panel opened again meanwhile keeps its hold; only a closed page releases the sidebar.
@@ -2954,9 +3067,14 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     /// The shell asks before it treats Back as its own: with search or a panel open the press closes it (and only it).
-    private func performGlassPageBack() -> Bool {
+    private func performGlassPageBack(panelsOnly: Bool = false) -> Bool {
         if isSearching {
             TVBackConsumption.closePanel("search") { closeSearch() }
+            return true
+        }
+        if panelsOnly {
+            guard glassPresentation.handlesBack else { return false }
+            TVBackConsumption.closePanel("page:\(String(describing: glassPresentation))") { glassBack() }
             return true
         }
         // Back on the menu row opens the rail (R6).
@@ -3046,23 +3164,33 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     /// The presentation's content still exists; otherwise it resets at once.
     private var glassContentIsAvailable: Bool {
         switch glassPresentation {
-        case .none, .rail, .favouriteFilters: true
-        case .filterOptions, .filterMove: !glassQuickMenuEntries.isEmpty
+        // The Smart Guide list always has a row (My Channels, or a Kids profile's one list): building it here to ask would count
+        // every Smart Guide on each redraw.
+        case .none, .rail, .favouriteFilters, .filterOptions, .filterMove, .quickMenu: true
         case .lineup: allowsManagingChannels
         case let .tagPicker(editing, _): editing.map { id in model.favoriteFilterList.contains { $0.id == id } } ?? true
-        case .quickMenu: !glassQuickMenuEntries.isEmpty
         case let .rightPanel(id), let .context(id, _), let .reminderSetup(id, _, _): model.channel(id: id) != nil
         }
     }
 
-    private var glassQuickMenuHeadingWidth: CGFloat {
-        LiveTVGlassQuickMenuLayout.headingWidth(
-            title: glassHeadingTitle, count: LiveTVMenuRowHeading.count(model.visibleChannels.count))
+    /// The panel has its own width (it no longer opens over a heading pill the width of the Smart Guide's name).
+    private var glassQuickMenuHeadingWidth: CGFloat { 0 }
+
+    /// Screen point of the panel's top-left corner: the Smart Guide button's leading edge (less the panel's own inset, mockup
+    /// `left - 8`) and the mockup's 236 against the button's 243 (7 above its top). Until the hero has reported the button, where the
+    /// hero's row would put it.
+    private var smartGuidePanelOrigin: CGPoint {
+        if let frame = smartGuideFrame {
+            return CGPoint(x: frame.minX - glassLayout.ui(8), y: frame.minY - glassLayout.ui(7))
+        }
+        return CGPoint(
+            x: glassLayout.headingLeadingX + glassLayout.ui(PrototypeGlassHeading.horizontalPadding) - glassLayout.ui(8),
+            y: glassLayout.heroBlockBottom - glassLayout.ui(PrototypeGlassHero.buttonHeight) - glassLayout.ui(7))
     }
 
-    private var glassQuickMenuLayout: LiveTVGlassQuickMenuLayout {
+    private func glassQuickMenuLayout(entries: [LiveTVGlassQuickMenuEntry]) -> LiveTVGlassQuickMenuLayout {
         LiveTVGlassQuickMenuLayout(
-            entries: glassQuickMenuEntries(query: smartGuideQuery), headingWidth: glassQuickMenuHeadingWidth,
+            entries: entries, headingWidth: glassQuickMenuHeadingWidth,
             caption: LiveTVGlassQuickMenuCaption.updated(imports.lastGuideRefresh, locale: locale))
     }
 
@@ -3095,10 +3223,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private func filterListPanel(canvas: CGSize) -> some View {
         let menuScale = glassLayout.uiScale
         let entries = glassQuickMenuEntries(query: smartGuideQuery)
-        let layout = glassQuickMenuLayout
-        // Placed by the whole list, so the sheet keeps its place while the search words narrow it.
-        let top = LiveTVGlassQuickMenuLayout(entries: glassQuickMenuEntries, headingWidth: glassQuickMenuHeadingWidth)
-            .top(headingCenter: PrototypeGlassHeading.centerY(glassLayout) / menuScale)
+        let layout = glassQuickMenuLayout(entries: entries)
+        // The panel drops from the Smart Guide button: its leading edge on the button's, its top just above the button's (it covers the
+        // button while open). Placed by the button, so the sheet keeps its place while the search words narrow it.
+        let anchor = smartGuidePanelOrigin
+        let left = anchor.x
+        let top = anchor.y / menuScale
         let height = layout.height(available: canvas.height / menuScale - top - LiveTVGlassQuickMenuLayout.bottomMargin)
         let optionsRowID: String? = if case let .filterOptions(rowID) = glassPresentation { rowID } else { nil }
         let movingRowID: String? = if case let .filterMove(rowID) = glassPresentation { rowID } else { nil }
@@ -3133,7 +3263,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 height: height, alignment: .topLeading)
         }
         .position(
-            x: glassLayout.headingLeadingX - glassLayout.ui(16) + (layout.width
+            x: left + (layout.width
                 + (optionsRowID == nil ? 0 : moveGap + LiveTVGlassFilterHoldMenu.metrics.width)) * menuScale / 2,
             y: top * menuScale + height * menuScale / 2)
         .frame(width: canvas.width, height: canvas.height)
@@ -3553,7 +3683,28 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     #if os(tvOS)
     /// Whether the guide may fade for inactivity now (`LiveTVGuideIdleFade.Conditions`).
-    private var guideIdleFadeAllowed: Bool {
+    private var guideIdleFadeAllowed: Bool { guideIdleFadeConditions.allowsFading(isFaded: guideIdle.isFaded) }
+
+    /// The waking press was swallowed, so focus goes back to the cell or menu-row button that had it before the fade. Waits two
+    /// frames for the guide's opacity to start rising: UIKit refuses focus to a view that is still transparent.
+    private func restoreGuideFocusAfterIdleFade() {
+        let menuRowReturn = idleFadeMenuRowReturn
+        idleFadeMenuRowReturn = nil
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(40))
+            // Woken by a panel, an alert, full screen or search rather than a press: that owns focus now.
+            let conditions = guideIdleFadeConditions
+            guard !guideIdle.isFaded, !guideHasFocus, menuRowFocus == nil, conditions.isActive, !conditions.hasPresentation,
+                  !conditions.isFullScreen, !conditions.isSearching, !conditions.isMultiview else { return }
+            if let menuRowReturn {
+                menuRowFocus = menuRowReturn
+            } else {
+                preview.requestBrowsingFocus(mayScroll: false)
+            }
+        }
+    }
+
+    private var guideIdleFadeConditions: LiveTVGuideIdleFade.Conditions {
         LiveTVGuideIdleFade.Conditions(
             isActive: isActive && scenePhase == .active && isProfileAuthorized(),
             hasPictureUnderGuide: isPlayingBehindGuide && hasPictureFrame && !holdsGuideForFirstFrame,
@@ -3568,8 +3719,32 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 || pinnedSidebarInteraction?.railIsExpanded == true || preview.isRestoringGuideFocus,
             usesAssistiveTechnology: voiceOverEnabled || switchControlEnabled,
             autoHide: playbackSettings?.settings.controlsAutoHide ?? PlaybackSettings.default.controlsAutoHide
-        ).allowsFading
+        )
     }
+
+    #if DEBUG
+    /// The window's focused item, for the fade log: where focus went when the guide lost it.
+    private static var debugFocusedItem: String {
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        guard let window, let item = UIFocusSystem.focusSystem(for: window)?.focusedItem else { return "none" }
+        let frame = (item as? UIView).map { $0.convert($0.bounds, to: window) }
+            ?? item.parentFocusEnvironment?.focusItemContainer.map { $0.coordinateSpace.convert(item.frame, to: window) }
+            ?? item.frame
+        return "\(type(of: item))@\(Int(frame.minX)),\(Int(frame.minY)),\(Int(frame.width))x\(Int(frame.height))"
+    }
+
+    /// The conditions that stop the guide fading, for the log when fading is allowed or stops being allowed.
+    private var guideIdleFadeBlockers: String {
+        let c = guideIdleFadeConditions
+        let blockers = [
+            c.isActive ? nil : "inactive", c.hasPictureUnderGuide ? nil : "noPicture",
+            c.guideHasFocus ? nil : "noGuideFocus", c.isFullScreen ? "fullScreen" : nil, c.isMultiview ? "multiview" : nil,
+            c.isSearching ? "searching" : nil, c.hasPresentation ? "presentation" : nil,
+            c.usesAssistiveTechnology ? "assistive" : nil
+        ].compactMap { $0 }
+        return blockers.isEmpty ? "none" : blockers.joined(separator: ",")
+    }
+    #endif
 
     /// Something plays in the picture under the guide (not multiview, which owns its own Back).
     private var isPlayingBehindGuide: Bool {
@@ -3781,6 +3956,34 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             guard action.handledByGuide else { return .ignored("back-belongs-to-shell") }
             performGuideBack(action)
             return .ok
+        case let .display(channelList):
+            preferredGuideDisplay = channelList ? .channelList : .guide
+            return .ok
+        case .wake:
+            guard guideIdle.isFaded else { return .ignored("not-faded") }
+            _ = guideIdle.input()
+            return .ok
+        case let .select(row):
+            guard !preview.isExpanded, !multiview.isEnabled else { return .ignored("full-screen") }
+            guard glassPresentation == .none else { return .ignored("presentation-open") }
+            let rows = model.guideChannels
+            guard rows.indices.contains(row) else { return .ignored("no-row") }
+            tune(rows[row].id.channelID, origin: rows[row].id)
+            return .ok
+        case let .search(query):
+            guard !preview.isExpanded, !multiview.isEnabled else { return .ignored("full-screen") }
+            guard glassPresentation == .none else { return .ignored("presentation-open") }
+            openSearch()
+            Task { @MainActor in
+                model.query = ""
+                var typed = ""
+                for letter in query {
+                    try? await Task.sleep(for: .milliseconds(220))
+                    typed.append(letter)
+                    model.query = typed
+                }
+            }
+            return .ok
         case .stop:
             glassTransition(.reset)
             pendingTuneID = nil
@@ -3872,11 +4075,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             category: model.category, favoriteFilterID: model.selectedFavoriteFilterID, row: selectedRowID,
             guideOffset: guideOffset, timeAnchor: timeAnchor, timelineOffset: timelineOffset
         )
-        #if os(tvOS)
-        // Search always looks in My Channels, never in the Smart Guide or group that is open. The Smart Guide stays chosen
-        // (`searchesMyChannels`, set from `isSearching`); a group is restored when search closes.
-        model.category = nil
-        #endif
+        // tvOS: search looks in My Channels, never in the Smart Guide or group that is open. Both change once the search page
+        // covers the guide (`onChange(of: isSearching)`), or the guide behind it flashes the other channels; a group is
+        // restored when search closes.
         #if os(iOS)
         searchRetainsToolbar = true
         model.category = nil
@@ -4082,6 +4283,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         }
         preview.setKeepWatchingWhileBrowsing(settings.keepWatchingWhileBrowsing)
         if guideDensity != settings.guideDensity { guideDensity = settings.guideDensity }
+        if preferredGuideDisplay != settings.guideDisplay { preferredGuideDisplay = settings.guideDisplay }
         #if os(tvOS)
         needsPreviewChoice = !settings.hasChosenAutoPreview
         // The glass guide is the flat guide until Watch: nothing connects, and no picture is

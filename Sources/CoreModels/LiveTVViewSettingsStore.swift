@@ -30,6 +30,20 @@ public enum LiveTVGuideDensity: String, CaseIterable, Sendable {
     case dense
 }
 
+/// How the Apple TV Live TV page lays out the lineup.
+public enum LiveTVGuideDisplay: String, CaseIterable, Sendable {
+    /// The programme guide: channels down the side, what's on across a timeline.
+    case guide
+    /// A grid of channel cards (logo, name, number, quality, country), for lineups without guide data or people who don't want it.
+    case channelList
+
+    /// What Live TV shows: the channel list when the person chose it, and also when the lineup has no guide at all (an empty
+    /// guide would be nothing but "No program guide available" rows). `hasNoGuide` must be settled, not "still loading".
+    public static func shown(preferred: LiveTVGuideDisplay, hasNoGuide: Bool) -> LiveTVGuideDisplay {
+        hasNoGuide ? .channelList : preferred
+    }
+}
+
 /// Profile-scoped preferences that control how Live TV channels are presented.
 public struct LiveTVViewSettings: Equatable, Sendable {
     public var startsWithCategories: Bool
@@ -45,6 +59,9 @@ public struct LiveTVViewSettings: Equatable, Sendable {
     public var channelFilterStyle: LiveTVChannelFilterStyle
     /// How the Apple TV guide draws programme titles: Dense (the default: a short slot's title takes a second line) or Normal.
     public var guideDensity: LiveTVGuideDensity
+    /// How the Apple TV Live TV page lays out the lineup: the guide (the default) or the channel list. With no guide data at all
+    /// the channel list shows either way (`LiveTVGuideDisplay.shown`).
+    public var guideDisplay: LiveTVGuideDisplay
 
     public init(
         sortByName: Bool = false,
@@ -56,10 +73,12 @@ public struct LiveTVViewSettings: Equatable, Sendable {
         startsWithCategories: Bool = true,
         guideUpdateInterval: LiveTVGuideUpdateInterval = .twelveHours,
         channelFilterStyle: LiveTVChannelFilterStyle = .favouriteFilters,
-        guideDensity: LiveTVGuideDensity = .dense
+        guideDensity: LiveTVGuideDensity = .dense,
+        guideDisplay: LiveTVGuideDisplay = .guide
     ) {
         self.channelFilterStyle = channelFilterStyle
         self.guideDensity = guideDensity
+        self.guideDisplay = guideDisplay
         self.startsWithCategories = startsWithCategories
         self.sortByName = sortByName
         self.autoPreview = autoPreview
@@ -99,6 +118,7 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
     static let guideUpdateIntervalKey = "com.plozz.liveTV.view.guideUpdateHours"
     static let channelFilterStyleKey = "com.plozz.liveTV.view.channelFilterStyle"
     static let guideDensityKey = "com.plozz.liveTV.view.guideDensity"
+    static let guideDisplayKey = "com.plozz.liveTV.view.guideDisplay"
 
     private let defaults: UserDefaults
     private let sortByNameKey: String
@@ -111,6 +131,7 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
     private let guideUpdateIntervalKey: String
     private let channelFilterStyleKey: String
     private let guideDensityKey: String
+    private let guideDisplayKey: String
 
     /// - Parameter namespace: per-profile scope. `nil` (the default/primary
     ///   profile) uses un-suffixed keys; other profiles pass their `Profile.id`.
@@ -128,6 +149,7 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
         self.guideUpdateIntervalKey = SettingsKey.scoped(Self.guideUpdateIntervalKey, namespace: namespace)
         self.channelFilterStyleKey = SettingsKey.scoped(Self.channelFilterStyleKey, namespace: namespace)
         self.guideDensityKey = SettingsKey.scoped(Self.guideDensityKey, namespace: namespace)
+        self.guideDisplayKey = SettingsKey.scoped(Self.guideDisplayKey, namespace: namespace)
     }
 
     public func load() -> LiveTVViewSettings {
@@ -147,7 +169,9 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
             channelFilterStyle: defaults.string(forKey: channelFilterStyleKey)
                 .flatMap(LiveTVChannelFilterStyle.init(rawValue:)) ?? fallback.channelFilterStyle,
             guideDensity: defaults.string(forKey: guideDensityKey)
-                .flatMap(LiveTVGuideDensity.init(rawValue:)) ?? fallback.guideDensity
+                .flatMap(LiveTVGuideDensity.init(rawValue:)) ?? fallback.guideDensity,
+            guideDisplay: defaults.string(forKey: guideDisplayKey)
+                .flatMap(LiveTVGuideDisplay.init(rawValue:)) ?? fallback.guideDisplay
         )
     }
 
@@ -162,6 +186,7 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
         defaults.set(settings.guideUpdateInterval.rawValue, forKey: guideUpdateIntervalKey)
         defaults.set(settings.channelFilterStyle.rawValue, forKey: channelFilterStyleKey)
         defaults.set(settings.guideDensity.rawValue, forKey: guideDensityKey)
+        defaults.set(settings.guideDisplay.rawValue, forKey: guideDisplayKey)
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 

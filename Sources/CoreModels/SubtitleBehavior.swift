@@ -11,6 +11,7 @@ import Foundation
 public struct SubtitleBehavior: Codable, Equatable, Sendable {
     /// Whether automatically-selected subtitles show everything or only forced
     /// passages. Only affects the default on-load selection, not manual choice.
+    /// Off by default: a new profile turns subtitles on itself.
     public var subtitleMode: SubtitleMode
     /// Preferred subtitle language as a BCP-47 / ISO code (e.g. `en`, `eng`).
     /// `nil` means "follow the device language".
@@ -30,7 +31,7 @@ public struct SubtitleBehavior: Codable, Equatable, Sendable {
     public var forcedSearchPreference: ForcedSubtitlePreference
 
     public init(
-        subtitleMode: SubtitleMode = .all,
+        subtitleMode: SubtitleMode = .off,
         preferredSubtitleLanguage: String? = nil,
         autoDownloadSubtitles: Bool = false,
         useOpenSubtitles: Bool = false,

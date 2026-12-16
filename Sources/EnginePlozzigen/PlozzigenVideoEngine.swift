@@ -3010,6 +3010,16 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                             + " language=\(HandoffDiagnostics.redactedDetail(track?.language ?? "unknown"))"
                             + " delivery=\(self.engine.audioDelivery.rawValue)"
                     )
+                    #if DEBUG
+                    HandoffDiagnostics.emit(
+                        "audio TRACKS engine=plozzigen " + self.engine.audioTracks.map { track in
+                            "\(track.id):\(HandoffDiagnostics.redactedDetail(track.language ?? "-"))/\(track.channels)ch"
+                                + (track.isDefault ? "+default" : "") + (track.isVisualImpaired ? "+described" : "")
+                                + (track.isCommentary ? "+commentary" : "") + (track.isHearingImpaired ? "+hi" : "")
+                                + " name=\(HandoffDiagnostics.redactedDetail(track.name))"
+                        }.joined(separator: " | ")
+                    )
+                    #endif
                 }
                 #if canImport(DiscNavigation) && canImport(UIKit)
                 self.discSession?.tracksReady()

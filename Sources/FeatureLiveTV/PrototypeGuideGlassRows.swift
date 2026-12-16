@@ -68,6 +68,8 @@ struct PrototypeGuideGlassRowModel: Equatable {
     var viewportSeconds: TimeInterval { PrototypeLayout.viewportSeconds(for: width) }
     var isEventSlot: Bool { channel.eventSlot != nil }
     var isIdleEvent: Bool { channel.eventSlot?.isIdle == true }
+    /// The row's listings are being fetched (or not yet asked for): its gaps say nothing until they arrive.
+    var isAwaitingListings: Bool { !isIdleEvent && (gapState == .loading || gapState == .unrequested) }
 
     func x(_ date: Date) -> CGFloat {
         guard viewportSeconds > 0 else { return 0 }
@@ -752,7 +754,9 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             }
         case .gap:
             let words: LocalizedStringResource = model.isIdleEvent ? "No event" : "No guide information"
-            let text = model.text(words)
+            // Listings still on their way (a Smart Guide just chosen brings in rows not loaded yet): a quiet cell, not "No guide
+            // information" for the seconds before they arrive.
+            let text = model.isAwaitingListings ? "" : model.text(words)
             if title.text != text { title.text = text }
             loopTag?.isHidden = true
         }
@@ -847,14 +851,18 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         if layer.borderWidth != rimWidth { layer.borderWidth = rimWidth }
         let rim = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
         if layer.borderColor != rim { layer.borderColor = rim }
-        if lit && tone == .onNow {
+        // What has aired of the programme on now: black 10% on the focus card, a white wash at rest (the old UIKit guide's).
+        if tone == .onNow && (lit || !receded) {
             if track == nil {
                 let fill = UIView()
                 fill.isUserInteractionEnabled = false
-                fill.backgroundColor = UIColor.black.withAlphaComponent(PrototypePlayingGlass.focusedTrackOpacity)
                 insertSubview(fill, belowSubview: title)
                 track = fill
             }
+            let wash = lit ? UIColor.black.withAlphaComponent(PrototypePlayingGlass.focusedTrackOpacity)
+                : UIColor.white.withAlphaComponent(UIAccessibility.isDarkerSystemColorsEnabled
+                    ? PrototypePlayingGlass.restingTrackOpacity * 2 : PrototypePlayingGlass.restingTrackOpacity)
+            if track?.backgroundColor != wash { track?.backgroundColor = wash }
             track?.isHidden = false
         } else {
             track?.isHidden = true

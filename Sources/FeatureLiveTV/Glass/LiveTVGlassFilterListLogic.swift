@@ -64,10 +64,9 @@ struct LiveTVFilterListGroup: Equatable {
 }
 
 enum LiveTVFilterList {
-    /// The rows, in order (owner decision 2): My Channels, the Smart Guides, New Smart Guide, Set Up My Channels (owner: the
-    /// country lineup is a visible row, not only My Channels' hold option), then Search. Counts are always the
-    /// short form ("950", "9.6k", "12.4k"), never "9600". A Kids profile has one list (the channels a grown-up approved) and Search:
-    /// it cannot make filters.
+    /// The rows, in order: the Find a Smart Guide field, My Channels, the Smart Guides, then New Smart Guide. Set Up My Channels
+    /// is My Channels' hold option and a Settings row; Search is the menu row's. Counts are always the short form ("950", "9.6k",
+    /// "12.4k"), never "9600". A Kids profile has one list (the channels a grown-up approved): it cannot make filters.
     ///
     /// With `providerGroups` (Settings → Live TV → Filter channels by → Provider Groups) the provider's groups take the place of the
     /// Smart Guides and New Smart Guide; the group in `selectedCategory` is ticked.
@@ -87,10 +86,9 @@ enum LiveTVFilterList {
         }
         var entries: [LiveTVGlassQuickMenuEntry]
         if allowsManaging {
-            let searchable = providerGroups?.count ?? filters.count
             entries = [LiveTVGlassQuickMenuEntry(
                 id: LiveTVFilterListRow.searchFieldID, kind: .searchField,
-                title: providerGroups == nil ? title("Search \(searchable) Smart Guides") : title("Search \(searchable) Groups"),
+                title: providerGroups == nil ? title("Find a Smart Guide") : title("Find a Group"),
                 glyph: .search)]
             entries.append(LiveTVGlassQuickMenuEntry.myChannels(
                 id: LiveTVFilterListRow.myChannelsID, title: title("My Channels"), count: myChannelsCount,
@@ -113,9 +111,7 @@ enum LiveTVFilterList {
                     id: LiveTVFilterListRow.newFilterID, kind: .newFilter, title: title("New Smart Guide"),
                     glyph: .plus))
             }
-            entries.append(.init(
-                id: LiveTVFilterListRow.setUpMyChannelsID, kind: .setUpMyChannels, title: title(LiveTVFilterOption.setUp.title),
-                glyph: .sliders))
+            // Set Up My Channels is not a row here: it lives in Settings > Live TV and in My Channels' hold options.
             entries = entries.filter(matches)
         } else {
             entries = [LiveTVGlassQuickMenuEntry(

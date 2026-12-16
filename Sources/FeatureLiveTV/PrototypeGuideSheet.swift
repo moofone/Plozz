@@ -58,6 +58,8 @@ enum PrototypePlayingGlass {
     /// Focus is a solid white card with black ink; a finished programme's title is black at 45%, the played track black at 10%.
     static let focusedEndedInkOpacity = 0.45
     static let focusedTrackOpacity = 0.1
+    /// The aired part of a resting programme on now, over its 13% fill.
+    static let restingTrackOpacity = 0.08
     static let rulerInkOpacity = 0.6
     static let quietInkOpacity = 0.36
     static let heroMetaOpacity = 0.6
@@ -158,44 +160,119 @@ extension EnvironmentValues {
 }
 
 #if os(tvOS)
+/// The picture behind the guide when nothing plays: dark pools, two soft lighter bands and faint cyan and pink glows at the edges,
+/// for the glass sheet to pick up without competing with the guide. Ported from the mockup's `.pic.idle` (its CSS gradients drawn
+/// at the same places and stops, blurred 9 px), with no streak. The grey bands follow the theme's background, so Pure Black draws a
+/// darker picture than Dark.
 struct IdleGuideBackdrop: View {
+    enum Tone: String {
+        /// The mockup's own tones: two soft grey bands between black pools.
+        case mock
+        /// Black behind the hero, one lit band low right.
+        case deep
+        /// The same range with a faint blue-grey cast.
+        case cool
+    }
+
+    var tone: Tone = Self.defaultTone
+    @Environment(\.themePalette) private var palette
+
+    static var defaultTone: Tone {
+        #if DEBUG
+        // `defaults write com.thatcube.Plozz LiveTVIdleBackdrop mock|deep|cool` compares them on the simulator.
+        if let raw = UserDefaults.standard.string(forKey: "LiveTVIdleBackdrop"), let tone = Tone(rawValue: raw) { return tone }
+        #endif
+        return .mock
+    }
+
     var body: some View {
-        // More range than a mid-grey wash: two lighter bands, and pools that fall to true black between and around them.
-        LinearGradient(
-            colors: [Color(white: 0.01), Color(white: 0.24), Color(white: 0.02),
-                     Color(white: 0.27), Color(white: 0.005)],
-            startPoint: .topLeading, endPoint: .bottomTrailing
-        )
-        .overlay {
-            EllipticalGradient(colors: [.black.opacity(0.9), .clear], center: UnitPoint(x: 0.7, y: 0.3))
-            EllipticalGradient(colors: [.black.opacity(0.95), .black.opacity(0.6), .clear],
-                               center: UnitPoint(x: 0.06, y: 0.04), endRadiusFraction: 0.42)
-            EllipticalGradient(colors: [.black.opacity(0.92), .clear],
-                               center: UnitPoint(x: 0.42, y: 0.82), endRadiusFraction: 0.38)
-            EllipticalGradient(colors: [.black.opacity(0.85), .clear],
-                               center: UnitPoint(x: 0.97, y: 0.97), endRadiusFraction: 0.3)
-            EllipticalGradient(colors: [.cyan.opacity(0.25), .clear],
-                               center: UnitPoint(x: 0.99, y: 0.46), endRadiusFraction: 0.14)
-            EllipticalGradient(colors: [.pink.opacity(0.18), .clear],
-                               center: UnitPoint(x: 0.03, y: 0.62), endRadiusFraction: 0.13)
-            // The silver edge and its two glints share a single tilted plane.
-            ZStack {
-                EllipticalGradient(stops: [
-                    .init(color: .clear, location: 0.58),
-                    .init(color: .white.opacity(0.13), location: 0.82),
-                    .init(color: .white.opacity(0.48), location: 0.91),
-                    .init(color: .clear, location: 1)
-                ], center: UnitPoint(x: 0.32, y: -0.16), endRadiusFraction: 0.46)
-                EllipticalGradient(colors: [.pink.opacity(0.4), .clear],
-                                   center: UnitPoint(x: 0.24, y: 0.25), endRadiusFraction: 0.07)
-                EllipticalGradient(colors: [.cyan.opacity(0.43), .clear],
-                                   center: UnitPoint(x: 0.46, y: 0.24), endRadiusFraction: 0.065)
+        GeometryReader { proxy in
+            // The mockup draws on a 1920 px screen; its picture overhangs 30 px each side so the blur has no edge.
+            let scale = proxy.size.width / 1920
+            let overhang = 30 * scale
+            Canvas(opaque: true, rendersAsynchronously: false) { context, size in
+                Self.draw(tone: tone, base: baseGrey, in: &context, size: size)
             }
-            .mask(LinearGradient(colors: [.clear, .white, .white, .clear], startPoint: .leading,
-                                 endPoint: UnitPoint(x: 0.64, y: 0.5)))
-            .rotationEffect(.degrees(-11))
+            .frame(width: proxy.size.width + overhang * 2, height: proxy.size.height + overhang * 2)
+            .offset(x: -overhang, y: -overhang)
+            .blur(radius: 9 * scale, opaque: true)
+            .saturation(tone == .cool ? 1 : 0.92)
         }
         .clipped()
+        .drawingGroup()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// The theme's background grey (Dark 0.13, Pure Black 0.025); a light theme still gets the dark picture.
+    private var baseGrey: (r: Double, g: Double, b: Double) {
+        guard !palette.isLight else { return (0.13, 0.13, 0.14) }
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        UIColor(palette.backgroundBase).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (Double(r), Double(g), Double(b))
+    }
+
+    private static func rgb(_ hex: UInt32, _ alpha: Double = 1) -> Color {
+        Color(red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255, blue: Double(hex & 0xff) / 255)
+            .opacity(alpha)
+    }
+
+    private static func grey(_ base: (r: Double, g: Double, b: Double), _ factor: Double, blue: Double = 0) -> Color {
+        Color(red: min(1, base.r * factor), green: min(1, base.g * factor + blue * 0.3), blue: min(1, base.b * factor + blue))
+    }
+
+    private static func draw(tone: Tone, base: (r: Double, g: Double, b: Double), in context: inout GraphicsContext, size: CGSize) {
+        let w = size.width, h = size.height
+        // CSS `linear-gradient(143deg, …)`: the gradient line runs through the centre at 143° from up, long enough to reach the corners.
+        let angle = 143.0 * .pi / 180
+        let direction = CGVector(dx: sin(angle), dy: -cos(angle))
+        let half = (abs(w * direction.dx) + abs(h * direction.dy)) / 2
+        let start = CGPoint(x: w / 2 - direction.dx * half, y: h / 2 - direction.dy * half)
+        let end = CGPoint(x: w / 2 + direction.dx * half, y: h / 2 + direction.dy * half)
+        let bands: Gradient = switch tone {
+        case .mock: Gradient(stops: [
+            .init(color: rgb(0x030303), location: 0.06), .init(color: grey(base, 1.85), location: 0.27),
+            .init(color: rgb(0x050506), location: 0.49), .init(color: grey(base, 2.1), location: 0.73),
+            .init(color: rgb(0x010101), location: 0.94)])
+        case .deep: Gradient(stops: [
+            .init(color: rgb(0x010101), location: 0.10), .init(color: grey(base, 0.85), location: 0.34),
+            .init(color: rgb(0x030303), location: 0.52), .init(color: grey(base, 2.2), location: 0.78),
+            .init(color: rgb(0x020202), location: 0.96)])
+        case .cool: Gradient(stops: [
+            .init(color: rgb(0x020306), location: 0.06), .init(color: grey(base, 1.6, blue: 0.04), location: 0.27),
+            .init(color: rgb(0x04050a), location: 0.49), .init(color: grey(base, 1.85, blue: 0.045), location: 0.73),
+            .init(color: rgb(0x010103), location: 0.94)])
+        }
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(bands, startPoint: start, endPoint: end))
+
+        /// CSS `radial-gradient(ellipse rx% ry% at x% y%, …)`, painted over what is already drawn.
+        func ellipse(_ rx: Double, _ ry: Double, at x: Double, _ y: Double, _ stops: [Gradient.Stop]) {
+            let radiusX = rx * w, radiusY = ry * h
+            guard radiusX > 0, radiusY > 0 else { return }
+            context.drawLayer { layer in
+                layer.translateBy(x: x * w, y: y * h)
+                layer.scaleBy(x: 1, y: radiusY / radiusX)
+                let k = radiusY / radiusX
+                let rect = CGRect(x: -x * w, y: -y * h / k, width: w, height: h / k)
+                layer.fill(Path(rect), with: .radialGradient(Gradient(stops: stops), center: .zero, startRadius: 0, endRadius: radiusX))
+            }
+        }
+        let clear = Color.black.opacity(0)
+        // Pools that fall to true black: behind the hero (deep: wider), the centre top, low centre, bottom right.
+        if tone == .deep {
+            ellipse(0.55, 0.50, at: 0.20, 0.20, [.init(color: .black, location: 0), .init(color: clear, location: 0.8)])
+        }
+        ellipse(0.32, 0.30, at: 0.97, 0.97, [.init(color: .black.opacity(0.85), location: 0), .init(color: clear, location: 1)])
+        ellipse(0.40, 0.38, at: 0.42, 0.84, [.init(color: .black.opacity(0.92), location: 0), .init(color: clear, location: 1)])
+        ellipse(0.44, 0.44, at: 0.05, 0.03, [.init(color: .black, location: 0), .init(color: .black.opacity(0.63), location: 0.45),
+                                             .init(color: clear, location: 1)])
+        ellipse(0.43, 0.48, at: 0.68, 0.32, [.init(color: rgb(0x010101), location: 0), .init(color: clear, location: 0.86)])
+        // The two glows at the edges: pink low left, cyan right.
+        let pink = tone == .cool ? 0x22 : 0x38, cyan = tone == .cool ? 0x50 : 0x4a
+        ellipse(0.12, 0.19, at: 0.04, 0.62, [.init(color: rgb(0xff86b6, Double(pink) / 255), location: 0), .init(color: clear, location: 1)])
+        let cyanSize = tone == .cool ? (0.16, 0.20) : (0.13, 0.17)
+        ellipse(cyanSize.0, cyanSize.1, at: 0.98, 0.47,
+                [.init(color: rgb(0x7ce9f6, Double(cyan) / 255), location: 0), .init(color: clear, location: 1)])
     }
 }
 
@@ -211,6 +288,8 @@ extension View {
 struct PrototypePanelGlass<S: InsettableShape>: View {
     let shape: S
     var tintOpacity = PrototypePlayingGlass.panelTintOpacity
+    /// The 1 pt glass edge; off for a pane that fills the screen.
+    var showsRim = true
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
     @Environment(\.plozzReducePanelGlass) private var reducePanelGlass
 
@@ -224,7 +303,7 @@ struct PrototypePanelGlass<S: InsettableShape>: View {
                 shape.fill(.ultraThinMaterial).overlay { shape.fill(.black.opacity(tintOpacity)) }
             }
         }
-        .overlay { shape.strokeBorder(.white.opacity(PrototypePlayingGlass.rimOpacity), lineWidth: 1) }
+        .overlay { shape.strokeBorder(.white.opacity(showsRim ? PrototypePlayingGlass.rimOpacity : 0), lineWidth: 1) }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

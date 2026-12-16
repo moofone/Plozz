@@ -190,7 +190,8 @@ public final class PlozzPinnedSidebarInteraction: ObservableObject {
     @Published public private(set) var pageHoldsFocus = false
     /// The page's Back handler: closes the page's top panel and returns true, or returns false when the page has no panel open.
     /// The shell asks it before it treats Back as its own. Not published: the shell reads it at the moment of the press.
-    public var pageBackHandler: (@MainActor () -> Bool)?
+    /// With `panelsOnly` the page only closes an open panel or search, and takes no other step (such as moving focus).
+    public var pageBackHandler: (@MainActor (_ panelsOnly: Bool) -> Bool)?
 
     @MainActor
     public func setPageHoldsFocus(_ holds: Bool) {
@@ -199,7 +200,7 @@ public final class PlozzPinnedSidebarInteraction: ObservableObject {
     }
 
     @MainActor
-    public func performPageBack() -> Bool { pageBackHandler?() ?? false }
+    public func performPageBack(panelsOnly: Bool = false) -> Bool { pageBackHandler?(panelsOnly) ?? false }
 
     @MainActor
     public func setRailExpanded(_ expanded: Bool) {

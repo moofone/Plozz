@@ -72,6 +72,7 @@ private final class LiveTVImportGuideCoverage {
     var coverageStart: Date?
     var coverageEnd: Date?
     var lastGuideRefresh: Date?
+    var availability = LiveTVGuideAvailability.unknown
 }
 
 public typealias LiveTVGeneratedProgramLoader =
@@ -241,6 +242,10 @@ public final class LiveTVPrototypeImportModel {
     @ObservationIgnored private var cachedGuideWindows: [String: [LiveTVPrototypeProgram]] = [:]
     @ObservationIgnored private var windowRevision = 0
     @ObservationIgnored private var requestedGuideWindow: (channelIDs: [String], range: DateInterval)?
+    /// The channels the last guide window load fetched listings for (`loadGuideWindow`). A matched channel outside it is waiting
+    /// for its listings (a Smart Guide just chosen brings in rows not loaded yet), not without any. Not observed: it changes in the
+    /// same publish that replaces the programmes the rows redraw for.
+    @ObservationIgnored private var listedChannelIDs: Set<String> = []
     @ObservationIgnored private weak var publishedModel: LiveTVPrototypeModel?
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var cachedGuides: [String: LiveTVGuideImport] = [:]
@@ -303,6 +308,39 @@ public final class LiveTVPrototypeImportModel {
         if phases.contains(.failed) { return .failed }
         return .idle
     }
+    /// Whether this lineup has a programme guide at all (`LiveTVGuideAvailability`), for choosing between the guide and the
+    /// channel list. Decided each time the catalogue is published, from which channels a guide matched (not from the listings
+    /// loaded for the rows on screen, which come and go as the guide scrolls), and changed only when the answer does, so the
+    /// screen reading it is not redrawn by every listings load.
+    public private(set) var guideAvailability: LiveTVGuideAvailability {
+        get { guideCoverage.availability }
+        set { guideCoverage.availability = newValue }
+    }
+
+    /// A playlist's declared guide counts before its discovery has run, so a freshly loaded playlist doesn't show the channel
+    /// list for a moment before its guide is found.
+    private func resolveGuideAvailability(guideChannelCount: Int, hasLibraryChannels: Bool) -> LiveTVGuideAvailability {
+        let playlists = playlistSources.filter(\.source.isEnabled)
+        let servers = serverSourceSummaries.values.filter(\.isEnabled)
+        let enabledGuides = guideSources.filter { enabledSourceIDs.contains($0.id) }
+        let declaresUndiscoveredGuide = playlists.contains { status in
+            !(cachedPlaylists[status.id]?.declaredGuideURLs.isEmpty ?? true)
+                && !guideSources.contains { $0.playlistSourceID == status.id }
+        }
+        return .resolve(.init(
+            includesLibraryChannels: hasLibraryChannels,
+            serverOffersGuide: servers.contains {
+                $0.availability?.status == .available && $0.availability?.supportsGuide == true
+            },
+            isSettled: !isLoading && catalogPhase == .loaded
+                && playlists.allSatisfy { $0.phase == .loaded || $0.phase == .failed }
+                && servers.allSatisfy { $0.phase == .failed || $0.availability != nil },
+            hasGuideSource: !enabledGuides.isEmpty || declaresUndiscoveredGuide,
+            guideSourcesLoaded: !enabledGuides.isEmpty && enabledGuides.allSatisfy { $0.phase == .loaded },
+            guideChannelCount: guideChannelCount
+        ))
+    }
+
     public var failedSourceCount: Int {
         guideSources.filter { enabledSourceIDs.contains($0.id) && $0.phase == .failed }.count
     }
@@ -527,7 +565,9 @@ public final class LiveTVPrototypeImportModel {
             enabledSourceIDs.contains($0.id) && (owner == nil || $0.playlistSourceID == owner)
         }
         if enabledGuides.isEmpty { return .disabled }
-        if selectedSourceByChannel[channel.id] != nil { return .noListings }
+        if selectedSourceByChannel[channel.id] != nil {
+            return cache == nil || listedChannelIDs.contains(channel.id) ? .noListings : .loading
+        }
         if playlistPhase == .idle || playlistPhase == .loading || guidePhase == .loading { return .loading }
         let provider = LiveTVStreamIdentity(url: channel.streamURL).provider
         let relevant = enabledGuides.filter { $0.source.provider == provider }
@@ -1289,6 +1329,9 @@ public final class LiveTVPrototypeImportModel {
         let activeGuides = guideSources.filter { enabledSourceIDs.contains($0.id) }.compactMap { cachedGuides[$0.id] }
         coverageStart = (activeGuides.compactMap(\.coverageStart) + nativePrograms.map(\.start)).min()
         coverageEnd = (activeGuides.compactMap(\.coverageEnd) + nativePrograms.map(\.end)).max()
+        let availability = resolveGuideAvailability(
+            guideChannelCount: matchedChannelCount, hasLibraryChannels: !generatedChannels.isEmpty)
+        if guideAvailability != availability { guideAvailability = availability }
         catalogRevision &+= 1
     }
 
@@ -1445,6 +1488,7 @@ public final class LiveTVPrototypeImportModel {
                       ensureCatalogAuthorization(into: model) else { return .cancelled }
             }
             cachedGuideWindows = windows
+            listedChannelIDs = Set(channelIDs)
             try publishGuides(into: model)
             cacheFailure = nil
         } catch {
@@ -1498,7 +1542,7 @@ public final class LiveTVPrototypeImportModel {
         let eligible = catalog?.programmeSearchChannelIDs ?? known
         let allowed = (allowedChannelIDs ?? eligible).intersection(known).intersection(eligible)
         guard !allowed.isEmpty else { return [] }
-        let limit = min(limit, 500)
+        let limit = min(limit, LiveTVProgramSearchResults.maximumLimit)
         var results = LiveTVProgramSearchGroups(limit: limit)
         let generatedIDs = Set((catalog?.channels ?? sourceChannels).filter { $0.source == .plozz }.map(\.id))
         let requestedGeneratedIDs = allowed.intersection(generatedIDs)
@@ -1837,6 +1881,7 @@ public final class LiveTVPrototypeImportModel {
         cachedGuides = [:]
         cachedGuideWindows = [:]
         requestedGuideWindow = nil
+        listedChannelIDs = []
         cachedServerCatalogs = [:]
         preparedPublication = nil
         model.setProvisionalBrowse(nil)

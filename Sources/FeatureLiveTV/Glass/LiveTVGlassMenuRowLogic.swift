@@ -4,15 +4,16 @@ import FeatureLiveTVCore
 // Pure logic for the guide's menu row and the Play/Pause press. No SwiftUI or UIKit, so it compiles and is tested on every
 // platform; the views that use it are tvOS-only (`LiveTVPrototypeHeroGlass.swift`).
 
-/// The stops of the guide's menu row, in logical (leading to trailing) order: the Smart Guide heading and Search beside it on the
-/// left, then the hero column's buttons: Watch, Multiview, Favourite, Info.
+/// The stops of the guide's menu row, in logical (leading to trailing) order: the hero's buttons, Watch, Multiview, Favourite, Info,
+/// then Search and the Smart Guide button (the last stop: it opens out to its right while focused).
 enum LiveTVMenuRowItem: String, Hashable, CaseIterable, Sendable {
-    case heading, search, watch, multiview, favourite, info
+    case watch, multiview, favourite, info, search, smartGuide
 
     /// The accessibility identifier remote tests read focus by.
     var accessibilityIdentifier: String {
         switch self {
-        case .heading: "live-tv-heading"
+        // The Smart Guide button keeps the heading's identifier: remote tests find the menu row by it.
+        case .smartGuide: "live-tv-heading"
         case .search: "live-tv-heading-search"
         case .multiview: "live-tv-menu-multiview"
         case .favourite: "live-tv-menu-favourite"
@@ -22,7 +23,7 @@ enum LiveTVMenuRowItem: String, Hashable, CaseIterable, Sendable {
     }
 }
 
-/// Where a directional press goes while focus is on the menu row (remote map R1–R5).
+/// Where a directional press goes while focus is on the menu row (remote map R1-R5).
 struct LiveTVMenuRowNavigation: Equatable, Sendable {
     /// The stops that can take focus now, in logical order. A hidden or disabled item is not here, so it is skipped.
     var items: [LiveTVMenuRowItem]
@@ -39,22 +40,18 @@ struct LiveTVMenuRowNavigation: Equatable, Sendable {
         case openSidebar
         /// Back to the guide item focus came from (R4).
         case returnToGuide
-        /// The press is spent and focus stays where it is (Right on Watch, Up anywhere).
+        /// The press is spent and focus stays where it is (Right on the Smart Guide button, Up anywhere).
         case stay
         /// Not the row's to decide: leave it to the focus engine.
         case native
     }
 
-    /// R1 Left from the heading: sidebar. R2 Left/Right along the row, skipping hidden stops; Right on the last stop (Info) stays.
-    /// R3 Right from the heading is Search, and Right from Search crosses to Watch (or the first visible hero button when there is
-    /// no Watch); Left from Watch is Search. R4 Down: the guide. R5 Up: from the heading or Search (on the guide's time row, below
-    /// the hero) the hero's first button; from the hero's buttons nothing.
+    /// R1 Left from the first stop: sidebar. R2 Left/Right walk the row (Watch, Favourite, Info, Search, Smart Guide), skipping hidden
+    /// stops; Right on the last stop stays. R4 Down: the guide. R5 Up: nothing (the row is the top of the page).
     func move(from item: LiveTVMenuRowItem, _ direction: Direction) -> Move {
         guard let index = items.firstIndex(of: item) else { return .native }
         switch direction {
-        case .up:
-            guard item == .heading || item == .search else { return .stay }
-            return items.first { $0 != .heading && $0 != .search }.map(Move.focus) ?? .stay
+        case .up: return .stay
         case .down: return .returnToGuide
         case .leading:
             if index > items.startIndex { return .focus(items[items.index(before: index)]) }
@@ -66,16 +63,20 @@ struct LiveTVMenuRowNavigation: Equatable, Sendable {
     }
 
     /// The stops the row shows. Multiview is hidden while choosing channels, or when the programme cannot be added; Watch when
-    /// the programme has no way to play (an ended one); Multiview, Favourite, Info and Watch need a channel.
+    /// the programme has no way to play (an ended one); Multiview, Favourite, Info and Watch need a channel. Search and the Smart
+    /// Guide button are always there.
     static func items(
         hasChannel: Bool, showsMultiview: Bool, primary: LiveTVHeroActions.Primary, watchIsEnabled: Bool = true,
         showsSearch: Bool = true
     ) -> [LiveTVMenuRowItem] {
-        var items: [LiveTVMenuRowItem] = showsSearch ? [.heading, .search] : [.heading]
-        guard hasChannel else { return items }
-        if primary != .none, watchIsEnabled { items.append(.watch) }
-        if showsMultiview { items.append(.multiview) }
-        items.append(contentsOf: [.favourite, .info])
+        var items: [LiveTVMenuRowItem] = []
+        if hasChannel {
+            if primary != .none, watchIsEnabled { items.append(.watch) }
+            if showsMultiview { items.append(.multiview) }
+            items.append(contentsOf: [.favourite, .info])
+        }
+        if showsSearch { items.append(.search) }
+        items.append(.smartGuide)
         return items
     }
 }

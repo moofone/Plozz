@@ -253,7 +253,176 @@ final class IPTVExtraGuideTests: XCTestCase {
         }
     }
 
+    /// The first paint (saved listings, `cachedLiveTVGuide`) is already the final one (`liveTVGuide`): an extra guide matched as the
+    /// guide matches it, and the provider's guide filling the hours it leaves empty. Before, the saved read matched extra guides by
+    /// name and country alone and filled whole rows only, so titles changed moments after the guide opened.
+    func testSavedListingsAreTheListingsTheGuideSettlesOn() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let later = Date(timeIntervalSince1970: 300)
+        let index = AgreementIndex(extra: extra, later: later)
+        let credential = try IPTVCredential(
+            mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test/prefix")),
+            username: "fixture-user", password: "fixture-password", extraGuideURLs: [extra]
+        )
+        let provider = try await makeProvider(credential: credential, guideIndex: index) { _, _, _, _, _ in
+            XCTFail("An indexed account does not use the document loader")
+            return []
+        }
+        _ = try await provider.liveTVChannels()
+        func shown(_ rows: [ServerLiveTVProgramme]) -> [String] {
+            rows.map { "\($0.channelID) \(Int($0.startDate.timeIntervalSince1970)) \($0.title)" }.sorted()
+        }
+        let saved = try await provider.cachedLiveTVGuide(
+            channelIDs: ["live:10", "live:11"], from: window.from, to: window.to)
+        let settled = try await provider.liveTVGuide(channelIDs: ["live:10", "live:11"], from: window.from, to: window.to)
+        XCTAssertEqual(shown(try XCTUnwrap(saved)), shown(settled))
+        XCTAssertEqual(shown(settled), ["live:10 100 Provider now", "live:10 300 Bob et Margaret", "live:11 100 Sports"])
+    }
+
+    /// "the within 3h highlighting of the resulting guide has bugs": a channel was listed for a provider-guide match ("NHL
+    /// Hockey") in hours the extra guide covers, where the guide shows the extra guide's listing ("NHL"), so nothing was lit.
+    func testSearchKeepsOnlyProviderMatchesTheGuideShows() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let index = SearchPrecedenceIndex(extra: extra)
+        let credential = try IPTVCredential(
+            mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test/prefix")),
+            username: "fixture-user", password: "fixture-password", extraGuideURLs: [extra]
+        )
+        let provider = try await makeProvider(credential: credential, guideIndex: index) { _, _, _, _, _ in [] }
+        _ = try await provider.liveTVChannels()
+        let found = try await provider.searchSavedLiveTVGuide(
+            query: "hockey", channelIDs: nil, from: window.from, to: window.to, limit: 10)
+        XCTAssertEqual(found.map(\.channelID), ["live:11"], "live:10's hours are the extra guide's; live:11 has none")
+        XCTAssertEqual(found.map(\.id), ["plive:11"], "the guide's own airing, so the guide marks it")
+    }
+
+    func testSearchRejectsLineupChanges() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let credential = try IPTVCredential(
+            mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test/prefix")),
+            username: "fixture-user", password: "fixture-password", extraGuideURLs: [extra])
+        let index = SearchPrecedenceIndex(extra: extra, afterSearch: {
+            let catalog = try IPTVCatalog(
+                url: root.appendingPathComponent(credential.identity.uuidString + ".sqlite"), key: credential.catalogKey)
+            try catalog.setState("live-revision", UUID().uuidString)
+        })
+        let provider = try await makeProvider(credential: credential, guideIndex: index, cacheDirectory: root) { _, _, _, _, _ in [] }
+        _ = try await provider.liveTVChannels()
+        let requests = IPTVFixture.state.requests.count
+        let found = try await provider.searchSavedLiveTVGuide(
+            query: "hockey", channelIDs: nil, from: window.from, to: window.to, limit: 10)
+        XCTAssertTrue(found.isEmpty, "The final revision check must reject a lineup changed during search.")
+        let searched = await index.searchRevisions
+        let verified = await index.verificationRevisions
+        let revision = try XCTUnwrap(searched.compactMap { $0 }.first)
+        XCTAssertFalse(verified.isEmpty)
+        XCTAssertTrue(verified.allSatisfy { $0 == revision }, "Verification must reuse the search snapshot, not acquire a newer lineup.")
+        XCTAssertEqual(IPTVFixture.state.requests.count, requests, "Saved-guide search does not refresh the catalogue.")
+    }
+
     // MARK: Support
+
+    /// The provider's guide matches "hockey" on two channels; the extra guide lists only live:10, under another title.
+    private actor SearchPrecedenceIndex: IPTVGuideIndexLoading {
+        let extra: URL
+        var searchRevisions: [String?] = []
+        var verificationRevisions: [String?] = []
+        private var afterSearch: (@Sendable () throws -> Void)?
+        init(extra: URL, afterSearch: (@Sendable () throws -> Void)? = nil) {
+            self.extra = extra
+            self.afterSearch = afterSearch
+        }
+        func programmes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date, trustsGuideIDs: Bool,
+            catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
+            download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
+        ) async throws -> [ServerLiveTVProgramme] { [] }
+        private func extraRows(_ channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date) -> [ServerLiveTVProgramme] {
+            channels.filter { $0.id == "live:10" }
+                .map { .init(id: "x10", channelID: $0.id, title: "NHL", startDate: from, endDate: to) }
+        }
+        func cachedProgrammes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
+            trustsGuideIDs: Bool, catalogRevision: String?,
+            catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel]
+        ) async throws -> [ServerLiveTVProgramme]? {
+            url == extra ? extraRows(channels, from: from, to: to) : providerRows(channels, from: from, to: to)
+        }
+        func cachedProgrammes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
+            trustsGuideIDs: Bool, catalogRevision: String?,
+            pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
+        ) async throws -> [ServerLiveTVProgramme]? {
+            verificationRevisions.append(catalogRevision)
+            return url == extra ? extraRows(channels, from: from, to: to) : providerRows(channels, from: from, to: to)
+        }
+        private func providerRows(_ channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date) -> [ServerLiveTVProgramme] {
+            channels.filter { ["live:10", "live:11"].contains($0.id) }
+                .map { .init(id: "p\($0.id)", channelID: $0.id, title: "NHL Hockey", startDate: from, endDate: to) }
+        }
+        func searchProgrammes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,
+            trustsGuideIDs: Bool, catalogRevision: String?,
+            pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
+        ) async throws -> [ServerLiveTVProgramme]? {
+            searchRevisions.append(catalogRevision)
+            guard url != extra else { return [] }
+            if let action = afterSearch {
+                afterSearch = nil
+                try action()
+            }
+            return providerRows(channels, from: from, to: to)
+        }
+        func invalidate() {}
+        func cancel() {}
+    }
+
+    /// Saved listings that differ by how the extra guide is matched: by the provider's guide IDs, or by name and country alone.
+    private actor AgreementIndex: IPTVGuideIndexLoading {
+        let extra: URL
+        let later: Date
+        init(extra: URL, later: Date) { self.extra = extra; self.later = later }
+
+        private func rows(url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date, trusts: Bool)
+            -> [ServerLiveTVProgramme] {
+            let ids = Set(channels.map(\.id))
+            let all: [ServerLiveTVProgramme] = url == extra
+                ? (trusts
+                    ? [.init(id: "x10", channelID: "live:10", title: "Bob et Margaret", startDate: later, endDate: to)]
+                    : [.init(id: "s10", channelID: "live:10", title: "Bob and Margaret", startDate: from, endDate: to)])
+                : [
+                    .init(id: "p10a", channelID: "live:10", title: "Provider now", startDate: from, endDate: later),
+                    .init(id: "p10b", channelID: "live:10", title: "Provider later", startDate: later, endDate: to),
+                    .init(id: "p11", channelID: "live:11", title: "Sports", startDate: from, endDate: to),
+                ]
+            return all.filter { ids.contains($0.channelID) }
+        }
+
+        func programmes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date, trustsGuideIDs: Bool,
+            catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
+            download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
+        ) async throws -> [ServerLiveTVProgramme] {
+            rows(url: url, channels: channels, from: from, to: to, trusts: trustsGuideIDs)
+        }
+        func cachedProgrammes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
+            trustsGuideIDs: Bool, catalogRevision: String?,
+            catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel]
+        ) async throws -> [ServerLiveTVProgramme]? {
+            rows(url: url, channels: channels, from: from, to: to, trusts: trustsGuideIDs)
+        }
+        func cachedProgrammes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
+            trustsGuideIDs: Bool, catalogRevision: String?,
+            pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
+        ) async throws -> [ServerLiveTVProgramme]? {
+            rows(url: url, channels: channels, from: from, to: to, trusts: trustsGuideIDs)
+        }
+        func invalidate() {}
+        func cancel() {}
+    }
 
     private final class Calls: @unchecked Sendable {
         private let lock = NSLock()
@@ -298,9 +467,10 @@ final class IPTVExtraGuideTests: XCTestCase {
     }
 
     private func makeProvider(
-        credential: IPTVCredential, guideLoader: @escaping IPTVProvider.IPTVGuideLoader
+        credential: IPTVCredential, guideIndex: (any IPTVGuideIndexLoading)? = nil, cacheDirectory: URL? = nil,
+        guideLoader: @escaping IPTVProvider.IPTVGuideLoader
     ) async throws -> IPTVProvider {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = cacheDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock {
             if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
         }
@@ -311,7 +481,8 @@ final class IPTVExtraGuideTests: XCTestCase {
         let provider = try IPTVProvider(
             context: .init(session: session, accountID: "guide", credentialRevision: .init(),
                            localMediaContext: .init(accountID: "guide", profileID: "viewer", profileNamespace: nil)),
-            cacheDirectory: root, configuration: IPTVFixture.configuration(), guideLoader: guideLoader
+            cacheDirectory: root, configuration: IPTVFixture.configuration(), guideLoader: guideLoader,
+            guideIndex: guideIndex
         )
         addTeardownBlock { await provider.teardown() }
         return provider

@@ -27,13 +27,17 @@ extension LiveTVPrototypeImportModel {
             do {
                 guard let snapshot = try await context.provider.cachedLiveTVCatalog() else { continue }
                 try Task.checkCancellation()
+                // Runs beside the lineup mapping below, after the provider's lineup read it would otherwise hold up.
+                if snapshot.supportsGuide {
+                    warmSavedGuideRead(snapshot.channels.prefix(16).map(\.id), provider: context.provider, now: model.now)
+                }
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
                 ) else { continue }
                 let lineup = serverLineupInput(model)
                 let mapping = Task.detached {
                     let rows = Self.applyingLineup(lineup, to: snapshot.channels, source: source, context: context)
-                    return (try LiveTVServerCatalog(source: source, context: context, channels: rows?.kept ?? snapshot.channels), rows)
+                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? snapshot.channels), rows)
                 }
                 let (mapped, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value
@@ -42,6 +46,8 @@ extension LiveTVPrototypeImportModel {
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
                 ) else { continue }
+                // Published directly, not through `preparePublication`: its full off-main build (the channel-tag index alone
+                // is about 4.5 s of a 56k-channel lineup) holds the saved lineup back well past the 2 s launch budget.
                 let previous = cachedServerCatalogs[source.id]
                 var restored = mapped
                 // The committed IPTV lineup can have no inline programmes. Do not let its
@@ -89,6 +95,16 @@ extension LiveTVPrototypeImportModel {
             }
         }
         captureServerGuideSnapshot(now: model.now)
+    }
+
+    /// The first saved-listings read after launch prepares the provider's lineup and each saved guide's matching
+    /// (about 2 s for a large IPTV lineup); later reads take milliseconds. Doing that once here, as soon as the saved
+    /// lineup is back, means the guide's first rows open with their text. Reads only: nothing is published or written.
+    private func warmSavedGuideRead(_ nativeIDs: [String], provider: any ServerLiveTVProviding, now: Date) {
+        guard !nativeIDs.isEmpty else { return }
+        Task.detached(priority: .background) {
+            _ = try? await provider.cachedLiveTVGuide(channelIDs: nativeIDs, from: now, to: now.addingTimeInterval(3_600))
+        }
     }
 
     /// The lineup and the always-kept ids a server list is cut with; nil when Live TV has no lineup (every row loads).
@@ -294,7 +310,7 @@ extension LiveTVPrototypeImportModel {
                 let lineup = serverLineupInput(model)
                 let mapping = Task.detached(priority: .userInitiated) {
                     let rows = Self.applyingLineup(lineup, to: readChannels, source: source, context: context)
-                    return (try LiveTVServerCatalog(source: source, context: context, channels: rows?.kept ?? readChannels), rows)
+                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? readChannels), rows)
                 }
                 var (catalog, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value
@@ -362,6 +378,7 @@ extension LiveTVPrototypeImportModel {
                     continue
                 }
                 await provisionalGuide?.value
+                guard warmGuides else { continue }
                 let warmup = context.kind == .plex || context.provider.usesPerChannelLiveTVGuide
                     ? Array(catalog.channels.prefix(Self.serverGuideWarmupChannelLimit)) : catalog.channels
                 let guideResult = await reloadServerGuidesResult(

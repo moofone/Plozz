@@ -45,6 +45,11 @@ enum PrototypeGuideCellMetrics {
 
     /// Width of the progress track drawn inside a focused cell: `elapsed` points from the cell's leading edge, so its right edge is
     /// where "now" is. The cell does not scale on focus.
+    /// The ruler's now triangle, sized from the ruler's type (20 x 12 at the 1080p ruler's 22 pt).
+    static func nowMarkerSize(fontSize: CGFloat) -> CGSize {
+        CGSize(width: (fontSize * 0.9).rounded(), height: (fontSize * 0.55).rounded())
+    }
+
     static func elapsedFillWidth(elapsed: CGFloat, cellWidth: CGFloat) -> CGFloat {
         guard elapsed > 0, cellWidth > 0 else { return 0 }
         return min(elapsed, cellWidth)
@@ -507,8 +512,8 @@ struct PrototypeGuidePlateContent: View {
         logoURL == nil && channel.source != .plozz
     }
 
-    /// The 4K word's font size in the 1080p reference cell.
-    static let badgeFontSize: CGFloat = 18.5
+    /// The 4K badge's type size in the 1080p reference cell: 15, the detail hero's resolution badge at its own size.
+    static let badgeFontSize: CGFloat = 15
 
     /// The widest the name may be: the zone, less a few points either side and the 4K word's room when it is drawn.
     static func nameMaxWidth(zoneWidth: CGFloat, hasBadge: Bool, badgeRoom: CGFloat) -> CGFloat {
