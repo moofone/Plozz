@@ -25,8 +25,69 @@ public struct MediaUpgradeMenuRuntime {
         eligibleItem(for: item, additionalSources: additionalSources) != nil
     }
 
+    /// A series has no single file to assess, so it is offered whenever Sonarr is
+    /// configured for this profile and the series is owned on an active account.
+    func isSeriesAvailable(for item: MediaItem) -> Bool {
+        ownedSeries(item) != nil
+    }
+
+    private func ownedSeries(_ item: MediaItem) -> (profileID: String, account: String)? {
+        guard accounts.localProviders == nil, item.kind == .series,
+              let source = item.sourceAccountID, accounts.activeAccountIDs.contains(source),
+              let profileID = seer.upgradeSearchProfile(forSeries: item)
+        else { return nil }
+        return (profileID, source)
+    }
+
+    /// Season numbers the owning library actually has, ascending and unique.
+    func seasons(for series: MediaItem) async -> [Int] {
+        guard let owned = ownedSeries(series), let provider = accounts.provider(forAccountID: owned.account),
+              let children = try? await provider.children(of: series.id)
+        else { return [] }
+        return Self.seasonNumbers(in: children)
+    }
+
+    static func seasonNumbers(in children: [MediaItem]) -> [Int] {
+        Array(Set(children.filter { $0.kind == .season }.compactMap(\.seasonNumber).filter { $0 >= 0 })).sorted()
+    }
+
+    func submit(forSeries series: MediaItem, scope: SeriesUpgradeScope) {
+        guard let owned = ownedSeries(series),
+              let account = accounts.accounts.first(where: { $0.id == owned.account })
+        else { return }
+        let profileID = owned.profileID
+        let source = owned.account
+        let generation = accounts.activeSignInGeneration
+        let revision = accounts.credentialRevision(account)
+        let authorization = seer.requestAuthorizationGeneration
+        func current() -> Bool {
+            guard seer.upgradeSettingsProfileID == profileID, seer.requestAuthorizationGeneration == authorization,
+                  accounts.activeSignInGeneration == generation, accounts.localProviders == nil,
+                  accounts.activeAccountIDs.contains(source),
+                  let liveAccount = accounts.accounts.first(where: { $0.id == source })
+            else { return false }
+            return accounts.credentialRevision(liveAccount) == revision && accounts.tokenResolver(source) != nil
+        }
+        Task {
+            do {
+                try await seer.searchForUpgrade(
+                    ofSeries: series, scope: scope, expectedProfileID: profileID, sourceIsAuthorized: current,
+                    onStarted: { feedback("magnifyingglass", "Submitting upgrade search…") }
+                )
+                guard current() else { return }
+                feedback("checkmark.circle", "Upgrade search queued. A replacement isn’t guaranteed.")
+            } catch let error as ArrUpgradeFailure {
+                guard current(), error != .cancelled else { return }
+                feedback("exclamationmark.circle", error.message)
+            } catch {
+                guard current(), !Task.isCancelled else { return }
+                feedback("exclamationmark.circle", ArrUpgradeFailure.unavailable.message)
+            }
+        }
+    }
+
     private func eligibleItem(for item: MediaItem, additionalSources: () -> [MediaSourceRef]) -> MediaItem? {
-        guard accounts.localProviders == nil,
+        guard accounts.localProviders == nil, item.kind != .series,
               let target = seer.upgradeQualityTarget(for: item, preferredTarget: preferredTarget?(item))
         else { return nil }
         return Self.belowTargetItem(item, target: target, additionalSources: additionalSources(),

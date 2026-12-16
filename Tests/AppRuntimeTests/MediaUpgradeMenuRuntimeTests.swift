@@ -28,4 +28,17 @@ final class MediaUpgradeMenuRuntimeTests: XCTestCase {
         movie.sources = []
         XCTAssertNil(offer(["plex"]))
     }
+
+    func testSeasonNumbersAreUniqueSortedAndSeasonOnly() {
+        let children = [
+            MediaItem(id: "s2", title: "S2", kind: .season, seasonNumber: 2),
+            MediaItem(id: "s0", title: "Specials", kind: .season, seasonNumber: 0),
+            MediaItem(id: "s1", title: "S1", kind: .season, seasonNumber: 1),
+            MediaItem(id: "s1b", title: "S1 again", kind: .season, seasonNumber: 1),
+            MediaItem(id: "e", title: "Episode", kind: .episode, seasonNumber: 5),
+            MediaItem(id: "x", title: "No number", kind: .season),
+        ]
+        XCTAssertEqual(MediaUpgradeMenuRuntime.seasonNumbers(in: children), [0, 1, 2])
+        XCTAssertEqual(MediaUpgradeMenuRuntime.seasonNumbers(in: []), [])
+    }
 }

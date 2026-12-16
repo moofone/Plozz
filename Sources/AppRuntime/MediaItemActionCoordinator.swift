@@ -301,6 +301,18 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling {
         return upgradeSearch.isAvailable(for: item, additionalSources: { additionalSources(item) })
     }
 
+    public func canRequestBetterSeriesVersion(for item: MediaItem) -> Bool {
+        upgradeSearch?.isSeriesAvailable(for: item) == true
+    }
+
+    public func betterVersionSeasons(for series: MediaItem) async -> [Int] {
+        await upgradeSearch?.seasons(for: series) ?? []
+    }
+
+    public func requestBetterVersion(for series: MediaItem, scope: SeriesUpgradeScope) {
+        upgradeSearch?.submit(forSeries: series, scope: scope)
+    }
+
     public func watchlistAction(for item: MediaItem, context: MediaItemActionContext) -> MediaItemAction? {
         guard universalWatchlistEnabled() else {
             return actions(for: item, context: context)

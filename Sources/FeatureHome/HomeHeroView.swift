@@ -159,6 +159,10 @@ struct HomeHeroView: View {
     /// The featured series whose season picker (a native confirmation dialog) is
     /// presented, plus its loaded availability (nil = hidden).
     @State private var seasonPickerItem: MediaItem?
+    /// The owned series whose upgrade-scope chooser is presented, with the
+    /// seasons the library actually has.
+    @State private var upgradeScopeItem: MediaItem?
+    @State private var upgradeScopeSeasons: [Int] = []
     @State private var seasonPickerAvailability: MediaRequestAvailability?
     @State private var seasonRequestStates: [String: SeasonRequestState] = [:]
     @State private var seasonRequestContext: String?
@@ -324,7 +328,8 @@ struct HomeHeroView: View {
         let primary = primaryButton(for: item)
         if primary == .play {
             result.append(.play)
-            if actionHandler?.canRequestBetterVersion(for: item) == true {
+            if actionHandler?.canRequestBetterVersion(for: item) == true
+                || (item.kind == .series && actionHandler?.canRequestBetterSeriesVersion(for: item) == true) {
                 result.append(.upgrade)
             }
             if watchlistAction(for: item) != nil {
@@ -535,10 +540,29 @@ struct HomeHeroView: View {
         .trackHeroExposure(
             item: current,
             isVisible: isFrontmost && !pausedForRows && heroVisible && metadataVisible
-                && seasonPickerItem == nil && !showingSeasonLookupFailure,
+                && seasonPickerItem == nil && upgradeScopeItem == nil && !showingSeasonLookupFailure,
             scopeID: exposureScopeID,
             onExposure: onItemExposed
         )
+        .confirmationDialog(
+            MediaItemAction.searchForUpgrade.title,
+            isPresented: Binding(
+                get: { upgradeScopeItem != nil },
+                set: { if !$0 { upgradeScopeItem = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: upgradeScopeItem
+        ) { series in
+            Button("All Seasons") { chooseUpgradeScope(.allSeasons, for: series) }
+            ForEach(upgradeScopeSeasons, id: \.self) { number in
+                if number == 0 {
+                    Button("Specials") { chooseUpgradeScope(.season(0), for: series) }
+                } else {
+                    Button("Season \(number)") { chooseUpgradeScope(.season(number), for: series) }
+                }
+            }
+            Button("Cancel", role: .cancel) { upgradeScopeItem = nil }
+        }
         .confirmationDialog(
             seasonPickerItem?.title ?? "Request Seasons",
             isPresented: Binding(
@@ -1816,7 +1840,21 @@ struct HomeHeroView: View {
     }
 
     private func requestBetterVersion(for item: MediaItem) {
+        if item.kind == .series {
+            guard let actionHandler, upgradeScopeItem == nil else { return }
+            Task {
+                let seasons = await actionHandler.betterVersionSeasons(for: item)
+                upgradeScopeSeasons = seasons
+                upgradeScopeItem = item
+            }
+            return
+        }
         actionHandler?.perform(.searchForUpgrade, on: item, context: actionContext)
+    }
+
+    private func chooseUpgradeScope(_ scope: SeriesUpgradeScope, for series: MediaItem) {
+        upgradeScopeItem = nil
+        actionHandler?.requestBetterVersion(for: series, scope: scope)
     }
 
     /// Toggles the watchlist state for `item`, flipping the pill instantly.

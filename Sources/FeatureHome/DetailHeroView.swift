@@ -322,6 +322,8 @@ struct DetailHeroView: View, Equatable {
     @State private var userInitiatedSourceSwitch = false
     @State private var isVersionPickerPresented = false
     @State private var isPresentingSeasonChooser = false
+    @State private var upgradeScopeSeries: MediaItem?
+    @State private var upgradeScopeSeasons: [Int] = []
     @State private var isPresentingAudioChooser = false
     @State private var isPresentingVideoChooser = false
     @State private var isVisible = false
@@ -1013,9 +1015,8 @@ struct DetailHeroView: View, Equatable {
                     } else {
                     if (playTitle != nil && onPlay != nil) || showsPlayPlaceholder {
                         playButton(title: playTitle ?? "Play", action: onPlay)
-                        if onPlay != nil, let upgradeItem,
-                           actionHandler?.canRequestBetterVersion(for: upgradeItem) == true {
-                            requestBetterVersionButton(for: upgradeItem)
+                        if onPlay != nil, seriesUpgradeChoices.isEmpty == false {
+                            requestBetterVersionButton()
                         }
                     }
                     if onPlayTrailer != nil {
@@ -1220,6 +1221,36 @@ struct DetailHeroView: View, Equatable {
             Button("Cancel", role: .cancel) { isPresentingVideoChooser = false }
         } message: {
             Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
+        }
+        .confirmationDialog(
+            MediaItemAction.searchForUpgrade.title,
+            isPresented: Binding(
+                get: { upgradeScopeSeries != nil },
+                set: { if !$0 { upgradeScopeSeries = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: upgradeScopeSeries
+        ) { series in
+            ForEach(
+                SeriesUpgradeChoice.choices(
+                    episode: eligibleUpgradeEpisode, seasons: upgradeScopeSeasons, seriesEligible: true
+                ), id: \.self
+            ) { choice in
+                switch choice {
+                case .episode(let episode):
+                    Button(episode.seasonEpisodeLabel ?? episode.title) {
+                        upgradeScopeSeries = nil
+                        actionHandler?.perform(.searchForUpgrade, on: episode, context: actionContext)
+                    }
+                case .scope(.allSeasons):
+                    Button("All Seasons") { chooseUpgradeScope(.allSeasons, for: series) }
+                case .scope(.season(0)):
+                    Button("Specials") { chooseUpgradeScope(.season(0), for: series) }
+                case .scope(.season(let number)):
+                    Button("Season \(number)") { chooseUpgradeScope(.season(number), for: series) }
+                }
+            }
+            Button("Cancel", role: .cancel) { upgradeScopeSeries = nil }
         }
         .confirmationDialog("Request Seasons", isPresented: $isPresentingSeasonChooser, titleVisibility: .visible) {
             if let seasonRequestAvailability {
@@ -1560,11 +1591,45 @@ struct DetailHeroView: View, Equatable {
         }
     }
 
+    private func chooseUpgradeScope(_ scope: SeriesUpgradeScope, for series: MediaItem) {
+        upgradeScopeSeries = nil
+        actionHandler?.requestBetterVersion(for: series, scope: scope)
+    }
+
+    /// The episode Play would start, when it is itself eligible for an upgrade.
+    private var eligibleUpgradeEpisode: MediaItem? {
+        guard let upgradeItem, actionHandler?.canRequestBetterVersion(for: upgradeItem) == true else { return nil }
+        return upgradeItem
+    }
+
+    /// On a series page the series itself is upgradeable too.
+    private var upgradeSeries: MediaItem? {
+        backdrop.kind == .series && actionHandler?.canRequestBetterSeriesVersion(for: backdrop) == true
+            ? backdrop : nil
+    }
+
+    private var seriesUpgradeChoices: [SeriesUpgradeChoice] {
+        SeriesUpgradeChoice.choices(
+            episode: eligibleUpgradeEpisode, seasons: [], seriesEligible: upgradeSeries != nil
+        )
+    }
+
     /// Keep this secondary action out of the Play focus and activation path.
-    private func requestBetterVersionButton(for item: MediaItem) -> some View {
+    /// A series with a series-level option opens the shared scope chooser;
+    /// otherwise it searches the episode directly.
+    private func requestBetterVersionButton() -> some View {
         let action = MediaItemAction.searchForUpgrade
         return Button {
-            actionHandler?.perform(action, on: item, context: actionContext)
+            if let series = upgradeSeries {
+                guard let actionHandler, upgradeScopeSeries == nil else { return }
+                Task {
+                    let seasons = await actionHandler.betterVersionSeasons(for: series)
+                    upgradeScopeSeasons = seasons
+                    upgradeScopeSeries = series
+                }
+            } else if let episode = eligibleUpgradeEpisode {
+                actionHandler?.perform(action, on: episode, context: actionContext)
+            }
         } label: {
             Label(action.title, systemImage: action.systemImage)
         }
