@@ -33,8 +33,9 @@ final class LiveTVHDRHostedTests: XCTestCase {
         }
         addTeardownBlock { await server.stop() }
         let url = try await server.start().appendingPathComponent("stream.m3u8")
-        // Connection and activation are separate lifecycle events. Mount the test window
-        // in the connected foreground scene before waiting for it to become active.
+        // A physical tvOS XCTest host can remain foreground-inactive with a key,
+        // visible window. Wait for the rendering surface, not input activation;
+        // decoded frames, clock progress and display ownership are checked below.
         try await requireEventually("The test host must connect a foreground window scene") {
             self.foregroundScene != nil
         }
@@ -52,8 +53,9 @@ final class LiveTVHDRHostedTests: XCTestCase {
             UIApplication.shared.isIdleTimerDisabled = previousIdleTimerSetting
         }
         window.makeKeyAndVisible()
-        try await requireEventually("The mounted test window must be active, key, visible, and laid out") {
-            scene.activationState == .foregroundActive && window.isKeyWindow
+        try await requireEventually("The mounted test window must be foreground, key, visible, and laid out") {
+            (scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive)
+                && window.isKeyWindow
                 && !window.isHidden && host.view.window === window
                 && host.view.bounds.width > 0 && host.view.bounds.height > 0
         }
