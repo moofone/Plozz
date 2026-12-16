@@ -1,0 +1,57 @@
+import Foundation
+import XCTest
+@testable import FeatureLiveTVCore
+
+final class RegionalArtworkTests: XCTestCase {
+    private let first = URL(string: "https://fixture.test/first.png")!
+    private let second = URL(string: "https://fixture.test/second.png")!
+
+    func testSharedAffiliateLogoSurvivesUnknownMarketsButNotUnrelatedNetworks() {
+        func rejected(_ names: [String]) -> Bool {
+            let entries = names.map { (sourceID: "guide", url: first, name: $0) }
+            return !LiveTVLogoPlaceholders.placeholders(in: entries).isEmpty
+        }
+        let variants = ["US: NBC 3 (WAAA) Pine Ridge", "US: NBC 5 (WBBB) Cedar Grove", "US: NBC 8 (WCCC) Grand Junction"]
+        XCTAssertFalse(rejected(variants))
+        XCTAssertTrue(rejected(variants + ["US: ABC 9", "US: CBS 7"]))
+        XCTAssertTrue(rejected(variants + ["US: NBC Sports", "US: NBC News"]))
+    }
+
+    func testCanadianCityEditionsRequireLocalOrRepeatedBrandEvidence() {
+        var index = LiveTVRegionalArtwork()
+        index.addCanadianLabel("Fixture (CBLT) Toronto, ON", icon: first)
+        XCTAssertEqual(index.canadianIcon(for: "CA EN: Fixture Toronto HD"), first)
+        XCTAssertNil(index.canadianIcon(for: "CA EN: Fixture Winnipeg"))
+        index.addCanadianLabel("Fixture Calgary HDTV", icon: first)
+        XCTAssertEqual(index.canadianIcon(for: "CA EN: Fixture Winnipeg"), first)
+        for title in ["Fixture Sports", "Fixture News Calgary", "Fixture 2 Calgary", "Fixture+ Calgary", "Fixture Ottawa FR"] {
+            XCTAssertNil(index.canadianIcon(for: title), title)
+        }
+        index.addCanadianLabel("Fixture Vancouver", icon: second)
+        XCTAssertNil(index.canadianIcon(for: "Fixture Winnipeg"))
+        XCTAssertEqual(index.canadianIcon(for: "Fixture Vancouver"), second)
+        index.addCanadianLabel("Fixture Vancouver", icon: first)
+        XCTAssertNil(index.canadianIcon(for: "Fixture Vancouver"))
+    }
+
+    func testLocalSignRequiresAConsistentMarketBrand() {
+        var index = LiveTVRegionalArtwork()
+        index.addAffiliate(network: "nbc", sign: "waaa", icon: first)
+        XCTAssertEqual(index.affiliateIcon(network: "nbc", sign: "waaa"), first)
+        XCTAssertNil(index.affiliateIcon(network: "abc", sign: "waaa"))
+        XCTAssertNil(index.affiliateIcon(network: "nbc", sign: "waaa2"))
+        index.addAffiliate(network: "abc", sign: "waaa", icon: second)
+        XCTAssertNil(index.affiliateIcon(network: "nbc", sign: "waaa"))
+    }
+
+    func testRegionalArtworkDoesNotAssignProgrammes() throws {
+        let names = ["CBLTDT.ca": ["CBC (CBLT) Toronto, ON"], "CBOTDT.ca": ["CBC (CBOT) Ottawa, ON"]]
+        let rows = ["CA: CBC Winnipeg", "US: CBC Winnipeg", "CA: CBC News Winnipeg"].map {
+            LiveTVPrototypeChannel(id: $0, number: 0, name: $0, category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "")
+        }
+        let matcher = LiveTVGuideMatcher()
+        let icons = try matcher.channelIcons(channels: rows, names: names, icons: names.mapValues { _ in first }, trustsGuideIDs: false)
+        XCTAssertEqual(icons, [rows[0].id: first])
+        XCTAssertNil(matcher.matching(channels: rows, guideChannels: names).assignments[rows[0].id])
+    }
+}

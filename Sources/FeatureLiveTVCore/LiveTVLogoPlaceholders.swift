@@ -38,6 +38,21 @@ public enum LiveTVLogoPlaceholders {
         })
     }
 
+    // Numbered affiliates often have multiple markets, a call sign and a state after the dial.
+    // Don't depend on the city dictionary knowing every market. This grouping is for rejection
+    // only: it neither supplies artwork nor changes identity keys used by the logo cache.
+    private static func placeholderBrand(_ name: String) -> String {
+        let primary = LiveTVTMDbLogoMatcher.primaryKey(name)
+        let words = LiveTVGuideStationIndex.words(of: primary)
+        if words.count >= 2, let network = LiveTVCallSignData.networks[words[0]],
+           let number = Int(words[1]), (1...99).contains(number),
+           LiveTVCallSignData.networks(inWords: words).count == 1,
+           !words.dropFirst(2).contains(where: LiveTVGuideStationData.genericCategoryWords.contains) {
+            return network
+        }
+        return brandKey(name)
+    }
+
     /// The same rule over bare (source, logo URL, channel name) triples, in catalogue order.
     static func placeholders<Entries: Sequence>(
         in entries: Entries
@@ -45,7 +60,7 @@ public enum LiveTVLogoPlaceholders {
         var brands: [LiveTVPlaceholderLogo: Set<String>] = [:]
         var placeholders = Set<LiveTVPlaceholderLogo>()
         for entry in entries where !entry.name.hasPrefix("#") {
-            let brand = brandKey(entry.name)
+            let brand = placeholderBrand(entry.name)
             guard !brand.isEmpty else { continue }
             let logo = LiveTVPlaceholderLogo(sourceID: entry.sourceID, url: entry.url)
             if placeholders.contains(logo) { continue }
