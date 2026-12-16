@@ -59,6 +59,10 @@ public protocol IPTVGuideIndexLoading: Sendable {
     /// The saved guide's stations and the programmes starting in the window, for the debug snapshot only
     /// (`LiveTVGuideSnapshot`). Nil when nothing is saved.
     func snapshotRecords(url: URL, from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]?
+    /// Guide icons from the saved index alone, never the network, keyed by row ID (`ServerLiveTVChannel.id`).
+    func cachedGuideIcons(
+        url: URL, channels: [ServerLiveTVChannel], trustsGuideIDs: Bool
+    ) async throws -> [String: URL]
     /// The profile's automatic update interval; nil when automatic updates are off.
     var updateInterval: TimeInterval? { get }
     func invalidate() async
@@ -100,6 +104,10 @@ public extension IPTVGuideIndexLoading {
     }
 
     func snapshotRecords(url: URL, from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]? { nil }
+
+    func cachedGuideIcons(
+        url: URL, channels: [ServerLiveTVChannel], trustsGuideIDs: Bool
+    ) async throws -> [String: URL] { [:] }
 
     func searchProgrammes(
         url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,

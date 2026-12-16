@@ -253,7 +253,100 @@ final class IPTVExtraGuideTests: XCTestCase {
         }
     }
 
+    // MARK: Guide Icons
+
+    func testLiveTVChannelsEnrichExistingRowsViaExtraGuidesOnlyFirstIconWins() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let second = URL(string: "https://cdn.test/second.xml")!
+        let primaryIcon = URL(string: "https://img.test/primary.png")!
+        let firstTenIcon = URL(string: "https://img.test/first-10.png")!
+        let secondTenIcon = URL(string: "https://img.test/second-10.png")!
+        let secondElevenIcon = URL(string: "https://img.test/second-11.png")!
+        let index = GuideIconIndex(responses: [
+            primary: .success(["live:10": primaryIcon, "live:12": primaryIcon]),
+            extra: .success(["live:10": firstTenIcon]),
+            second: .success(["live:10": secondTenIcon, "live:11": secondElevenIcon])
+        ])
+        let provider = try await makeProvider(extras: [extra, second], guideIndex: index) { _, _, _, _, _ in [] }
+        let channels = try await provider.liveTVChannels()
+        XCTAssertEqual(channels.map(\.id), ["live:12", "live:10", "live:11"])
+        XCTAssertEqual(channels.map(\.guideLogoURL), [nil, firstTenIcon, secondElevenIcon])
+        XCTAssertEqual(channels[1].name, "News")
+        XCTAssertEqual(channels[1].guideID, "news")
+
+        let calls = await index.iconCalls
+        XCTAssertEqual(calls.map(\.url), [extra, second], "Only explicit extraGuideURLs are queried, never primary")
+        XCTAssertEqual(calls.map(\.trustsGuideIDs), [false, false])
+        XCTAssertEqual(calls.map(\.channelIDs), [channels.map(\.id), channels.map(\.id)])
+        let restored = try await provider.cachedLiveTVCatalog()
+        XCTAssertEqual(restored?.channels.map(\.guideLogoURL), channels.map(\.guideLogoURL))
+    }
+
+    func testLiveTVChannelsDefaultGuideIndexLeavesGuideLogoURLNil() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let provider = try await makeProvider(extras: [extra], guideIndex: DefaultGuideIconIndex()) { _, _, _, _, _ in [] }
+        let channels = try await provider.liveTVChannels()
+        XCTAssertEqual(channels.map(\.id), ["live:12", "live:10", "live:11"])
+        XCTAssertEqual(channels.map(\.guideLogoURL), [nil, nil, nil])
+    }
+
+    func testLiveTVChannelsIsolatesExtraGuideIconFailuresAndPreservesCancellation() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let second = URL(string: "https://cdn.test/second.xml")!
+        let fallbackIcon = URL(string: "https://img.test/fallback.png")!
+        let partialFailure = GuideIconIndex(responses: [
+            extra: .failure(AppError.notFound),
+            second: .success(["live:11": fallbackIcon])
+        ])
+        let partialProvider = try await makeProvider(extras: [extra, second], guideIndex: partialFailure) { _, _, _, _, _ in [] }
+        let enriched = try await partialProvider.liveTVChannels()
+        XCTAssertEqual(enriched.map(\.guideLogoURL), [nil, nil, fallbackIcon])
+
+        let cancelled = GuideIconIndex(responses: [extra: .failure(CancellationError())])
+        let cancelledProvider = try await makeProvider(extras: [extra, second], guideIndex: cancelled) { _, _, _, _, _ in [] }
+        do {
+            _ = try await cancelledProvider.liveTVChannels()
+            XCTFail("Cancellation must propagate")
+        } catch is CancellationError {}
+    }
+
     // MARK: Support
+
+    private actor GuideIconIndex: IPTVGuideIndexLoading {
+        struct IconCall: Equatable, Sendable {
+            let url: URL
+            let channelIDs: [String]
+            let trustsGuideIDs: Bool
+        }
+        private let responses: [URL: Result<[String: URL], Error>]
+        private(set) var iconCalls: [IconCall] = []
+        init(responses: [URL: Result<[String: URL], Error>]) { self.responses = responses }
+        func programmes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
+            trustsGuideIDs: Bool,
+            catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
+            download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
+        ) async throws -> [ServerLiveTVProgramme] { [] }
+        func cachedGuideIcons(
+            url: URL, channels: [ServerLiveTVChannel], trustsGuideIDs: Bool
+        ) async throws -> [String: URL] {
+            iconCalls.append(IconCall(url: url, channelIDs: channels.map(\.id), trustsGuideIDs: trustsGuideIDs))
+            return try responses[url]?.get() ?? [:]
+        }
+        func invalidate() async {}
+        func cancel() async {}
+    }
+
+    private struct DefaultGuideIconIndex: IPTVGuideIndexLoading {
+        func programmes(
+            url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date,
+            trustsGuideIDs: Bool,
+            catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
+            download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
+        ) async throws -> [ServerLiveTVProgramme] { [] }
+        func invalidate() async {}
+        func cancel() async {}
+    }
 
     private final class Calls: @unchecked Sendable {
         private let lock = NSLock()
@@ -286,19 +379,21 @@ final class IPTVExtraGuideTests: XCTestCase {
     }
 
     private func makeProvider(
-        extras: [URL], guideLoader: @escaping IPTVProvider.IPTVGuideLoader
+        extras: [URL], guideIndex: (any IPTVGuideIndexLoading)? = nil,
+        guideLoader: @escaping IPTVProvider.IPTVGuideLoader
     ) async throws -> IPTVProvider {
         try await makeProvider(
             credential: IPTVCredential(
                 mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test/prefix")),
                 username: "fixture-user", password: "fixture-password", guideURL: primary, extraGuideURLs: extras
             ),
-            guideLoader: guideLoader
+            guideIndex: guideIndex, guideLoader: guideLoader
         )
     }
 
     private func makeProvider(
-        credential: IPTVCredential, guideLoader: @escaping IPTVProvider.IPTVGuideLoader
+        credential: IPTVCredential, guideIndex: (any IPTVGuideIndexLoading)? = nil,
+        guideLoader: @escaping IPTVProvider.IPTVGuideLoader
     ) async throws -> IPTVProvider {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock {
@@ -311,7 +406,8 @@ final class IPTVExtraGuideTests: XCTestCase {
         let provider = try IPTVProvider(
             context: .init(session: session, accountID: "guide", credentialRevision: .init(),
                            localMediaContext: .init(accountID: "guide", profileID: "viewer", profileNamespace: nil)),
-            cacheDirectory: root, configuration: IPTVFixture.configuration(), guideLoader: guideLoader
+            cacheDirectory: root, configuration: IPTVFixture.configuration(),
+            guideLoader: guideLoader, guideIndex: guideIndex
         )
         addTeardownBlock { await provider.teardown() }
         return provider

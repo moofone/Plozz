@@ -335,6 +335,45 @@ public struct LiveTVGuideMatcher: Sendable {
         }
     }
 
+    /// Artwork only: a numbered affiliate can share the network's own logo but never its listings.
+    /// Require the guide to supply the same image for the network and at least two distinct affiliates.
+    func channelIcons(
+        channels: [LiveTVPrototypeChannel], names: [String: [String]], icons: [String: URL], trustsGuideIDs: Bool
+    ) throws -> [String: URL] {
+        let matches = matching(channels: channels, guideChannels: names, trustsGuideIDs: trustsGuideIDs)
+        var result = matches.assignments.compactMapValues { icons[$0.guideChannelID] }
+        var brands: [String: Set<URL>] = [:]
+        var affiliates: [String: [URL: Set<String>]] = [:]
+        for (id, url) in icons {
+            let stem = LiveTVGuideStationIndex.stem(of: id)
+            guard let country = stem.country, let key = LiveTVGuideStationIndex.key(of: stem.name) else { continue }
+            if let network = LiveTVCallSignData.networks[key] {
+                brands[country + network, default: []].insert(url)
+            }
+            for name in names[id] ?? [] {
+                guard let sign = LiveTVCallSignData.callSign(inDisplayName: name),
+                      let network = LiveTVCallSignData.network(inDisplayName: name) else { continue }
+                affiliates[country + network, default: [:]][url, default: []].insert(sign.full)
+            }
+        }
+        var classifier = LiveTVLineupClassifier()
+        for row in channels where matches.assignments[row.id] == nil {
+            try Task.checkCancellation()
+            guard row.guideID?.isEmpty != false, row.eventSlot == nil else { continue }
+            let facts = LiveTVGuideStationIndex.RowFacts(name: row.guideName ?? row.name, groups: row.categories)
+            guard !facts.shifted, !facts.repeatsGroupWord, facts.words.count >= 2,
+                  let network = LiveTVCallSignData.networks[facts.words[0]],
+                  let number = Int(facts.words[1]), (1...999).contains(number),
+                  LiveTVCallSignData.networks(inWords: facts.words).count == 1,
+                  let country = LiveTVGuideStationIndex.country(of: row, classifier: &classifier) else { continue }
+            let key = country + network
+            guard let urls = brands[key], urls.count == 1, let icon = urls.first,
+                  let signs = affiliates[key]?[icon], signs.count >= 2 else { continue }
+            result[row.id] = icon
+        }
+        return result
+    }
+
     /// Gives each matched channel the icon its guide declares for the matched guide channel.
     /// `guideFor` names the guide that supplies a channel's programmes; no matching rule is involved.
     static func channels(

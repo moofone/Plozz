@@ -477,6 +477,72 @@ final class LiveTVServerImportTests: XCTestCase {
         XCTAssertEqual(expected.compactMap { catalog.references[$0]?.channelID }, ["native", "ünï:2"])
     }
 
+    func testServerChannelPropagatesGuideLogoURLWithoutProviderImageURL() async throws {
+        let server = source()
+        let guideLogo = try XCTUnwrap(URL(string: "https://guide.example/channel.png"))
+        let providerImage = try XCTUnwrap(URL(string: "https://provider.example/channel.png"))
+        let channels = [
+            ServerLiveTVChannel(
+                id: "with-guide-logo", name: "Channel With Guide Logo",
+                imageURL: providerImage, guideID: "epg-1", guideLogoURL: guideLogo
+            ),
+            ServerLiveTVChannel(
+                id: "image-only", name: "Channel Image Only",
+                imageURL: providerImage
+            )
+        ]
+        XCTAssertEqual(channels[0].guideLogoURL, guideLogo)
+        XCTAssertNil(channels[1].guideLogoURL)
+
+        let context = authorized(server, ServerImportProvider(channels: channels), kind: .iptv)
+        let catalog = try LiveTVServerCatalog(source: server, context: context, channels: channels)
+        let firstPrototype = try XCTUnwrap(catalog.channels.first { $0.guideID == "epg-1" })
+        let secondPrototype = try XCTUnwrap(catalog.channels.last)
+        XCTAssertEqual(firstPrototype.guideLogoURL, guideLogo)
+        XCTAssertNil(firstPrototype.logoURL)
+        XCTAssertNil(secondPrototype.guideLogoURL)
+        XCTAssertNil(secondPrototype.logoURL)
+
+        let imports = LiveTVPrototypeImportModel(
+            configuration: LiveTVSourcesConfiguration(servers: [server]),
+            serverProviderResolver: { $0 == server.accountID ? context : nil }
+        )
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        await imports.reload(into: model)
+        XCTAssertEqual(model.channel(id: firstPrototype.id)?.guideLogoURL, guideLogo)
+        XCTAssertNil(model.channel(id: firstPrototype.id)?.logoURL)
+        XCTAssertNil(model.channel(id: secondPrototype.id)?.guideLogoURL)
+        XCTAssertNil(model.channel(id: secondPrototype.id)?.logoURL)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("server-guide-logo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let logoService = LiveTVChannelLogoService(
+            store: LiveTVChannelLogoStore(fileURL: directory.appendingPathComponent("logos.json")),
+            directory: .init(fileURL: directory.appendingPathComponent("networks.json"), fetch: { _ in Data() }),
+            wikidata: .init(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (Data(), 500) }),
+            accessProvider: { .disabled },
+            measureGuideIcon: { _ in .raster(width: 900, height: 300) },
+            stationResolver: { _ in nil }
+        )
+        _ = await logoService.guideIconSizes(for: [guideLogo])
+
+        let plans = LiveTVSyncArtworkPlanner.channelPlans(
+            channels: channels, sources: [server], accountID: server.accountID, kind: .iptv, logoService: logoService
+        )
+        XCTAssertEqual(plans.count, 2)
+        XCTAssertEqual(plans[0].channelID, firstPrototype.id)
+        XCTAssertEqual(plans[0].candidate?.url, guideLogo)
+        XCTAssertEqual(plans[1].channelID, secondPrototype.id)
+        XCTAssertNil(plans[1].candidate)
+
+        let candidates = LiveTVSyncArtworkPlanner.candidates(
+            channels: channels, onlyChannelIDs: nil, sources: [server], accountID: server.accountID, kind: .iptv,
+            logoService: logoService, limit: 10
+        )
+        XCTAssertEqual(candidates.map(\.url), [guideLogo])
+    }
+
     func testUnchangedLineupUnderNewAuthorizationRepublishesChannelReferences() async throws {
         let server = source()
         let provider = ServerImportProvider(channels: [channel()])

@@ -170,7 +170,12 @@ declares an optional icon on its `<channel>` element, kept as
   parser cache version was raised so the next refresh fetches them. A refresh that
   fails keeps the last good guide, as before.
 - Matching is unchanged. When the catalog is published, a channel matched to a guide
-  channel gains that guide channel's icon; unmatched channels do not.
+  channel gains that guide channel's icon; unmatched playlist channels do not.
+- IPTV account lineups read icons from already saved extra XMLTV guides in configured order.
+  The first matching icon wins. Each guide sees the full lineup for conflict checks. Numbered
+  affiliates without guide IDs can share a same-country network icon when the network and
+  two distinct affiliates declare that URL. This never adds a channel or assigns a programme.
+  A newly downloaded guide contributes on the next lineup read, not during the download.
 - The playlist provider's logo is never drawn, so Live TV does not read it: the M3U import
   (`LiveTVPlaylistParser`, `readsLogos: false`) skips `tvg-logo`, and the server-source import
   skips the channel image, so `logoURL` is `nil` for imported channels. Nothing is downloaded,

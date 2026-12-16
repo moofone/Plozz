@@ -285,6 +285,32 @@ public actor LiveTVGuideIndex {
                                  catalogRevision: catalogRevision, pinnedCatalog: pinnedCatalog, catalog: pinnedCatalog)
     }
 
+    /// Resolve artwork against the current lineup, never a previous catalog's row IDs.
+    /// Only a saved, eligible guide can contribute; this does not start a download or change listings.
+    public func cachedChannelIcons(
+        from url: URL, trustsGuideIDs: Bool,
+        lineup: @Sendable () throws -> [LiveTVPrototypeChannel]
+    ) async throws -> [String: URL] {
+        let requestEpoch = epoch
+        try checkRequest(requestEpoch)
+        guard !requiresValidation || validated[url] == requestEpoch else { return [:] }
+        let sourceID = Self.sourceID(url)
+        guard let state = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url),
+              state.isReusable(at: clock()),
+              let guide = try await cache.savedGuideStations(sourceID: sourceID, sourceURL: url),
+              !guide.guideIcons.isEmpty else { return [:] }
+        try checkRequest(requestEpoch)
+        let matcher = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: url))
+        let icons = try matcher.channelIcons(
+            channels: lineup(), names: guide.guideChannels, icons: guide.guideIcons, trustsGuideIDs: trustsGuideIDs
+        )
+        try checkRequest(requestEpoch)
+        let current = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url)
+        try checkRequest(requestEpoch)
+        guard current?.generation == state.generation, current?.isReusable(at: clock()) == true else { return [:] }
+        return icons
+    }
+
     private func cachedPrograms(
         from url: URL, channels: [LiveTVPrototypeChannel], range: DateInterval,
         trustsGuideIDs: Bool, catalogRevision: String?, pinnedCatalog: PinnedCatalog?,

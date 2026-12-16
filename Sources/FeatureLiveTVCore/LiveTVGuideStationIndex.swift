@@ -1033,7 +1033,7 @@ public struct LiveTVGuideStationIndex: Sendable {
 
     /// The name without a trailing `.xx`, `.xx2` region suffix or `@SD` feed marker, and that region —
     /// routing explicit `@<Country>` / supranational export feeds to their target market rather than the HQ TLD.
-    private static func stem(of id: String) -> (name: String, country: String?) {
+    static func stem(of id: String) -> (name: String, country: String?) {
         var text = Substring(id.trimmingCharacters(in: .whitespacesAndNewlines))
         var feed: String?
         if let at = text.firstIndex(of: "@") {

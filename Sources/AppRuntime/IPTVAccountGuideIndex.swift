@@ -89,6 +89,21 @@ struct IPTVAccountGuideIndex: IPTVGuideIndexLoading {
         )?.map(Self.programme)
     }
 
+    func cachedGuideIcons(
+        url: URL, channels: [ServerLiveTVChannel], trustsGuideIDs: Bool
+    ) async throws -> [String: URL] {
+        try await index.cachedChannelIcons(from: url, trustsGuideIDs: trustsGuideIDs) {
+            try channels.map { row in
+                try Task.checkCancellation()
+                return LiveTVPrototypeChannel(
+                    id: row.id, number: 0, name: row.name, category: "Live TV", symbol: "tv",
+                    accent: 0, source: .iptv, tagline: "", guideID: row.guideID, guideName: row.guideName,
+                    country: row.guideCountry, groups: row.groups.isEmpty ? nil : row.groups
+                )
+            }
+        }
+    }
+
     func searchProgrammes(
         url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,
         trustsGuideIDs: Bool, catalogRevision: String?,
