@@ -133,6 +133,95 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
         XCTAssertEqual(Set(first.keys), Set(visible.map(LiveTVChannelLogoKey.init(channel:))), "the first batch holds the visible rows")
     }
 
+    func testEmptyLineupDoesNotInventArtworkOrFetchMetadata() async {
+        let counter = Counter()
+        let service = makeService(access: AccessBox(.userToken("t")), counter: counter)
+        let results = await resolve(service, [])
+        XCTAssertTrue(results.isEmpty)
+        XCTAssertTrue(counter.requests.isEmpty)
+    }
+
+    func testEquivalentRowsPublishOnlyToInputKeysAndNeverShareAnOverride() async throws {
+        let counter = Counter()
+        let service = makeService(access: AccessBox(.userToken("t")), counter: counter)
+        let rows = (0..<3).map { index in
+            LiveTVPrototypeChannel(id: "shared-number", number: 1,
+                                   name: index == 0 ? "CA EN: CTV CALGARY" : "CA EN: CTV CALGARY HD",
+                                   category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
+                                   playlistSourceID: "fixture-\(index)")
+        }
+        let keys = rows.map(LiveTVChannelLogoKey.init(channel:))
+        let mine = try XCTUnwrap(URL(string: "https://fixture.invalid/mine.png"))
+        service.store.setOverride(.url(mine), for: keys[0])
+        let results = await resolve(service, rows)
+        XCTAssertEqual(Set(results.keys), Set(keys))
+        XCTAssertEqual(results[keys[0]], mine)
+        XCTAssertEqual(results[keys[1]]?.lastPathComponent, "ctv.png")
+        XCTAssertEqual(results[keys[1]], results[keys[2]])
+        XCTAssertNil(service.store.match(for: LiveTVChannelLogoIdentity(channel: rows[0])))
+        XCTAssertFalse(service.store.hasOverride(keys[1]))
+        XCTAssertEqual(counter.requests.filter { $0 == "/3/network/110/images" }.count, 1)
+        let onlySecond = await resolve(service, [rows[1]])
+        XCTAssertEqual(Set(onlySecond.keys), [keys[1]])
+        let empty = await resolve(service, [])
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    func testRenamedRowCannotDisplayItsPreviousMatchOrChangeItsPeer() async throws {
+        let service = makeService(access: AccessBox(.userToken("t")), counter: Counter())
+        let original = channel(), peer = channel(id: "peer")
+        let results = await resolve(service, [original, peer])
+        let logo = try XCTUnwrap(results[LiveTVChannelLogoKey(channel: original)])
+        let renamed = channel(name: "CA EN: Fixture Valley")
+        XCTAssertNotEqual(service.displayedLogoURL(for: renamed), logo)
+        XCTAssertEqual(service.displayedLogoURL(for: peer), logo)
+        let requests = [renamed, peer].map(LiveTVLogoRequest.init(channel:))
+        XCTAssertEqual(service.pendingRequests(requests), [requests[0]])
+        let mine = try XCTUnwrap(URL(string: "https://fixture.invalid/my.png"))
+        service.store.setOverride(.url(mine), for: requests[0].key)
+        XCTAssertEqual(service.displayedLogoURL(for: renamed), mine)
+        XCTAssertEqual(service.displayedLogoURL(for: peer), logo)
+    }
+
+    func testCrossBatchReuseKeepsEveryProviderKeyAndRespectsDisabledAccess() async throws {
+        let counter = Counter(), access = AccessBox(.userToken("t"))
+        let service = makeService(access: access, counter: counter)
+        let rows = (0..<(2 * LiveTVChannelLogoService.batchSize + 1)).map { index in
+            LiveTVPrototypeChannel(id: "same-id", number: 1, name: "CA EN: CTV CALGARY",
+                                   category: "Live TV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
+                                   playlistSourceID: "fixture-\(index)")
+        }
+        let requests = rows.map(LiveTVLogoRequest.init(channel:))
+        XCTAssertNotNil(requests[0].artworkIdentity)
+        let results = await resolve(service, rows)
+        XCTAssertEqual(results.count, rows.count)
+        XCTAssertEqual(Set(results.keys), Set(requests.map(\.key)))
+        XCTAssertEqual(Set(results.values.map(\.lastPathComponent)), ["ctv.png"])
+        XCTAssertTrue(service.pendingRequests(requests).isEmpty)
+        XCTAssertEqual(counter.requests.filter { $0 == "/3/network/110/images" }.count, 1)
+        access.current = .disabled
+        let disabled = await resolve(service, Array(rows.suffix(2)))
+        XCTAssertFalse(disabled.values.contains { $0.lastPathComponent == "ctv.png" })
+        XCTAssertFalse(service.displayedLogoURL(for: rows[0])?.lastPathComponent == "ctv.png")
+    }
+
+    func testWikidataSurvivesBatchBoundariesButNotARowRename() async throws {
+        let counter = Counter()
+        let service = makeService(access: AccessBox(.disabled), counter: counter,
+                                  wikidataStatus: 200, wikidataBody: Self.wikidataAnswer)
+        let rows = (0...LiveTVChannelLogoService.batchSize).map { channel(id: "row-\($0)", name: "CA EN: Citytv") }
+        let result = await resolve(service, rows)
+        XCTAssertEqual(Set(result.keys), Set(rows.map(LiveTVChannelLogoKey.init(channel:))))
+        let logo = try XCTUnwrap(result.values.first)
+        XCTAssertTrue(result.values.allSatisfy { $0 == logo })
+        XCTAssertFalse(counter.requests.contains("directory"))
+        let renamed = channel(id: rows[0].id, name: "CA EN: Fixture Valley")
+        for enabled in [true, false] {
+            XCTAssertNotEqual(service.displayedLogoURL(for: renamed, tmdbEnabled: enabled), logo)
+            XCTAssertEqual(service.displayedLogoURL(for: rows[1], tmdbEnabled: enabled), logo)
+        }
+    }
+
     func testTMDBMatchWinsOverTheProviderLogoAndIsStored() async throws {
         let counter = Counter()
         let service = makeService(access: AccessBox(.userToken("t")), counter: counter)

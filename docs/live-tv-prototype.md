@@ -178,6 +178,12 @@ declares an optional icon on its `<channel>` element, kept as
   share an icon declared by the network and two distinct affiliates; a named call sign must
   corroborate it. This never adds a channel or assigns a programme.
   A newly downloaded guide contributes on the next lineup read, not during the download.
+- During a logo pass, imported linear IPTV rows may reuse a successful public network match
+  across providers. `LiveTVArtworkIdentity` compares the country, language, label and feed;
+  the source directory and matching candidates must also agree. The lookup starts empty and
+  is discarded after the pass. It supplies no channels, never shares a manual choice or an
+  unsuccessful result, and does not affect programme matching. Persistent results and overrides
+  remain per source and row. A renamed row must match its stored name before automatic art draws.
 - The playlist provider's logo is never drawn, so Live TV does not read it: the M3U import
   (`LiveTVPlaylistParser`, `readsLogos: false`) skips `tvg-logo`, and the server-source import
   skips the channel image, so `logoURL` is `nil` for imported channels. Nothing is downloaded,

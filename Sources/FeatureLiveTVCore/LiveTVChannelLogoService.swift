@@ -13,6 +13,11 @@ public struct LiveTVLogoRequest: Equatable, Sendable {
     public var key: LiveTVChannelLogoKey { identity.key }
     /// Whether TMDB may be matched automatically. Overrides apply to every channel.
     public let matchesAutomatically: Bool
+    // Part of request equality: a change in feed or language changes reuse eligibility.
+    private var artworkEvidence: LiveTVArtworkIdentity.Evidence?
+    var artworkIdentity: LiveTVArtworkIdentity? {
+        artworkEvidence.flatMap { LiveTVArtworkIdentity(query: query, evidence: $0) }
+    }
 
     public init(identity: LiveTVChannelLogoIdentity, query: LiveTVTMDbChannelQuery, matchesAutomatically: Bool) {
         self.identity = identity
@@ -26,6 +31,9 @@ public struct LiveTVLogoRequest: Equatable, Sendable {
             identity: LiveTVChannelLogoIdentity(channel: channel), query: Self.broadcasterQuery(for: query) ?? query,
             matchesAutomatically: channel.source == .iptv
         )
+        if query == self.query, !identity.nameKey.hasPrefix("event:") {
+            artworkEvidence = LiveTVArtworkIdentity.Evidence(channel)
+        }
     }
 
     /// An event channel names no network and no league, only the service it streams on ("US| FLO VIP PPV"). Its logo is that
@@ -211,7 +219,7 @@ public actor LiveTVChannelLogoService {
     }
 
     private nonisolated func storedLogoCandidate(
-        for key: LiveTVChannelLogoKey, nameKey: String?, tmdbEnabled: Bool
+        for key: LiveTVChannelLogoKey, nameKey: @autoclosure () -> String?, tmdbEnabled: Bool
     ) -> LiveTVLogoCandidate? {
         if let override = store.override(for: key) {
             switch override {
@@ -223,6 +231,7 @@ public actor LiveTVChannelLogoService {
                 }
             }
         }
+        guard let nameKey = nameKey() else { return nil }
         let match = tmdbEnabled ? store.match(for: key, nameKey: nameKey) : nil
         var candidates: [LiveTVLogoCandidate] = []
         if let match, let candidate = tmdbCandidate(for: match) { candidates.append(candidate) }
@@ -298,7 +307,8 @@ public actor LiveTVChannelLogoService {
         await measureColour(of: automatic.compactMap { tmdbCandidate(for: $0.key, nameKey: $0.identity.nameKey)?.url })
         let monochrome = automatic.filter { tmdbLogoIsMonochrome($0.identity) }
         guard !monochrome.isEmpty, !Task.isCancelled else { return }
-        await matchWikidata(monochrome, tmdbEnabled: true, publish: { _ in })
+        var lookup = LiveTVArtworkLookup<WikidataLogoEntry>()
+        await matchWikidata(monochrome, tmdbEnabled: true, lookup: &lookup, publish: { _ in })
         await measureColour(of: monochrome.compactMap { request in
             guard case .logo(_, let file)? = store.wikidataMatch(for: request.identity) else { return nil }
             return WikidataLogoDirectory.imageURL(file: file)
@@ -337,7 +347,13 @@ public actor LiveTVChannelLogoService {
     }
 
     nonisolated func displayedLogo(for channel: LiveTVPrototypeChannel, tmdbEnabled: Bool) -> LiveTVLogoCandidate? {
-        if let stored = storedLogoCandidate(for: LiveTVChannelLogoKey(channel: channel), nameKey: nil, tmdbEnabled: tmdbEnabled) {
+        // A provider may reuse a row ID before the next matching pass. Check the same
+        // name as pendingRequests; a manual choice is still keyed to the row alone.
+        let key = LiveTVChannelLogoKey(channel: channel)
+        if let stored = storedLogoCandidate(
+            for: key, nameKey: store.hasAutomaticLogo(for: key, tmdbEnabled: tmdbEnabled)
+                ? LiveTVChannelLogoIdentity.nameKey(for: channel) : nil, tmdbEnabled: tmdbEnabled
+        ) {
             return stored
         }
         if channel.source == .plozz { return channel.logoURL.map { LiveTVLogoCandidate(source: .curated, url: $0, size: nil) } }
@@ -487,6 +503,7 @@ public actor LiveTVChannelLogoService {
         _ requests: [LiveTVLogoRequest],
         publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
     ) async {
+        guard !requests.isEmpty, !Task.isCancelled else { return }
         let published = storedLogoURLs(for: requests.map(\.identity))
         if !published.isEmpty { await publish(published) }
         let access = accessProvider()
@@ -512,14 +529,17 @@ public actor LiveTVChannelLogoService {
         if !prefetchedQIDs.isEmpty, !Task.isCancelled {
             _ = await wikidata.items(Array(prefetchedQIDs))
         }
+        // Keep these per invocation: the actor may interleave different lineups at any await.
+        var tmdbLookup = LiveTVArtworkLookup<Outcome>()
+        var wikiLookup = LiveTVArtworkLookup<WikidataLogoEntry>()
         var matchedFiles = Set<String>()
         var index = 0
         while index < automatic.count, !Task.isCancelled {
             let chunk = Array(automatic[index..<min(index + Self.batchSize, automatic.count)])
             index += Self.batchSize
-            if access.isEnabled { await matchTMDb(chunk, access: access, publish: publish) }
+            if access.isEnabled { await matchTMDb(chunk, access: access, lookup: &tmdbLookup, publish: publish) }
             guard !Task.isCancelled else { return }
-            let wdFiles = await matchWikidata(chunk, tmdbEnabled: access.isEnabled, publish: publish)
+            let wdFiles = await matchWikidata(chunk, tmdbEnabled: access.isEnabled, lookup: &wikiLookup, publish: publish)
             matchedFiles.formUnion(wdFiles)
             guard !Task.isCancelled else { return }
             let leagueFiles = await matchSportsLeagues(chunk, tmdbEnabled: access.isEnabled, publish: publish)
@@ -572,7 +592,7 @@ public actor LiveTVChannelLogoService {
     }
 
     private func matchTMDb(
-        _ automatic: [LiveTVLogoRequest], access: TMDbAccess,
+        _ automatic: [LiveTVLogoRequest], access: TMDbAccess, lookup: inout LiveTVArtworkLookup<Outcome>,
         publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
     ) async {
         let client = TMDbNetworkLogoClient(access: access, http: http, limiter: limiter, breaker: breaker)
@@ -591,7 +611,8 @@ public actor LiveTVChannelLogoService {
             var urls: [LiveTVChannelLogoKey: URL] = [:]
             for request in batch {
                 if Task.isCancelled { break }
-                guard let outcome = await outcome(for: request, matcher: matcher, client: client) else { continue }
+                guard let outcome = await outcome(for: request, matcher: matcher, client: client,
+                                                  date: refreshedAt, lookup: &lookup) else { continue }
                 switch outcome {
                 case .matched(let id, let path):
                     matches[request.identity] = .network(id: id, filePath: path)
@@ -614,7 +635,7 @@ public actor LiveTVChannelLogoService {
     /// Channels in a country without a Wikidata list are left alone, since a name without a
     /// country cannot be told from another country's namesake.
     private func matchWikidata(
-        _ automatic: [LiveTVLogoRequest], tmdbEnabled: Bool,
+        _ automatic: [LiveTVLogoRequest], tmdbEnabled: Bool, lookup: inout LiveTVArtworkLookup<WikidataLogoEntry>,
         publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
     ) async -> Set<String> {
         let pending = automatic.filter { request in
@@ -680,7 +701,7 @@ public actor LiveTVChannelLogoService {
                 // A "no match" is final until the list is downloaded again.
                 if case .none(let date)? = store.wikidataMatch(for: request.identity), LiveTVChannelLogoStore.isSameInstant(date, orLater: refreshedAt) { continue }
                 if case .logo? = store.wikidataMatch(for: request.identity) { continue }
-                if let entry = matcher.match(request.query, country: country) {
+                if let entry = matcher.match(request, country: country, date: refreshedAt, lookup: &lookup) {
                     updates[request.identity] = .logo(qid: entry.qid, file: entry.file)
                     files.insert(entry.file)
                 } else if country == "CA", let usFallbackMatcher,
@@ -745,7 +766,8 @@ public actor LiveTVChannelLogoService {
     private func wikidataMatcher(
         country: String, entries: [WikidataLogoEntry], refreshedAt: Date
     ) -> LiveTVWikidataLogoMatcher {
-        if let cached = wikidataMatchers[country], cached.refreshedAt == refreshedAt { return cached.value }
+        if let cached = wikidataMatchers[country], cached.refreshedAt == refreshedAt,
+           cached.value.entries == entries { return cached.value }
         let value = LiveTVWikidataLogoMatcher(entries: entries)
         wikidataMatchers[country] = (refreshedAt, value)
         return value
@@ -759,7 +781,8 @@ public actor LiveTVChannelLogoService {
 
     /// `nil` when TMDB could not answer, so nothing is stored and the channel is retried later.
     private func outcome(
-        for request: LiveTVLogoRequest, matcher: LiveTVTMDbLogoMatcher, client: TMDbNetworkLogoClient
+        for request: LiveTVLogoRequest, matcher: LiveTVTMDbLogoMatcher, client: TMDbNetworkLogoClient,
+        date: Date, lookup: inout LiveTVArtworkLookup<Outcome>
     ) async -> Outcome? {
         if let title = LiveTVChannelKind.showLoopTitle(name: request.query.name, groups: request.query.groups) {
             // A 24/7 single-show channel shows the show's title logo; a failed lookup is retried, not stored.
@@ -772,6 +795,8 @@ public actor LiveTVChannelLogoService {
         }
         let candidates = matcher.candidates(for: request.query)
         guard !candidates.isEmpty else { return .unmatched }
+        let key = request.artworkIdentity
+        if let hit = lookup.result(for: key, date: date, candidates: candidates) { return hit }
         var confirmed: [LiveTVTMDbCandidate] = []
         var countries: [Int: String?] = [:]
         var paths: [Int: String] = [:]
@@ -790,7 +815,9 @@ public actor LiveTVChannelLogoService {
             from: confirmed, originCountries: countries,
             channelCountry: LiveTVTMDbLogoMatcher.country(for: request.query)
         ), let path = paths[selected.networkID] else { return .unmatched }
-        return .matched(id: selected.networkID, filePath: path)
+        let result = Outcome.matched(id: selected.networkID, filePath: path)
+        lookup.record(result, for: key, date: date, candidates: candidates)
+        return result
     }
 
     private func matcher(for networks: [TMDbNetworkEntry], refreshedAt: Date) -> LiveTVTMDbLogoMatcher {
