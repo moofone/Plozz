@@ -1,12 +1,12 @@
 {
-  "originHash" : "0448bfed759ab4b47e726a108896b2e0fa416de42e092dc028f06affa6015477",
+  "originHash" : "29b7a60fc72cd16bcd98c2448e88b09369079f4118ec575362123773c311cfcd",
   "pins" : [
     {
       "identity" : "aetherengine",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/moofone/AetherEngine",
       "state" : {
-        "revision" : "b76d5d580a7b02584d1ec3b26523f9e66b56089c"
+        "revision" : "77ffc511a0cdf9741b5a1a09288ce3a344c48e68"
       }
     },
     {
