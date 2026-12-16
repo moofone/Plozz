@@ -2876,7 +2876,8 @@ public final class LiveTVPrototypeModel {
     private let searchGuideState = LiveTVSearchGuideState()
 
     /// Whether the open search lists 24/7 channels (one show all day, `LiveTVPrototypeChannel.loopTitle`): the search's 24/7 menu.
-    public var searchIncludesLoopChannels = true {
+    /// Not observed: changing it rebuilds the search's rows, which redraws the menu that reads it.
+    @ObservationIgnored public var searchIncludesLoopChannels = true {
         didSet {
             guard searchIncludesLoopChannels != oldValue, searchGuide != nil else { return }
             refreshGuideChannels()
