@@ -46,13 +46,8 @@ extension LiveTVPrototypeImportModel {
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
                 ) else { continue }
-                // As a lineup read from the provider: the guide's lists are built off the main actor, or publishing
-                // the saved lineup holds the main thread (1.8 s for 11k channels) just as the guide first scrolls.
-                await preparePublication(replacing: source.id, with: mapped, into: model)
-                try Task.checkCancellation()
-                guard acceptServerResult(
-                    source, context: context, request: request, sourceRevision: sourceRevision, into: model
-                ) else { continue }
+                // Published directly, not through `preparePublication`: its full off-main build (the channel-tag index alone
+                // is about 4.5 s of a 56k-channel lineup) holds the saved lineup back well past the 2 s launch budget.
                 let previous = cachedServerCatalogs[source.id]
                 var restored = mapped
                 // The committed IPTV lineup can have no inline programmes. Do not let its

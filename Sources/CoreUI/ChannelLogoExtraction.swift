@@ -193,7 +193,7 @@ enum ChannelLogoExtraction {
     }
 
     /// Guide-row geometry in points, derived from the 1080p reference row
-    /// (252 × 82 plate, 164 × 52 logo box, 18.5 badge font) scaled to the actual cell.
+    /// (252 × 82 plate, 164 × 52 logo box) scaled to the actual cell; the badge is the detail pages' 15 pt resolution chip.
     struct GuideGeometry: Equatable {
         static let referenceCellSize = CGSize(width: 252, height: 82)
         static let referenceBoxSize = CGSize(width: 164, height: 52)

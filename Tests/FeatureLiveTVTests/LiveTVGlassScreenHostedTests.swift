@@ -31,11 +31,15 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     /// From the mockup's DOM: `.atitle`, the first `.abtn.pill`, `.lg.panel`. The hero is upper left (`data-hp=left`): its text and
     /// its buttons start on the column of the Smart Guide's name, which the guide's time row places
     /// (`PrototypeGlassHeading.captionX`), so the columns are checked against that rather than the mockup's own margins.
+    /// The hero is bottom-anchored on its block (`heroBlockBottom`), which Plozz raises `menuRowClearance` above the mockup's `hb` (a
+    /// 4K point is 0.75 of a 1080p one) with the guide left where it was, so the Watch pill sits that much higher than the mockup's.
     private static let mockup1080 = Mockup(
-        titleCenterY: 101.31 + 57.19 / 2, watchY: 270, watchHeight: 60, panelX: 1280, panelWidth: 600)
+        titleCenterY: 101.31 + 57.19 / 2, watchY: 270 - LiveTVGlassLayout.menuRowClearance, watchHeight: 60, panelX: 1280,
+        panelWidth: 600)
     private static let mockup4K = Mockup(
-        titleCenterY: 93.61 + 51.14 / 2, watchY: 243 + LiveTVGlassLayout.uhdBlockDrop, watchHeight: 54, panelX: 1320,
-        panelWidth: 570)
+        titleCenterY: 93.61 + 51.14 / 2,
+        watchY: 243 + LiveTVGlassLayout.uhdBlockDrop - LiveTVGlassLayout.menuRowClearance * LiveTVGlassLayout.uhdScale,
+        watchHeight: 54, panelX: 1320, panelWidth: 570)
 
     // MARK: Fixtures
 

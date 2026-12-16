@@ -172,19 +172,24 @@ final class ChannelLogoExtractionTests: XCTestCase {
         XCTAssertEqual(ChannelLogoExtraction.fittedSize(aspect: 0, in: CGSize(width: 10, height: 10)), .zero)
     }
 
+    /// The quality badge is the detail pages' resolution chip at its own 15 pt (not the mockup's 18.5 pt `.pqc` word), so the room
+    /// reserved beside a logo is round(15 × 2.5) = 38 pt, leaving 164 − 38 = 126 pt of the 1080p logo box for a badged logo.
+    private static let referenceBadgeRoom: CGFloat = 38
+    private static let referenceBadgedLogoRoom: CGFloat = 164 - referenceBadgeRoom
+
     func testGuideGeometryMatchesReferenceRow() {
         let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: CGSize(width: 252, height: 82))
         XCTAssertEqual(geometry.box, CGSize(width: 164, height: 52))
-        XCTAssertEqual(geometry.badgeWidth, 46)
+        XCTAssertEqual(geometry.badgeWidth, Self.referenceBadgeRoom)
     }
 
     func testBadgeRoomShrinksOnlyLogosThatNeedIt() {
         let geometry = ChannelLogoExtraction.GuideGeometry(cellSize: CGSize(width: 252, height: 82))
-        let plain = geometry.logoSize(aspect: 4, hasBadge: false)
-        let badged = geometry.logoSize(aspect: 4, hasBadge: true)
-        XCTAssertGreaterThan(plain.width, 118)
-        XCTAssertEqual(badged.width, 118, accuracy: 0.001)
-        XCTAssertEqual(badged.width / badged.height, 4, accuracy: 0.001)
+        let plain = geometry.logoSize(aspect: 6, hasBadge: false)
+        let badged = geometry.logoSize(aspect: 6, hasBadge: true)
+        XCTAssertGreaterThan(plain.width, Self.referenceBadgedLogoRoom)
+        XCTAssertEqual(badged.width, Self.referenceBadgedLogoRoom, accuracy: 0.001)
+        XCTAssertEqual(badged.width / badged.height, 6, accuracy: 0.001)
         let narrow = geometry.logoSize(aspect: 1, hasBadge: true)
         XCTAssertEqual(narrow, geometry.logoSize(aspect: 1, hasBadge: false))
     }
@@ -285,9 +290,16 @@ final class ChannelLogoExtractionTests: XCTestCase {
             let plain = geometry.logoSize(aspect: aspect, hasBadge: false)
             XCTAssertEqual(plain.width, expected.guideSize.w, accuracy: 0.01, key)
             XCTAssertEqual(plain.height, expected.guideSize.h, accuracy: 0.01, key)
+            // The oracle's badged sizes reserve the mockup's 46 pt for an 18.5 pt badge word (its `room`: 118). The badge is now the
+            // 15 pt resolution chip, so a badged logo is the oracle's plain size scaled uniformly into the 126 pt that remain.
+            let mockupRoom: CGFloat = 118
+            let mockupScale = min(1, mockupRoom / expected.guideSize.w)
+            XCTAssertEqual(expected.guideSizeWithBadge.w, expected.guideSize.w * mockupScale, accuracy: 0.01, "\(key): oracle rule")
+            XCTAssertEqual(expected.guideSizeWithBadge.h, expected.guideSize.h * mockupScale, accuracy: 0.01, "\(key): oracle rule")
+            let badgeScale = min(1, Self.referenceBadgedLogoRoom / expected.guideSize.w)
             let badged = geometry.logoSize(aspect: aspect, hasBadge: true)
-            XCTAssertEqual(badged.width, expected.guideSizeWithBadge.w, accuracy: 0.01, key)
-            XCTAssertEqual(badged.height, expected.guideSizeWithBadge.h, accuracy: 0.01, key)
+            XCTAssertEqual(badged.width, expected.guideSize.w * badgeScale, accuracy: 0.01, key)
+            XCTAssertEqual(badged.height, expected.guideSize.h * badgeScale, accuracy: 0.01, key)
         }
     }
 
