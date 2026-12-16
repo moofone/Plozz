@@ -153,7 +153,8 @@ struct LiveTVChannelTagging {
             }
         }
 
-        let nameFolded = channel.name.folding(options: [.diacriticInsensitive], locale: nil)
+        let nameFolded = channel.name.utf8.allSatisfy { $0 < 128 }
+            ? channel.name : channel.name.folding(options: [.diacriticInsensitive], locale: nil)
         let nameTokens = Self.tokens(nameFolded)
         let isPPVOrEvent = channel.eventSlot != nil || groupHasPPV || nameTokens.contains("PPV")
         let isShowLoop = groupIsLoop || nameTokens.first == "24/7" || (nameTokens.count >= 2 && nameTokens[1] == "24/7")

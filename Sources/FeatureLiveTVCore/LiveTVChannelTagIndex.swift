@@ -1,5 +1,6 @@
 import CoreModels
 import Foundation
+import os
 
 /// Who is a favourite or was recently watched right now. Those two tags are checked against these sets every time,
 /// never stored in the index, so they follow the stars and the watching as they change.
@@ -145,17 +146,45 @@ extension LiveTVChannelTagIndex {
         channels: [LiveTVPrototypeChannel],
         measuredResolution: (LiveTVPrototypeChannel) -> LiveChannelResolutionLabel? = { $0.measuredResolution() }
     ) -> LiveTVChannelTagIndex {
+        LiveTVChannelTagIndex(
+            channelCount: channels.count,
+            postings: buildPostings(channels: channels[...], measuredResolution: measuredResolution))
+    }
+
+    /// Catalog preparation uses the same bounded chunking as channel naming. Each chunk owns its tagger and memo tables;
+    /// joining in input order keeps every posting sorted without a second sort or a shared per-channel lock.
+    static func buildInParallel(channels: [LiveTVPrototypeChannel]) -> LiveTVChannelTagIndex {
+        let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, channels.count / 4_096)
+        guard workers > 1 else { return build(channels: channels) }
+        let chunks = OSAllocatedUnfairLock(initialState: [[String: [Int32]]](repeating: [:], count: workers))
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            let start = channels.count * worker / workers
+            let end = channels.count * (worker + 1) / workers
+            let postings = buildPostings(channels: channels[start..<end], measuredResolution: { $0.measuredResolution() })
+            chunks.withLock { $0[worker] = postings }
+        }
+        var merged: [String: [Int32]] = [:]
+        for chunk in chunks.withLock({ $0 }) {
+            for (id, positions) in chunk { merged[id, default: []].append(contentsOf: positions) }
+        }
+        return LiveTVChannelTagIndex(channelCount: channels.count, postings: merged)
+    }
+
+    private static func buildPostings(
+        channels: ArraySlice<LiveTVPrototypeChannel>,
+        measuredResolution: (LiveTVPrototypeChannel) -> LiveChannelResolutionLabel?
+    ) -> [String: [Int32]] {
         var tagger = LiveTVChannelTagging()
         var lists = [[Int32]](repeating: [], count: LiveTVChannelTagging.vocabulary.count)
         var slots: [Int] = []
-        for (position, channel) in channels.enumerated() {
+        for position in channels.indices {
             slots.removeAll(keepingCapacity: true)
-            tagger.storedSlots(for: channel, measured: measuredResolution, into: &slots)
+            tagger.storedSlots(for: channels[position], measured: measuredResolution, into: &slots)
             for slot in slots { lists[slot].append(Int32(position)) }
         }
         var postings: [String: [Int32]] = [:]
         for (slot, list) in lists.enumerated() where !list.isEmpty { postings[LiveTVChannelTagging.vocabulary[slot]] = list }
-        return LiveTVChannelTagIndex(channelCount: channels.count, postings: postings)
+        return postings
     }
 
     /// Tag identifiers of a single channel, for tests and the detail views (not used when building).

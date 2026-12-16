@@ -239,8 +239,11 @@ struct PrototypeSearchGuideUpdates: ViewModifier {
             return
         }
         do {
-            // Listings load in bursts while a search is open; their answer rarely changes, so it waits for a lull.
-            if refreshing { try await Task.sleep(for: .milliseconds(1_500)) }
+            // Coalesce listing bursts only once there's a programme to show. An empty answer during
+            // startup can be superseded as soon as the saved guide becomes available.
+            if refreshing, model.searchGuide?.channelIDs.isEmpty == false {
+                try await Task.sleep(for: .milliseconds(1_500))
+            }
             let programs = try await imports.searchPrograms(
                 query: query, range: interval, limit: LiveTVProgramSearchResults.maximumLimit,
                 allowedChannelIDs: request.programs.channelIDs, catalog: model)

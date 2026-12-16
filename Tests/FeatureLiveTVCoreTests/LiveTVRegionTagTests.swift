@@ -10,6 +10,31 @@ final class LiveTVRegionTagTests: XCTestCase {
             id: id, number: 0, name: name, category: group, symbol: "tv", accent: 0, source: .iptv, tagline: "", groups: [group])
     }
 
+    func testRegionNameNormalizationForASCIIAndUnicode() {
+        let cases: [(String, String)] = [
+            ("ca en: \tcbc Halifax  hd\n", "CBC HALIFAX HD"),
+            ("\n CBC\tHalifax \r HD ", "CBC HALIFAX HD"),
+            ("US: FOX (WNYW) NEW YORK 1080P", "FOX (WNYW) NEW YORK 1080P"),
+            ("LONG PROVIDER: CBC HALIFAX", "LONG PROVIDER: CBC HALIFAX"),
+            ("CA FR: ICI TÉLÉ MONTRÉAL ᴴᴰ", "ICI TELE MONTREAL HD"),
+            ("PL: TVP Łódź ᴴᴰ", "TVP LODZ HD"),
+            ("CA: CBC\u{00A0}HALIFAX", "CBC HALIFAX"),
+            ("", "")
+        ]
+        for (name, expected) in cases {
+            XCTAssertEqual(LiveTVRegionParser.body(of: name), expected, name)
+        }
+    }
+
+    func testRegionPrecheckKeepsGluedAndCompoundPlaces() {
+        XCTAssertEqual(LiveTVRegionParser.places(inRawName: "CA: CBC MONTREALHD"), ["Montréal"])
+        XCTAssertEqual(LiveTVRegionParser.places(inRawName: "ICI TELE OTTAWA-GATINEAU HD"), ["Ottawa", "Gatineau"])
+        XCTAssertEqual(LiveTVRegionParser.places(inRawName: "FRANCE 3 BRETAGNE", country: "FR"), ["Bretagne"])
+        XCTAssertTrue(LiveTVRegionParser.places(inRawName: "CHANNEL 123 HD").isEmpty)
+        XCTAssertTrue(LiveTVRegionParser.places(inRawName: "UNKNOWN CHANNEL", country: "FR").isEmpty)
+        XCTAssertTrue(LiveTVRegionParser.places(inRawName: "").isEmpty)
+    }
+
     func testHalifaxCorpus() {
         let rows: [(channel: LiveTVPrototypeChannel, expected: String?)] = [
             (row("cbc", "CA EN: CBC HALIFAX HD", "CA| KIDS EN"), "Halifax"),

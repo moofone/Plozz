@@ -37,7 +37,7 @@ extension LiveTVPrototypeImportModel {
                 let lineup = serverLineupInput(model)
                 let mapping = Task.detached {
                     let rows = Self.applyingLineup(lineup, to: snapshot.channels, source: source, context: context)
-                    return (try LiveTVServerCatalog(source: source, context: context, channels: rows?.kept ?? snapshot.channels), rows)
+                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? snapshot.channels), rows)
                 }
                 let (mapped, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value
@@ -310,7 +310,7 @@ extension LiveTVPrototypeImportModel {
                 let lineup = serverLineupInput(model)
                 let mapping = Task.detached(priority: .userInitiated) {
                     let rows = Self.applyingLineup(lineup, to: readChannels, source: source, context: context)
-                    return (try LiveTVServerCatalog(source: source, context: context, channels: rows?.kept ?? readChannels), rows)
+                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? readChannels), rows)
                 }
                 var (catalog, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value

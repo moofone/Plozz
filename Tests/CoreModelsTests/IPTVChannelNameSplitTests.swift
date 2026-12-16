@@ -7,6 +7,34 @@ final class IPTVChannelNameSplitTests: XCTestCase {
         return (result.name, result.tags)
     }
 
+    func testBatchSplitterMatchesIndividualSplits() {
+        let cases: [(String, [String])] = [
+            ("CA: First HD", ["CA| General"]),
+            ("CA: Second SD", ["CA| General"]),
+            ("CA: ", ["CA| General"]),
+            ("AF: ", ["FR| CANAL+ AFRICA"]),
+            ("AF: SPORTS UHD", ["FR| CANAL+ AFRICA"]),
+            ("AF: NEWS", ["AF| GENERAL"]),
+            ("AF: MOVIES HD", ["FR| CANAL+ AFRICA"]),
+            ("TR VIP: ", ["TR| VIP"]),
+            ("TR VIP: TRT 1 HD", ["TR| VIP"]),
+            ("CA EN: CBC HALIFAX HD", ["CA| GENERAL EN"]),
+            ("CA EN: CTV MONTRÉAL ᴴᴰ", ["CA| GENERAL EN"]),
+            (" CA: CBC", ["CA| General"]),
+            ("LONGPROVIDERLABEL: BBC HD", ["UK| General"]),
+            (": Empty prefix", ["FR| General"]),
+            ("No colon HD", []),
+            ("", [])
+        ]
+        var batch = IPTVChannelName.BatchSplitter()
+        for (name, groups) in cases + Array(cases.reversed()) {
+            let expected = IPTVChannelName.split(name, groups: groups)
+            let actual = batch.split(name, groups: groups)
+            XCTAssertEqual(actual.name, expected.name, name)
+            XCTAssertEqual(actual.tags, expected.tags, name)
+        }
+    }
+
     func testSuperscriptGroupsBecomeTagsAndLeaveTheName() {
         XCTAssertEqual(split("CANADA \u{1D34}\u{1D30}/\u{1D3F}\u{1D2C}\u{1D42} \u{2076}\u{2070}\u{1DA0}\u{1D56}\u{02E2}").0, "CANADA")
         XCTAssertEqual(split("CANADA \u{1D34}\u{1D30}/\u{1D3F}\u{1D2C}\u{1D42} \u{2076}\u{2070}\u{1DA0}\u{1D56}\u{02E2}").1, [.hd, .raw, .fps(60)])

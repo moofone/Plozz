@@ -2393,9 +2393,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             onProgramRemind: guideProgramRemind
         )
         .environment(\.liveTVGuideDensity, guideDensity)
+        #if os(tvOS)
         // The first time (5:00) shows in search, and beside a Smart Guide name short enough to leave room for it.
         .environment(\.liveTVRulerShowsLeadingTime,
                      isSearching || PrototypeGlassHeading.captionLeavesFirstTime(glassHeadingTitle, glass: glassLayout))
+        #else
+        .environment(\.liveTVRulerShowsLeadingTime, isSearching)
+        #endif
     }
 
     private var guideProgramRemind: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram) -> Void)? {

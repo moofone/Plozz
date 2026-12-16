@@ -8,6 +8,68 @@ import XCTest
 final class LiveTVServerImportTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testBuildMatchesSerialCatalog() async throws {
+        let source = source()
+        for kind in [LiveTVPrototypeSource.jellyfin, .plex, .iptv] {
+            let context = authorized(source, ServerImportProvider(channels: []), kind: kind)
+            for count in [0, 7, 16_387] {
+                let channels = (0..<count).map { index in
+                    ServerLiveTVChannel(
+                        id: "native-\(index)", name: "Channel \(index)",
+                        number: index.isMultiple(of: 3) ? "\(index + 100)" : nil,
+                        isRadio: index.isMultiple(of: 5), groups: index.isMultiple(of: 2) ? ["CA| General"] : [],
+                        currentProgramme: index == 0 ? program(channelID: "native-0") : nil,
+                        guideID: "guide-\(index)", guideName: "Guide \(index)", guideCountry: "CA"
+                    )
+                }
+                let serial = try LiveTVServerCatalog(source: source, context: context, channels: channels)
+                let parallel = try await LiveTVServerCatalog.build(source: source, context: context, channels: channels)
+                XCTAssertEqual(parallel.channels, serial.channels)
+                XCTAssertEqual(parallel.references, serial.references)
+                XCTAssertEqual(parallel.programs, serial.programs)
+                XCTAssertEqual(parallel.pendingGuideChannelIDs, serial.pendingGuideChannelIDs)
+                XCTAssertEqual(parallel.inlineGuideFailure, serial.inlineGuideFailure)
+                XCTAssertEqual(parallel.authorizationID, serial.authorizationID)
+                XCTAssertEqual(parallel.viewerScopeID, serial.viewerScopeID)
+                XCTAssertEqual(parallel.kind, serial.kind)
+                XCTAssertFalse(parallel.isProvisional)
+            }
+        }
+    }
+
+    func testBuildRejectsInvalidChannels() async throws {
+        let source = source()
+        let context = authorized(source, ServerImportProvider(channels: []))
+        let valid = (0..<16_387).map { ServerLiveTVChannel(id: "native-\($0)", name: "Channel \($0)") }
+        for invalid in [valid[0], .init(id: "", name: "Channel"), .init(id: "last", name: " \n\t")] {
+            var channels = valid
+            channels[channels.count - 1] = invalid
+            do {
+                _ = try await LiveTVServerCatalog.build(source: source, context: context, channels: channels)
+                XCTFail("Invalid channel list was accepted")
+            } catch {
+                XCTAssertEqual(error as? LiveTVServerImportError, .invalidCatalog)
+            }
+        }
+    }
+
+    func testBuildPropagatesCancellation() async throws {
+        let source = source()
+        let context = authorized(source, ServerImportProvider(channels: []))
+        let channels = (0..<16_387).map { ServerLiveTVChannel(id: "native-\($0)", name: "Channel \($0)") }
+        let build = Task { @MainActor in
+            try await LiveTVServerCatalog.build(source: source, context: context, channels: channels)
+        }
+        // This actor has not yielded: cancellation is set before the build starts, without a timing-based sleep.
+        build.cancel()
+        do {
+            _ = try await build.value
+            XCTFail("Cancelled mapping returned a catalog")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
     func testServerRetryPreservesAnUnrelatedInFlightGuide() async throws {
         let first = source(id: "first", accountID: "one")
         let second = source(id: "second", accountID: "two")

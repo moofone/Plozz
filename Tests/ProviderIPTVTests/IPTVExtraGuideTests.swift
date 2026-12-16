@@ -296,12 +296,43 @@ final class IPTVExtraGuideTests: XCTestCase {
         XCTAssertEqual(found.map(\.id), ["plive:11"], "the guide's own airing, so the guide marks it")
     }
 
+    func testSearchRejectsLineupChanges() async throws {
+        IPTVFixture.state.handler = Self.handler(extraBody: Data("<tv/>".utf8))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let credential = try IPTVCredential(
+            mode: .xtream, address: XCTUnwrap(URL(string: "https://provider.test/prefix")),
+            username: "fixture-user", password: "fixture-password", extraGuideURLs: [extra])
+        let index = SearchPrecedenceIndex(extra: extra, afterSearch: {
+            let catalog = try IPTVCatalog(
+                url: root.appendingPathComponent(credential.identity.uuidString + ".sqlite"), key: credential.catalogKey)
+            try catalog.setState("live-revision", UUID().uuidString)
+        })
+        let provider = try await makeProvider(credential: credential, guideIndex: index, cacheDirectory: root) { _, _, _, _, _ in [] }
+        _ = try await provider.liveTVChannels()
+        let requests = IPTVFixture.state.requests.count
+        let found = try await provider.searchSavedLiveTVGuide(
+            query: "hockey", channelIDs: nil, from: window.from, to: window.to, limit: 10)
+        XCTAssertTrue(found.isEmpty, "The final revision check must reject a lineup changed during search.")
+        let searched = await index.searchRevisions
+        let verified = await index.verificationRevisions
+        let revision = try XCTUnwrap(searched.compactMap { $0 }.first)
+        XCTAssertFalse(verified.isEmpty)
+        XCTAssertTrue(verified.allSatisfy { $0 == revision }, "Verification must reuse the search snapshot, not acquire a newer lineup.")
+        XCTAssertEqual(IPTVFixture.state.requests.count, requests, "Saved-guide search does not refresh the catalogue.")
+    }
+
     // MARK: Support
 
     /// The provider's guide matches "hockey" on two channels; the extra guide lists only live:10, under another title.
     private actor SearchPrecedenceIndex: IPTVGuideIndexLoading {
         let extra: URL
-        init(extra: URL) { self.extra = extra }
+        var searchRevisions: [String?] = []
+        var verificationRevisions: [String?] = []
+        private var afterSearch: (@Sendable () throws -> Void)?
+        init(extra: URL, afterSearch: (@Sendable () throws -> Void)? = nil) {
+            self.extra = extra
+            self.afterSearch = afterSearch
+        }
         func programmes(
             url: URL, channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date, trustsGuideIDs: Bool,
             catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
@@ -323,7 +354,8 @@ final class IPTVExtraGuideTests: XCTestCase {
             trustsGuideIDs: Bool, catalogRevision: String?,
             pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
         ) async throws -> [ServerLiveTVProgramme]? {
-            url == extra ? extraRows(channels, from: from, to: to) : providerRows(channels, from: from, to: to)
+            verificationRevisions.append(catalogRevision)
+            return url == extra ? extraRows(channels, from: from, to: to) : providerRows(channels, from: from, to: to)
         }
         private func providerRows(_ channels: [IPTVProvider.IPTVGuideChannel], from: Date, to: Date) -> [ServerLiveTVProgramme] {
             channels.filter { ["live:10", "live:11"].contains($0.id) }
@@ -334,7 +366,13 @@ final class IPTVExtraGuideTests: XCTestCase {
             trustsGuideIDs: Bool, catalogRevision: String?,
             pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
         ) async throws -> [ServerLiveTVProgramme]? {
-            url == extra ? [] : providerRows(channels, from: from, to: to)
+            searchRevisions.append(catalogRevision)
+            guard url != extra else { return [] }
+            if let action = afterSearch {
+                afterSearch = nil
+                try action()
+            }
+            return providerRows(channels, from: from, to: to)
         }
         func invalidate() {}
         func cancel() {}
@@ -429,10 +467,10 @@ final class IPTVExtraGuideTests: XCTestCase {
     }
 
     private func makeProvider(
-        credential: IPTVCredential, guideIndex: (any IPTVGuideIndexLoading)? = nil,
+        credential: IPTVCredential, guideIndex: (any IPTVGuideIndexLoading)? = nil, cacheDirectory: URL? = nil,
         guideLoader: @escaping IPTVProvider.IPTVGuideLoader
     ) async throws -> IPTVProvider {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = cacheDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock {
             if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
         }
