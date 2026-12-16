@@ -27,6 +27,10 @@ extension LiveTVPrototypeImportModel {
             do {
                 guard let snapshot = try await context.provider.cachedLiveTVCatalog() else { continue }
                 try Task.checkCancellation()
+                // Runs beside the lineup mapping below, after the provider's lineup read it would otherwise hold up.
+                if snapshot.supportsGuide {
+                    warmSavedGuideRead(snapshot.channels.prefix(16).map(\.id), provider: context.provider, now: model.now)
+                }
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
                 ) else { continue }
@@ -38,6 +42,13 @@ extension LiveTVPrototypeImportModel {
                 let (mapped, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value
                 } onCancel: { mapping.cancel() }
+                try Task.checkCancellation()
+                guard acceptServerResult(
+                    source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                ) else { continue }
+                // As a lineup read from the provider: the guide's lists are built off the main actor, or publishing
+                // the saved lineup holds the main thread (1.8 s for 11k channels) just as the guide first scrolls.
+                await preparePublication(replacing: source.id, with: mapped, into: model)
                 try Task.checkCancellation()
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
@@ -89,6 +100,16 @@ extension LiveTVPrototypeImportModel {
             }
         }
         captureServerGuideSnapshot(now: model.now)
+    }
+
+    /// The first saved-listings read after launch prepares the provider's lineup and each saved guide's matching
+    /// (about 2 s for a large IPTV lineup); later reads take milliseconds. Doing that once here, as soon as the saved
+    /// lineup is back, means the guide's first rows open with their text. Reads only: nothing is published or written.
+    private func warmSavedGuideRead(_ nativeIDs: [String], provider: any ServerLiveTVProviding, now: Date) {
+        guard !nativeIDs.isEmpty else { return }
+        Task.detached(priority: .background) {
+            _ = try? await provider.cachedLiveTVGuide(channelIDs: nativeIDs, from: now, to: now.addingTimeInterval(3_600))
+        }
     }
 
     /// The lineup and the always-kept ids a server list is cut with; nil when Live TV has no lineup (every row loads).
@@ -362,6 +383,7 @@ extension LiveTVPrototypeImportModel {
                     continue
                 }
                 await provisionalGuide?.value
+                guard warmGuides else { continue }
                 let warmup = context.kind == .plex || context.provider.usesPerChannelLiveTVGuide
                     ? Array(catalog.channels.prefix(Self.serverGuideWarmupChannelLimit)) : catalog.channels
                 let guideResult = await reloadServerGuidesResult(

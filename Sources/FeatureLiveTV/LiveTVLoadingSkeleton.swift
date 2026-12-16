@@ -79,8 +79,8 @@ struct PrototypePreviewHeroSkeleton: View {
                 Color.clear.frame(height: glass.ui(60 + 14))
             }
             .frame(width: glass.ui(PrototypeGlassHero.columnWidth))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            .padding(.trailing, layout.glassHeroTrailingInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(.leading, PrototypeGlassHero.columnLeadingInset(layout, glass: glass))
             .padding(.bottom, PrototypeGlassHero.bottomInset(glass))
             #else
             if layout.compact {

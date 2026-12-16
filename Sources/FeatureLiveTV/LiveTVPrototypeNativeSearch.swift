@@ -34,7 +34,7 @@ struct PrototypeNativeSearch<Results: View>: UIViewControllerRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var searchPlaceholder: String {
-        String(localized: "Search channels", locale: locale) // l10n:content — UIKit String boundary, recomputed from the live SwiftUI locale
+        String(localized: "Channels and programs", locale: locale) // l10n:content — UIKit String boundary, recomputed from the live SwiftUI locale
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

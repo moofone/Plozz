@@ -357,7 +357,9 @@ public struct LiveTVSourcesView: View {
                 .accessibilityElement(children: .contain)
             }
             .accessibilityIdentifier("live-tv-page-error")
-        } else if catalog?.isLoading == true, retryingSourceIDs.isEmpty {
+        } else if catalog?.isRefreshing == true, retryingSourceIDs.isEmpty {
+            // Opening the page restores the saved catalog in the background (seconds for a large lineup, off the main
+            // thread); the page is usable meanwhile, so only a refresh the user asked for shows progress.
             ProgressView("Loading channels and guide")
         }
     }

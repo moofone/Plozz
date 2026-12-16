@@ -218,21 +218,18 @@ extension LiveTVPrototypeImportModel {
                         // Partial results replace only channels with new listings; failures
                         // must not erase saved listings or claim empty coverage elsewhere.
                         let replaced = partialFailure == nil ? requested : Set(programs.map(\.channelID))
-                        var merged = Dictionary(uniqueKeysWithValues: catalog.programs.filter {
-                            !replaced.contains($0.channelID) || $0.end <= chunkStart || $0.start >= end
-                        }.map { ($0.id, $0) })
-                        for program in programs { merged[program.id] = program }
                         let previous = cachedServerCatalogs[source.id]
-                        catalog.programs = merged.values.sorted {
-                            $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start
-                        }
+                        let mergedPrograms = LiveTVPrototypeProgram.mergingGuide(
+                            catalog.programs, incoming: programs, replacing: replaced, from: chunkStart, to: end
+                        )
+                        if let mergedPrograms { catalog.programs = mergedPrograms }
                         catalog.pendingGuideChannelIDs.subtract(replaced)
                         cachedServerCatalogs[source.id] = catalog
                         // Republishing rebuilds the whole catalog (and every view reading it), so
                         // skip it when this window brought nothing new: say, a channel without
                         // listings, or the lookback refetched for each preview. Coverage state
                         // is published separately through `serverGuideWindows`.
-                        if previous?.programs != catalog.programs
+                        if mergedPrograms != nil
                             || previous?.pendingGuideChannelIDs != catalog.pendingGuideChannelIDs {
                             do {
                                 try validateCacheBudget()

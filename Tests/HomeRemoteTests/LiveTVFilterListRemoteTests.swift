@@ -24,8 +24,7 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         static let charlie = row + "filter:fixture-charlie"
         static let canadaNews = row + "filter:test-seed.canada-news"
         static let newFilter = row + "newFilter"
-        static let setUp = row + "setUpMyChannels"
-        static let search = row + "search"
+        static let findField = "live-tv-filter-search"
         static let option = "live-tv-option-"
     }
 
@@ -48,34 +47,37 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: G9, L1, L5, R4: hold in the guide opens the list on the current filter; Back closes onto the heading
+    // MARK: R8, L1, L5, R4: the Smart Guide button opens the list on the current filter; Back closes onto it
 
-    func testG9_L1_L5_R4_HoldInTheGuideOpensTheListWalkItAndBackLeavesFocusOnTheHeading() {
+    func testR8_L1_L5_R4_TheListOpensOnTheCurrentFilterWalkItAndBackLeavesFocusOnTheHeading() {
         launch()
-        step(.hold, ID.all, "G9 Hold Select on a plate opens the list on the current filter (My Channels)")
-        step(.up, ID.all, "L1 Up on the first row stays")
-        step(.down, ID.alpha, "L1 Down")
+        step(.menu, ID.heading, "Back from the guide steps to the Smart Guide button")
+        step(.select, ID.all, "R8 Select on it opens the list on the current filter (My Channels)")
+        step(.up, ID.findField, "L1 Up from My Channels is the Find a Smart Guide field")
+        step(.up, ID.findField, "L1 Up on the field stays")
+        step(.down, ID.all, "L1 Down")
+        step(.down, ID.alpha, "L1")
         step(.down, ID.bravo, "L1")
         step(.down, ID.charlie, "L1")
         step(.down, ID.canadaNews, "L1")
-        step(.down, ID.newFilter, "L1 New Smart Guide follows the filters")
-        step(.down, ID.setUp, "L1 Set Up My Channels follows New Smart Guide")
-        step(.down, ID.search, "L1 Search is the last row")
-        step(.down, ID.search, "L1 Down on the last row stays")
-        step(.up, ID.setUp, "L1 Up")
-        step(.menu, ID.heading, "L5 Back closes the list; focus is the heading, not the held plate")
+        step(.down, ID.newFilter, "L1 New Smart Guide is the last row")
+        step(.down, ID.newFilter, "L1 Down on the last row stays")
+        step(.up, ID.canadaNews, "L1 Up")
+        step(.menu, ID.findField, "L5 Back from a row goes to the field at the top first")
+        step(.menu, ID.heading, "L5 Back again closes the list; focus is the heading")
         XCTAssertFalse(app.buttons[ID.all].exists, "the list is closed")
-        step(.down, ID.plate1, "R4 Down from the heading returns to the plate that was held")
+        step(.down, ID.plate1, "R4 Down from the heading returns to the plate focus left")
     }
 
-    func testG9_L5_HoldOnAProgrammeThenLeftClosesOntoTheHeadingAndDownReturnsToTheProgramme() {
+    func testHoldOnAProgrammeOpensItsChannelMenuAndBackReturnsToTheProgramme() {
         launch()
         step(.right, nil, "G3 plate to the row's current programme")
         let programme = focusedIdentifier()
         XCTAssertFalse(programme.isEmpty || programme == ID.plate1, "focus moved onto a programme cell: \(programme)")
-        step(.hold, ID.all, "G9 Hold Select on a programme opens the list")
-        step(.left, ID.heading, "L5 Left closes the list; focus is the heading")
-        step(.down, programme, "R4 Down returns to the programme that was held")
+        step(.hold, ID.option + "watch", "Hold Select on a programme opens its channel's menu on Watch")
+        XCTAssertTrue(app.buttons[ID.option + "favorite"].exists, "the menu offers Add to Favorites")
+        XCTAssertFalse(app.buttons[ID.all].exists, "hold no longer opens the Smart Guide list")
+        step(.menu, programme, "Back closes the menu onto the programme that was held")
     }
 
     // MARK: R8, L2, L3, L4
@@ -135,14 +137,6 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         XCTAssertFalse(app.buttons[ID.all].exists, "the list gave way to the picker")
         XCTAssertFalse(focusedIdentifier().hasPrefix(ID.row))
         step(.menu, ID.newFilter, "Back from the picker returns to the list on the row that opened it")
-        step(.down, ID.setUp, "L1")
-        step(.down, ID.search, "L1")
-        XCUIRemote.shared.press(.select)
-        let search = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'live-tv-search-'")).firstMatch
-        let opened = search.waitForExistence(timeout: 8)
-        record("Select expected=search actual=\(opened ? search.identifier : focusedIdentifier()) :: L4 Search opens the existing Live TV search")
-        XCTAssertTrue(opened, "Search opened. \(app.debugDescription)")
-        XCTAssertFalse(app.buttons[ID.all].exists, "the list closed first")
     }
 
     // MARK: L6, O1, O2
@@ -180,10 +174,6 @@ final class LiveTVFilterListRemoteTests: XCTestCase {
         step(.menu, ID.all, "O2")
         for id in [ID.alpha, ID.bravo, ID.charlie, ID.canadaNews, ID.newFilter] { step(.down, id, "L1") }
         step(.hold, ID.newFilter, "L6 Hold on New Smart Guide does nothing")
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", ID.option)).count, 0)
-        step(.down, ID.setUp, "L1")
-        step(.down, ID.search, "L1")
-        step(.hold, ID.search, "L6 Hold on Search does nothing")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", ID.option)).count, 0)
         XCTAssertTrue(app.buttons[ID.all].exists, "the list is still open")
     }

@@ -936,10 +936,10 @@ public final class LiveTVPrototypeModel {
         if guideOnly || genresChanged { refreshVisibleChannels() }
     }
 
-    /// Re-reads the guide's programme categories into the genre tags. Returns whether the selected Smart Guide's
-    /// channel set may have changed (a filter is selected and the votes changed).
+    /// Adds the loaded listings' programme categories to the genre tags (a channel keeps its vote while its row is not loaded).
+    /// Returns whether the selected Smart Guide's channel set may have changed (a filter is selected and the votes changed).
     private func refreshGuideGenres() -> Bool {
-        let changed = favoriteFilters.setGuideGenres(LiveTVChannelTagging.guideGenreVotes(importedPrograms), channels: channels)
+        let changed = favoriteFilters.mergeGuideGenres(LiveTVChannelTagging.guideGenreVotes(importedPrograms), channels: channels)
         return changed && favoriteFilters.selectedFilter != nil
     }
 
@@ -2860,7 +2860,8 @@ public final class LiveTVPrototypeModel {
     private func refreshGuideChannels() {
         if let searchGuide {
             install(Self.searchGuideRows(
-                searchGuide, visible: visibleChannels, channels: channelsByID, hidden: effectiveHiddenChannelIDs))
+                searchGuide, visible: visibleChannels, channels: channelsByID, hidden: effectiveHiddenChannelIDs,
+                includesLoops: searchIncludesLoopChannels))
             return
         }
         install(Self.guideRows(
@@ -2873,6 +2874,20 @@ public final class LiveTVPrototypeModel {
     /// them out) the channels whose name matches. Recents and favourites are not repeated above them. Nil leaves the ordinary guide.
     public var searchGuide: LiveTVSearchGuide? { searchGuideState.guide }
     private let searchGuideState = LiveTVSearchGuideState()
+
+    /// Whether the open search lists 24/7 channels (one show all day, `LiveTVPrototypeChannel.loopTitle`): the search's 24/7 menu.
+    public var searchIncludesLoopChannels = true {
+        didSet {
+            guard searchIncludesLoopChannels != oldValue, searchGuide != nil else { return }
+            refreshGuideChannels()
+        }
+    }
+
+    /// The channels the open search lists as airing a match: those whose listings do, and the 24/7 channels it names (they air
+    /// their one show all the time). The count the search's summary gives.
+    public var searchGuideAiringCount: Int {
+        guideChannels.reduce(0) { $0 + ($1.section == .airing ? 1 : 0) }
+    }
 
     public func setSearchGuide(_ guide: LiveTVSearchGuide?) {
         guard guide != searchGuide else { return }
@@ -2889,19 +2904,38 @@ public final class LiveTVPrototypeModel {
 
     /// The programmes the open search marks on `channelID`.
     public func searchGuideProgramIDs(on channelID: String) -> Set<String> {
-        searchGuide?.programIDs(on: channelID) ?? []
+        guard let searchGuide else { return [] }
+        let ids = searchGuide.programIDs(on: channelID)
+        // A 24/7 channel the search names airs its show all the time: its one cell is a match.
+        if ids.isEmpty, channelsByID[channelID]?.loopTitle != nil,
+           guideEntries[LiveTVGuideRowID(channelID: channelID, section: .airing)] != nil {
+            return [LiveTVPrototypeProgram.loopID(channelID: channelID)]
+        }
+        return ids
     }
 
     private nonisolated static func searchGuideRows(
         _ guide: LiveTVSearchGuide, visible: [LiveTVPrototypeChannel],
-        channels: LiveTVCatalogIndex<LiveTVPrototypeChannel>, hidden: Set<String>
+        channels: LiveTVCatalogIndex<LiveTVPrototypeChannel>, hidden: Set<String>, includesLoops: Bool = true
     ) -> GuideRows {
+        func listed(_ id: String) -> LiveTVPrototypeChannel? {
+            guard !hidden.contains(id), let channel = channels[id] else { return nil }
+            return includesLoops || channel.loopTitle == nil ? channel : nil
+        }
         // Channels starting a match together (all those on now) keep their lineup order.
-        let airing = guide.ordered(byLineup: { channels.ordinals[$0] })
-            .compactMap { id in hidden.contains(id) ? nil : channels[id] }
-        let airingIDs = Set(airing.map(\.id))
+        var airing = guide.ordered(byLineup: { channels.ordinals[$0] }).compactMap(listed)
+        var airingIDs = Set(airing.map(\.id))
+        // A 24/7 channel the search names airs its one show all the time (it has no listings to match): it is airing too,
+        // after the channels whose listings match.
+        if guide.includesNamedChannels {
+            for id in guide.namedChannelIDs where !airingIDs.contains(id) {
+                guard let channel = listed(id), channel.loopTitle != nil else { continue }
+                airing.append(channel)
+                airingIDs.insert(id)
+            }
+        }
         let named = guide.includesNamedChannels
-            ? guide.namedChannelIDs.compactMap { id in airingIDs.contains(id) || hidden.contains(id) ? nil : channels[id] }
+            ? guide.namedChannelIDs.compactMap { id in airingIDs.contains(id) ? nil : listed(id) }
             : []
         var rows: [LiveTVGuideChannel] = []
         rows.reserveCapacity(airing.count + named.count)

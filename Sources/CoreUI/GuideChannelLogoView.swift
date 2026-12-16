@@ -146,28 +146,31 @@ public final class GuideChannelLogoView: UIView {
         return made
     }
 
-    /// `QualityBadge` in UIKit: bold white with a soft dark halo, rasterized once so scrolling never re-renders the shadow.
+    /// `QualityBadge` in UIKit.
     public static func styleBadge(_ label: UILabel, text: String, fontSize: CGFloat) {
+        // The detail pages' filled resolution badge (`MediaBadgeChip`, `.prominent`), its 15 pt type scaled to `fontSize`.
+        let scale = fontSize / 15
         label.attributedText = NSAttributedString(string: text, attributes: [
-            .font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
-            .kern: fontSize * 0.03,
-            .foregroundColor: UIColor.white
+            .font: PorcelainBadgeFont.uiFont(size: 15 * scale, weight: 650),
+            .kern: -0.2 * scale,
+            .foregroundColor: UIColor.black
         ])
         label.textAlignment = .center
-        label.layer.shadowColor = UIColor.black.cgColor
-        label.layer.shadowOpacity = 0.9
-        label.layer.shadowRadius = 2.5
-        label.layer.shadowOffset = .zero
-        label.layer.shouldRasterize = true
-        label.layer.rasterizationScale = UIScreen.main.scale
+        label.backgroundColor = .white
+        label.layer.cornerRadius = 6 * scale
+        label.layer.cornerCurve = .continuous
+        label.layer.masksToBounds = true
+        label.layer.shadowOpacity = 0
+        label.layer.shouldRasterize = false
     }
 
-    /// The width `styleBadge` draws `text` at, its side padding included (see `QualityBadge`).
-    public static func badgeSize(_ text: String, fontSize: CGFloat) -> CGSize {
+    /// The size `styleBadge` draws `text` at, its side padding included (see `QualityBadge`).
+    public nonisolated static func badgeSize(_ text: String, fontSize: CGFloat) -> CGSize {
+        let scale = fontSize / 15
         let width = (text as NSString).size(withAttributes: [
-            .font: UIFont.systemFont(ofSize: fontSize, weight: .bold), .kern: fontSize * 0.03
+            .font: PorcelainBadgeFont.uiFont(size: 15 * scale, weight: 650), .kern: -0.2 * scale
         ]).width
-        return CGSize(width: ceil(width + fontSize * 0.4), height: fontSize * 1.34)
+        return CGSize(width: ceil(width + 12 * scale), height: ceil(22 * scale))
     }
 
     static func drawnAspect(of image: UIImage, fallback: Double) -> Double {

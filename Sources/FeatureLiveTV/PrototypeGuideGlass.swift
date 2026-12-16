@@ -512,8 +512,8 @@ struct PrototypeGuidePlateContent: View {
         logoURL == nil && channel.source != .plozz
     }
 
-    /// The 4K word's font size in the 1080p reference cell.
-    static let badgeFontSize: CGFloat = 18.5
+    /// The 4K badge's type size in the 1080p reference cell: 15, the detail hero's resolution badge at its own size.
+    static let badgeFontSize: CGFloat = 15
 
     /// The widest the name may be: the zone, less a few points either side and the 4K word's room when it is drawn.
     static func nameMaxWidth(zoneWidth: CGFloat, hasBadge: Bool, badgeRoom: CGFloat) -> CGFloat {

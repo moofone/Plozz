@@ -2021,8 +2021,18 @@ struct PrototypeGuideRow: View {
         let minimumDuration = LiveTVGuideTimeline.minimumDuration(
             viewportSeconds: PrototypeLayout.viewportSeconds(for: width),
             timelineWidth: Double(PrototypeLayout.timelineWidth(for: width)), minimumSlotWidth: Double(minimumWidth))
+        #if os(tvOS)
+        // A cell narrower than this shows no title (`PrototypeGuideCellMetrics.minimumTitleWidth`).
+        let titleDuration = LiveTVGuideTimeline.minimumDuration(
+            viewportSeconds: PrototypeLayout.viewportSeconds(for: width),
+            timelineWidth: Double(PrototypeLayout.timelineWidth(for: width)),
+            minimumSlotWidth: Double(PrototypeGuideCellMetrics.minimumTitleWidth + PrototypeLayout.cellGap))
+        #else
+        let titleDuration: TimeInterval = 0
+        #endif
         return LiveTVGuideTimeline.slots(
-            programs: programs, from: start, to: start.addingTimeInterval(span), minimumDuration: minimumDuration)
+            programs: programs, from: start, to: start.addingTimeInterval(span), minimumDuration: minimumDuration,
+            titleDuration: titleDuration)
     }
 
     /// Touch selects the info bar and starts the channel's inline preview.

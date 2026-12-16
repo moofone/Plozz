@@ -19,29 +19,29 @@ final class LiveTVFilterListLogicTests: XCTestCase {
     }
 
     /// The search field first; Search itself is beside the heading now, not a row.
-    func testTheListIsTheSearchFieldMyChannelsTheFiltersNewFavouriteFilterThenSetUpMyChannels() {
+    func testTheListIsTheSearchFieldMyChannelsTheFiltersThenNewFavouriteFilter() {
         let list = entries(filters: filters(3))
-        XCTAssertEqual(list.map(\.id), ["findSmartGuide", "all", "filter:f0", "filter:f1", "filter:f2", "newFilter", "setUpMyChannels"])
+        XCTAssertEqual(list.map(\.id), ["findSmartGuide", "all", "filter:f0", "filter:f1", "filter:f2", "newFilter"])
         XCTAssertEqual(list.map(\.kind), [
-            .searchField, .myChannels, .favoriteFilter, .favoriteFilter, .favoriteFilter, .newFilter, .setUpMyChannels])
-        XCTAssertEqual(list.first?.title, "Search 3 Smart Guides")
-        XCTAssertEqual(list.first { $0.kind == .setUpMyChannels }?.glyph, .sliders, "the country lineup is a visible row (owner)")
+            .searchField, .myChannels, .favoriteFilter, .favoriteFilter, .favoriteFilter, .newFilter])
+        XCTAssertEqual(list.first?.title, "Find a Smart Guide")
+        XCTAssertFalse(list.contains { $0.kind == .setUpMyChannels }, "Set Up My Channels is in Settings > Live TV and My Channels' hold options, not a row")
         XCTAssertFalse(list.contains { $0.kind == .search }, "no Search row")
         XCTAssertEqual(list.first { $0.kind == .newFilter }?.glyph, .plus)
         XCTAssertFalse(list.contains { $0.kind == .tool || $0.kind == .facet }, "no tools row, no Edit Smart Guides row")
     }
 
     /// Settings → Live TV → Filter channels by → Provider Groups: the provider's groups replace the Smart Guides and New
-    /// Smart Guide; Set Up My Channels and Search stay. Picking a group applies it as the category, which ticks it.
+    /// Smart Guide. Picking a group applies it as the category, which ticks it.
     func testProviderGroupsReplaceTheFavouriteFilters() {
         let groups = [LiveTVFilterListGroup(name: "CA| NEWS", channelCount: 42), .init(name: "US| SPORTS", channelCount: 9_612)]
         let list = LiveTVFilterList.entries(
             allowsManaging: true, myChannelsCount: 9_612, mergedTotal: 12_480, showsTotal: true,
             filters: filters(2), selectedFilterID: nil, categoryIsSelected: true,
             providerGroups: groups, selectedCategory: "US| SPORTS")
-        XCTAssertEqual(list.map(\.id), ["findSmartGuide", "all", "group:CA| NEWS", "group:US| SPORTS", "setUpMyChannels"])
-        XCTAssertEqual(list.first?.title, "Search 2 Groups")
-        XCTAssertEqual(list.map(\.count), [nil, "9.6k", "42", "9.6k", nil])
+        XCTAssertEqual(list.map(\.id), ["findSmartGuide", "all", "group:CA| NEWS", "group:US| SPORTS"])
+        XCTAssertEqual(list.first?.title, "Find a Group")
+        XCTAssertEqual(list.map(\.count), [nil, "9.6k", "42", "9.6k"])
         XCTAssertEqual(list.filter(\.isSelected).map(\.id), ["group:US| SPORTS"])
         XCTAssertEqual(LiveTVFilterListRow(entryID: "group:US| SPORTS"), .providerGroup("US| SPORTS"))
         XCTAssertEqual(LiveTVFilterOptions.options(for: .providerGroup("US| SPORTS"), allowsManaging: true), [], "nothing to hold")
@@ -49,19 +49,19 @@ final class LiveTVFilterListLogicTests: XCTestCase {
     }
 
     func testWithoutFiltersTheListIsTheFieldMyChannelsAndNewFavouriteFilter() {
-        XCTAssertEqual(entries(filters: []).map(\.id), ["findSmartGuide", "all", "newFilter", "setUpMyChannels"])
+        XCTAssertEqual(entries(filters: []).map(\.id), ["findSmartGuide", "all", "newFilter"])
     }
 
     /// The field narrows My Channels and the Smart Guides to the names holding its words (any case or accent); the field,
-    /// New Smart Guide and Set Up My Channels stay.
+    /// New Smart Guide stays.
     func testTheSearchFieldNarrowsTheRowsToMatchingNames() {
         let list = entries(filters: [
             .init(id: "ca", name: "Canada", channelCount: 587), .init(id: "hx", name: "Canada · Halifax", channelCount: 22),
             .init(id: "mt", name: "Montréal", channelCount: 26), .init(id: "sp", name: "Sports", channelCount: 214)], query: "CA")
-        XCTAssertEqual(list.map(\.id), ["findSmartGuide", "filter:ca", "filter:hx", "newFilter", "setUpMyChannels"])
+        XCTAssertEqual(list.map(\.id), ["findSmartGuide", "filter:ca", "filter:hx", "newFilter"])
         XCTAssertEqual(entries(filters: [.init(id: "mt", name: "Montréal", channelCount: 26)], query: "montreal").map(\.id),
-                       ["findSmartGuide", "filter:mt", "newFilter", "setUpMyChannels"])
-        XCTAssertEqual(entries(filters: filters(2), query: "zzz").map(\.id), ["findSmartGuide", "newFilter", "setUpMyChannels"])
+                       ["findSmartGuide", "filter:mt", "newFilter"])
+        XCTAssertEqual(entries(filters: filters(2), query: "zzz").map(\.id), ["findSmartGuide", "newFilter"])
     }
 
     func testAKidsProfileHasOneListAndCannotMakeFilters() {
@@ -72,7 +72,8 @@ final class LiveTVFilterListLogicTests: XCTestCase {
 
     func testOneToFiftyFiltersAreAllRows() {
         for count in [1, 12, 50] {
-            XCTAssertEqual(entries(filters: filters(count)).count, count + 4, "\(count) filters")
+            // The Find a Smart Guide field, My Channels, the filters, New Smart Guide.
+            XCTAssertEqual(entries(filters: filters(count)).count, count + 3, "\(count) filters")
         }
     }
 
@@ -81,7 +82,7 @@ final class LiveTVFilterListLogicTests: XCTestCase {
         let list = entries(filters: [
             .init(id: "a", name: "A", channelCount: 9_612), .init(id: "b", name: "B", channelCount: 12_480),
             .init(id: "c", name: "C", channelCount: 950), .init(id: "d", name: "D", channelCount: 120_000)])
-        XCTAssertEqual(list.map(\.count), [nil, "9.6k", "9.6k", "12.4k", "950", "120k", nil, nil])
+        XCTAssertEqual(list.map(\.count), [nil, "9.6k", "9.6k", "12.4k", "950", "120k", nil])
         XCTAssertEqual(list[1].focusedTotal, "12.4k", "My Channels names the merged total only while it is focused")
         XCTAssertFalse(list.contains { $0.count?.contains("9612") == true || $0.count?.contains("12480") == true })
     }

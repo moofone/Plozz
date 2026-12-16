@@ -24,6 +24,14 @@ public enum LiveTVDebugRemoteCommand: Equatable, Sendable {
     /// Move guide focus to the channel whose raw name (and group, when given) matches exactly.
     case focus(name: String, group: String?)
     case back
+    /// Wake the guide faded for inactivity, as the first remote press would.
+    case wake
+    /// Open search and type `query` a letter at a time, as the keyboard would.
+    case search(query: String)
+    /// Press Select on the guide's row `row` (0 is the top row), as the remote does on a cell there; in search, a result.
+    case select(row: Int)
+    /// Shows the guide as the channel list (true) or the guide (false) until relaunch; the setting is not changed.
+    case display(channelList: Bool)
     case stop
 
     /// The command name as written in the URL path (and in the log line).
@@ -37,6 +45,10 @@ public enum LiveTVDebugRemoteCommand: Equatable, Sendable {
         case .panel: "panel"
         case .focus: "focus"
         case .back: "back"
+        case .wake: "wake"
+        case .search: "search"
+        case .select: "select"
+        case .display: "display"
         case .stop: "stop"
         }
     }
@@ -106,7 +118,27 @@ public enum LiveTVDebugRemoteParser {
         case "context": return .command(.context)
         case "panel": return .command(.panel)
         case "back": return .command(.back)
+        case "wake": return .command(.wake)
         case "stop": return .command(.stop)
+        case "display":
+            let modes = (components.queryItems ?? []).filter { $0.name == "mode" }
+            switch modes.count == 1 ? modes[0].value : nil {
+            case "list": return .command(.display(channelList: true))
+            case "guide": return .command(.display(channelList: false))
+            default: return .rejected(command: name, reason: "invalid-mode")
+            }
+        case "select":
+            let rows = (components.queryItems ?? []).filter { $0.name == "row" }
+            guard rows.count <= 1 else { return .rejected(command: name, reason: "duplicate-row") }
+            guard let text = rows.first?.value else { return .command(.select(row: 0)) }
+            guard let row = Int(text), row >= 0 else { return .rejected(command: name, reason: "invalid-row") }
+            return .command(.select(row: row))
+        case "search":
+            let queries = (components.queryItems ?? []).filter { $0.name == "q" }
+            guard queries.count == 1, let query = queries[0].value, !query.isEmpty else {
+                return .rejected(command: name, reason: queries.count > 1 ? "duplicate-query" : "missing-query")
+            }
+            return .command(.search(query: query))
         case "tune", "focus":
             let items = components.queryItems ?? []
             let names = items.filter { $0.name == "name" }

@@ -4,7 +4,8 @@ import Foundation
 /// The Live TV guide over a playing channel fades out after a spell without remote input, leaving only the picture.
 ///
 /// Invariants:
-/// - The guide fades only while `Conditions.allowsFading` holds; losing a condition brings it straight back.
+/// - The guide fades only while `Conditions.allowsFading` holds; losing a condition brings it straight back. Guide focus is the
+///   exception once faded: UIKit takes focus from the transparent guide, and the screen gives it back when the guide wakes.
 /// - While faded, the first remote input only brings the guide back and is swallowed (`input(at:)` returns true).
 ///   Focus never moves while faded, so the guide returns exactly as it was left.
 /// - Every input, and every regain of the conditions, restarts the wait.
@@ -48,8 +49,11 @@ public struct LiveTVGuideIdleFade: Equatable, Sendable {
             self.autoHide = autoHide
         }
 
-        public var allowsFading: Bool {
-            isActive && hasPictureUnderGuide && guideHasFocus && !isFullScreen && !isMultiview && !isSearching
+        public var allowsFading: Bool { allowsFading(isFaded: false) }
+
+        /// Whether the guide may fade, or stay faded. Faded, it has lost focus to UIKit, so that loss is not a reason to wake.
+        public func allowsFading(isFaded: Bool) -> Bool {
+            isActive && hasPictureUnderGuide && (guideHasFocus || isFaded) && !isFullScreen && !isMultiview && !isSearching
                 && !hasPresentation && !usesAssistiveTechnology && autoHide.allowsHiding(paused: false)
         }
     }

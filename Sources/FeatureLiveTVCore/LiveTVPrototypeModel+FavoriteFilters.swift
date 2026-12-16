@@ -92,11 +92,14 @@ extension LiveTVPrototypeModel {
     /// The channels a filter with these tags would show now (live tags included).
     public func matchingChannelCount(tagIDs: [String]) -> Int {
         guard !tagIDs.isEmpty else { return 0 }
-        let index = favoriteFilters.resolvedTagIndex(for: channels)
         let hidden = effectiveHiddenChannelIDs
-        let requiresEvents = tagIDs.contains(LiveTVFilterTagCatalog.liveEventsID)
-        return index.positions(matching: tagIDs, channels: channels, live: liveTagMembers)
-            .reduce(0) { $0 + (countsToward(channels[$1], requiresEvents: requiresEvents, hidden: hidden) ? 1 : 0) }
+        let live = liveTagMembers
+        return favoriteFilters.filterCount(tagIDs: tagIDs, live: live, hidden: hidden, catalogRevision: catalogRevision) {
+            let index = favoriteFilters.resolvedTagIndex(for: channels)
+            let requiresEvents = tagIDs.contains(LiveTVFilterTagCatalog.liveEventsID)
+            return index.positions(matching: tagIDs, channels: channels, live: live)
+                .reduce(0) { $0 + (countsToward(channels[$1], requiresEvents: requiresEvents, hidden: hidden) ? 1 : 0) }
+        }
     }
 
     /// Counts the filter sheet's tags in the background once the lineup or guide has been quiet for a second, so opening the sheet

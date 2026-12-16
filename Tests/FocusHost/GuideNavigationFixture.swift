@@ -57,15 +57,15 @@ struct GuideNavigationFixture: View {
                 Button("Now") { nowRequest += 1 }
                     .accessibilityIdentifier("guide-now")
                 if showsHorizontalRoute {
-                    PrototypeGlassHeading(inputs: .init(
-                        headingTitle: "My Channels", headingCount: "8", isHeadingOpen: false,
-                        openHeading: {}, focusScope: nil, navigation: .init(
+                    PrototypeGuideMenuRowFocus(
+                        content: Button("My Channels") {}
+                            .accessibilityIdentifier(LiveTVMenuRowItem.smartGuide.accessibilityIdentifier)
+                            .focused($headingFocused, equals: .smartGuide),
+                        navigation: .init(
                             focus: $headingFocused, openSidebar: { sidebar?.requestOpen() },
                             requestPlate: { plateRequest = $0 }
                         ),
-                        isPlaying: false, now: model.now, isFavorite: false,
-                        toggleFavorite: {}, info: {}
-                    ))
+                        items: [.smartGuide])
                 }
                 if showsUpToNow { Text(verbatim: "Canada · News") }
                 Spacer()
@@ -108,7 +108,7 @@ struct GuideNavigationFixture: View {
                 focusRestored: { _ in restoring = false },
                 tune: { _ in }, details: { _ in }, openControls: {}, openSources: {},
                 openGuideTime: {}, openToolbar: {}, isLoading: false, loadFailed: false, reload: {},
-                leadingExit: showsHorizontalRoute ? { headingFocused = .heading } : nil,
+                leadingExit: showsHorizontalRoute ? { headingFocused = .smartGuide } : nil,
                 plateRequest: showsHorizontalRoute ? $plateRequest : nil
             )
         }

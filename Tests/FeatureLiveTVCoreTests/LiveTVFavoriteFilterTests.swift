@@ -324,6 +324,37 @@ final class LiveTVFavoriteFilterTests: XCTestCase {
         XCTAssertEqual(model.visibleChannels.map(\.id), ["5"])
     }
 
+    /// The guide keeps listings only for the rows near the ones on screen: a load without channel 5's row must not take its
+    /// genre away (the Smart Guide would lose it, and its rows reshuffle, with each load).
+    func testAGenreVoteOutlivesALoadWithoutItsRow() throws {
+        let model = model()
+        let filter = try XCTUnwrap(model.createFavoriteFilter(tagIDs: ["movies"]))
+        model.selectFavoriteFilter(filter.id)
+        let start = model.now
+        try model.replacePrograms([
+            LiveTVPrototypeProgram(
+                id: "p1", channelID: "5", title: "Film", subtitle: "", start: start, end: start.addingTimeInterval(3_600),
+                details: LiveTVProgramDetails(categories: ["Movie"]))
+        ])
+        try model.replacePrograms([
+            LiveTVPrototypeProgram(
+                id: "p2", channelID: "1", title: "Talk", subtitle: "", start: start, end: start.addingTimeInterval(3_600))
+        ])
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["5"])
+        XCTAssertEqual(model.favoriteFilterCount(filter), 1)
+    }
+
+    func testASmartGuideCountFollowsTheHiddenChannels() throws {
+        let model = model()
+        let filter = try XCTUnwrap(model.createFavoriteFilter(tagIDs: ["canada"]))
+        let before = model.favoriteFilterCount(filter)
+        XCTAssertGreaterThan(before, 0)
+        XCTAssertEqual(model.favoriteFilterCount(filter), before, "a second read is the cached count")
+        let hidden = try XCTUnwrap(model.matchingChannelIDs(tagIDs: ["canada"]).first)
+        model.setScanHiddenChannelIDs([hidden])
+        XCTAssertEqual(model.favoriteFilterCount(filter), before - 1)
+    }
+
     private func channel(_ id: String, _ name: String, _ groups: [String]) -> LiveTVPrototypeChannel {
         .init(id: id, number: Int(id) ?? 1, name: name, category: groups[0], symbol: "tv", accent: 0,
               source: .iptv, tagline: "", groups: groups)

@@ -97,6 +97,7 @@ private struct LiveTVBrowsingSettingsSections: View {
         }
         .sectionDescription(Text("Build guides for exactly what you want."))
         SettingsSectionGroup("Guide") {
+            guideDisplay
             channelOrder
             guideDensity
             LiveTVGuideRefreshRows(settings: $settings)
@@ -192,6 +193,21 @@ private extension LiveTVBrowsingSettingsSections {
         }
         .accessibilityIdentifier("live-tv-channel-filter-style")
         .settingsSearchAnchor("channel-filter-style")
+    }
+
+    /// Apple TV only: the programme guide or the channel list. A lineup with no guide data shows the channel list either way.
+    var guideDisplay: some View {
+        SettingsMenuRow(
+            title: "Show channels as",
+            value: Text(settings.guideDisplay == .channelList ? LocalizedStringResource("Channel List") : "Guide")
+        ) {
+            Picker("Show channels as", selection: $settings.guideDisplay) {
+                Text("Guide").tag(LiveTVGuideDisplay.guide)
+                Text("Channel List").tag(LiveTVGuideDisplay.channelList)
+            }
+        }
+        .accessibilityIdentifier("live-tv-guide-display")
+        .settingsSearchAnchor("guide-display")
     }
 
     /// Apple TV only: the glass guide's programme cells.

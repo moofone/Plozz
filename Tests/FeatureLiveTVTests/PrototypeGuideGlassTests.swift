@@ -45,9 +45,10 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertTrue(PrototypeGlassHero.metaWords(for: program(from: -7_200, to: -3_600), now: now, ended: true,
                                                    locale: locale)?.hasPrefix("Ended") == true)
         let labels = PrototypeGlassHero.programmeLabels(for: program(from: -600, to: 600), channel: channel)
-        XCTAssertEqual(labels.first, "Reality")
-        XCTAssertFalse(labels.contains("CA"), "the country belongs to the channel row, not the programme")
-        XCTAssertEqual(labels, ["Reality", "EN", "HD"])
+        XCTAssertEqual(labels.category, "Reality", "the category is words, not a badge")
+        XCTAssertFalse(labels.badges.contains("CA"), "the country belongs to the channel row, not the programme")
+        XCTAssertEqual(labels.badges, ["EN", "HD"])
+        XCTAssertEqual(labels.languages, ["EN"], "a language is drawn as the detail pages' audio badge")
         XCTAssertEqual(PrototypeGlassHero.description(of: program(from: -600, to: 600, subtitle: "Bandshell")),
                        "Debra gets her sanctuary.", "the episode is on the meta line, not repeated in the synopsis")
         XCTAssertNil(PrototypeGlassHero.description(of: LiveTVPrototypeProgram(

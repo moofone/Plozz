@@ -376,7 +376,8 @@ struct BareChannelLogo: View {
     }
 }
 
-/// The 4K word: bold white with a soft dark halo.
+/// A channel's picture size beside its logo ("4K"), drawn as the detail pages draw a title's resolution: the filled
+/// `MediaBadgeChip`, its 15 pt type scaled to `fontSize`.
 public struct QualityBadge: View {
     let text: String
     let fontSize: CGFloat
@@ -387,18 +388,10 @@ public struct QualityBadge: View {
     }
 
     public var body: some View {
-        let height = fontSize * 1.34
-        Text(verbatim: text)
-            .font(.system(size: fontSize, weight: .bold))
-            .tracking(fontSize * 0.03)
-            .foregroundStyle(.white)
-            .padding(.horizontal, fontSize * 0.2)
-            .frame(height: height)
+        MediaBadgeChip(badge: .channelTag(text), adjacentSpacing: 0)
+            .environment(\.mediaBadgeScale, fontSize / 15)
+            .environment(\.metadataTextScale, 1)
             .fixedSize()
-            .shadow(color: .black.opacity(0.95), radius: 1)
-            .shadow(color: .black.opacity(0.85), radius: 2)
-            .shadow(color: .black.opacity(0.7), radius: 4)
-            .shadow(color: .black.opacity(0.45), radius: 9)
             .allowsHitTesting(false)
     }
 }

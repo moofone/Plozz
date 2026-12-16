@@ -11,13 +11,23 @@ final class PinnedSidebarPageBackTests: XCTestCase {
     func testPageBackReportsWhetherThePageClosedAPanel() {
         let interaction = PlozzPinnedSidebarInteraction()
         var panelOpen = true
-        interaction.pageBackHandler = {
+        interaction.pageBackHandler = { _ in
             guard panelOpen else { return false }
             panelOpen = false
             return true
         }
         XCTAssertTrue(interaction.performPageBack())
         XCTAssertFalse(interaction.performPageBack(), "nothing left to close: the shell may treat the press as its own")
+    }
+
+    /// During a hand-off the shell asks only for an open panel to close, so the page takes no other Back step.
+    func testPanelsOnlyBackIsPassedToThePage() {
+        let interaction = PlozzPinnedSidebarInteraction()
+        var asked: [Bool] = []
+        interaction.pageBackHandler = { panelsOnly in asked.append(panelsOnly); return panelsOnly }
+        XCTAssertTrue(interaction.performPageBack(panelsOnly: true))
+        XCTAssertFalse(interaction.performPageBack())
+        XCTAssertEqual(asked, [true, false])
     }
 
     func testPageHoldIsReleasedExplicitly() {
@@ -36,14 +46,14 @@ final class PinnedSidebarPageBackTests: XCTestCase {
         let interaction = PlozzPinnedSidebarInteraction()
         var open = ["tray", "lineup"]
         var sidebarOpened = false
-        interaction.pageBackHandler = {
+        interaction.pageBackHandler = { _ in
             guard !open.isEmpty else { return false }
             open.removeLast()
             return true
         }
         func press(at time: TimeInterval) {
             // The panel's exit command, when the system delivers it first...
-            if TVBackConsumption.claim(at: time) { _ = interaction.pageBackHandler?() }
+            if TVBackConsumption.claim(at: time) { _ = interaction.pageBackHandler?(false) }
             // ...and the shell's handler for the same press.
             if !TVBackConsumption.wasJustConsumed(at: time + 0.01), !interaction.performPageBack() { sidebarOpened = true }
         }

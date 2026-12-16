@@ -69,8 +69,8 @@ struct LiveTVRemoteNavigationFixture: View {
                 focusRestored: { _ in restoring = false },
                 tune: { record("watch:\($0.channelID)") }, details: { _ in }, openControls: {}, openSources: {},
                 openGuideTime: {}, openToolbar: nil, isLoading: false, loadFailed: false, reload: {},
-                leadingExit: { menuRowFocus = .heading },
-                topExit: { menuRowFocus = .heading },
+                leadingExit: { menuRowFocus = .smartGuide },
+                topExit: { menuRowFocus = .watch },
                 plateRequest: $plateRequest,
                 // As on the screen: Select on a plate opens the channel panel (Info), it does not tune.
                 onChannelSelect: { record("plate:\($0.id)") }
@@ -82,7 +82,7 @@ struct LiveTVRemoteNavigationFixture: View {
         .onPlayPauseCommand { playPause() }
         // As on the screen: the shell asks the page first, so Back on the menu row goes to the guide in either delivery order.
         .onAppear {
-            sidebar?.pageBackHandler = {
+            sidebar?.pageBackHandler = { _ in
                 guard menuRowFocus != nil else { return false }
                 TVBackConsumption.closePanel("menuRow") { menuRowFocus = nil; plateRequest = .lastFocusedItem }
                 return true
@@ -94,7 +94,7 @@ struct LiveTVRemoteNavigationFixture: View {
     private var inputs: PrototypeGlassHeroInputs {
         let id = channel?.id
         return PrototypeGlassHeroInputs(
-            headingTitle: "My Channels", headingCount: "8", isHeadingOpen: false,
+            headingTitle: "My Channels", isHeadingOpen: false,
             openHeading: { record("heading") }, focusScope: nil,
             navigation: .init(
                 focus: $menuRowFocus,

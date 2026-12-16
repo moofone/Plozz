@@ -7,7 +7,7 @@ import Foundation
 public enum LiveTVSearchWindow: Hashable, Sendable {
     /// On air now, or starting before the guide's next half-hour mark.
     case now
-    /// From now for this many hours (1–24).
+    /// From now until this many hours (1–24) after the half hour the guide starts at.
     case hours(Int)
     /// This evening: 6 PM to midnight, or from now once that has begun.
     case tonight
@@ -35,7 +35,9 @@ public enum LiveTVSearchWindow: Hashable, Sendable {
             let end = LiveTVGuideClock.windowStart(for: now).addingTimeInterval(LiveTVGuideClock.slot)
             return DateInterval(start: now, end: max(end, now.addingTimeInterval(60)))
         case let .hours(count):
-            return DateInterval(start: now, duration: TimeInterval(min(24, max(1, count))) * 3_600)
+            // Counted from the half hour the guide starts at, so it ends on a guide mark (9:15 → midnight for 3 hours).
+            let end = LiveTVGuideClock.windowStart(for: now).addingTimeInterval(TimeInterval(min(24, max(1, count))) * 3_600)
+            return DateInterval(start: now, end: max(end, now.addingTimeInterval(60)))
         case .tonight:
             let day = calendar.startOfDay(for: now)
             let evening = calendar.date(byAdding: .hour, value: 18, to: day) ?? now

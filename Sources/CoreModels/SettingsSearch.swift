@@ -558,6 +558,8 @@ public enum SettingsSearchCatalog {
               keywords: "sort channels alphabetically name number order"),
         .init("channel-filter-style", page: .liveTV, title: "Filter channels by",
               keywords: "smart guides favourite favorite filters provider groups categories playlist group-title"),
+        .init("guide-display", page: .liveTV, title: "Show channels as",
+              keywords: "channel list grid guide epg no guide layout view display", platform: .television),
         .init("guide-density", page: .liveTV, title: "Guide density",
               keywords: "dense compact smaller text two lines programme program titles", platform: .television),
         .init("guide-preferences", page: .liveTV, title: "Guide preferences",

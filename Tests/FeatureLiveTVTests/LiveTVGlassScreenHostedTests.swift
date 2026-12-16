@@ -23,20 +23,19 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     // MARK: Mockup geometry (1920 pt space)
 
     private struct Mockup {
-        var headingLeft: CGFloat
-        var titleLeft, titleCenterY: CGFloat
-        var watchX, watchY, watchHeight: CGFloat
+        var titleCenterY: CGFloat
+        var watchY, watchHeight: CGFloat
         var panelX, panelWidth: CGFloat
     }
 
-    /// From the mockup's DOM: `.ahead`, `.atitle`, the first `.abtn.pill`, `.lg.panel`. The heading follows the guide's equal side
-    /// margins (the rail is hidden on Live TV), not the mockup's rail-side 144.
+    /// From the mockup's DOM: `.atitle`, the first `.abtn.pill`, `.lg.panel`. The hero is upper left (`data-hp=left`): its text and
+    /// its buttons start on the column of the Smart Guide's name, which the guide's time row places
+    /// (`PrototypeGlassHeading.captionX`), so the columns are checked against that rather than the mockup's own margins.
     private static let mockup1080 = Mockup(
-        headingLeft: 78 + 22, titleLeft: 1160, titleCenterY: 101.31 + 57.19 / 2,
-        watchX: 1160, watchY: 270, watchHeight: 60, panelX: 1280, panelWidth: 600)
+        titleCenterY: 101.31 + 57.19 / 2, watchY: 270, watchHeight: 60, panelX: 1280, panelWidth: 600)
     private static let mockup4K = Mockup(
-        headingLeft: 66 + 19.5, titleLeft: 1236, titleCenterY: 93.61 + 51.14 / 2,
-        watchX: 1236, watchY: 243 + LiveTVGlassLayout.uhdBlockDrop, watchHeight: 54, panelX: 1320, panelWidth: 570)
+        titleCenterY: 93.61 + 51.14 / 2, watchY: 243 + LiveTVGlassLayout.uhdBlockDrop, watchHeight: 54, panelX: 1320,
+        panelWidth: 570)
 
     // MARK: Fixtures
 
@@ -52,7 +51,7 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
             id: "p", channelID: channel.id, title: "CBC News: Toronto", subtitle: "News",
             start: now.addingTimeInterval(-600), end: now.addingTimeInterval(1_800)) : nil
         let inputs = PrototypeGlassHeroInputs(
-            headingTitle: "Canada", headingCount: "7", isHeadingOpen: false, openHeading: {}, focusScope: nil,
+            headingTitle: "Canada", isHeadingOpen: false, openHeading: {}, focusScope: nil,
             isPlaying: playing, now: now, isFavorite: false, toggleFavorite: {}, multiview: {}, info: {},
             glassBacking: glassBacking)
         return ZStack(alignment: .topLeading) {
@@ -154,19 +153,20 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     private func checkHero(_ glass: LiveTVGlassLayout, _ mockup: Mockup, _ name: String) throws {
         LiveTVGlassLayout.override = glass
         let pixels = try render(hostedHero(glass), name: "hero-\(name)")
-        let watch = try XCTUnwrap(pixels.restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Watch pill")
-        row("\(name) Watch pill x", mockup: mockup.watchX, app: watch.minX)
+        let watch = try XCTUnwrap(pixels.restingPillBounds(in: CGRect(x: 0, y: 0, width: 960, height: 520)), "Watch pill")
+        let column = PrototypeGlassHeading.captionX(glass)
+        row("\(name) Watch pill x", mockup: column, app: watch.minX)
         row("\(name) Watch pill y", mockup: mockup.watchY, app: watch.minY)
         row("\(name) Watch pill height", mockup: mockup.watchHeight, app: watch.height)
-        let title = try XCTUnwrap(pixels.ink(in: CGRect(x: 960, y: 0, width: 960, height: watch.minY - 4)), "hero title")
-        row("\(name) hero text left", mockup: mockup.titleLeft, app: title.minX)
-        let titleLine = try XCTUnwrap(pixels.ink(in: CGRect(x: 960, y: 0, width: 960, height: watch.minY - 4), above: 200))
+        let title = try XCTUnwrap(pixels.ink(in: CGRect(x: 0, y: 0, width: 960, height: watch.minY - 4)), "hero title")
+        row("\(name) hero text left", mockup: column, app: title.minX)
+        let titleLine = try XCTUnwrap(pixels.ink(in: CGRect(x: 0, y: 0, width: 960, height: watch.minY - 4), above: 200))
         _ = titleLine
         // The Smart Guide's name sits in the guide's top-left, on the time row, below the hero's buttons.
         let centre = PrototypeGlassHeading.centerY(glass)
         let heading = try XCTUnwrap(
             pixels.ink(in: CGRect(x: 40, y: max(watch.maxY + 4, centre - 60), width: 460, height: 120)), "heading")
-        row("\(name) heading name left", mockup: mockup.headingLeft, app: heading.minX)
+        row("\(name) heading name left", mockup: column, app: heading.minX)
         row("\(name) heading centre y (the time row's)", mockup: centre, app: heading.midY)
         writeTable("hero-\(name)")
         table = []
@@ -187,8 +187,8 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
             LiveTVGlassLayout.override = glass
             // Over black the shade is invisible: what is drawn is the text and the Resume pill.
             let dark = try render(hostedHero(glass, withProgram: false, playing: true, glassBacking: true), name: "hero-noguide-\(name)")
-            let resume = try XCTUnwrap(dark.restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)), "Resume pill")
-            let text = try XCTUnwrap(dark.ink(in: CGRect(x: 960, y: 0, width: 960, height: resume.minY - 4)), "\(name) text")
+            let resume = try XCTUnwrap(dark.restingPillBounds(in: CGRect(x: 0, y: 0, width: 960, height: 520)), "Resume pill")
+            let text = try XCTUnwrap(dark.ink(in: CGRect(x: 0, y: 0, width: 960, height: resume.minY - 4)), "\(name) text")
             XCTAssertLessThan(text.height, glass.ui(25) * 1.3, "\(name): one 25 pt line, no 52 pt channel-name title")
             XCTAssertEqual(resume.minY - text.maxY, glass.ui(26), accuracy: glass.ui(25) * 0.5, "\(name): the line sits right over the buttons")
             // Over white the shade shows beside the text, and nothing is drawn far from it.
@@ -203,10 +203,10 @@ final class LiveTVGlassScreenHostedTests: XCTestCase {
     func testHeroIsSmallerAt4KThanAt1080p() throws {
         LiveTVGlassLayout.override = .hd1080
         let hd = try XCTUnwrap(render(hostedHero(.hd1080), name: "hero-compare-1080")
-            .restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
+            .restingPillBounds(in: CGRect(x: 0, y: 0, width: 960, height: 520)))
         LiveTVGlassLayout.override = .uhd4K
         let uhd = try XCTUnwrap(render(hostedHero(.uhd4K), name: "hero-compare-4K")
-            .restingPillBounds(in: CGRect(x: 960, y: 0, width: 960, height: 520)))
+            .restingPillBounds(in: CGRect(x: 0, y: 0, width: 960, height: 520)))
         XCTAssertEqual(uhd.height / hd.height, 0.9, accuracy: 0.03)
     }
 

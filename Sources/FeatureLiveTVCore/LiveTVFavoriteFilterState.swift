@@ -39,6 +39,9 @@ public final class LiveTVFavoriteFilterState {
     /// How many times the counts were made on the calling (main) actor rather than read from the background's result.
     @ObservationIgnored private(set) var mainActorCountPasses = 0
     @ObservationIgnored private var chipCounts: (key: ChipCountKey, counts: [String: Int])?
+    /// Each Smart Guide's channel count (by its tags), kept as the chip counts are: the Smart Guide list asks for every one on each
+    /// redraw, and counting the lineup each time made opening the list late.
+    @ObservationIgnored private var filterCounts: (key: ChipCountKey, counts: [[String]: Int])?
 
     private struct ChipCountKey: Equatable {
         let catalogRevision: Int
@@ -194,6 +197,7 @@ public final class LiveTVFavoriteFilterState {
         tagIndex = nil
         baseTagIndex = nil
         chipCounts = nil
+        filterCounts = nil
     }
 
     /// Installs the index a lineup build produced.
@@ -201,6 +205,7 @@ public final class LiveTVFavoriteFilterState {
         baseTagIndex = base
         tagIndex = base.addingGuideGenres(genresByPosition(in: channels))
         chipCounts = nil
+        filterCounts = nil
         tagIndexRevision &+= 1
     }
 
@@ -232,8 +237,17 @@ public final class LiveTVFavoriteFilterState {
         guard let baseTagIndex else { return true }
         tagIndex = baseTagIndex.addingGuideGenres(genresByPosition(in: channels))
         chipCounts = nil
+        filterCounts = nil
         tagIndexRevision &+= 1
         return true
+    }
+
+    /// Adds the votes of the listings just loaded, keeping every other channel's: the guide holds listings only for the rows
+    /// around the ones on screen, so replacing the votes with each load's would take a channel's genre away whenever its row
+    /// scrolled out, and a genre Smart Guide's channels would change with each load (and its rows reshuffle).
+    @discardableResult
+    func mergeGuideGenres(_ genres: [String: [String]], channels: [LiveTVPrototypeChannel]) -> Bool {
+        setGuideGenres(guideGenres.merging(genres) { _, loaded in loaded }, channels: channels)
     }
 
     private func genresByPosition(in channels: [LiveTVPrototypeChannel]) -> [Int: [String]] {
@@ -263,6 +277,20 @@ public final class LiveTVFavoriteFilterState {
                 .reduce(0) { $0 + (isEligible(channels[$1], tag.id) ? 1 : 0) }
         }
         return counts
+    }
+
+    /// The channels carrying every one of `tagIDs`, counted by `count` the first time and cached until the tag index, the
+    /// catalogue, the live members or the hidden set change.
+    func filterCount(
+        tagIDs: [String], live: LiveTVLiveTagMembers, hidden: Set<String>, catalogRevision: Int, count: () -> Int
+    ) -> Int {
+        let key = ChipCountKey(catalogRevision: catalogRevision, live: live, hidden: hidden)
+        if let cached = filterCounts, cached.key == key, let value = cached.counts[tagIDs] { return value }
+        let value = count()
+        var counts = filterCounts?.key == key ? filterCounts?.counts ?? [:] : [:]
+        counts[tagIDs] = value
+        filterCounts = (key, counts)
+        return value
     }
 
     /// Keeps counts computed in the background, unless the tag index changed meanwhile.

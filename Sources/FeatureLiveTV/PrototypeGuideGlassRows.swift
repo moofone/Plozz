@@ -68,6 +68,8 @@ struct PrototypeGuideGlassRowModel: Equatable {
     var viewportSeconds: TimeInterval { PrototypeLayout.viewportSeconds(for: width) }
     var isEventSlot: Bool { channel.eventSlot != nil }
     var isIdleEvent: Bool { channel.eventSlot?.isIdle == true }
+    /// The row's listings are being fetched (or not yet asked for): its gaps say nothing until they arrive.
+    var isAwaitingListings: Bool { !isIdleEvent && (gapState == .loading || gapState == .unrequested) }
 
     func x(_ date: Date) -> CGFloat {
         guard viewportSeconds > 0 else { return 0 }
@@ -752,7 +754,9 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             }
         case .gap:
             let words: LocalizedStringResource = model.isIdleEvent ? "No event" : "No guide information"
-            let text = model.text(words)
+            // Listings still on their way (a Smart Guide just chosen brings in rows not loaded yet): a quiet cell, not "No guide
+            // information" for the seconds before they arrive.
+            let text = model.isAwaitingListings ? "" : model.text(words)
             if title.text != text { title.text = text }
             loopTag?.isHidden = true
         }

@@ -65,6 +65,10 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
     }
     #if DEBUG
     private(set) var guideDocumentDecodesForTesting = 0
+    /// How many times `searchAccountPrograms` matched the lineup to a guide's stations.
+    private(set) var searchStationMatchesForTesting = 0
+    /// Rows put through the matcher by trusted-ID searches (`SearchStations.byChannel`).
+    private(set) var searchStationRowsMatchedForTesting = 0
     var guideSQLWorkForTesting: GuideSQLWorkForTesting {
         connection?.guideSQLWorkForTesting ?? .init()
     }
@@ -112,10 +116,113 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         var stations: LiveTVGuideStationIndex?
         /// Guide station → lineup channels for a search over `searchChannelsKey`'s channels.
         var searchChannels: [String: [LiveTVPrototypeChannel]]?
-        var searchChannelsKey: Int?
+        var searchChannelsKey: String?
     }
 
-    private var openedGuide: GuideMemo?
+    /// The guides opened last, one per source: a lineup read through two guides (an account's and an extra one) keeps both,
+    /// rather than each read evicting the other. A few at most; each is checked against the data version on use.
+    private var openedGuides: [String: GuideMemo] = [:]
+    private static let maximumOpenedGuides = 4
+
+    /// Guide station → lineup channels for one guide generation and one set of channels (`searchAccountPrograms`). A
+    /// generation's stations never change, so this outlives the opened guide, which any write to the cache invalidates.
+    private struct SearchStations {
+        let binding: String?
+        let generation: UUID
+        let channelsKey: String
+        let stations: [String: [LiveTVPrototypeChannel]]
+        /// Trusted-ID matching only, where each row is matched on its own: every row's stations by `searchChannelLine`, so a
+        /// lineup that gained or changed a few rows matches only those (the provider's lineup changes between launches).
+        var byChannel: [String: [String]]? = nil
+    }
+
+    /// `SearchStations` as kept on disk (`searchStationsURL`), sealed to the guide's binding, so the next launch reads the
+    /// stations rather than matching the lineup again. Beside the catalogue, not in it: nothing here is synced or published.
+    private struct StoredSearchStations: Codable {
+        let generation: UUID
+        let channelsKey: String
+        let stations: [String: [String]]
+        var byChannel: [String: [String]]? = nil
+    }
+
+    /// The saved per-row stations of `generation` (`SearchStations.byChannel`), whatever lineup they were matched for.
+    private func storedSearchStationsByChannel(sourceID: String, binding: String?, generation: UUID) -> [String: [String]]? {
+        guard let data = try? Data(contentsOf: searchStationsURL(sourceID: sourceID)),
+              let stored = try? open(data, as: StoredSearchStations.self, binding: binding),
+              stored.generation == generation else { return nil }
+        return stored.byChannel
+    }
+
+    private func searchStationsURL(sourceID: String) -> URL {
+        url.deletingPathExtension().appendingPathExtension("search-stations")
+            .appendingPathComponent(LiveTVIdentityDigest.hex(SHA256.hash(data: Data(sourceID.utf8))))
+    }
+
+    private func storedSearchStations(
+        sourceID: String, binding: String?, generation: UUID, channelsKey: String, channels: [LiveTVPrototypeChannel]
+    ) -> SearchStations? {
+        let file = searchStationsURL(sourceID: sourceID)
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        guard let stored = try? open(data, as: StoredSearchStations.self, binding: binding),
+              stored.generation == generation, stored.channelsKey == channelsKey else { return nil }
+        let byID = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var stations: [String: [LiveTVPrototypeChannel]] = [:]
+        stations.reserveCapacity(stored.stations.count)
+        for (station, ids) in stored.stations {
+            var readers: [LiveTVPrototypeChannel] = []
+            readers.reserveCapacity(ids.count)
+            for id in ids {
+                guard let channel = byID[id] else { return nil }
+                readers.append(channel)
+            }
+            stations[station] = readers
+        }
+        return SearchStations(
+            binding: binding, generation: generation, channelsKey: channelsKey, stations: stations, byChannel: stored.byChannel)
+    }
+
+    private func storeSearchStations(_ kept: SearchStations, sourceID: String) {
+        let file = searchStationsURL(sourceID: sourceID)
+        do {
+            let stored = StoredSearchStations(
+                generation: kept.generation, channelsKey: kept.channelsKey,
+                stations: kept.stations.mapValues { $0.map(\.id) }, byChannel: kept.byChannel)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try seal(stored, binding: kept.binding).write(to: file, options: .atomic)
+        } catch {
+            // Only the next launch's first search is slower: it matches the lineup again.
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// The lineup's identity for matching it to a guide's stations: the same channels in any order (callers pass a set's order),
+    /// the same across launches (unlike `Hasher`), so a match kept on disk is found again.
+    private static func searchChannelsKey(_ channels: [LiveTVPrototypeChannel], trustsGuideIDs: Bool) -> String {
+        // One line per channel, sorted and joined by the standard library: this runs for every search.
+        let lines = channels.map(searchChannelLine)
+        let text = (trustsGuideIDs ? "t\u{1E}" : "f\u{1E}") + lines.sorted().joined(separator: "\u{1E}")
+        return LiveTVIdentityDigest.hex(SHA256.hash(data: Data(text.utf8)))
+    }
+    /// Everything the matcher reads of a row, so two rows with the same line are matched to the same stations.
+    private static func searchChannelLine(_ channel: LiveTVPrototypeChannel) -> String {
+        channel.id + "\u{1F}" + (channel.guideID ?? "\u{0}") + "\u{1F}" + (channel.guideName ?? "\u{0}") + "\u{1F}"
+            + channel.name + "\u{1F}" + channel.category + "\u{1F}" + (channel.groups?.joined(separator: "\u{1D}") ?? "\u{0}")
+            + "\u{1F}" + (channel.language ?? "\u{0}") + "\u{1F}" + (channel.country ?? "\u{0}")
+    }
+    private var searchStationMaps: [String: SearchStations] = [:]
+
+    private func keepOpenedGuide(_ memo: GuideMemo?, sourceID: String) {
+        if memo != nil, openedGuides[sourceID] == nil, openedGuides.count >= Self.maximumOpenedGuides {
+            openedGuides.removeAll()
+        }
+        openedGuides[sourceID] = memo
+    }
+
+    private func forgetOpenedGuides() {
+        openedGuides.removeAll()
+        searchStationMaps.removeAll()
+    }
 
     private struct GuideDocument: Codable {
         let guide: LiveTVGuideImport?
@@ -155,7 +262,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         do {
             try connection?.close()
             connection = nil
-            openedGuide = nil
+            forgetOpenedGuides()
             portableRevisionState = nil
             portableRevision = UUID()
         } catch {
@@ -670,7 +777,8 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             try writeSourceBinding(nil, kind: "guide", sourceID: sourceID, database: db)
             try db.checkFileIdentity()
         }
-        openedGuide = nil
+        forgetOpenedGuides()
+        try? FileManager.default.removeItem(at: searchStationsURL(sourceID: sourceID))
     }
 
     /// XML parser calls the sink synchronously inside this actor's transaction.
@@ -758,7 +866,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             try writeSourceBinding(binding, kind: "guide", sourceID: sourceID, database: db)
             try db.checkFileIdentity()
         }
-        openedGuide = nil
+        forgetOpenedGuides()
         guard let result else { throw LiveTVCacheError.invalidRecord }
         // A source may finish loading after sync already attempted its pending
         // mappings. Retry from the durable journal, not from a stale importer.
@@ -775,7 +883,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         let key = try guideMemoKey(sourceID: sourceID, binding: binding, database: db)
         // Metadata alone is linearized at the version sample; there is no second SQL
         // snapshot to reconcile. The programme read checks eligibility again.
-        if let openedGuide, openedGuide.key == key {
+        if let openedGuide = openedGuides[sourceID], openedGuide.key == key {
             try db.checkFileIdentity()
             return openedGuide.document.reusableState
         }
@@ -802,7 +910,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
     private func readGuideSnapshot<T>(
         key: GuideMemoKey, database db: LiveTVCacheConnection, _ body: (inout GuideMemo?) throws -> T
     ) throws -> T {
-        openedGuide = nil
+        keepOpenedGuide(nil, sourceID: key.sourceID)
         var candidate: GuideMemo?
         let result = try db.readTransaction {
             if let document = try readGuideDocument(sourceID: key.sourceID, binding: key.binding, database: db) {
@@ -815,7 +923,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         let version = try db.dataVersion()
         try db.checkFileIdentity()
         try Task.checkCancellation()
-        if version == key.dataVersion { openedGuide = candidate }
+        if version == key.dataVersion { keepOpenedGuide(candidate, sourceID: key.sourceID) }
         return result
     }
 
@@ -839,7 +947,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             )
             try db.checkFileIdentity()
         }
-        openedGuide = nil
+        forgetOpenedGuides()
     }
 
     /// The committed guide's stations (names and icons) for change detection; nil when no guide is indexed for the source.
@@ -973,7 +1081,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
     private func readGuideMemo<T>(
         key: GuideMemoKey, database db: LiveTVCacheConnection, _ read: (inout GuideMemo?) throws -> T
     ) throws -> T {
-        if let memo = openedGuide, memo.key == key {
+        if let memo = openedGuides[key.sourceID], memo.key == key {
             var candidate: GuideMemo? = memo
             #if DEBUG
             let beforeSnapshot = beforeMemoProgrammeSnapshotForTesting
@@ -989,7 +1097,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             try Task.checkCancellation()
             if version == key.dataVersion {
                 let result = try speculative.get()
-                openedGuide = candidate
+                keepOpenedGuide(candidate, sourceID: key.sourceID)
                 return result
             }
             let changedKey = GuideMemoKey(
@@ -1074,7 +1182,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         let scope = scoped
             ? "AND EXISTS(SELECT 1 FROM search_scope a WHERE a.channel=p.channel AND (a.source=p.source OR a.source=''))"
             : ""
-        let pageLimit = min(max(1, limit), 500)
+        let pageLimit = min(max(1, limit), LiveTVProgramSearchResults.maximumLimit)
         let window: [LiveTVCacheValue] = [
             .real(range.end.timeIntervalSince1970), .real(range.start.timeIntervalSince1970), .integer(pageLimit)
         ]
@@ -1121,7 +1229,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             throw LiveTVCacheError.invalidRange
         }
         let tokens = LiveTVProgramSearchMatcher(query).tokens
-        let pageLimit = min(max(0, limit), 500)
+        let pageLimit = min(max(0, limit), LiveTVProgramSearchResults.maximumLimit)
         let binding = try sourceBinding(kind: "guide", sourceID: sourceID, url: sourceURL)
         if !tokens.isEmpty, !channels.isEmpty, pageLimit > 0 {
             try await ensureProgramText(sourceID: sourceID, binding: binding)
@@ -1130,15 +1238,17 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         try db.checkFileIdentity()
         let key = try guideMemoKey(sourceID: sourceID, binding: binding, database: db)
         let table = Self.programTextTable(sourceID)
-        var channelsHasher = Hasher()
-        channelsHasher.combine(trustsGuideIDs)
-        for channel in channels {
-            channelsHasher.combine(channel.id)
-            channelsHasher.combine(channel.guideID)
-            channelsHasher.combine(channel.guideName)
-            channelsHasher.combine(channel.name)
+        let channelsKey = Self.searchChannelsKey(channels, trustsGuideIDs: trustsGuideIDs)
+        let kept = searchStationMaps[sourceID]
+        if kept?.binding != binding || kept?.generation != generation || kept?.channelsKey != channelsKey,
+           !tokens.isEmpty, !channels.isEmpty,
+           let stored = storedSearchStations(
+               sourceID: sourceID, binding: binding, generation: generation, channelsKey: channelsKey, channels: channels) {
+            searchStationMaps[sourceID] = stored
         }
-        let channelsKey = channelsHasher.finalize()
+        var matchedStations: SearchStations?
+        // Kept even when the search itself is then cancelled (a newer keystroke): the match holds for this generation.
+        defer { if let matchedStations { storeSearchStations(matchedStations, sourceID: sourceID) } }
         func read(_ memo: inout GuideMemo?) throws -> [LiveTVPrototypeProgram] {
             guard let document = memo?.document, let state = document.reusableState,
                   state.generation == generation, let guide = document.guide,
@@ -1147,6 +1257,11 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
             }
             guard !tokens.isEmpty, !channels.isEmpty, pageLimit > 0,
                   try Self.tableExists(table, database: db) else { return [] }
+            if let kept = searchStationMaps[sourceID], kept.binding == binding, kept.generation == generation,
+               kept.channelsKey == channelsKey {
+                memo?.searchChannels = kept.stations
+                memo?.searchChannelsKey = channelsKey
+            }
             if memo?.searchChannelsKey != channelsKey || memo?.searchChannels == nil {
                 if trustsGuideIDs, memo?.spellings == nil {
                     memo?.spellings = LiveTVGuideMatcher.spellings(of: guide.guideChannels)
@@ -1154,13 +1269,50 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
                 if trustsGuideIDs, memo?.stations == nil {
                     memo?.stations = LiveTVGuideStationIndex(guideChannels: guide.guideChannels)
                 }
-                let matches = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: sourceURL)).match(
-                    channels: channels, guideChannels: guide.guideChannels, trustsGuideIDs: trustsGuideIDs,
-                    spellings: trustsGuideIDs ? memo?.spellings : nil,
-                    stations: trustsGuideIDs ? memo?.stations : nil
-                )
-                memo?.searchChannels = Self.searchStations(matches, trustsGuideIDs: trustsGuideIDs)
+                let matcher = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: sourceURL))
+                let matches: [String: [LiveTVPrototypeChannel]]
+                var byChannel: [String: [String]]?
+                if trustsGuideIDs {
+                    // Each row is matched on its own here: reuse every row already matched for this generation.
+                    var known = kept.flatMap { $0.binding == binding && $0.generation == generation ? $0.byChannel : nil }
+                        ?? storedSearchStationsByChannel(sourceID: sourceID, binding: binding, generation: generation) ?? [:]
+                    let lines = channels.map(Self.searchChannelLine)
+                    let missing = zip(channels, lines).filter { known[$0.1] == nil }
+                    if !missing.isEmpty {
+                        let found = matcher.match(
+                            channels: missing.map(\.0), guideChannels: guide.guideChannels, trustsGuideIDs: true,
+                            spellings: memo?.spellings, stations: memo?.stations)
+                        var own: [String: [String]] = [:]
+                        for (station, readers) in found { for reader in readers { own[reader.id, default: []].append(station) } }
+                        for (channel, line) in missing { known[line] = (own[channel.id] ?? []).sorted() }
+                    }
+                    var rebuilt: [String: [LiveTVPrototypeChannel]] = [:]
+                    var current: [String: [String]] = [:]
+                    current.reserveCapacity(lines.count)
+                    for (channel, line) in zip(channels, lines) {
+                        let ids = known[line] ?? []
+                        current[line] = ids
+                        for id in ids { rebuilt[id, default: []].append(channel) }
+                    }
+                    matches = rebuilt
+                    byChannel = current
+                    #if DEBUG
+                    searchStationRowsMatchedForTesting += missing.count
+                    #endif
+                } else {
+                    matches = matcher.match(channels: channels, guideChannels: guide.guideChannels, trustsGuideIDs: false)
+                }
+                let stations = Self.searchStations(matches, trustsGuideIDs: trustsGuideIDs)
+                memo?.searchChannels = stations
                 memo?.searchChannelsKey = channelsKey
+                #if DEBUG
+                searchStationMatchesForTesting += 1
+                #endif
+                let kept = SearchStations(
+                    binding: binding, generation: generation, channelsKey: channelsKey, stations: stations,
+                    byChannel: byChannel)
+                searchStationMaps[sourceID] = kept
+                matchedStations = kept
             }
             let stations = memo?.searchChannels ?? [:]
             var names: [LiveTVPrototypeProgram] = []
@@ -1173,6 +1325,8 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
                 // stops at a bounded scan rather than reading the whole guide.
                 var offset = 0
                 var found = 0
+                // Names alone fill the page: no details-only match would be returned.
+                if !isName, names.count >= pageLimit { break }
                 while found < pageLimit, offset < 16_384 {
                     try Task.checkCancellation()
                     let rows = try db.rows("""

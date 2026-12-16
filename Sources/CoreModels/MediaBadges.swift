@@ -88,6 +88,17 @@ public struct MediaBadge: Hashable, Sendable, Identifiable {
         self.detail = detail
     }
 
+    /// A Live TV provider's name tag (`HD`, `1080p`, `EN`, `CA`…) drawn as the detail pages draw a title's badges: a picture
+    /// size is the filled resolution badge, a language the outlined audio badge, anything else (a country, `60fps`) a spec badge.
+    public static func channelTag(_ label: String, isLanguage: Bool = false) -> MediaBadge {  // l10n:content — provider tag, never translated
+        if isLanguage { return MediaBadge(label, style: .audio) }
+        return MediaBadge(label, style: channelResolutionTags.contains(label.uppercased()) ? .prominent : .spec)
+    }
+
+    private static let channelResolutionTags: Set<String> = [
+        "8K", "4K", "UHD", "2160P", "1440P", "FHD", "1080P", "1080I", "HD", "720P", "SD", "576P", "576I", "480P", "480I",
+    ]
+
     /// A spoken/described form combining the label with any trailing detail
     /// (e.g. `Dolby Digital+ 5.1`).
     public var accessibilityText: String {  // l10n:content — composed from brand/spec labels, never translated

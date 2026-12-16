@@ -64,6 +64,8 @@ final class LiveTVGuideIdleFadeController {
 
 /// The guide's fade for inactivity: slow out so the picture eases forward, quick back so the waking press feels answered.
 /// Reduce Motion changes it at once.
+/// Fully transparent: UIKit takes focus from the invisible guide's cells (anything under about 1% opacity), and its glass still
+/// shows through at any opacity that would keep it. The screen gives focus back when the guide wakes.
 struct LiveTVGuideIdleFadeOpacity: ViewModifier {
     let isFaded: Bool
     let reduceMotion: Bool
