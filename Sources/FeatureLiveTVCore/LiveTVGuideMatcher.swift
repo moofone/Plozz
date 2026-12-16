@@ -354,6 +354,7 @@ public struct LiveTVGuideMatcher: Sendable {
         var titles: [String: Set<URL>] = [:]
         var brands: [String: Set<URL>] = [:]
         var affiliates: [String: [URL: Set<String>]] = [:]
+        var regional = LiveTVRegionalArtwork()
         var declaredBrands: [URL: Set<String>] = [:]
         for (id, url) in icons {
             let stem = LiveTVGuideStationIndex.stem(of: id)
@@ -371,10 +372,15 @@ public struct LiveTVGuideMatcher: Sendable {
                 declaredBrands[url, default: []].insert(key)
             }
             for name in names[id] ?? [] {
+                if country == "CA" { regional.addCanadianLabel(name, icon: url) }
                 guard let sign = LiveTVCallSignData.callSign(inDisplayName: name),
                       let open = name.firstIndex(where: { $0 == "(" || $0 == "[" }),
                       let label = LiveTVGuideStationIndex.key(of: String(name[..<open])),
                       let network = LiveTVCallSignData.networks[label] else { continue }
+                if country == "US", sign.full == sign.base,
+                   LiveTVCallSignData.callSign(ofStationID: stem.name.lowercased())?.full == sign.full {
+                    regional.addAffiliate(network: network, sign: sign.full, icon: url)
+                }
                 affiliates[country + network, default: [:]][url, default: []].insert(sign.base)
             }
         }
@@ -389,12 +395,21 @@ public struct LiveTVGuideMatcher: Sendable {
             }
             guard row.eventSlot == nil, row.symbol != "radio", !label.contains("#") else { continue }
             let facts = LiveTVGuideStationIndex.RowFacts(name: label, groups: row.categories)
-            guard !facts.shifted, !facts.repeatsGroupWord, facts.words.count >= 2,
-                  !facts.words.dropFirst(2).contains(where: { $0.first?.isNumber == true }),
+            guard !facts.shifted, !facts.repeatsGroupWord, facts.words.count >= 2 else { continue }
+            if country == "CA", let icon = regional.canadianIcon(for: label) {
+                result[row.id] = icon
+                continue
+            }
+            guard !facts.words.dropFirst(2).contains(where: { $0.first?.isNumber == true }),
                   !facts.words.contains(where: LiveTVGuideStationData.genericCategoryWords.contains),
                   let network = LiveTVCallSignData.networks[facts.words[0]],
                   let number = Int(facts.words[1]), (1...99).contains(number),
                   LiveTVCallSignData.networks(inWords: facts.words).count == 1 else { continue }
+            if country == "US", let sign = facts.callSign, sign.full == sign.base,
+               let local = regional.affiliateIcon(network: network, sign: sign.full) {
+                result[row.id] = local
+                continue
+            }
             let key = country + network
             guard let urls = brands[key], urls.count == 1, let icon = urls.first,
                   let signs = affiliates[key]?[icon], signs.count >= 2 else { continue }
