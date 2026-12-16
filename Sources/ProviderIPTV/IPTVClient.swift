@@ -19,7 +19,9 @@ struct IPTVStreamDelivery: Sendable {
 
 actor IPTVClient: ApplicationStorageParticipant {
     private static let playlistCatalogScope = "playlist-v5"
-    private var cachedLineup: (stamp: LiveLineupStamp, entries: [IPTVLineupEntry])?
+    private var cachedLineup: (
+        stamp: LiveLineupStamp, entries: [IPTVLineupEntry], channels: [ServerLiveTVChannel]?
+    )?
     private var cachedGuideLineup: SavedGuideLineup?
     nonisolated let credential: IPTVCredential
     let portalPool: IPTVPortalPool
@@ -1159,7 +1161,11 @@ actor IPTVClient: ApplicationStorageParticipant {
     }
 
     private func committedLiveChannels() throws -> [ServerLiveTVChannel] {
-        try liveLineup().enumerated().map { index, entry in
+        // Validate the existing revision/data-version snapshot before reusing the
+        // public projection, including commits from another catalogue connection.
+        let entries = try liveLineup()
+        if let channels = cachedLineup?.channels { return channels }
+        let channels = entries.enumerated().map { index, entry in
             ServerLiveTVChannel(
                 id: entry.id, name: entry.title,
                 number: entry.channelNumber.map(String.init) ?? String(index + 1),
@@ -1167,6 +1173,8 @@ actor IPTVClient: ApplicationStorageParticipant {
                 guideID: entry.guideID, guideName: entry.guideName, guideCountry: entry.guideCountry
             )
         }
+        cachedLineup?.channels = channels
+        return channels
     }
 
     /// The live lineup in catalogue order. Opening every sealed record costs seconds on a
@@ -1192,7 +1200,11 @@ actor IPTVClient: ApplicationStorageParticipant {
             } catch { PlozzLog.networking.error("IPTV lineup copy could not be saved") }
         }
         try Task.checkCancellation()
-        if stamp.revision != nil { cachedLineup = (stamp, read.entries) }
+        if stamp.revision == nil {
+            cachedLineup = nil
+        } else if cachedLineup?.stamp != stamp {
+            cachedLineup = (stamp, read.entries, nil)
+        }
         return read.entries
     }
 

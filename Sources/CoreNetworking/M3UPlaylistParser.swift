@@ -154,7 +154,9 @@ public struct M3UPlaylistParser: Sendable {
         private let parser: M3UPlaylistParser
         private let indexesCatalog: Bool
         private var catalogEntries: [CatalogEntry] = []
-        private var lineBuffer = Data()
+        // Avoid Foundation Data mutation for every byte of large imports.
+        // The existing line cap and separator state remain unchanged.
+        private var lineBuffer: [UInt8] = []
         private var lineByteCount = 0
         private var previousByte: UInt8 = 0
         private var penultimateByte: UInt8 = 0
@@ -262,8 +264,8 @@ public struct M3UPlaylistParser: Sendable {
                 pendingHeaders.removeAll()
                 return
             }
-            guard let rawLine = String(data: lineBuffer, encoding: .utf8)
-                ?? String(data: lineBuffer, encoding: .isoLatin1) else {
+            guard let rawLine = String(bytes: lineBuffer, encoding: .utf8)
+                ?? String(bytes: lineBuffer, encoding: .isoLatin1) else {
                 throw LiveTVSourceImportError.invalidPlaylist
             }
             for line in rawLine.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {

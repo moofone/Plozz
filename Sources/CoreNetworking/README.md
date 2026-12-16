@@ -164,6 +164,66 @@ paths, fractional channel numbers, provider-specific catch-up templates and
 time shifts, Kodi inputstream/DRM properties, and browser-based stream extraction
 are not enabled by accepting M3U metadata.
 
+### Frozen public-provider coverage and measurement
+
+`IPTVPublicPlaylistTests` includes an offline, bundled corpus derived from 2,190
+Pluto US, Plex US, Samsung TV Plus US, Roku and Tubi entries. See the
+[fixture provenance](../../Tests/ProviderIPTVTests/Fixtures/PublicPlaylists/README.md).
+Every URL is synthetic; raw captures and access tokens stay outside Git.
+Independent expected records check names, IDs, numbers, stream/logo addresses,
+groups, guide declarations and retained attributes—not just channel counts.
+Data, String, drained catalogue chunks, BOM/newline variants and account-to-guide
+imports are covered. Missing bundled fixtures fail rather than skip.
+
+The line accumulator uses capped native byte storage to avoid a Foundation
+`Data` mutation for every byte. UTF-8/Latin-1 decoding, split Unicode separators,
+line/input limits, cancellation checkpoints and stream value semantics remain
+unchanged. Storage regression tests explicitly cover copied partial streams,
+Latin-1 and line-cap recovery; the existing parser suite covers malformed input,
+HLS rejection, header scope and cancellation.
+
+For comparable complete-workload measurements, use the
+[performance lab](../../docs/performance-lab.md):
+
+```sh
+python3 tools/performance.py run --platform tvOS --sim-id <owned-UUID> \
+  --scenario m3u-public-playlists
+```
+
+Each mode parses all five fixtures ten times per sample: 21,900 records and
+8,334,660 bytes. Loading fixtures and preparing 16-KiB catalogue chunks happen
+outside timing. One warm-up precedes five retained wall/CPU/resident-memory
+samples, with completion assertions. This measures in-memory parser work, not
+network transfer, SQLite import, XMLTV matching or playback. Array capacity can
+round above the logical 64-KiB-plus-separator line cap; whole-process resident
+snapshots are not allocation or leak measurements. No additional I/O or altered
+cancellation frequency is introduced.
+
+The bundled M3U corpus does not represent XtremeQ, Xtream JSON responses or
+unknown future formats. It cannot establish stream availability or universal
+provider support.
+
+`IPTVPrivateCorpusTests` separately validates an authorized private Xtream JSON
+capture without contacting its provider. Opt in with an ignored
+`.build/iptv-private-corpus.json` containing a `directory` path outside the
+checkout. That directory must be mode 0700 and its input files mode 0600.
+It contains the six standard category/catalog JSON responses, a `capture.json`
+manifest (`artifacts` with `file`, `bytes`, `sha256`, `records`), and independent
+`expected-live.json`, `expected-movies.json`, `expected-series.json` oracles.
+Each oracle has `sourceRecords`, `excludedRecords`, and `records` with `id`,
+`nativeID`, `name`, nullable `guideID`/`container`, and `tags`. Derive those
+expectations independently from the source and documented import policy, not
+by exporting the production parser's results.
+
+The test compares every streamed JSON object with Foundation's independent
+whole-document decoder at two chunk sizes, replays the original category/catalog
+bytes through the production importer using synthetic login credentials, and
+checks the reopened catalogue against the external oracle. Existing low-grade
+copy exclusions must be accounted for explicitly. Failures print counts, not
+private values. Original authentication responses are never replayed; media,
+artwork and guide retrieval are not exercised. Keep captures, derived oracles
+and validation databases outside Git; never add them to package resources.
+
 `GoogleDrivePlaylistURL` maps Google's HTTPS file viewer/share links (`/file/d/`,
 including `/file/u/<account>/d/`, and `/open?id=`) and legacy `/uc?id=` downloads
 to `drive.usercontent.google.com/download`. Account import, authentication,

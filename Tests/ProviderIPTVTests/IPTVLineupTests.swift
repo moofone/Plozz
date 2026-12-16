@@ -105,6 +105,44 @@ final class IPTVLineupTests: XCTestCase {
         XCTAssertEqual(try catalog.state("live-revision"), revision)
     }
 
+    func testChannelProjectionInvalidatesForChangedSameAndMissingRevision() async throws {
+        for revisionMode in ["changed", "same", "missing"] {
+            let (reader, writer, _) = try await guideLookupFixture()
+            let savedRevision = try XCTUnwrap(writer.state("live-revision"))
+            let before = try await reader.cachedLiveTVCatalog()
+            XCTAssertEqual(before?.channels.map(\.name), ["Original"])
+            let cached = try await reader.cachedLiveTVCatalog()
+            XCTAssertEqual(cached?.channels, before?.channels)
+
+            var replacement = live("live:1", title: "Replacement", number: 42)
+            replacement.item.tags = ["New group"]
+            replacement.item.posterURL = URL(string: "https://fixture.test/replacement.png")
+            replacement.guideID = "replacement.guide"
+            replacement.guideName = "Replacement guide"
+            replacement.guideCountry = "GB"
+            try writer.execute("BEGIN IMMEDIATE")
+            try writer.insert(replacement)
+            if revisionMode == "same" { try writer.setState("live-revision", savedRevision) }
+            if revisionMode == "missing" { try writer.execute("DELETE FROM state WHERE key = 'live-revision'") }
+            try writer.execute("COMMIT")
+
+            let latest = try await reader.cachedLiveTVCatalog()
+            let expected = ServerLiveTVChannel(
+                id: "live:1", name: "Replacement", number: "42", imageURL: replacement.item.posterURL,
+                groups: ["New group"], guideID: "replacement.guide", guideName: "Replacement guide", guideCountry: "GB"
+            )
+            XCTAssertEqual(latest?.channels, [expected])
+            XCTAssertEqual(before?.channels.map(\.name), ["Original"], "Previously returned values stay immutable")
+            var callerCopy = try XCTUnwrap(latest?.channels)
+            callerCopy.removeAll()
+            let again = try await reader.cachedLiveTVCatalog()
+            XCTAssertEqual(again?.channels, [expected], "Caller mutation must not corrupt the cache")
+            try replace(library: "live", with: [], in: writer)
+            let empty = try await reader.cachedLiveTVCatalog()
+            XCTAssertEqual(empty?.channels, [], "Removing every channel must discard the cached projection")
+        }
+    }
+
     func testGuideLookupInvalidatesOnExternalCommitEvenAtSameRevisionAndCount() async throws {
         let (reader, writer, original) = try await guideLookupFixture()
         let savedRevision = try XCTUnwrap(writer.state("live-revision"))
