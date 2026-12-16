@@ -34,7 +34,7 @@ struct PrototypeNativeSearch<Results: View>: UIViewControllerRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var searchPlaceholder: String {
-        String(localized: "Search channels", locale: locale) // l10n:content — UIKit String boundary, recomputed from the live SwiftUI locale
+        String(localized: "Channels and programs", locale: locale) // l10n:content — UIKit String boundary, recomputed from the live SwiftUI locale
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -133,6 +133,7 @@ struct PrototypeNativeSearch<Results: View>: UIViewControllerRepresentable {
         func requestClose() {
             guard parent.isPresented, !isClosing, !isDismantled, let search else { return }
             isClosing = true
+            TVBackConsumption.consume()
             search.fadeOut { [weak self] in
                 guard let self, !self.isDismantled, let navigation = self.navigation, let base = self.base else { return }
                 // UISearchContainer owns the search presentation. Pop its owner;
@@ -205,8 +206,9 @@ final class PrototypeSearchController: UISearchController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        // Fade the actual presented view, not the SwiftUI representable behind it.
-        UIView.animate(withDuration: fadeDuration, delay: fadeDuration, options: [.curveEaseInOut, .beginFromCurrentState]) {
+        // Fade the actual presented view, not the SwiftUI representable behind it. At once: the guide has already gone, so a
+        // pause would show the bare page between them.
+        UIView.animate(withDuration: fadeDuration, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
             self.view.alpha = 1
         }
     }
@@ -219,7 +221,7 @@ final class PrototypeSearchController: UISearchController {
 
     @objc func closeFromRemote() {
         guard viewIfLoaded?.window != nil, !isBeingDismissed else { return }
-        close?()
+        TVBackConsumption.closePanel("search") { close?() }
     }
 
     override var preferredFocusEnvironments: [any UIFocusEnvironment] {

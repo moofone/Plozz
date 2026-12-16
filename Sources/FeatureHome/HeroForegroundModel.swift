@@ -65,7 +65,7 @@ struct HeroForegroundModel: Equatable {
 
     /// One visible hero action pill's *visuals* only.
     struct Pill: Equatable {
-        enum Kind: Equatable { case play, request, downloadStatus, moreInfo, watchlist, next }
+        enum Kind: Equatable { case play, upgrade, request, downloadStatus, moreInfo, watchlist, next }
         let kind: Kind
         /// Trailing text label (e.g. "Play", "Request", "Requested", the remaining
         /// time "20m", or the download "83%"), or `nil` for an icon-only pill.
@@ -221,6 +221,9 @@ enum HeroForegroundModelBuilder {
                 progress: nil,
                 localizedTitle: title
             )
+        case .upgrade:
+            let action = MediaItemAction.searchForUpgrade
+            return .init(kind: .upgrade, text: nil, systemImage: action.systemImage, progress: nil, localizedTitle: action.title)
         case .request:
             return HeroForegroundModel.Pill(
                 kind: .request,

@@ -58,6 +58,10 @@ struct SeerConnectionsContent: View {
     @State private var statusRetryID = UUID()
 
     var body: some View {
+        connections.modifier(SeerRequestSettings(seer: seer))
+    }
+
+    @ViewBuilder private var connections: some View {
         if let message = seer.storageFailure {
             Text(message).foregroundStyle(.red)
         }
@@ -102,7 +106,6 @@ struct SeerConnectionsContent: View {
             }
             .onChange(of: seer.activeProfileID) { adding = false; editing = nil }
             .task(id: [seer.connectionRevision, statusRetryID]) { await seer.refreshStatus() }
-            .modifier(SeerRequestSettings(seer: seer))
         }
     }
 }
@@ -116,6 +119,8 @@ private struct SeerRequestSettings: ViewModifier {
     @State private var loadedRevision: UUID?
     @State private var error: LocalizedStringResource?
     @State private var retry = UUID()
+    @State private var qualityCatalog: MediaRequestQualityCatalog?
+    @State private var tvQualityCatalog: MediaRequestQualityCatalog?
 
     func body(content: Content) -> some View {
         let state = seer.profileConnections
@@ -145,7 +150,18 @@ private struct SeerRequestSettings: ViewModifier {
                 self.error = "Couldn’t load request options."
             }
         }
-        if showAccount || failed || error != nil || hasChoices(connection, loaded) {
+        .task(id: revision) {
+            guard editingID == nil, !state.connections.isEmpty else { return }
+            async let movieCatalog = seer.requestQualityCatalog(for: "movie")
+            async let tvCatalog = seer.requestQualityCatalog(for: "tv")
+            let (loadedMovie, loadedTV) = await (movieCatalog, tvCatalog)
+            guard !Task.isCancelled, revision == seer.connectionRevision else { return }
+            qualityCatalog = loadedMovie
+            tvQualityCatalog = loadedTV
+        }
+        let showDefaults = editingID == nil && !state.connections.isEmpty
+        if showAccount || failed || error != nil || hasChoices(connection, loaded) ||
+            (showDefaults && (showsMovieVideoDefaultRow || showsTVVideoDefaultRow || seer.requestAudioDefault != .bestAvailable || (qualityCatalog?.audioChoices(for: seer.requestVideoDefault).count ?? 0) > 1)) {
             SettingsSectionGroup("Requests") {
                 if showAccount {
                     let value = state.offersChoice ? Text("Ask each time") :
@@ -175,6 +191,28 @@ private struct SeerRequestSettings: ViewModifier {
                     Text(error ?? "Couldn’t load all request options.").foregroundStyle(.red)
                     Button("Try again") { retry = UUID() }.settingsActionRow()
                 }
+                if showDefaults {
+                    videoDefaultRow
+                    tvVideoDefaultRow
+                    if showsMovieVideoDefaultRow || showsTVVideoDefaultRow {
+                        Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
+                            .font(.footnote).plozzForeground(.secondary)
+                    }
+                    audioDefaultRow
+                }
+            }
+        }
+        if editingID == nil, let profileID = seer.upgradeSettingsProfileID {
+            ArrUpgradeSettings(seer: seer, profileID: profileID).id(profileID)
+            if seer.profileConnections.connections.isEmpty,
+               ArrManager.allCases.contains(where: { seer.upgradeAddress(for: $0) != nil }) {
+                SettingsSectionGroup("Upgrade Comparison") {
+                    videoDefaultPicker(choices: MediaRequestVideo.allCases, upgradeProfileID: profileID)
+                    tvVideoDefaultPicker(choices: MediaRequestVideo.allCases, upgradeProfileID: profileID)
+                    Text("Choose a resolution to compare with your files. This does not change the manager’s quality profile.")
+                        .font(.footnote).plozzForeground(.secondary)
+                    if let error { Text(error).foregroundStyle(.red) }
+                }
             }
         }
     }
@@ -189,7 +227,7 @@ private struct SeerRequestSettings: ViewModifier {
     }
 
     @ViewBuilder private func rows(for connection: SeerAccountConnection, isTV: Bool,
-                                   options: SeerRequestOptions, revision: UUID) -> some View {
+                                   options: SeerRequestChoices, revision: UUID) -> some View {
         let defaults = seer.profileConnections.requestDefaults(for: connection, isTV: isTV)
         let qualityTitle: LocalizedStringResource = isTV ? "TV quality" : "Movie quality"
         if options.showsServer(defaults) {
@@ -206,6 +244,86 @@ private struct SeerRequestSettings: ViewModifier {
         if options.showsQuality(defaults) {
             menu(qualityTitle, selection: defaults.quality, options: options.profiles) { quality in
                 save(.init(server: defaults.server, quality: quality), connection: connection, isTV: isTV, revision: revision)
+            }
+        }
+    }
+
+    private var shownMovieVideoChoices: [MediaRequestVideo] {
+        let current = seer.requestVideoDefault
+        let choices = qualityCatalog?.videoChoices ?? [.bestAvailable]
+        return choices.contains(current) ? choices : choices + [current]
+    }
+
+    private var shownTVVideoChoices: [MediaRequestVideo] {
+        let current = seer.requestTVVideoDefault
+        let choices = tvQualityCatalog?.videoChoices ?? [.bestAvailable]
+        return choices.contains(current) ? choices : choices + [current]
+    }
+
+    private var showsMovieVideoDefaultRow: Bool { shownMovieVideoChoices.count > 1 }
+    private var showsTVVideoDefaultRow: Bool { shownTVVideoChoices.count > 1 }
+
+    /// The audio movie requests ask for by default. Shown when Radarr has a
+    /// profile for a specific format, or to undo a saved default.
+    @ViewBuilder
+    private var audioDefaultRow: some View {
+        let current = seer.requestAudioDefault
+        let choices = qualityCatalog.map { $0.audioChoices(for: $0.normalized(seer.requestVideoDefault)) }
+            ?? [.bestAvailable]
+        let shown = choices.contains(current) ? choices : choices + [current]
+        if shown.count > 1 {
+            SettingsMenuRow(title: "Movie audio", value: current.displayTitle) {
+                Picker("Movie audio", selection: Binding(
+                    get: { current },
+                    set: { audio in
+                        do {
+                            try seer.setRequestAudioDefault(audio)
+                            error = nil
+                        } catch { self.error = "Couldn’t save the Seerr preferences." }
+                    }
+                )) {
+                    ForEach(shown) { audio in
+                        audio.displayTitle.tag(audio)
+                    }
+                }
+            }
+            Text("Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it.")
+                .font(.footnote).plozzForeground(.secondary)
+        }
+    }
+
+    /// The resolution movie requests ask for by default. Shown when
+    /// Radarr has a profile for another resolution, or to undo a saved default.
+    @ViewBuilder
+    private var videoDefaultRow: some View {
+        if showsMovieVideoDefaultRow {
+            videoDefaultPicker(choices: shownMovieVideoChoices)
+        }
+    }
+
+    /// The resolution TV requests ask for by default. Shown when
+    /// Sonarr has a profile for another resolution, or to undo a saved default.
+    @ViewBuilder
+    private var tvVideoDefaultRow: some View {
+        if showsTVVideoDefaultRow {
+            tvVideoDefaultPicker(choices: shownTVVideoChoices)
+        }
+    }
+
+    private func videoDefaultPicker(choices: [MediaRequestVideo], upgradeProfileID: String? = nil) -> some View {
+        SettingsMenuRow(title: "Movie video", value: seer.requestVideoDefault.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo)) {
+            Picker("Movie video", selection: Binding(
+                get: { seer.requestVideoDefault },
+                set: { video in
+                    do {
+                        try seer.setRequestVideoDefault(video, upgradeProfileID: upgradeProfileID)
+                        error = nil
+                    } catch { self.error = "Couldn’t save the Seerr preferences." }
+                }
+            )) {
+                ForEach(choices) { video in
+                    video.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo).tag(video)
+                }
             }
         }
     }
@@ -236,6 +354,24 @@ private struct SeerRequestSettings: ViewModifier {
         }
     }
 
+    private func tvVideoDefaultPicker(choices: [MediaRequestVideo], upgradeProfileID: String? = nil) -> some View {
+        SettingsMenuRow(title: "TV video", value: seer.requestTVVideoDefault.displayTitle(defaultVideo: tvQualityCatalog?.bestAvailableVideo)) {
+            Picker("TV video", selection: Binding(
+                get: { seer.requestTVVideoDefault },
+                set: { video in
+                    do {
+                        try seer.setRequestTVVideoDefault(video, upgradeProfileID: upgradeProfileID)
+                        error = nil
+                    } catch { self.error = "Couldn’t save the Seerr preferences." }
+                }
+            )) {
+                ForEach(choices) { video in
+                    video.displayTitle(defaultVideo: tvQualityCatalog?.bestAvailableVideo).tag(video)
+                }
+            }
+        }
+    }
+
     private func save(_ defaults: SeerRequestDefaults, connection: SeerAccountConnection, isTV: Bool, revision: UUID) {
         let previous = seer.profileConnections.requestDefaults(for: connection, isTV: isTV)
         guard defaults != previous else { return }
@@ -250,7 +386,7 @@ private struct SeerRequestSettings: ViewModifier {
     }
 }
 
-private extension SeerRequestOptions {
+private extension SeerRequestChoices {
     func showsServer(_ defaults: SeerRequestDefaults) -> Bool {
         if case .fixed = defaults.server { return true }
         return servers.count > 1 || (defaults.server == .ask && (failed || servers.isEmpty))

@@ -3,8 +3,12 @@ import FeatureLiveTVCore
 import SwiftUI
 
 #if os(tvOS)
+/// What the tvOS search looks in; each answers as a guide. `all` is the default: the channels that air a programme the search
+/// names within the chosen time (`LiveTVSearchGuide`), then the channels whose name matches, so a spoken request ("find
+/// channels with hockey", "smurfs now") answers without choosing first. `channels` is only the name matches; `programs` only
+/// the channels airing a match.
 enum PrototypeSearchScope {
-    case channels, programs
+    case all, channels, programs
 }
 #endif
 
@@ -458,6 +462,53 @@ struct PrototypeSearchRowHost<Content: View>: UIViewControllerRepresentable {
     ) -> CGSize? {
         guard let width = proposal.width else { return nil }
         return uiViewController.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height))
+    }
+}
+#endif
+
+#if os(tvOS)
+/// The channels a search names, as buttons that tune: the top of the All results. A long list shows its first rows and
+/// offers the full guide of matches.
+struct PrototypeChannelSearchResults: View {
+    let channels: [LiveTVPrototypeChannel]
+    let model: LiveTVPrototypeModel
+    let watch: (LiveTVPrototypeChannel) -> Void
+    let showAll: () -> Void
+    static let limit = 8
+
+    var body: some View {
+        if !channels.isEmpty {
+            SettingsSectionGroup("Channels") {
+                ForEach(channels.prefix(Self.limit)) { channel in
+                    Button { watch(channel) } label: {
+                        HStack(spacing: PrototypeLayout.gap) {
+                            PrototypeStationMark(channel: channel, size: 44)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(channel.name).font(.headline)
+                                if let program = model.currentProgram(for: channel.id) {
+                                    Text(program.title).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                    .accessibilityIdentifier("live-tv-search-channel-\(channel.id)")
+                }
+                if channels.count > Self.limit {
+                    Button(action: showAll) {
+                        Text(
+                            "Show all \(channels.count) channels in the guide",
+                            comment: "Search results action that opens the Live TV guide filtered to every matching channel, not just the matches previewed here."
+                        )
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(SettingsFocusButtonStyle(size: .contained))
+                    .accessibilityIdentifier("live-tv-search-show-all-channels")
+                }
+            }
+        }
     }
 }
 #endif

@@ -305,6 +305,8 @@ public final class PlayerViewModel {
         get { controls.controlBar.discVideosOpen }
         set { controls.controlBar.discVideosOpen = newValue }
     }
+    /// The kind of the title being played, for choosing a sound profile. `nil` until known.
+    public var currentItemKind: MediaItemKind? { request?.item.kind ?? initialPlaybackItem?.kind }
     public var hasDiscVideos: Bool {
         if case .networkDisc = request?.playbackSource { return true }
         return false
@@ -644,6 +646,7 @@ public final class PlayerViewModel {
     }
     @ObservationIgnored private var nowPlaying: VideoNowPlayingCoordinator?
     private let systemVideoAdmission: (@MainActor (MediaItem) -> Bool)?
+    @ObservationIgnored private var recordedPlayedStreamFacts: (itemID: String, facts: PlayedStreamFacts)?
     @ObservationIgnored var streamingSessionMaintenance = StreamingSessionMaintenance()
     @ObservationIgnored private var systemResumeTask: Task<Void, Never>?
     @ObservationIgnored private var isInBackground = false
@@ -1228,6 +1231,7 @@ public final class PlayerViewModel {
     }
 
     private func applyEngineProbedSourceFacts(_ facts: EngineProbedSourceFacts) {
+        recordPlayedStreamFacts(facts)
         let previous = effectiveDynamicRange
         effectiveDynamicRange = effectiveDynamicRange.applyingEngineProbe(facts)
         if previous != effectiveDynamicRange, let onDemandVeil, !onDemandVeil.isExiting {
@@ -1242,6 +1246,20 @@ public final class PlayerViewModel {
                 + "generation=\(dynamicRangeLoadGeneration) subtitlesHDR=\(isHDR)"
         )
         diagnosticsToken = UUID()
+    }
+
+    /// A provider whose source does not describe its files keeps what the engine read from this one, so the title
+    /// shows its real resolution, range and audio next time. Only the original file counts, never a conversion.
+    private func recordPlayedStreamFacts(_ facts: EngineProbedSourceFacts) {
+        guard let recorder = provider as? any PlayedStreamFactsRecording,
+              let request, !request.isTranscoding,
+              request.item.kind == .movie || request.item.kind == .episode,
+              let played = PlayedStreamFacts(engine: facts, audioTracks: engine.audioTracks),
+              recordedPlayedStreamFacts?.itemID != request.item.id
+                || recordedPlayedStreamFacts?.facts != played else { return }
+        let itemID = request.item.id
+        recordedPlayedStreamFacts = (itemID, played)
+        Task(priority: .utility) { await recorder.recordPlayedStreamFacts(played, itemID: itemID) }
     }
 
     /// Called when the active engine reports a clean playthrough to the end of the
@@ -3451,6 +3469,58 @@ public final class PlayerViewModel {
     /// to populate the playback diagnostics overlay.
     public var sourceMetadata: MediaSourceMetadata? { request?.sourceMetadata }
 
+    /// Builds a live quality snapshot for the currently playing stream without
+    /// requiring the Playback Diagnostics HUD to be toggled on.
+    public func livePlaybackQualitySnapshot(
+        for item: MediaItem,
+        version: MediaVersion? = nil
+    ) -> PlaybackQualitySnapshot {
+        var observedBitrateBps: Int?
+        if let declared = currentStreamDetails.declaredBitrate, declared.isFinite, declared > 0 {
+            observedBitrateBps = Int(declared.rounded())
+        } else if deliveryMode != .plozzigen,
+                  let event = diagnosticsPlayer?.currentItem?.accessLog()?.events.last {
+            if event.indicatedBitrate.isFinite, event.indicatedBitrate > 0 {
+                observedBitrateBps = Int(event.indicatedBitrate.rounded())
+            } else if event.indicatedAverageBitrate.isFinite, event.indicatedAverageBitrate > 0 {
+                observedBitrateBps = Int(event.indicatedAverageBitrate.rounded())
+            } else if event.observedBitrate.isFinite, event.observedBitrate > 0 {
+                observedBitrateBps = Int(event.observedBitrate.rounded())
+            }
+        }
+
+        let activeMetadata: MediaSourceMetadata? = {
+            if let sourceMetadata { return sourceMetadata }
+            let streamMeta = currentStreamDetails.metadata
+            if streamMeta.video != nil || streamMeta.audio != nil || streamMeta.bitrate != nil {
+                return streamMeta
+            }
+            return nil
+        }()
+
+        var snapshot = PlaybackQualitySnapshot.from(
+            item: item,
+            version: version,
+            sourceMetadata: activeMetadata,
+            probedFacts: engineProbedFacts,
+            liveTelemetry: engineLiveTelemetry,
+            observedBitrateBps: observedBitrateBps
+        )
+
+        if snapshot.width == nil || snapshot.height == nil {
+            if let size = diagnosticsPlayer?.currentItem?.presentationSize,
+               size.width.isFinite, size.height.isFinite,
+               size.width > 0, size.height > 0 {
+                snapshot.width = snapshot.width ?? Int(size.width.rounded())
+                snapshot.height = snapshot.height ?? Int(size.height.rounded())
+            } else if snapshot.height == nil, let decodedHeight = engine.decodedVideoHeight, decodedHeight > 0 {
+                snapshot.height = decodedHeight
+            }
+        }
+
+        return snapshot
+    }
+
     /// Which backend (Plex / Jellyfin) resolved the active playback.
     public var sourceProvider: ProviderKind? { request?.sourceProvider }
     public var serverName: String? { request?.serverName }
@@ -3620,6 +3690,16 @@ public final class PlayerViewModel {
             }
         }
         subtitleController.selectSubtitleOption(id: id, userInitiated: userInitiated)
+        // A pick made while a rendition restart is in flight must survive it: the
+        // pending snapshot was taken before the pick and would otherwise reapply
+        // the older choice (or Off) once the replacement stream is ready.
+        if userInitiated, phase == .loading, streamingTrackSnapshot != nil {
+            if id == PlayerTrackOption.offID {
+                streamingTrackSnapshot?.primary = nil
+            } else if let chosen = subtitleController.subtitleTrack(id: id) {
+                streamingTrackSnapshot?.primary = chosen
+            }
+        }
     }
 
     // MARK: - Dual (secondary) subtitle

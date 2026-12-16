@@ -63,8 +63,39 @@ public struct SeerProfileConnections: Codable, Hashable, Sendable {
     public var configured = false
     /// Device-local, unauthenticated setup progress; never a request destination.
     public var setupServer: SeerServerIdentity?
+    /// ``MediaRequestAudio`` raw value Request asks for by default. Kept as a
+    /// string so a format this build doesn't know never fails the whole load.
+    public var requestAudio: String?
+    /// ``MediaRequestVideo`` raw value Request asks for by default (movies, and TV fallback
+    /// when `requestTVVideo` is unset), kept as a string for the same reason.
+    public var requestVideo: String?
+    /// ``MediaRequestVideo`` raw value Request asks for by default for TV shows/episodes.
+    /// Falls back to `requestVideo` when unset so existing profiles keep their saved choice.
+    public var requestTVVideo: String?
 
     public init() {}
+
+    /// The default audio for movie requests; Best Available when unset.
+    public var requestAudioDefault: MediaRequestAudio {
+        requestAudio.flatMap(MediaRequestAudio.init(rawValue:)) ?? .bestAvailable
+    }
+
+    /// The default resolution for movie requests; Best Available when unset.
+    public var requestVideoDefault: MediaRequestVideo {
+        requestVideo.flatMap(MediaRequestVideo.init(rawValue:)) ?? .bestAvailable
+    }
+
+    /// The default resolution for TV requests; falls back to `requestVideoDefault` when unset.
+    public var requestTVVideoDefault: MediaRequestVideo {
+        requestTVVideo.flatMap(MediaRequestVideo.init(rawValue:)) ?? requestVideoDefault
+    }
+
+    public func requestVideoDefault(for kind: MediaItemKind) -> MediaRequestVideo {
+        switch kind {
+        case .episode, .series, .season: requestTVVideoDefault
+        default: requestVideoDefault
+        }
+    }
 
     public var selected: SeerAccountConnection? {
         let id = rememberLastUsed ? lastSuccessfulID ?? defaultID : defaultID

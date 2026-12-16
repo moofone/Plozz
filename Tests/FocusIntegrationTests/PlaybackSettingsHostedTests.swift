@@ -86,9 +86,10 @@ final class PlaybackSettingsHostedTests: XCTestCase {
         let zoomValue = try visibleText(in: window, attachment: nil, crop: zoomFrame)
         XCTAssertTrue(zoomValue.localizedCaseInsensitiveContains("Normal"), zoomValue)
         XCTAssertTrue(initial.contains("Auto-hide controls"), initial)
+        XCTAssertTrue(initial.contains("Show and hide controls by tapping the remote"), initial)
         XCTAssertTrue(initial.contains("Player tabs"), initial)
         XCTAssertFalse(initial.contains("Chapters"), initial)
-        XCTAssertEqual(nativeFocusItems(in: window).count, 3)
+        XCTAssertEqual(nativeFocusItems(in: window).count, 4)
         playback.settings.videoZoom.television = .init(mode: .custom, customPercent: 117)
         try await Task.sleep(for: .milliseconds(350))
         let custom = try visibleText(in: window, attachment: nil)
@@ -715,15 +716,15 @@ final class PlaybackSettingsHostedTests: XCTestCase {
             selection.includedIDs = included
             try await Task.sleep(for: .milliseconds(200))
             let text = try visibleText(in: window, attachment: "settings-library-sources-\(included.count)")
-            XCTAssertTrue(text.contains("Libraries"), text)
+            XCTAssertTrue(text.contains("Sources"), text)
             let visibleNames = Array(fixtures.filter { included.contains($0.0) }.prefix(3)).map(\.1)
             for (_, name, _) in fixtures {
                 XCTAssertEqual(text.contains(name), visibleNames.contains(name), text)
             }
             XCTAssertEqual(text.replacingOccurrences(of: " ", with: "").contains("+2more"),
                            included.count == 5, text)
-            XCTAssertEqual(text.contains("Choose what to watch"), included.isEmpty, text)
-            XCTAssertEqual(rootRenders, initialRenders, "Source selection must update only the Libraries row.")
+            XCTAssertEqual(text.contains("No sources yet"), included.isEmpty, text)
+            XCTAssertEqual(rootRenders, initialRenders, "Source selection must update only the Sources row.")
         }
     }
 

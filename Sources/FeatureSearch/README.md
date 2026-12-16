@@ -150,10 +150,10 @@ catalog query. Recheck the public SDK before claiming full Siri AI support.
   either choice can be combined with **Hide watched**. Leaving during that lookup does not advance
   pagination. Returning to a mounted Search retains its loaded rails while
   library matches refresh; ownership is not persisted as a shortcut.
-- **Publish one ranked list per search.** Libraries, studio credits and permitted
-  discovery run concurrently. Search stays loading until it can rank their
-  combined matches; a slow source can delay the first cards, but cannot reorder
-  them after they appear. On-device title and studio lookups skip the network
+- **Preview exact playable titles.** Libraries, studio credits and permitted
+  discovery run concurrently. If the combined ranking is still pending 120 ms
+  after an account finishes, Search can show its exact movie or series matches
+  once. The final combined ranking can reorder those cards. On-device title and studio lookups skip the network
   debounce. Season availability badges can update in place without moving cards.
   A same-query refresh keeps the previous list unless access is revoked; stale
   responses cannot replace a newer query.

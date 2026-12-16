@@ -137,6 +137,9 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// Reuse explicit version choices across episodes, independently of whether the picker is shown.
     public var rememberVersionPerSeries: Bool
 
+    /// Concurrent post-play better-version discovery and separate Movie vs TV quality targets.
+    public var betterVersions: BetterVersionPreferences
+
     /// Whether finishing/resuming/marking a title converges your watch state on
     /// **every** server that holds it (the default), or only the server you
     /// actually watched on. ON (default) preserves today's cross-server fan-out;
@@ -283,6 +286,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         streaming: StreamingQualitySettings = .default,
         versionSelectionMode: PlaybackVersionSelectionMode? = nil,
         rememberVersionPerSeries: Bool = true,
+        betterVersions: BetterVersionPreferences = .default,
         externalPlayer: ExternalPlayerSettings = .init()
     ) {
         self.skipIntros = skipIntros
@@ -335,6 +339,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.streaming = streaming
         self.versionSelectionMode = versionSelectionMode
         self.rememberVersionPerSeries = rememberVersionPerSeries
+        self.betterVersions = betterVersions
         self.externalPlayer = externalPlayer
     }
 
@@ -497,6 +502,7 @@ public extension PlaybackSettings {
         case externalPlayer
         case versionSelectionMode
         case rememberVersionPerSeries
+        case betterVersions
         case syncWatchAcrossServers
         case trackerOnlyWatchHistory
         case seekWithoutPausing
@@ -624,6 +630,9 @@ public extension PlaybackSettings {
         self.rememberVersionPerSeries =
             (try? container.decodeIfPresent(Bool.self, forKey: .rememberVersionPerSeries))
             ?? defaults.rememberVersionPerSeries
+        self.betterVersions =
+            (try? container.decodeIfPresent(BetterVersionPreferences.self, forKey: .betterVersions))
+            ?? defaults.betterVersions
         self.syncWatchAcrossServers =
             (try? container.decodeIfPresent(Bool.self, forKey: .syncWatchAcrossServers))
             .flatMap { $0 } ?? defaults.syncWatchAcrossServers
@@ -741,6 +750,7 @@ public extension PlaybackSettings {
         try container.encode(streaming, forKey: .streaming)
         try container.encodeIfPresent(versionSelectionMode, forKey: .versionSelectionMode)
         try container.encode(rememberVersionPerSeries, forKey: .rememberVersionPerSeries)
+        try container.encode(betterVersions, forKey: .betterVersions)
         try container.encode(syncWatchAcrossServers, forKey: .syncWatchAcrossServers)
         try container.encode(trackerOnlyWatchHistory, forKey: .trackerOnlyWatchHistory)
         try container.encode(seekWithoutPausing, forKey: .seekWithoutPausing)

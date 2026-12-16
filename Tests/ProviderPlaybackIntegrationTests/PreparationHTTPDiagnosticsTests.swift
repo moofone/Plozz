@@ -40,7 +40,16 @@ final class PreparationHTTPDiagnosticsTests: XCTestCase {
             }
             let requests = await server.requests
             XCTAssertEqual(requests.filter { $0.target.contains("/PlaybackInfo") }.count, 1)
-            XCTAssertTrue(requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty })
+            for request in requests {
+                let embyInventory = kind == .emby && request.target.contains("/PlaybackInfo")
+                XCTAssertEqual(request.method, embyInventory ? "POST" : "GET")
+                if embyInventory {
+                    let flags = try JSONDecoder().decode([String: Bool].self, from: request.body)
+                    XCTAssertEqual(flags, ["IsPlayback": false, "AutoOpenLiveStream": false])
+                } else {
+                    XCTAssertTrue(request.body.isEmpty)
+                }
+            }
         }
     }
 
@@ -113,6 +122,8 @@ final class PreparationHTTPDiagnosticsTests: XCTestCase {
             case "/System/Info/Public": return .json(#"{"Id":"\#(serverID)"}"#)
             case "/Users/private-user/Items/private-item":
                 return .json(#"{"Id":"private-item","Name":"private-title","Type":"Movie"}"#)
+            case "/Users/private-user/Items":
+                return .json(#"{"Items":[{"Id":"private-item","Name":"private-title","Type":"Movie"}]}"#)
             case "/Items/private-item/PlaybackInfo": return inventory
             default: return .json("{}", status: 404)
             }

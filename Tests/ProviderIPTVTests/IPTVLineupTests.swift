@@ -27,7 +27,6 @@ final class IPTVLineupTests: XCTestCase {
         full.guideID = "news.se"
         full.guideName = "Nyheter"
         full.guideCountry = "SE"
-        full.replay = .xtream(LiveTVReplayAvailability(retentionDays: 2, xtreamTimeZoneID: "Europe/Stockholm")!, hls: false)
         return [IPTVLineupEntry(full), IPTVLineupEntry(live("live:2", title: ""))]
     }
 
@@ -45,36 +44,13 @@ final class IPTVLineupTests: XCTestCase {
         XCTAssertEqual(IPTVLineupEntry.decode(try XCTUnwrap(IPTVLineupEntry.encode([]))), [])
     }
 
-    func testLegacyLineupRestoresWithoutInventingArchiveSupport() throws {
-        let entry = IPTVLineupEntry(live("live:1"))
-        var legacy = try XCTUnwrap(IPTVLineupEntry.encode([entry]))
-        legacy[0] = 1
-        legacy.removeLast(8) // v1 ended immediately after the tag list.
-        let saved = try XCTUnwrap(IPTVLineupEntry.decode(legacy))
-        XCTAssertEqual(saved, [entry])
-        XCTAssertNil(saved.first?.replayAvailability)
-    }
-
-    func testXtreamArchiveRequiresUsablePanelTimeAndHonorsHLSOnlyOutput() throws {
-        let object: IPTVObject = ["stream_id": .number(8), "tv_archive": .number(1), "tv_archive_duration": .text("5")]
-        XCTAssertNil(try IPTVMapping.listEntry(object, library: "live").replay)
-        XCTAssertNil(try IPTVMapping.listEntry(object, library: "live", archiveTimeZone: "not-a-zone").replay)
-        let record = try IPTVMapping.listEntry(object, library: "live", archiveTimeZone: "UTC", outputFormats: ["m3u8"])
-        guard case .xtream(let policy, true) = record.replay else { return XCTFail("Expected HLS-only archive.") }
-        XCTAssertEqual(policy.retentionDays, 5)
-        XCTAssertNil(try IPTVMapping.listEntry(object, library: "movies", archiveTimeZone: "UTC").replay)
-        var malformed = object
-        malformed["tv_archive_duration"] = .boolean(true)
-        XCTAssertNil(try IPTVMapping.listEntry(malformed, library: "live", archiveTimeZone: "UTC").replay)
-    }
-
     func testDamagedLineupIsRejectedRatherThanPartlyRead() throws {
         let data = try XCTUnwrap(IPTVLineupEntry.encode(entries()))
         XCTAssertNil(IPTVLineupEntry.decode(Data()))
         XCTAssertNil(IPTVLineupEntry.decode(data.dropLast()))
         XCTAssertNil(IPTVLineupEntry.decode(data + [0]))
         var otherVersion = data
-        otherVersion[otherVersion.startIndex] = 0xff
+        otherVersion[otherVersion.startIndex] = 2
         XCTAssertNil(IPTVLineupEntry.decode(otherVersion))
         var inflatedCount = data
         inflatedCount.replaceSubrange(1..<5, with: [0xFE, 0xFF, 0xFF, 0xFF])
@@ -127,6 +103,44 @@ final class IPTVLineupTests: XCTestCase {
 
         XCTAssertEqual(try catalog.lineup(token: "one"), entries())
         XCTAssertEqual(try catalog.state("live-revision"), revision)
+    }
+
+    func testChannelProjectionInvalidatesForChangedSameAndMissingRevision() async throws {
+        for revisionMode in ["changed", "same", "missing"] {
+            let (reader, writer, _) = try await guideLookupFixture()
+            let savedRevision = try XCTUnwrap(writer.state("live-revision"))
+            let before = try await reader.cachedLiveTVCatalog()
+            XCTAssertEqual(before?.channels.map(\.name), ["Original"])
+            let cached = try await reader.cachedLiveTVCatalog()
+            XCTAssertEqual(cached?.channels, before?.channels)
+
+            var replacement = live("live:1", title: "Replacement", number: 42)
+            replacement.item.tags = ["New group"]
+            replacement.item.posterURL = URL(string: "https://fixture.test/replacement.png")
+            replacement.guideID = "replacement.guide"
+            replacement.guideName = "Replacement guide"
+            replacement.guideCountry = "GB"
+            try writer.execute("BEGIN IMMEDIATE")
+            try writer.insert(replacement)
+            if revisionMode == "same" { try writer.setState("live-revision", savedRevision) }
+            if revisionMode == "missing" { try writer.execute("DELETE FROM state WHERE key = 'live-revision'") }
+            try writer.execute("COMMIT")
+
+            let latest = try await reader.cachedLiveTVCatalog()
+            let expected = ServerLiveTVChannel(
+                id: "live:1", name: "Replacement", number: "42", imageURL: replacement.item.posterURL,
+                groups: ["New group"], guideID: "replacement.guide", guideName: "Replacement guide", guideCountry: "GB"
+            )
+            XCTAssertEqual(latest?.channels, [expected])
+            XCTAssertEqual(before?.channels.map(\.name), ["Original"], "Previously returned values stay immutable")
+            var callerCopy = try XCTUnwrap(latest?.channels)
+            callerCopy.removeAll()
+            let again = try await reader.cachedLiveTVCatalog()
+            XCTAssertEqual(again?.channels, [expected], "Caller mutation must not corrupt the cache")
+            try replace(library: "live", with: [], in: writer)
+            let empty = try await reader.cachedLiveTVCatalog()
+            XCTAssertEqual(empty?.channels, [], "Removing every channel must discard the cached projection")
+        }
     }
 
     func testGuideLookupInvalidatesOnExternalCommitEvenAtSameRevisionAndCount() async throws {

@@ -199,6 +199,49 @@ live identity are rechecked before a request is sent. Profile or credential
 changes invalidate pending authentication, selection, and request results.
 Results from another destination must not become availability overrides for
 the server currently being browsed.
+
+The following request presets were adapted from [moofone/Plozz#26](https://github.com/moofone/Plozz/pull/26),
+merged as `0864f5ed6b3a5f97b4856db58ec750aeba63edc3` (moofone).
+
+Request options are explicit. `requestDestinations(for:)` lists the non-4K
+Radarr or Sonarr servers, their quality profiles and root folders only for an
+account whose fresh `/auth/me` permissions include Admin, Manage Requests or
+Advanced Requests. `request(_:seasons:identity:options:)` sends the chosen
+server, profile and folder instead of the account defaults; the permission is
+checked again before sending. Options carry the Seerr server identity they came
+from and are refused for any other server; a request never falls back to the
+default quality after one was chosen. Quality and language rules, such as
+"1080p or better, prefer French", belong in the Radarr/Sonarr profile.
+Requests without options keep the behavior above.
+
+Movie requests can ask for one audio format (`MediaRequestAudio`). Each format
+maps by name to a quality profile on the default Radarr server (a profile named
+for both Atmos and TrueHD counts as Atmos); Best Available sends no profile.
+A chosen format without a matching profile fails the request rather than
+downloading other audio. The default is stored per Plozz profile and a pick
+lasts for one title; explicit options win, and TV requests ignore audio.
+`requestAudioState(for:)` reports the open request's format from its
+`profileId`. `switchToBestAvailable(_:)` moves that request to the default
+profile with `PUT /request/{id}`, which Seerr allows only while the request is
+pending: an approved request has already reached Radarr, so Plozz names its
+format but offers no switch.
+
+Movie and series requests can also ask for a resolution (`MediaRequestVideo`:
+4K, 1080p or 720p), which maps by name to a profile on the default Radarr or
+Sonarr server ("4K", "2160p", "UHD" and "Ultra-HD" count as 4K; a name
+with two resolutions counts as none); the menu calls them "Up to 4K" and so on,
+since such a profile takes the best release up to that resolution.
+`MediaRequestQualityCatalog` resolves a resolution and audio pair to one profile
+named for both. When the default profile's first word is a family shared by
+other profiles ("Plozz Best", "Plozz 4K", "Plozz Best · Atmos"), only that
+family counts, so the admin's profiles win over built-ins such as "Ultra-HD";
+without a family every profile counts. Best Available sends no profile. Its
+resolution is the default profile's, so the menu leaves that resolution out, and
+an audio format is a profile at it or one naming no resolution. A missing pair
+fails the request instead of downloading another quality. Defaults and
+one-title picks work like audio. 4K comes from a profile on the regular server;
+Seerr's separate 4K servers (`is4k`) stay unused.
+
 Upcoming uses the selected connection's server-bound request identity for both
 loading and cache ownership, including after changing an API-key request user.
 It validates the personal request list before fetching title details, then reads
@@ -212,6 +255,34 @@ uncertain result after sending one still triggers a refresh.
 It includes pending and approved personal movie and TV requests, deduplicating
 season requests by media type and TMDB ID. Title details may omit `mediaType`;
 the requested endpoint supplies it, while an explicit conflicting type is rejected.
+
+## Upgrade searches for existing files
+
+Under **Settings → Seerr → Upgrade Searches**, an authorized non-Kids profile
+can save a separate Radarr or Sonarr base address and API key. These keys give
+that profile direct access to the configured manager. They are per profile,
+kept in this device’s Keychain, never transferred or inferred from a Seerr
+connection. Use HTTPS, especially outside a trusted LAN. Saving a connection
+makes no network request.
+
+On Apple TV, **Request Better Version** sits beside Play/Resume on Home and
+movie/episode/series details when an owned file is known to fall short of the
+profile’s request-quality preference and no known accessible copy meets it.
+It is also available in eligible item menus. Series Play/Resume compares the
+actual episode it will play. A generic or unknown Best Available target and
+missing file metadata do not imply a mismatch. If Seerr isn’t connected, set a
+video comparison preference under **Upgrade Comparison** after saving a manager.
+
+Radarr must match the movie’s TMDB ID; Sonarr must match the parent
+series’ TVDB ID and the exact episode’s TVDB ID and season/episode number.
+Both paths require one unambiguous existing record with a file. No title or
+series-wide search, add, or profile/monitoring change is made. Only the resolved
+movie or episode ID goes into the manager’s v3 command, using its existing
+upgrade policy, not the comparison preference. A queued search is not a
+promise of a replacement. If delivery is uncertain, check the manager rather
+than immediately retrying. The client suppresses simultaneous submissions and
+repeats within a minute of an accepted or unconfirmed command on that manager. The upgrade
+search never creates, retries or updates a Seerr request.
 
 ## Device transfer
 

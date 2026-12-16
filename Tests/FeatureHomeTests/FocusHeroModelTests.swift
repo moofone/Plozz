@@ -126,7 +126,8 @@ final class FocusHeroModelTests: XCTestCase {
         let loading = [resume, watchlist, latest]
         model.seed(from: loading)
         XCTAssertEqual(model.resolvedActiveRowID(in: loading), resume.id)
-        XCTAssertNil(model.subject, "A ready lower row must not choose the starting title or scroll position.")
+        XCTAssertEqual(model.subject?.item?.id, "first")
+        XCTAssertEqual(model.details?.item?.id, "first")
 
         let resumeReady = [row("continue", ["resume"]), watchlist, latest]
         model.seed(from: resumeReady)

@@ -253,7 +253,8 @@ struct PlozziOSPlayerControlsOverlay: View {
                 scheduleAutoHide()
             }
         }
-        .onChange(of: controlsVisible) { _, visible in
+        .onChange(of: controlsVisible, initial: true) { _, visible in
+            viewModel.controls.controlBarVisible = visible
             if !visible { viewModel.controls.timelineClock.isEnabled = false }
         }
         .onChange(of: isCardOpen) { _, _ in cardOpenChanged() }
@@ -302,6 +303,7 @@ struct PlozziOSPlayerControlsOverlay: View {
             scrubPreviewCoordinator?.clear()
             viewModel.controls.isScrubbing = false
             viewModel.controls.timelineClock.isEnabled = false
+            viewModel.controls.controlBarVisible = false
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
@@ -335,6 +337,9 @@ struct PlozziOSPlayerControlsOverlay: View {
         .onChange(of: allowsAutoHide) { scheduleAutoHide(after: .playPause) }
         .onChange(of: viewModel.controls.diagnosticsEnabled) { _, enabled in
             if enabled { cancelAutoHide() } else { scheduleAutoHide() }
+        }
+        .onChange(of: viewModel.controls.betterVersions.isDialogPresented) { _, presented in
+            if presented { cancelAutoHide() } else { scheduleAutoHide() }
         }
         .onChange(of: versionsPresented) { _, presented in
             if presented { cancelAutoHide() } else { scheduleAutoHide() }
@@ -470,6 +475,7 @@ struct PlozziOSPlayerControlsOverlay: View {
         viewModel.controls.upNextCard.isPresenting && viewModel.controls.upNextCard.info != nil
             && !isCardOpen && !nativeMenuPresented && presentedSheet == nil
             && !versionsPresented && !isScrubbing && !isPlayingElsewhere
+            && !viewModel.controls.betterVersions.isDialogPresented
     }
 
     private func toggleControls() {
@@ -486,6 +492,7 @@ struct PlozziOSPlayerControlsOverlay: View {
     private var keyboardShortcutsEnabled: Bool {
         !isPlayingElsewhere && presentedSheet == nil && !nativeMenuPresented
             && !versionsPresented && !isCardOpen && !isScrubbing
+            && !viewModel.controls.betterVersions.isDialogPresented
             && scenePhase == .active
     }
 
@@ -620,6 +627,7 @@ struct PlozziOSPlayerControlsOverlay: View {
               !versionsPresented,
               !nativeMenuPresented,
               !viewModel.controls.diagnosticsEnabled,
+              !viewModel.controls.betterVersions.isDialogPresented,
               !isScrubbing,
               !isCardOpen,
               !touchGestures.isActive
@@ -987,19 +995,33 @@ struct PlozziOSPlayerTransport<PlaybackControls: View>: View {
 
     private var trackControlGroup: some View {
         let item = viewModel.currentPlaybackItem
-        return PlayerMoreMenuButton(
-            model: viewModel.controls,
-            availability: .init(
-                maximumSpeed: viewModel.maximumPlaybackSpeed, video: supportsVideoZoom,
-                quality: viewModel.streamingQualityAvailable ? viewModel.streamingOptions?.quality : nil,
-                qualitySupport: viewModel.streamingQualitySupport,
-                versions: hasVersions, disc: .init(player: viewModel)
-            ),
-            presentation: menuPresentation,
-            layout: .init(size: availableSize),
-            actions: menuActions(for: item)
-        )
-        .accessibilityIdentifier("player-track-controls")
+        return HStack(spacing: 8) {
+            if viewModel.controls.betterVersions.isAvailable {
+                Button {
+                    viewModel.controls.betterVersions.openDialog()
+                    onInteraction()
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.headline)
+                }
+                .buttonStyle(PlayerGlassCircleButtonStyle(diameter: 44))
+                .accessibilityLabel("Better Version")
+                .accessibilityIdentifier("player-better-version")
+            }
+            PlayerMoreMenuButton(
+                model: viewModel.controls,
+                availability: .init(
+                    maximumSpeed: viewModel.maximumPlaybackSpeed, video: supportsVideoZoom,
+                    quality: viewModel.streamingQualityAvailable ? viewModel.streamingOptions?.quality : nil,
+                    qualitySupport: viewModel.streamingQualitySupport,
+                    versions: hasVersions, disc: .init(player: viewModel)
+                ),
+                presentation: menuPresentation,
+                layout: .init(size: availableSize),
+                actions: menuActions(for: item)
+            )
+            .accessibilityIdentifier("player-track-controls")
+        }
     }
 
     private func menuActions(for item: MediaItem?) -> PlayerMoreMenuActions {

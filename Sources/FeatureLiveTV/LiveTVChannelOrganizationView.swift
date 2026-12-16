@@ -34,7 +34,7 @@ struct LiveTVChannelOrganizationView: View {
                     LiveTVHiddenChannelManagementView(model: model, canMutate: canMutate)
                 } label: {
                     SettingsDisclosureLabel {
-                        Label("Hidden channels", systemImage: "eye.slash")
+                        Label("Hidden Channels", systemImage: "eye.slash")
                     } value: {
                         Text(model.hiddenChannelEntries.count, format: .number)
                     }
@@ -286,7 +286,7 @@ struct LiveTVHiddenChannelManagementView: View {
     @FocusState private var focusedControl: LiveTVHiddenChannelControl?
 
     var body: some View {
-        LiveTVSettingsPage(title: "Hidden channels") {
+        LiveTVSettingsPage(title: "Hidden Channels") {
             LiveTVOrganizationFailure(model: model)
             SettingsSectionGroup {
                 TextField("Find a hidden channel", text: $query).autocorrectionDisabled()
@@ -312,7 +312,7 @@ struct LiveTVHiddenChannelManagementView: View {
             .focusSection()
             #endif
             if model.hiddenChannelEntries.isEmpty {
-                ContentUnavailableView("No hidden channels", systemImage: "eye")
+                ContentUnavailableView("No Hidden Channels", systemImage: "eye")
             }
             LazyVStack(spacing: 12) {
                 ForEach(model.hiddenChannelEntries.filter {

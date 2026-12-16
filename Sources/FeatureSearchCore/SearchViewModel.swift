@@ -148,6 +148,24 @@ public final class SearchViewModel {
         var searchedAccounts: [ResolvedAccount] = []
         var libraryError: AppError?
         let scope = LibraryMatchScope(accountIDs: Set(accounts.map(\.account.id)), disabledKeys: keys)
+        // Coalesce quick responses into one ranking. If another server stalls,
+        // show exact playable titles once, without attaching unverified index sources.
+        let previews = AsyncStream<[MediaItem]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { previews.continuation.finish() }
+        async let _: Void = { @MainActor [self] in
+            for await items in previews.stream {
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                guard isCurrent(), case .loading = titleState else { return }
+                let sections = SearchSection.rankedSections(
+                    library: SearchDeduplicator.deduplicate(items), discovery: [], query: searchQuery, limit: limit
+                )
+                guard !sections.isEmpty else { return }
+                loadedQuery = requested
+                loadedLibraryKeys = keys
+                titleState = .loaded(sections)
+                return
+            }
+        }()
         async let discoveryItemsTask: MediaSearchPage? = { @MainActor in
             guard let discoverySearch else { return nil }
             do { try await Task.sleep(for: delay) } catch { return nil }
@@ -156,7 +174,8 @@ public final class SearchViewModel {
         }()
         do {
             (libraryHits, searchedAccounts) = try await aggregatedSearch(accounts: accounts, query: searchQuery, disabledKeys: keys, titleIndex: indexedTitles,
-                                                                          diagnosticSearch: diagnosticSearch, current: isCurrent)
+                                                                          diagnosticSearch: diagnosticSearch, current: isCurrent,
+                                                                          preview: previews.continuation)
         } catch let error as AppError {
             libraryError = error
         } catch {
@@ -426,7 +445,7 @@ public final class SearchViewModel {
     private func aggregatedSearch(
         accounts: [ResolvedAccount], query: LibrarySearchQuery, disabledKeys: Set<String>, titleIndex: IdentityIndexSnapshot.SearchTitles? = nil,
         diagnosticSearch: SearchDiagnosticJournal.Search?, current: @escaping @MainActor @Sendable () -> Bool,
-        lookup: TypoLookup? = nil
+        lookup: TypoLookup? = nil, preview: AsyncStream<[MediaItem]>.Continuation? = nil
     ) async throws -> (hits: LibraryHits, eligibleForTypo: [ResolvedAccount]) {
         let perAccountLimit = limit
         let delay = debounce
@@ -536,6 +555,15 @@ public final class SearchViewModel {
             var byIndex = Array(repeating: AccountResults(), count: accounts.count)
             for await (index, studio, result) in group {
                 if studio { byIndex[index].studios = result } else { byIndex[index].titles = result }
+                if let preview, current(), case .loading = titleState,
+                   byIndex[index].titles != nil, let hits = byIndex[index].hits,
+                   !searchesStudioCredits || !query.canSearchCredits ||
+                    !(accounts[index].provider is any LibraryStudioProviding) || byIndex[index].studios != nil {
+                    let exact = hits.items.filter {
+                        ($0.kind == .movie || $0.kind == .series) && $0.title.caseInsensitiveCompare(query.text) == .orderedSame
+                    }
+                    if !exact.isEmpty { preview.yield(exact) }
+                }
                 // A background refresh must withdraw the old page immediately if access is revoked.
                 if case let .failure(error) = result, error.deniesLibraryAccess, current(), case .loaded = titleState {
                     titleState = .loading

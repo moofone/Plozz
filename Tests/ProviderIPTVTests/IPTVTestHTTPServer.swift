@@ -12,6 +12,8 @@ actor IPTVTestHTTPServer {
         var delay: Duration = .zero
         var range: Range<Int>?
         var chunkSize = 65_536
+        var omitContentLength = false
+        var holdOpenAfterBody: Duration = .zero
 
         static func rangedFile(_ file: URL, size: Int, type: String, request: String) -> Self {
             let header = request.components(separatedBy: "\r\n").first {
@@ -36,7 +38,6 @@ actor IPTVTestHTTPServer {
 
     private let listener: NWListener
     private let respond: @Sendable (String) -> Response
-    private let beforeResponse: (@Sendable (String) async throws -> Void)?
     private let beforeBodyChunk: (@Sendable () async throws -> Void)?
     private var connections: [UUID: (NWConnection, Task<Void, Never>)] = [:]
     private var stopped = false
@@ -47,12 +48,10 @@ actor IPTVTestHTTPServer {
 
     init(
         beforeBodyChunk: (@Sendable () async throws -> Void)? = nil,
-        beforeResponse: (@Sendable (String) async throws -> Void)? = nil,
         respond: @escaping @Sendable (String) -> Response
     ) throws {
         self.respond = respond
         self.beforeBodyChunk = beforeBodyChunk
-        self.beforeResponse = beforeResponse
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: parameters)
@@ -154,7 +153,6 @@ actor IPTVTestHTTPServer {
                 Task { await self?.cancelConnection(id) }
             }
             let text = String(decoding: request, as: UTF8.self)
-            try await beforeResponse?(text)
             let response = respond(text)
             if response.headerDelay != .zero { try await Task.sleep(for: response.headerDelay) }
             let file = try response.file.map { try FileHandle(forReadingFrom: $0) }
@@ -169,7 +167,9 @@ actor IPTVTestHTTPServer {
             let range = response.range ?? 0..<count
             guard range.lowerBound >= 0, range.upperBound <= count else { throw URLError(.badServerResponse) }
             var fields = response.headers
-            fields["Content-Length"] = String(range.count)
+            if !response.omitContentLength {
+                fields["Content-Length"] = String(range.count)
+            }
             fields["Connection"] = "close"
             let head = "HTTP/1.1 \(response.status) Fixture\r\n"
                 + fields.map { "\($0): \($1)\r\n" }.joined() + "\r\n"
@@ -191,6 +191,9 @@ actor IPTVTestHTTPServer {
                 try await send(chunk, on: connection)
                 offset += chunk.count
                 bodyBytesSent += chunk.count
+            }
+            if response.holdOpenAfterBody != .zero {
+                try await Task.sleep(for: response.holdOpenAfterBody)
             }
         } catch {
             // URLSession deliberately closes authentication probes and cancelled test requests.

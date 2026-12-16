@@ -123,6 +123,23 @@ public struct LiveTVServerSourceStatus: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A server source's state without what changes as listings arrive (counts, refresh times, guide phase).
+public struct LiveTVServerSourceSummary: Equatable, Sendable {
+    public let isEnabled: Bool
+    public let phase: LiveTVImportPhase
+    public let availability: ServerLiveTVAvailability?
+    public let hasFailure: Bool
+    public let guideFailure: LiveTVServerImportError?
+
+    init(_ status: LiveTVServerSourceStatus) {
+        isEnabled = status.source.isEnabled
+        phase = status.phase
+        availability = status.availability
+        hasFailure = status.failure != nil
+        guideFailure = status.guideFailure
+    }
+}
+
 public struct LiveTVServerGuideWindowStatus: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let sourceID: String
@@ -162,7 +179,7 @@ struct LiveTVServerCatalog: Sendable {
     /// derived again, so a row is shown only if this source and account still publish it as saved.
     init?(
         lastSeen: LiveTVLastSeenSnapshot.Source, source: LiveTVServerSource,
-        context: LiveTVAuthorizedServerProvider
+        context: LiveTVAuthorizedServerProvider, now: Date = Date()
     ) {
         guard lastSeen.sourceID == source.id, lastSeen.accountID == source.accountID,
               context.accountID == source.accountID, lastSeen.kind == context.kind,
@@ -188,7 +205,15 @@ struct LiveTVServerCatalog: Sendable {
         kind = context.kind
         channels = lastSeen.entries.map(\.channel)
         self.references = references
-        programs = []
+        // Saved listings are shown only for these rows and only while still current; anything else waits for the guide read.
+        var perChannel: [String: Int] = [:]
+        programs = (lastSeen.programs ?? []).filter { program in
+            guard references[program.channelID] != nil, !program.id.isEmpty, program.start < program.end,
+                  program.end > now, perChannel[program.channelID, default: 0] < LiveTVLastSeenSnapshot.maximumProgramsPerChannel
+            else { return false }
+            perChannel[program.channelID, default: 0] += 1
+            return true
+        }
         inlineGuideFailure = nil
         pendingGuideChannelIDs = context.provider.usesPerChannelLiveTVGuide ? Set(references.keys) : []
         isProvisional = true
@@ -197,38 +222,100 @@ struct LiveTVServerCatalog: Sendable {
     init(
         source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider, channels: [ServerLiveTVChannel]
     ) throws {
-        isProvisional = false
-        let nativeChannelIDs = Set(channels.map(\.id))
-        self.nativeChannelIDs = nativeChannelIDs
-        guard nativeChannelIDs.count == channels.count,
+        let nativeIDs = try Self.validate(channels)
+        let rows = try Self.mapRows(channels, indices: channels.indices, source: source, context: context)
+        self.init(source: source, context: context, channels: channels, nativeIDs: nativeIDs, chunks: [rows])
+    }
+
+    /// Large saved lineups are foreground work. Bound the child tasks and join them in source order, without blocking
+    /// the cooperative executor or sharing mutable dictionaries. Chunk buffers are released after catalog assembly.
+    static func build(
+        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider, channels: [ServerLiveTVChannel]
+    ) async throws -> Self {
+        try Task.checkCancellation()
+        let workers = max(1, min(8, min(ProcessInfo.processInfo.activeProcessorCount, channels.count / 4_096)))
+        guard workers > 1 else { return try Self(source: source, context: context, channels: channels) }
+        let nativeIDs = try validate(channels)
+        let chunks = try await withThrowingTaskGroup(of: (Int, [MappedRow]).self) { group in
+            for worker in 0..<workers {
+                let indices = (worker * channels.count / workers)..<((worker + 1) * channels.count / workers)
+                group.addTask {
+                    (worker, try mapRows(channels, indices: indices, source: source, context: context))
+                }
+            }
+            var chunks = [[MappedRow]](repeating: [], count: workers)
+            for try await (worker, rows) in group { chunks[worker] = rows }
+            return chunks
+        }
+        try Task.checkCancellation()
+        return Self(source: source, context: context, channels: channels, nativeIDs: nativeIDs, chunks: chunks)
+    }
+
+    private static func validate(_ channels: [ServerLiveTVChannel]) throws -> Set<String> {
+        let ids = Set(channels.map(\.id))
+        guard ids.count == channels.count,
               channels.allSatisfy({ !$0.id.isEmpty && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw LiveTVServerImportError.invalidCatalog }
-        authorizationID = context.authorizationID
-        viewerScopeID = context.viewerScopeID
-        kind = context.kind
-        var references: [String: LiveTVServerChannelReference] = [:]
-        references.reserveCapacity(channels.count)
-        // Every channel shares the source prefix; hash it once and extend a copy per channel.
+        return ids
+    }
+
+    private struct MappedRow: Sendable {
+        let channel: LiveTVPrototypeChannel
+        let reference: LiveTVServerChannelReference
+    }
+
+    private static func mapRows(
+        _ channels: [ServerLiveTVChannel], indices: Range<Int>,
+        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider
+    ) throws -> [MappedRow] {
+        try Task.checkCancellation()
+        // Every channel shares the source prefix; hash it once per worker and extend a copy per channel.
         var prefix = SHA256()
         prefix.update(data: Data((source.id + "\u{1F}" + source.accountID + "\u{1F}").utf8))
-        self.channels = try channels.enumerated().map { index, channel in
+        return try indices.map { index in
             if index.isMultiple(of: 1_000) { try Task.checkCancellation() }
+            let channel = channels[index]
             var hasher = prefix
             hasher.update(data: Data(channel.id.utf8))
             let id = "server-channel-" + Self.hex(hasher.finalize())
-            references[id] = LiveTVServerChannelReference(
-                sourceID: source.id, accountID: source.accountID,
-                authorizationID: context.authorizationID, channelID: channel.id
-            )
-            return LiveTVPrototypeChannel(
-                id: id,
-                number: Int(channel.number ?? "") ?? index + 1,
-                name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
-                symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
-                tagline: "", logoURL: channel.imageURL, configuredSourceID: source.id, groups: channel.groups,
-                replayAvailability: context.kind == .iptv ? channel.replayAvailability : nil
+            return MappedRow(
+                channel: LiveTVPrototypeChannel(
+                    id: id,
+                    number: Int(channel.number ?? "") ?? index + 1,
+                    name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
+                    symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
+                    tagline: "", guideID: channel.guideID, guideName: channel.guideName,
+                    configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups,
+                    guideLogoURL: channel.guideLogoURL
+                ),
+                reference: LiveTVServerChannelReference(
+                    sourceID: source.id, accountID: source.accountID,
+                    authorizationID: context.authorizationID, channelID: channel.id
+                )
             )
         }
+    }
+
+    private init(
+        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider, channels: [ServerLiveTVChannel],
+        nativeIDs: Set<String>, chunks: [[MappedRow]]
+    ) {
+        isProvisional = false
+        nativeChannelIDs = nativeIDs
+        authorizationID = context.authorizationID
+        viewerScopeID = context.viewerScopeID
+        kind = context.kind
+        var mapped: [LiveTVPrototypeChannel] = []
+        var references: [String: LiveTVServerChannelReference] = [:]
+        mapped.reserveCapacity(channels.count)
+        references.reserveCapacity(channels.count)
+        for chunk in chunks {
+            for row in chunk {
+                mapped.append(row.channel)
+                references[row.channel.id] = row.reference
+            }
+        }
+        self.channels = mapped
         self.references = references
         programs = []
         inlineGuideFailure = nil
@@ -253,7 +340,7 @@ struct LiveTVServerCatalog: Sendable {
                       && $0.startDate.timeIntervalSince1970.isFinite && $0.endDate.timeIntervalSince1970.isFinite
                       && $0.startDate < $0.endDate
               }),
-              programs.reduce(0, { $0 + $1.title.utf8.count + ($1.subtitle?.utf8.count ?? 0) })
+              programs.reduce(0, { $0 + $1.title.utf8.count + ($1.subtitle?.utf8.count ?? 0) + Self.details(of: $1).retainedTextBytes })
                 <= LiveTVXMLTVParser.maximumRetainedTextBytes
         else { throw LiveTVServerImportError.invalidGuide }
         let mapped = programs.map {
@@ -261,26 +348,44 @@ struct LiveTVServerCatalog: Sendable {
                 id: "server-program-\(Self.digest(source.id + "\u{1F}" + source.accountID + "\u{1F}" + $0.channelID + "\u{1F}" + $0.id))",
                 channelID: Self.channelID(source: source, nativeID: $0.channelID),
                 title: $0.title, subtitle: $0.subtitle ?? "",
-                start: $0.startDate, end: $0.endDate
+                start: $0.startDate, end: $0.endDate, details: Self.storedDetails(of: $0)
             )
         }
         guard Set(mapped.map(\.id)).count == mapped.count else { throw LiveTVServerImportError.invalidGuide }
         return mapped
     }
 
-    private static func channelID(source: LiveTVServerSource, nativeID: String) -> String {
+    /// The provider's synopsis, categories and artwork, kept so the guide hero and details show them.
+    private static func details(of programme: ServerLiveTVProgramme) -> LiveTVProgramDetails {
+        let overview = programme.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return LiveTVProgramDetails(
+            description: overview?.isEmpty == false ? overview : nil,
+            categories: programme.categories, artworkURL: programme.imageURL
+        )
+    }
+
+    /// Nil when the provider gave none of them, so a bare listing stores no empty details.
+    private static func storedDetails(of programme: ServerLiveTVProgramme) -> LiveTVProgramDetails? {
+        let details = details(of: programme)
+        return details == LiveTVProgramDetails() ? nil : details
+    }
+
+    static func channelID(source: LiveTVServerSource, nativeID: String) -> String {
         "server-channel-\(digest(source.id + "\u{1F}" + source.accountID + "\u{1F}" + nativeID))"
     }
 
     private static func hex(_ digest: SHA256.Digest) -> String {
-        String(unsafeUninitializedCapacity: SHA256.byteCount * 2) { buffer in
-            digest.withUnsafeBytes { bytes in
-                for (index, byte) in bytes.enumerated() {
-                    buffer[index * 2] = hexDigits[Int(byte >> 4)]
-                    buffer[index * 2 + 1] = hexDigits[Int(byte & 15)]
+        // Borrow once: repeated access to the shared array adds contended ARC operations in parallel Debug builds.
+        hexDigits.withUnsafeBufferPointer { digits in
+            String(unsafeUninitializedCapacity: SHA256.byteCount * 2) { buffer in
+                digest.withUnsafeBytes { bytes in
+                    for (index, byte) in bytes.enumerated() {
+                        buffer[index * 2] = digits[Int(byte >> 4)]
+                        buffer[index * 2 + 1] = digits[Int(byte & 15)]
+                    }
                 }
+                return SHA256.byteCount * 2
             }
-            return SHA256.byteCount * 2
         }
     }
 

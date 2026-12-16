@@ -66,6 +66,8 @@ public enum MediaItemAction: String, CaseIterable, Sendable, Identifiable {
     /// server task; offered only when the provider conforms to
     /// `MetadataRefreshing`.
     case refreshMetadata
+    /// Ask the configured media manager to search for an upgrade of an owned file.
+    case searchForUpgrade
     /// Start an offline download of this item. Offered only when the surface
     /// supplies download capability (iOS/iPadOS today) and nothing is downloaded
     /// or in flight for the item's SELECTED version.
@@ -154,6 +156,8 @@ public enum MediaItemAction: String, CaseIterable, Sendable, Identifiable {
                 defaultValue: "Refresh Metadata",
                 comment: "Context-menu action asking the server to re-scan this item's metadata."
             )
+        case .searchForUpgrade:
+            return "Request Better Version"
         case .removeFromContinueWatching:
             return LocalizedStringResource(
                 "mediaAction.removeFromContinueWatching",
@@ -200,6 +204,7 @@ public enum MediaItemAction: String, CaseIterable, Sendable, Identifiable {
         case .addToWatchlist: return "bookmark"
         case .removeFromWatchlist: return "bookmark.slash"
         case .refreshMetadata: return "arrow.clockwise"
+        case .searchForUpgrade: return "magnifyingglass"
         case .startDownload: return "arrow.down.circle"
         case .pauseDownload: return "pause.circle"
         case .resumeDownload: return "arrow.clockwise.circle"
@@ -235,7 +240,7 @@ public enum MediaItemAction: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .goToSeason, .goToMovie, .goToEpisode, .browseFiles: return true
         case .markWatched, .markUnwatched, .markWatchedUpToHere,
-             .addToWatchlist, .removeFromWatchlist, .refreshMetadata,
+             .addToWatchlist, .removeFromWatchlist, .refreshMetadata, .searchForUpgrade,
              .startDownload, .pauseDownload, .resumeDownload, .removeDownload,
              .removeFromContinueWatching:
             return false
@@ -249,7 +254,7 @@ public enum MediaItemAction: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .goToEpisode, .goToMovie: return true
         case .goToSeason, .browseFiles, .markWatched, .markUnwatched, .markWatchedUpToHere,
-             .addToWatchlist, .removeFromWatchlist, .refreshMetadata,
+             .addToWatchlist, .removeFromWatchlist, .refreshMetadata, .searchForUpgrade,
              .startDownload, .pauseDownload, .resumeDownload, .removeDownload,
              .removeFromContinueWatching:
             return false
@@ -292,7 +297,7 @@ public enum MediaItemAction: String, CaseIterable, Sendable, Identifiable {
              .addToWatchlist, .removeFromWatchlist:
             return true
         case .markWatchedUpToHere, .goToSeason, .goToMovie, .goToEpisode, .browseFiles,
-             .refreshMetadata, .startDownload, .pauseDownload,
+             .refreshMetadata, .searchForUpgrade, .startDownload, .pauseDownload,
              .resumeDownload, .removeDownload, .removeFromContinueWatching:
             return false
         }
