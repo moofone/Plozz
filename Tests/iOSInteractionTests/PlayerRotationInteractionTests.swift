@@ -1,3 +1,4 @@
+import AVKit
 import XCTest
 
 @MainActor
@@ -36,6 +37,49 @@ final class PlayerRotationInteractionTests: XCTestCase {
         openPlayer()
         rotate(.landscapeLeft)
         XCTAssertEqual(app.staticTexts["rotation-load-count"].label, "Loads 2")
+    }
+
+    func testShortPlayDelaysStillAllowRevealingAndUsingControls() {
+        for delay in ["0", "0.25"] {
+            app.launchEnvironment["PLOZZ_TEST_CONTROLS_DELAY"] = delay
+            launch("--auto", "--gesture-player-fixture")
+            app.buttons["Open rotation player"].tap()
+            let rate = app.staticTexts["gesture-rate"]
+            XCTAssertTrue(rate.wait(for: \.label, toEqual: "1.0", timeout: 25))
+            let pause = app.buttons["Pause"]
+            XCTAssertTrue(pause.waitForNonExistence(timeout: 2))
+            let video = app.otherElements["rotation-video-surface"].firstMatch
+            video.tap()
+            XCTAssertTrue(pause.waitForExistence(timeout: 2))
+            pause.tap()
+            XCTAssertTrue(rate.wait(for: \.label, toEqual: "0.0", timeout: 3))
+            app.buttons["Play"].tap()
+            XCTAssertTrue(rate.wait(for: \.label, toEqual: "1.0", timeout: 3))
+            XCTAssertTrue(pause.waitForNonExistence(timeout: 2))
+            video.tap()
+            let options = app.buttons["player-playback-options"]
+            XCTAssertTrue(options.waitForExistence(timeout: 2))
+            options.tap()
+            XCTAssertTrue(app.buttons["Playback Speed"].waitForExistence(timeout: 3))
+            app.terminate()
+        }
+    }
+
+    func testGoingHomeAutomaticallyContinuesVideoInPictureInPicture() throws {
+        try XCTSkipUnless(AVPictureInPictureController.isPictureInPictureSupported(),
+                          "System Picture in Picture is unsupported on this destination.")
+        launch("--auto", "--gesture-player-fixture")
+        openPlayer()
+        XCTAssertTrue(app.buttons["Picture in Picture"].waitForExistence(timeout: 10))
+        XCUIDevice.shared.press(.home)
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let pip = home.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] 'Picture in Picture'")
+        ).firstMatch
+        XCTAssertTrue(pip.waitForExistence(timeout: 10), home.debugDescription)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["gesture-rate"].wait(for: \.label, toEqual: "1.0", timeout: 10))
+        XCTAssertEqual(app.staticTexts["rotation-load-count"].label, "Loads 1")
     }
 
     func testLandscapeDefaultAllowsBothSidesAndPersistsOnReopen() {

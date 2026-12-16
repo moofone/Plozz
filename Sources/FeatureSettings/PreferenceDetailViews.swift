@@ -723,8 +723,15 @@ struct PlaybackDetailView: View {
                     ForEach(PlaybackControlsAutoHide.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             }
-            .settingsSearchAnchor("auto-hide-controls")
+            .settingsSearchAnchor("auto-hide-controls", fallbackFor: playback.settings.controlsAutoHide == .never ? ["auto-hide-delay"] : [])
         }.labeledControl()]
+        if playback.settings.controlsAutoHide != .never {
+            rows.append(SettingsSplitRow(id: "auto-hide-delay", title: "Auto-hide delay") {
+                PlaybackControlsDelayControl(mode: playback.settings.controlsAutoHide)
+                    .accessibilityIdentifier("auto-hide-delay")
+                    .settingsSearchAnchor("auto-hide-delay")
+            }.labeledControl())
+        }
         #if os(tvOS)
         rows.append(SettingsSplitRow(id: "show-controls-on-tap", title: "Show and hide controls by tapping the remote") {
             Toggle("Show and hide controls by tapping the remote", isOn: $playback.settings.showsControlsOnTap)

@@ -456,15 +456,30 @@ a player pause, cancel a live seek, or reload the stream. Playback and explicit
 pause intent survive the overlay; genuine system audio interruptions remain
 engine/OS-owned. Actual background entry (Home, sleep, or switching apps) still
 checkpoints and suspends VOD and tears down live playback. Foreground recovery
-keeps its existing play/pause policy. iOS/iPadOS inactivity, PiP, AirPlay, and
-background-audio behavior are unchanged.
+keeps its existing play/pause policy.
+
+On iPhone and iPad, **Settings → Playback → Player → Start Picture in Picture
+automatically** defaults on per profile. It applies to playing inline video,
+including Live TV, but not paused video, radio, disc menus, multiview or an
+iPad app running on a Mac. Turning it off leaves manual PiP, AirPlay and
+background audio independent.
+
+Only AVKit initiates automatic PiP. An eligible player stays playing through
+inactivity (including Control Center); VOD checkpoints without capturing a
+tvOS clock-reset snapshot. `AutomaticPictureInPictureHandoff` allows up to
+three seconds after background entry for AVKit's will-start callback. The
+system preference is not readable, so a declined start may produce no callback.
+Without a handoff, or if the presentation fails or ends in the background,
+normal suspension resumes: live streams stop and VOD pauses unless another
+route or background audio keeps it playing. Returning cancels the wait.
 
 Movie/episode loads explicitly select non-mixing `.playback` / `.moviePlayback`
 audio on tvOS and iOS/iPadOS, including when an engine instance is reused.
 Browsing trailers and theme music retain their non-interrupting mixing policy,
 but that process-wide setting must not carry into primary video playback.
+Both engines restore `.longFormAudio` for tvOS video after a mixing preview.
 Plozzigen declares the category off-main before loading, preserves an existing
-playback route-sharing policy, and leaves activation to the engine. Muted or
+playback route-sharing policy on iOS/iPadOS, and leaves activation to the engine. Muted or
 shared-session channel players do not claim this policy; live multiview keeps
 its existing ownership.
 
@@ -674,8 +689,9 @@ assets, shared-audio previews, and routes without an eligible audio output
 keep their original audio.
 
 On iPhone and iPad, VOD and Live TV share adaptive native `PlayerMoreMenuButton`
-controls. Portrait uses one ellipsis. Landscape shows Audio, Subtitles, the
-current speed (on demand), and an ellipsis, omitting unavailable controls.
+controls. Portrait uses one ellipsis. Landscape keeps Audio and Subtitles
+beside the ellipsis, omitting unavailable controls. In either layout, open
+**… → Playback Speed** to change the rate during supported on-demand playback.
 Quality lists the server-supported presets and marks the current limit. Selecting
 a preset keeps the codec and other stream settings; Advanced opens the full editor
 for custom limits, transcoding and stream details. Version (on demand) or Multiview (live) also lives
@@ -1439,6 +1455,10 @@ through loading and engine handoffs; the visible overlay supplies its current
 actions. Left/Right and Space have been confirmed on a physical iPad; simulated
 full-player key delivery remains an unresolved interaction-test limitation.
 
+When the iPad app runs on a Mac, moving the pointer over the on-demand player
+reveals the controls. The video surface requests a hidden pointer while the
+controls are hidden. Use the system window controls for full screen.
+
 Mobile Up Next uses a tappable card with spoiler-aware artwork, the series or video
 title and available metadata, plus a separate dismiss control. There is no separate
 Play button; selecting the card advances to the next video. With playback
@@ -2114,7 +2134,9 @@ MediaAccessibility and applies it to Plozz's text overlay, including Plozzigen
 playback. The actual system typeface is retained even when it is not in Plozz's
 font picker, including descriptor features such as small capitals. Text-line
 backgrounds and the enclosing window keep separate colors/opacities; the window
-also retains its corner radius. System appearance changes and foreground return
+retains its corner radius, including square corners. Plozz maps device text sizes
+to its overlay scale and derives window padding from the resulting point size.
+System appearance changes and foreground return
 refresh the overlay. All appearance controls remain visible and show effective
 system values. The first real edit freezes that complete appearance into the
 profile, applies the edit, and switches matching off; a no-op edit does not.
@@ -2654,7 +2676,7 @@ interruptions use CoreUI's shared `PlaybackFailureView`: a short factual summary
 Details, Retry and Back/Close actions. Quality and version controls remain in the
 regular player, not on the error screen; no recovery action promises success.
 Failure reports are captured before engine teardown and cleared for a new attempt.
-Details retains the provider, actual failure stage, engine, typed engine reason,
+The private diagnostic attachment retains the provider, actual failure stage, engine, typed engine reason,
 bounded underlying error chain, HTTP status and known provider rejection codes.
 Readiness timeouts are not network timeouts, and HTTP 410 alone is not proof of
 idle-session expiry. Unknown causes stay unknown. Raw descriptions, URLs and
@@ -2887,10 +2909,18 @@ position while leaving UIKit in charge of input and menu focus. The tvOS app
 declares both remote profiles and separate micro gamepads in `project.yml`;
 newer directional remotes keep their native press behavior.
 
-On resume, the normal transport starts fading two seconds after Play, or one
-second after playback is confirmed moving, whichever is later. Other control
-interactions keep their four-second idle timer; Info and Episodes retain
-their longer reading times.
+The normal transport uses the device's **Auto-hide delay**
+on initial playback and Play/Pause, including in single-channel Live TV.
+Zero hides immediately when eligible. Opening or using the controls gives
+the viewer at least four seconds after the last interaction, or the configured
+delay if longer. On Apple TV, a nonzero delay allows up to one second of grace
+after a load starts presenting. Info and Episodes keep their reading time.
+Multiview uses its own timer.
+
+When the transport auto-hides, the player absorbs one Back press in the
+next half-second so a press meant to hide the controls doesn't exit playback.
+Pressing Back again exits normally; manually hiding the controls does not
+start the guard.
 
 On-demand tvOS playback distinguishes short directional clicks from a 0.4-second
 hold. Short clicks use the profile's jump intervals. **Playback → Seeking → Jump

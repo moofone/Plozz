@@ -9,6 +9,9 @@ It participates alongside the other
 - `PlexProvider` — the `MediaProvider` conformer (libraries / hubs,
   continue-watching, latest, seasons/episodes, search, watched state,
   playback info / direct-play / transcode, progress reporting).
+  Tag browsing checks freeform `Tag` entries on paged section listings
+  without stream enrichment. `Label` and `Genre` are separate metadata;
+  sections that omit `Tag` cannot supply tag matches.
 - `PlexClient` — low-level Plex API wrapper built on the shared
   `CoreNetworking.HTTPClient`. Centralises Plex's quirky required headers
   (`X-Plex-Token`, `X-Plex-Client-Identifier`, product/version, …).
@@ -249,8 +252,9 @@ Home and library Continue Watching share the same endpoint selection: items hub,
 plain hub, then legacy on-deck only after an initial unsupported, invalid-response,
 or decode failure. An empty successful hub is authoritative. Authentication,
 rate-limit, cancellation, transport, and failures after a decoded page do not
-switch feeds or publish partial results. Home still applies its video and
-hidden-library filtering after the complete feed is available.
+switch feeds or publish partial results. A returned card keeps even a brief
+offset; it does not need additional evidence that the viewer finished a prior
+episode. Home still applies its video and hidden-library filtering.
 
 Exhaustive feed pagination detects repeated server items using namespaced
 `ratingKey` and metadata `key` aliases. A global Plex GUID is only a fallback

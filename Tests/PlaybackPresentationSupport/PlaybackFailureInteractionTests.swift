@@ -31,6 +31,7 @@ final class PlaybackFailureInteractionTests: XCTestCase {
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'http_status'")).firstMatch.exists)
         capture("summary")
         activate(app.buttons["playback-failure-details"])
+        assertDetails("The server reported that the playback stream is no longer available.")
         let report = app.descendants(matching: .any).matching(identifier: "playback-diagnostic-report").firstMatch
         XCTAssertTrue(report.waitForExistence(timeout: 5), app.debugDescription)
         // tvOS splits the report into focusable blocks so the remote can scroll it: read them all.
@@ -93,14 +94,44 @@ final class PlaybackFailureInteractionTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["failure-fixture-closed"].waitForExistence(timeout: 5))
     }
 
+    func testDiagnosticsExpandWithoutSendingAndRetryClosesDetails() {
+        launch([])
+        activate(app.buttons["playback-failure-details"])
+        let disclosure = app.buttons["diagnostics-disclosure"]
+        let message = app.descendants(matching: .any)["diagnostics-message"].firstMatch
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+        XCTAssertFalse(message.exists)
+        capture("collapsed")
+        activate(disclosure)
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["diagnostics-submit"].isEnabled)
+        capture("expanded")
+        activate(app.buttons["content-failure-retry"])
+        XCTAssertTrue(app.staticTexts["Retried"].waitForExistence(timeout: 5))
+        XCTAssertFalse(disclosure.exists)
+    }
+
     func testLiveFailureUsesTheSameDetailsAndNativeActions() {
         launch(["--failure-live", "--failure-reduced"])
         capture("live")
         activate(app.buttons["playback-failure-details"])
+        assertDetails("The player did not present channel video before the startup time limit.")
         let report = app.descendants(matching: .any).matching(identifier: "playback-diagnostic-report").firstMatch
         XCTAssertTrue(report.waitForExistence(timeout: 5))
         XCTAssertTrue(reportText().contains("failure=startupTimedOut"))
         capture("live-details")
+    }
+
+    private func assertDetails(_ expected: String) {
+        let message = app.staticTexts["diagnostic-error-message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(message.label, expected)
+        XCTAssertFalse(message.label.contains("format=plozz-"))
+        #if os(iOS)
+        XCTAssertTrue(app.buttons["Share details"].exists)
+        #else
+        XCTAssertFalse(app.buttons["Share details"].exists)
+        #endif
     }
 
     #if os(iOS)
@@ -108,7 +139,7 @@ final class PlaybackFailureInteractionTests: XCTestCase {
         launch(["--failure-long", "--failure-large", "--failure-rtl"])
         capture("accessibility-rtl-top")
         activate(app.buttons["playback-failure-details"])
-        XCTAssertTrue(app.staticTexts["playback-diagnostic-report"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["diagnostic-error-message"].waitForExistence(timeout: 5))
         activate(app.buttons["playback-diagnostics-close"])
         activate(app.buttons["player-failed-back"])
         XCTAssertTrue(app.staticTexts["failure-fixture-closed"].waitForExistence(timeout: 5))

@@ -11,10 +11,10 @@ public enum ActionButtonProminence {
 
 public extension View {
     /// Regular secondary actions, independent of the surrounding row or header typography.
-    func plozzInlineActionButton(iconOnly: Bool = false) -> some View {
+    func plozzInlineActionButton(iconOnly: Bool = false, borderShape: ButtonBorderShape? = nil) -> some View {
         labelStyle(InlineActionLabelStyle(iconOnly: iconOnly))
+            .buttonBorderShape(borderShape ?? (iconOnly ? .circle : .capsule))
             .plozzActionButton(role: .secondary)
-            .buttonBorderShape(iconOnly ? .circle : .capsule)
             .controlSize(.regular)
             .font(.body)
             .settingsControlTarget()
@@ -111,6 +111,19 @@ private struct NativeActionButtonModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        #if os(tvOS)
+        if LegacyTVFocusShape.needsExplicitCorners {
+            styled(content).buttonBorderShape(.capsule)
+        } else {
+            styled(content)
+        }
+        #else
+        styled(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func styled(_ content: Content) -> some View {
         switch prominence {
         case .primary:
             primary(content)

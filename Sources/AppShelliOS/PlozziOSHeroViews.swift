@@ -469,13 +469,16 @@ struct PlozziOSHeroRequestButton: View {
                     Label("Season Status Unavailable", systemImage: "exclamationmark.circle")
                         .font(.subheadline)
                 } else {
-                    Button {
+                    MediaRequestButton(isSubmitting: request.isRequesting) {
                         request.onRequest(item)
-                    } label: {
-                        requestLabel
+                    } label: { loading in
+                        Label {
+                            Text(request.requestTitle)
+                        } icon: {
+                            ActionProgressIcon(systemName: "plus.circle", isLoading: loading)
+                        }
                     }
                     .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .primary))
-                    .disabled(request.isRequesting)
                     .accessibilityLabel(
                         request.actingName.map { Text("Request as \($0)") }
                             ?? Text(request.requestTitle)
@@ -3288,6 +3291,7 @@ struct PlozziOSHeroActionButtonStyle: PrimitiveButtonStyle {
     @Environment(\.themePalette) private var palette
     @Environment(\.plozzReducePanelGlass) private var reducePanelGlass
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         if #available(iOS 26.0, *), !reducePanelGlass, !reduceTransparency {
@@ -3318,12 +3322,14 @@ struct PlozziOSHeroActionButtonStyle: PrimitiveButtonStyle {
     @available(iOS 26.0, *)
     @ViewBuilder
     private func nativeButton(_ configuration: Configuration) -> some View {
+        let ink = kind == .primary && isEnabled ? palette.backgroundBase : palette.primaryText
         let button = Button(role: configuration.role, action: configuration.trigger) {
             configuration.label
                 .font(.headline.weight(.semibold))
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(kind == .primary ? palette.backgroundBase : palette.primaryText)
+                .foregroundStyle(ink)
+                .tint(ink)
                 // Keep the native icon slot stable even for short glyphs such as ellipsis.
                 .frame(width: circular ? 18 : nil, height: circular ? 18 : nil)
         }

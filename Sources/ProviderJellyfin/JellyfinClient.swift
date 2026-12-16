@@ -764,7 +764,7 @@ public struct JellyfinClient: Sendable {
 
     func libraryItems(userID: String, ids: [String]) async throws -> [BaseItemDto] {
         try await projectedItems(userID: userID, ids: ids,
-                                 fields: "Overview,OriginalTitle,ProviderIds,PrimaryImageAspectRatio,Genres,\(Self.homeRowSortFields)",
+                                 fields: "Overview,OriginalTitle,ProviderIds,PrimaryImageAspectRatio,Genres,ParentId,\(Self.homeRowSortFields)",
                                  imageLimit: 1, transport: http)
     }
 
@@ -1045,6 +1045,7 @@ public struct JellyfinClient: Sendable {
         sort: CoreModels.SortDescriptor,
         fields: String = "PrimaryImageAspectRatio,ProviderIds,Genres",
         filters: LibraryFilters = .all,
+        tag: String? = nil,
         useServerCollections: Bool = false
     ) async throws -> ItemsResponse {
         var queryItems = [
@@ -1068,6 +1069,7 @@ public struct JellyfinClient: Sendable {
             queryItems.append(URLQueryItem(name: "IncludeItemTypes", value: includeItemTypes.joined(separator: ",")))
         }
         queryItems += try Self.libraryFilterQuery(filters)
+        if let tag { queryItems.append(URLQueryItem(name: "Tags", value: tag)) }
         if !useServerCollections {
             queryItems.append(collectionGroupingDisabled)
         }
@@ -1341,9 +1343,9 @@ public struct JellyfinClient: Sendable {
             from: Endpoint(path: "/Users/\(userID)/Items", queryItems: query, headers: authHeaders), baseURL: baseURL)
     }
 
-    func studioMovie(_ movieID: String, belongsTo libraryID: String, userID: String) async throws -> Bool {
+    func item(_ itemID: String, belongsTo libraryID: String, userID: String) async throws -> Bool {
         struct Ancestor: Decodable { let Id: String }
-        let endpoint = Endpoint(path: "/Items/\(movieID)/Ancestors", queryItems: [.init(name: "UserId", value: userID)],
+        let endpoint = Endpoint(path: "/Items/\(itemID)/Ancestors", queryItems: [.init(name: "UserId", value: userID)],
                                 headers: authHeaders)
         return try await http.decode([Ancestor].self, from: endpoint, baseURL: baseURL).contains { $0.Id == libraryID }
     }
@@ -1697,6 +1699,7 @@ public struct JellyfinClient: Sendable {
             + " position=\(String(format: "%.2f", progress.positionSeconds)) paused=\(progress.isPaused)"
         HandoffDiagnostics.emit("session REPORT_BEGIN \(context)")
         do {
+            try await WatchMutationDeliveryAuthorization.check()
             _ = try await http.send(endpoint, baseURL: baseURL)
             HandoffDiagnostics.emit("session REPORT_ACK \(context)")
         } catch {
@@ -1793,6 +1796,7 @@ public struct JellyfinClient: Sendable {
             path: "/Users/\(userID)/PlayedItems/\(itemID)",
             headers: authHeaders
         )
+        try await WatchMutationDeliveryAuthorization.check()
         _ = try await http.send(endpoint, baseURL: baseURL)
     }
 

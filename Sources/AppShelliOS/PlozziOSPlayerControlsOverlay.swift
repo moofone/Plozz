@@ -6,6 +6,7 @@ import FeaturePlayback
 import AVKit
 import SwiftUI
 import CoreUI
+import UIKit
 
 private enum PlozziOSPlayerSheet: String, Identifiable {
     case speed
@@ -90,13 +91,14 @@ struct PlozziOSPlayerControlsOverlay: View {
     }
     private var scrubSeconds: TimeInterval { viewModel.controls.scrubSeconds }
 
-    var body: some View {
+    private var controlsLayer: some View {
         ZStack {
             PlayerTouchGestureSurface(
                 state: touchGestures,
                 shortcutsEnabled: touchShortcutsEnabled,
                 levelsEnabled: keyboardShortcutsEnabled && viewModel.volumeBrightnessGesturesEnabled,
                 isActive: !isPlayingElsewhere && scenePhase == .active,
+                hidesPointer: acceptsPointerInput && !controlsVisible,
                 canSeek: viewModel.controls.duration.isFinite && viewModel.controls.duration > 0,
                 canBoost: !viewModel.controls.intendsPause
                     && viewModel.controls.engineCapabilities.contains(.playbackSpeed),
@@ -238,6 +240,19 @@ struct PlozziOSPlayerControlsOverlay: View {
             availableSize = $0
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: controlsVisible)
+    }
+
+    private var pointerControls: some View {
+        controlsLayer
+        .onContinuousHover { phase in
+            guard case .active = phase, acceptsPointerInput else { return }
+            noteInteraction()
+        }
+        .onChange(of: touchGestures.isActive) { _, active in
+            if !active, controlsVisible, acceptsPointerInput {
+                scheduleAutoHide()
+            }
+        }
         .onChange(of: controlsVisible, initial: true) { _, visible in
             viewModel.controls.controlBarVisible = visible
             if !visible { viewModel.controls.timelineClock.isEnabled = false }
@@ -251,9 +266,11 @@ struct PlozziOSPlayerControlsOverlay: View {
             if busy { cancelAutoHide() } else { scheduleAutoHide() }
         }
         .task(id: menuPresentation.destination) { presentMenuDestination() }
-        .onAppear { scheduleAutoHide() }
+        .onAppear { scheduleAutoHide(after: .initialPresentation) }
         .onAppear { configureScrubPreview() }
         .onAppear { attachPictureInPicture() }
+        .onAppear { updateAutomaticPictureInPicture() }
+        .onChange(of: automaticPictureInPictureEligible) { updateAutomaticPictureInPicture() }
         // The presenting layer does not exist until the native path has loaded,
         // and an engine hand-off can replace it mid-session, so re-read it
         // whenever playback becomes ready rather than once at appear.
@@ -264,13 +281,20 @@ struct PlozziOSPlayerControlsOverlay: View {
                 presentedSheet = nil
             }
         }
+    }
+
+    private var interactiveControls: some View {
+        pointerControls
         // No AirPlay equivalent yet, and not for want of trying: the engine
         // declares its native subtitle renditions in the master playlist, but the
         // wireless AirPlay path serves the media playlist so AVPlayer will not
         // reject a DV/HDR master on an SDR receiver. A media playlist carries no
         // EXT-X-MEDIA tags, so there is no legible track to select and the call
         // changes nothing. Tracked upstream as AetherEngine#227.
-        .onDisappear { pictureInPicture.detach() }
+        .onDisappear {
+            pictureInPicture.allowsAutomaticStart = false
+            pictureInPicture.detach()
+        }
         .onDisappear {
             menuPresentation.reset()
             keyboardActions.clear()
@@ -308,9 +332,9 @@ struct PlozziOSPlayerControlsOverlay: View {
                 cancelTouchInteraction()
                 controlsVisible = true
             }
-            scheduleAutoHide()
+            scheduleAutoHide(after: .playPause)
         }
-        .onChange(of: allowsAutoHide) { scheduleAutoHide() }
+        .onChange(of: allowsAutoHide) { scheduleAutoHide(after: .playPause) }
         .onChange(of: viewModel.controls.diagnosticsEnabled) { _, enabled in
             if enabled { cancelAutoHide() } else { scheduleAutoHide() }
         }
@@ -323,7 +347,11 @@ struct PlozziOSPlayerControlsOverlay: View {
         .onChange(of: viewModel.showsDiscVideos) { _, presented in
             if presented { cancelAutoHide() } else { noteInteraction() }
         }
-        .plozzSheet(item: $presentedSheet, onDismiss: scheduleAutoHide) { sheet in
+    }
+
+    var body: some View {
+        interactiveControls
+        .plozzSheet(item: $presentedSheet, onDismiss: { scheduleAutoHide() }) { sheet in
             switch sheet {
             case .speed:
                 PlozziOSPlaybackSpeedSheet(viewModel: viewModel)
@@ -468,6 +496,11 @@ struct PlozziOSPlayerControlsOverlay: View {
             && scenePhase == .active
     }
 
+    private var acceptsPointerInput: Bool {
+        ProcessInfo.processInfo.isiOSAppOnMac && touchShortcutsEnabled
+            && !viewModel.showsDiscVideos && !viewModel.controls.diagnosticsEnabled
+    }
+
     private var touchShortcutsEnabled: Bool {
         keyboardShortcutsEnabled && !viewModel.controls.upNextCard.isPresenting
     }
@@ -575,7 +608,7 @@ struct PlozziOSPlayerControlsOverlay: View {
         scheduleAutoHide()
     }
 
-    private func scheduleAutoHide() {
+    private func scheduleAutoHide(after trigger: PlaybackControlsDelay.Trigger = .interaction) {
         cancelAutoHide()
         #if DEBUG
         // A file-driven capture run supplies no touch to reveal the transport, and
@@ -608,7 +641,7 @@ struct PlozziOSPlayerControlsOverlay: View {
         // without tapping first.
         guard !isPlayingElsewhere else { return }
         autoHideTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(PlaybackControlsInactivity.defaultGrace))
+            try? await Task.sleep(for: .seconds(PlaybackControlsDelay.seconds(after: trigger)))
             guard !Task.isCancelled else { return }
             controlsVisible = false
         }
@@ -624,9 +657,33 @@ struct PlozziOSPlayerControlsOverlay: View {
         pictureInPicture.isActive || viewModel.externalPlaybackRouteName != nil
     }
 
+    /// Leaving the app moves the video into a PiP window only while it is
+    /// actually playing inline: not paused, not on a disc menu, and only when the
+    /// user has not switched it off. Audio-only playback never reaches this
+    /// player, and a software-decoded source has no PiP controller to start.
+    private var automaticPictureInPictureEligible: Bool {
+        let enabled = playbackSettings?.settings.automaticPictureInPicture
+            ?? PlaybackSettings.default.automaticPictureInPicture
+        return enabled && viewModel.phase == .ready && !viewModel.controls.intendsPause
+            && !viewModel.isDiscMenuPlayback
+    }
+
+    private func updateAutomaticPictureInPicture() {
+        pictureInPicture.allowsAutomaticStart = automaticPictureInPictureEligible
+    }
+
     private func attachPictureInPicture() {
         guard let engine = viewModel.pictureInPictureEngine else { return }
         pictureInPicture.attach(engine: engine)
+        viewModel.automaticPiP.readiness = { [weak pictureInPicture] in
+            pictureInPicture?.automaticStartReadiness ?? .disabled
+        }
+        pictureInPicture.onContinuationChanged = { [weak viewModel] continuing in
+            viewModel?.externalPlaybackChanged(
+                continuing: continuing,
+                whileAppInBackground: UIApplication.shared.applicationState == .background
+            )
+        }
         pictureInPicture.onRestoreUI = { @MainActor in
             // Nothing to rebuild today: the player stays mounted behind the PiP
             // window. The handler still has to run so AVKit completes the

@@ -1109,7 +1109,7 @@ private struct LiveTVMultiviewFailure: View {
         .frame(maxWidth: .infinity, maxHeight: hasCurrentPicture ? nil : .infinity)
         .background(.black.opacity(0.78))
         .plozzSheet(isPresented: $showsDetails) {
-            if let report { PlaybackDiagnosticDetailsSheet(report: report) }
+            if let report { PlaybackDiagnosticDetailsSheet(report: report, onRetry: retry) }
         }
     }
 

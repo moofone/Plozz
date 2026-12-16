@@ -114,6 +114,11 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// iOS only. Keep video audio playing on lock/app background without PiP.
     /// Opt-in so existing profiles retain pause-on-lock behavior.
     public var backgroundAudio: Bool
+    /// iOS only. Move a playing video into a Picture in Picture window when the
+    /// app is left (Home swipe, app switcher), the way the Apple TV app does.
+    /// iOS's own Settings > General > Picture in Picture > Start PiP Automatically
+    /// still applies on top of this, so the system switch can veto it.
+    public var automaticPictureInPicture: Bool
     /// iPhone/iPad vertical swipes: brightness on the left, system volume on the right.
     public var volumeBrightnessGestures: Bool
     public var controlsAutoHide: PlaybackControlsAutoHide = .whilePlaying
@@ -142,6 +147,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     /// probing/expansion. Independent of Trakt, which is an account-level
     /// integration and keeps scrobbling either way.
     public var syncWatchAcrossServers: Bool
+    public var trackerOnlyWatchHistory: Bool
 
     /// Whether a horizontal scrub gesture works **while playing** (the default),
     /// or only after you pause. ON (default) keeps today's faster "seek without
@@ -250,6 +256,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         askBeforeResuming: Bool = false,
         discPlayback: DiscPlaybackBehavior = .playVideo,
         syncWatchAcrossServers: Bool = true,
+        trackerOnlyWatchHistory: Bool = false,
         seekWithoutPausing: Bool = true,
         showsControlsOnTap: Bool = true,
         jumpWithoutShowingControls: Bool = true,
@@ -272,6 +279,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         fadeOnDynamicRangeChange: Bool = true,
         fadeOnFrameRateChange: Bool = true,
         backgroundAudio: Bool = false,
+        automaticPictureInPicture: Bool = true,
         volumeBrightnessGestures: Bool = true,
         orientation: PlaybackOrientation = .landscape,
         videoZoom: VideoZoomDefaults = .init(),
@@ -301,6 +309,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.askBeforeResuming = askBeforeResuming
         self.discPlayback = discPlayback
         self.syncWatchAcrossServers = syncWatchAcrossServers
+        self.trackerOnlyWatchHistory = trackerOnlyWatchHistory
         self.seekWithoutPausing = seekWithoutPausing
         self.showsControlsOnTap = showsControlsOnTap
         self.jumpWithoutShowingControls = jumpWithoutShowingControls
@@ -323,6 +332,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.fadeOnDynamicRangeChange = fadeOnDynamicRangeChange
         self.fadeOnFrameRateChange = fadeOnFrameRateChange
         self.backgroundAudio = backgroundAudio
+        self.automaticPictureInPicture = automaticPictureInPicture
         self.volumeBrightnessGestures = volumeBrightnessGestures
         self.orientation = orientation
         self.videoZoom = videoZoom
@@ -482,6 +492,7 @@ public extension PlaybackSettings {
         case askBeforeResuming
         case discPlayback
         case backgroundAudio
+        case automaticPictureInPicture
         case volumeBrightnessGestures
         case controlsAutoHide
         case orientation
@@ -493,6 +504,7 @@ public extension PlaybackSettings {
         case rememberVersionPerSeries
         case betterVersions
         case syncWatchAcrossServers
+        case trackerOnlyWatchHistory
         case seekWithoutPausing
         case showsControlsOnTap
         case jumpWithoutShowingControls
@@ -596,6 +608,8 @@ public extension PlaybackSettings {
             (try? container.decodeIfPresent(ResumeRewindInterval.self, forKey: .resumeRewindInterval))
             .flatMap { $0 } ?? defaults.resumeRewindInterval
         self.backgroundAudio = try container.decodeIfPresent(Bool.self, forKey: .backgroundAudio) ?? false
+        self.automaticPictureInPicture = try container.decodeIfPresent(Bool.self, forKey: .automaticPictureInPicture)
+            ?? defaults.automaticPictureInPicture
         self.askBeforeResuming = try container.decodeIfPresent(Bool.self, forKey: .askBeforeResuming)
             ?? defaults.askBeforeResuming
         self.discPlayback = (try? container.decode(DiscPlaybackBehavior.self, forKey: .discPlayback))
@@ -622,6 +636,8 @@ public extension PlaybackSettings {
         self.syncWatchAcrossServers =
             (try? container.decodeIfPresent(Bool.self, forKey: .syncWatchAcrossServers))
             .flatMap { $0 } ?? defaults.syncWatchAcrossServers
+        self.trackerOnlyWatchHistory = try container.decodeIfPresent(Bool.self, forKey: .trackerOnlyWatchHistory)
+            ?? defaults.trackerOnlyWatchHistory
         self.seekWithoutPausing =
             (try? container.decodeIfPresent(Bool.self, forKey: .seekWithoutPausing))
             .flatMap { $0 } ?? defaults.seekWithoutPausing
@@ -725,6 +741,7 @@ public extension PlaybackSettings {
         try container.encode(askBeforeResuming, forKey: .askBeforeResuming)
         try container.encode(discPlayback, forKey: .discPlayback)
         try container.encode(backgroundAudio, forKey: .backgroundAudio)
+        try container.encode(automaticPictureInPicture, forKey: .automaticPictureInPicture)
         try container.encode(volumeBrightnessGestures, forKey: .volumeBrightnessGestures)
         try container.encode(controlsAutoHide, forKey: .controlsAutoHide)
         try container.encode(orientation, forKey: .orientation)
@@ -735,6 +752,7 @@ public extension PlaybackSettings {
         try container.encode(rememberVersionPerSeries, forKey: .rememberVersionPerSeries)
         try container.encode(betterVersions, forKey: .betterVersions)
         try container.encode(syncWatchAcrossServers, forKey: .syncWatchAcrossServers)
+        try container.encode(trackerOnlyWatchHistory, forKey: .trackerOnlyWatchHistory)
         try container.encode(seekWithoutPausing, forKey: .seekWithoutPausing)
         try container.encode(showsControlsOnTap, forKey: .showsControlsOnTap)
         try container.encode(jumpWithoutShowingControls, forKey: .jumpWithoutShowingControls)

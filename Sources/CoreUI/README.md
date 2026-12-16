@@ -111,7 +111,11 @@ explains when a row needs a helper instead of a group footer.
 separator follows the description rather than splitting it from the control.
 On Apple TV, leave slightly less space below the last line of help than between
 the title and the help. Rows without help keep their normal height. On mobile,
-no extra gap separates the control's minimum-height area from its helper.
+switches and menu titles reserve vertical padding inside the row minimum.
+When a menu value moves below its title, the title keeps the same clearance
+from the card edge or divider without making single-line rows taller.
+This keeps at least 12 points above a switch inside a card and 8 points before
+its helper, even when a wrapped label or badge exceeds the minimum row height.
 Supporting copy uses `SettingsRowMetrics.descriptionFont`
 through `settingsHelperText()` (including group footers); do not add local font
 sizes or manually spaced control/description stacks.
@@ -260,9 +264,17 @@ left or right edge. Text-only task actions may remain horizontal; use the native
 rather than moving the exit action to a different axis. Validate with
 the iOS 27.1 SDK or later, not merely a Duo runtime running an older-SDK build.
 Mobile settings actions inside `SettingsSectionGroup` use `settingsActionRow()`.
-It puts the group's 16-point horizontal and 12-point vertical insets inside the
-button or menu's hit area, with a 44-point minimum height. A container value tells
+It puts the group's 16-point horizontal and 10-point vertical insets inside the
+button's hit area, with a 52-point minimum height. A container value tells
 the group not to add those insets twice. Keep `SettingsDisclosureLabel` padding-free.
+
+Use `.settingsMenuPicker()` for a plain mobile Settings `Picker` and
+`SettingsControlMenu` for a custom value or a menu with additional actions.
+The entire row opens the native menu, but only the value lifts away. Keep the
+title and any icon outside the menu label. Pass `inset: false` when a surrounding
+preview, described control, or stack supplies the margins. Keep adjacent actions
+outside the menu target. Verify taps on the title, whitespace and value, including
+when Dynamic Type stacks the value below the title.
 
 Ordinary Settings fields use `SettingsInputRow` inside their existing group or
 panel. The native placeholder gives way to the value when typing; the field
@@ -377,8 +389,8 @@ The Detail hero reserves the separate credits column before proposing this width
 Changes to badges, text size, or the focused episode remeasure in the same pass,
 without geometry state or an extra hidden copy of the badge views.
 
-`ActionProgressIcon` overlays native progress inside the original symbol's
-layout footprint. `PlayResumeButtonLabel.isLoading` uses it without changing the
+`ActionProgressIcon` fits native progress within the shorter side of the original
+symbol without changing layout. `PlayResumeButtonLabel.isLoading` uses it without changing the
 button's dimensions or the existing resume/placeholder layout.
 The mobile Home/Detail request action uses the same icon slot and retains its
 Request text while choosing an account or submitting, so neither the button nor
@@ -676,15 +688,18 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   its dark palette without changing browsing themes. Its opaque themed surface
   stays legible over video without depending on glass or motion.
   `PlaybackDiagnosticDetailsView` is shared by on-demand playback, Live TV and
-  IPTV setup. It renders and shares only the structured `PlaybackDiagnosticReport`,
-  including app/OS identity; it is not the continuously sampled diagnostics HUD.
+  IPTV setup. It centers the affected section and explanation above **Try Again**
+  (when supported) and **Send Diagnostics**. The latter reveals the form in place,
+  preserving drafts when folded and respecting Reduce Motion. The form receives the
+  original `PlaybackDiagnosticReport` for manual diagnostics. This is separate
+  from the continuously sampled diagnostics HUD.
   Library recommendation and browse failures reuse this sheet through `ContentFailureActions`
   and `ContentStateView.errorReport`. Their structured report identifies failed
   sections and safe response-decoding/paging/transport facts while retaining browsing themes and
   already-loaded content; no playback-specific full-screen chrome is imposed.
   On iPhone and iPad, every diagnostic sheet uses a centered native inline
   "Details" title and a leading icon-only Close button, including the Live TV
-  guide's diagnostics destination. tvOS retains its existing heading and Done action.
+  guide's diagnostics destination. tvOS uses the contextual heading and Done action.
 
 - **Touch hero actions** — `HeroActionRow` preserves readable intrinsic widths
   before falling back to a vertical arrangement. `TouchHeroActionButtonStyle`
@@ -1276,7 +1291,7 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   tvOS uses native On/Off toggles with shared settings row typography, not drawn
   switch tracks. Focus-gated and side-effectful action rows retain their owned
   buttons and show the same On/Off text.
-  Custom value menus use `SettingsMenuLabel` to show
+  Custom mobile value menus use `SettingsControlMenu` to show
   the selected value with up/down chevrons, matching editable pickers rather
   than read-only `LabeledContent`. Navigation keeps its right-facing chevron.
   Unavailable settings use a natively disabled control with a short explanation.
@@ -1321,7 +1336,9 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   progress stays in the text column so stage changes preserve horizontal alignment.
   Downloads show transferred and total bytes below the bar, without a redundant
   numeric percentage.
-  Mobile feedback uses `adaptiveStatusOverlay` to keep a 16-point gap above the
+  Bottom notices rise and fade in when `adaptiveStatusOverlay` has their first
+  usable position. Progress updates do not replay the entrance. Reduce Motion
+  skips the transition. Mobile feedback keeps a 16-point gap above the
   visible native bottom navigation, toolbar, or search bar, falling back to the
   bottom safe area when none is present. Layout changes animate over 0.25 seconds;
   Reduce Motion changes position without animation. The passive UIKit layout
@@ -1586,6 +1603,10 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   and Done action. `PlozzDialogHeading` owns the TV title treatment shared by
   About, detail More dialogs, and the song-service picker.
   Section gaps, gutters, and padding come from `DetailInformationLayout`.
+  With a browse destination, freeform tags wrap as text-only native actions below
+  the information groups, in server order. Wrapped tags keep the same corner
+  radius as single-line tags at the current text size. Without a destination
+  (including offline details), tags remain a readable list in Details.
   Ratings stay separate from editorial facts. Revealing one
   protected score reveals the shared score group, never the surrounding facts.
   Missing sections leave no reserved grid cells. Cast rails lazily show the complete
@@ -1677,11 +1698,15 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   `NativePosterButton`, not `TVPosterView` or a `TVCardView` ancestor. Its
   `UIImageView` retains native enlargement, remote motion and the moving
   specular highlight. Portrait, landscape, square, Continue Watching and native Browse cards share
-  `NativePosterImageView` and UIKit's rectangular focus mask:
-  the small native internal crop (about 1-2% in hosted measurements) is an
-  intentional tradeoff for retaining that native surface.
-  The alpha-derived highlight mask produced an offset crescent at extreme tilt.
-  Home library covers use that same rectangular surface. Transparent server
+  `NativePosterImageView`. By default UIKit shapes the opaque artwork; the small
+  native internal crop (about 1-2% in hosted measurements) is intentional.
+  On A8/A10X hardware running tvOS 26, UIKit leaves focused corners nearly
+  square. Compose rounded pixels once and let UIKit focus the image's alpha.
+  For backed artwork, `NativePosterImageView` also supplies a small cached
+  silhouette when arming focus or replacing focused pixels. Its tighter lower
+  corners keep the moving reflection inside the tilted artwork without adding
+  a second visible surface. Intentionally transparent artwork keeps its own alpha.
+  Home library covers use the same treatment. Transparent server
   reflections fade onto its opaque backing rather than into the page; the source
   artwork and the separate caption remain unchanged.
   Images arm native enlargement only on actual focus and release it after the
@@ -1690,11 +1715,12 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   A resting-only rounded clip preserves their corners while native effects are
   disarmed. It is removed before focus, so it never trims enlargement or tilt;
   stale animation completions cannot restore it during a newer transition.
-  Ordinary native poster artwork and placeholders are opaque rectangles. While artwork
-  loads, the image view stretches one shared dark-gray pixel to the card bounds
-  instead of rasterizing a placeholder at each layout size. Pre-rounded alpha
-  pixels beneath the focused native mask create
-  a second corner silhouette that can separate from the highlight. Transparent
+  Keep the focused shadow outside the resting bounds. A rounded mask at
+  `focusedFrameGuide` stays put as the image tilts and cuts a hard edge into
+  the shadow. Legacy tvOS 26 action buttons request a native capsule;
+  explicit icon circles and card shapes stay distinct.
+  While ordinary artwork loads, the image view stretches one shared dark-gray
+  pixel to the card bounds instead of rasterizing a placeholder at each layout size. Transparent
   sources receive the same dark backing as missing artwork.
   Native loading cards bake their neutral fill into that same artwork plane.
   Only the spinner belongs on the nearer overlay plane; a full rounded fill
@@ -1781,7 +1807,10 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   standard display size and ordinary system text. `PlozzMetrics.portraitRowSlotWidth` uses the actual
   navigation-safe viewport and visible card margins, shared by loaded cards,
   placeholders and pinned-sidebar scroll parking. Only viewport-width changes
-  update sizing; scrolling does not invalidate the row. Showcase's row viewport
+  update sizing; scrolling does not invalidate the row. Measure the laid-out
+  viewport including the trailing safe area: on tvOS 26, short right-to-left
+  rows can report their shrinking content width as the scroll container width.
+  Showcase's row viewport
   reaches the trailing screen edge with native navigation as well as pinned
   navigation. Showcase's nested motion surfaces expand their leading viewport
   with matching safe-area padding so SwiftUI does not cull native cards while
@@ -1798,7 +1827,7 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   placeholder's center glyph and wash over loaded posters. Missing artwork keeps
   its placeholder; watch badges, episode counts and progress remain independent.
   The collection cell remains the focus and selection owner,
-  with the same opaque artwork, native ancestor-focus adjustment, and immediate
+  with the same artwork shape, native ancestor-focus adjustment, and immediate
   foreground alignment as row posters. Reuse clears both image layers.
   Collections, playlists and folders have no watch/progress indicators. A series
   or season with zero known unwatched episodes never falls back to an unwatched
@@ -1816,7 +1845,7 @@ Density, Dynamic Type, and the minimum height follow the same shared metric.
   poster regressions compare painted landmarks with native enlargement for
   portrait, landscape, square and Continue Watching artwork, alongside live
   overlays, focus requests, captions and transparent library covers. Portrait
-  coverage bounds the approved crop, verifies UIKit rounds opaque portrait pixels
+  coverage bounds the approved crop, verifies rendered portrait corners
   at rest/focus/defocus, and samples fixed motion-effect offsets with moving
   highlights on gray artwork. Those offsets do not simulate continuous remote
   touch or its focus-movement-hint transform; actual corner tilt needs a user check.

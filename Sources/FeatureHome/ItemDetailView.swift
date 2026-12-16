@@ -30,6 +30,7 @@ public struct ItemDetailView: View {
     /// (and for a cross-server merged title may name no account at all), whereas
     /// the cast on screen belongs to whichever server actually answered.
     private let onSelectPerson: ((MediaPerson, String?) -> Void)?
+    private let onSelectTag: ((String, MediaItem) -> Void)?
     /// Detail-page depth for this navigation stack. Passed in for the same reason
     /// as `onNavigate`: a `navigationDestination` destination does not inherit
     /// environment installed on the stack that owns it.
@@ -156,6 +157,7 @@ public struct ItemDetailView: View {
         onSelectChild: @escaping (MediaItem) -> Void,
         onNavigate: ((MediaItem) -> Void)? = nil,
         onSelectPerson: ((MediaPerson, String?) -> Void)? = nil,
+        onSelectTag: ((String, MediaItem) -> Void)? = nil,
         stackDepth: DetailStackDepth? = nil,
         heroTrailerResolver: @escaping HeroTrailerResolving = { _ in nil },
         preservesHeroTrailerOnDisappear: @escaping @MainActor (String) -> Bool = { _ in false },
@@ -177,6 +179,7 @@ public struct ItemDetailView: View {
         self.onSelectChild = onSelectChild
         self.onNavigate = onNavigate
         self.onSelectPerson = onSelectPerson
+        self.onSelectTag = onSelectTag
         self.stackDepth = stackDepth
         self.heroTrailerResolver = heroTrailerResolver
         self.preservesHeroTrailerOnDisappear = preservesHeroTrailerOnDisappear
@@ -249,6 +252,7 @@ public struct ItemDetailView: View {
                         switchPreparationSource(source.accountID)
                     },
                     onSelectRelated: onSelectChild,
+                    onSelectTag: onSelectTag,
                     initialSeasonID: initialSeasonID ?? viewModel.preselectedSeasonID,
                     initialEpisode: initialEpisode,
                     capabilities: capabilities,
@@ -913,6 +917,7 @@ public struct ItemDetailView: View {
                         relatedEntries: viewModel.relatedTitlesLoader?.entries ?? [],
                         relatedHasResolved: viewModel.relatedTitlesLoader?.hasResolved ?? true,
                         onSelectRelated: onSelectChild,
+                        onSelectTag: onSelectTag,
                         extrasState: viewModel.extrasState,
                         onSelectExtra: { onPlay($0.playbackItem) },
                         onRetryExtras: {

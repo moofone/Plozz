@@ -87,8 +87,18 @@ through read-only verification. A credential-persistence failure stays visible;
 closing the form cannot imply that the required retry succeeded.
 The replacement and disconnect launchers are ordinary native buttons; only
 their confirmed actions have the destructive role.
-The server watch-status setting explains watched status and playback progress
-without repeating its row label or adding a server-count availability message.
+The server watch-status setting uses marking a movie watched as its example:
+the update applies to matching copies on all the viewer's servers.
+**Use only trackers for watch history** is an experimental per-profile opt-in under Trackers.
+It leaves the cross-server sync preference intact but hides it while on. Servers
+and media shares still supply playable titles, not watched status or resume
+positions. Connected, enabled video trackers supply the history; disconnecting
+all of them leaves Continue Watching and Up Next empty. With multiple trackers,
+a newer pause can resume a previously completed title; completion wins a tie.
+A tracker without playback positions can still contribute watched episodes to
+Up Next. Both shelves require a matching playable library item. Turning the
+setting off restores server history without backfilling tracker-only plays.
+Watchlists and favorites are independent.
 Native media menus, Picks, list entries and history records share title-level
 controls for explicit tracker history and ratings. Publishing
 and deleting contributions require confirmation and fresh readback; votes use
@@ -213,13 +223,21 @@ uses a native date picker; TV currently uses native ISO-8601 text entry with
 explicit time-zone validation. Shared mutation state blocks double submission,
 cancels on exit and prevents immediate retries of uncertain writes.
 
-Settings search opens **Auto-hide controls** in Playback on TV, iPhone, and iPad.
+Settings search opens **Auto-hide controls** or **Auto-hide delay**
+under Playback → Player on TV, iPhone, and iPad. The profile mode defaults to
+**While playing**. **While playing or paused** also clears the paused picture
+without resuming playback. **Never** leaves dismissal to the viewer and hides
+the delay control. VoiceOver and Switch Control suspend automatic dismissal.
+The delay is local to the device, defaults to 4 seconds and adjusts from 0
+(immediate) to 10 seconds. The mobile slider uses 0.05-second steps, with
+one guide mark per whole second. The TV stepper uses
+quarter-second steps. The delay applies when playback starts or resumes, and
+on pause only when paused controls can also hide.
+The helper shows how long manually opened controls stay up after the last
+input: the selected delay or 4 seconds, whichever is longer.
+Multiview is independent.
 Apple TV's **Player** group also contains **Show and hide controls by tapping the remote**,
 independent of Seeking. It applies to the on-demand player.
-It defaults to **While playing**. **While playing
-or paused** also clears the paused picture after four idle seconds without
-resuming playback. **Never** leaves dismissal to the viewer. VoiceOver and
-Switch Control suspend automatic dismissal regardless of the profile setting.
 
 Playback starts with **Autoplay & Up Next**, **Intros, credits & more**, and
 **Resuming playback** on Apple TV, iPhone and iPad. **Streaming quality** follows on
@@ -342,6 +360,15 @@ connections; the existing Kids-profile restrictions still apply. The full-bleed
 mark is sized against the Language globe without changing the icon column.
 Downloads follows Libraries in the mobile profile card and uses that profile's
 existing download model. It remains hidden for Kids profiles and unavailable on tvOS.
+
+Seerr account, server and quality choices use the visible controller in the
+requesting scene, including over season sheets. `MediaRequestButton` supplies
+the popover anchor on mobile. A single native popover slides between choices
+without dismissing between steps. Tap outside or use Escape to cancel.
+Reduce Motion switches in place. tvOS
+retains native alerts. Opening Settings prepares the selected account's
+request controls; see [Seerr connections](../SeerService/README.md).
+
 On mobile, the active profile's avatar and name form the first row of this same
 settings card, matching the tvOS grouping. The household Profiles entry remains
 under Manage Plozz. The shared section has no scope footer; device and sync
@@ -375,8 +402,9 @@ controller, not the split view, preserving sidebar scroll position and search.
 Profile changes and parental relocking also invalidate the detail identity.
 Mobile disclosure and action rows share `settingsActionRow()` from CoreUI;
 composite controls retain separate minimum touch targets with
-`settingsControlTarget()`. Per-view customization menus respond across their
-whole title/value row, not only the value. Native toggles remain independent.
+`settingsControlTarget()`. Use `SettingsMenuRow` for cross-platform selections
+or [CoreUI's mobile menu helpers](../CoreUI/README.md) for iPhone and iPad.
+Native toggles remain independent.
 Do not put `SettingsFormButtonStyle` inside `settingsActionRow()`: it overrides
 the mobile padding while the group omits its own insets. Grouped Live TV links
 inherit the TV form style from `SettingsSectionGroup` instead.
@@ -531,9 +559,8 @@ This remains available when Hero is off and does not enable it automatically.
 On TV with Showcase selected, search instead focuses the Hero layout choice;
 changing layout still requires an explicit selection.
 
-Mobile customization menus reuse `SettingsMenuValue`, the value/chevron rendering
-used by `SettingsMenuLabel`. Playback details, per-view labels, and item-tap actions
-retain their native menus and adaptive labels without separate value pills.
+Mobile customization menus use `SettingsControlMenu`. Tapping anywhere in the
+selection row opens the native menu from its value while the title stays in place.
 Artwork by view, label customization, and Hero subpages also use the shared
 mobile `SettingsPageList` surface and `SettingsSectionGroup` rows. They inherit
 the same page margins, headers, separators, corner radius, theme/gradient
@@ -1669,7 +1696,12 @@ watch history and planning-list behavior are documented in
   auto-download) lives here; the subtitle *look* is now adjusted in the
   player while watching.
 - **Send Diagnostics** on TV and mobile uses the existing crash-reporting consent.
-  On mobile, the input gives the placeholder and draft the same inset. Successful
+  In error Details, **Send Diagnostics** reveals the form without submitting it.
+  Confirmation asks viewers to include the code in a separate bug report.
+  Sending does not file an issue.
+  Mobile Settings uses equal insets around the message, send action and confirmation.
+  Settings and error forms place Send and the information button at opposite ends of the action row.
+  The placeholder and draft share the same alignment. Successful
   submission clears the draft on both platforms and keeps the field editable.
   Starting a new message clears the confirmation without reopening the form.
   Failure keeps the draft available for retry.

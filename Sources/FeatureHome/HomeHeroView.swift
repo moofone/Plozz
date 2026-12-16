@@ -1102,7 +1102,7 @@ struct HomeHeroView: View {
                     // label text ("[Sei](url)" → "Sei") — never leak raw brackets
                     // or a URL into the hero. (iPadOS renders tappable links; this
                     // hero is tvOS-only.)
-                    Text(heroText.overviewPlainText)
+                    Text(heroText.overviewWithoutLinks)
                         .font(.system(size: PlozzTypography.heroDescription.scaled(by: textScale).pointSize))
                         .foregroundStyle(.primary)
                         .lineSpacing(PlozzTypography.heroDescription.scaled(by: textScale).lineSpacing)

@@ -5,10 +5,11 @@ import Synchronization
 
 public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFieldProviding,
     ServerLiveTVProviding, ProviderHTTPResourceResolving, PlayedStateWriting,
-    ResumeStateWriting, ContinueWatchingRemovable, ProviderTeardown, Sendable {
+    ResumeStateWriting, ContinueWatchingRemovable, ProviderTeardown, VideoPlaybackSessionReleasing, Sendable {
     public let kind: ProviderKind = .iptv
     public var usesLocalWatchStateOnly: Bool { true }
     public let session: UserSession
+    public var trackerWatchHistory: TrackerWatchHistory? { context.trackerWatchHistory }
     public let usesPerChannelLiveTVGuide: Bool
     private let context: ProviderResolutionContext
     private let client: IPTVClient
@@ -235,8 +236,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         guard record.item.kind == .movie || record.item.kind == .episode || record.item.kind == .video else {
             throw AppError.notFound
         }
-        let item = await applyingWatch([record.item])[0]
         let locator = try await open(itemID, record: record)
+        let item = await applyingWatch([record.item])[0]
         return PlaybackRequest(
             item: item, playbackSource: .authenticatedHTTP(locator),
             playSessionID: locator.playSessionID, startPosition: item.resumePosition ?? 0,
@@ -263,12 +264,18 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         if event == .stop, let session = progress.playSessionID { await playback.close(session) }
     }
 
+    public func releaseVideoPlaybackSession(itemID: String, sessionID: String) async throws {
+        _ = try await playback.recordEvent(.stop, sessionID: sessionID, itemID: itemID)
+        await playback.close(sessionID)
+    }
+
     public func setPlayed(_ played: Bool, itemID: String) async throws {
         try await setPlayed(played, itemID: itemID, capturedAt: Date())
     }
 
     public func setPlayed(_ played: Bool, itemID: String, capturedAt: Date) async throws {
         let record = try await client.record(itemID)
+        try await WatchMutationDeliveryAuthorization.check()
         if record.item.kind == .series || record.item.kind == .season {
             for child in try await children(of: itemID) {
                 try await setPlayed(played, itemID: child.id, capturedAt: capturedAt)
@@ -1096,6 +1103,9 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
 
     /// Every item leaves the provider through here: local watch state and the user's artwork-source order.
     private func applyingWatch(_ items: [MediaItem]) async -> [MediaItem] {
+        if let trackerWatchHistory, trackerWatchHistory.enabled {
+            return items.map { trackerWatchHistory.project($0.taggingSource(context.accountID)) }
+        }
         let records = await watch.records(for: items.map(\.id))
         let artwork = artworkSources()
         let played: [String: PlayedStreamFacts]
@@ -1120,7 +1130,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 item.lastPlayedAt = record.updatedAt
                 item.runtime = record.duration ?? item.runtime
             }
-            return item
+            return projectingWatchHistory(item)
         }
     }
 }

@@ -272,6 +272,7 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
     private var scrubPreviewCoordinator: ScrubPreviewCoordinator?
 
     private var autoHideTask: Task<Void, Never>?
+    private var autoHideBackGuard = ControlsAutoHidePolicy.BackGuard()
     var autoHideMode = PlaybackSettings.default.controlsAutoHide {
         didSet {
             if oldValue != autoHideMode, model.controlsVisible { scheduleAutoHide() }
@@ -431,7 +432,7 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
 #if os(tvOS)
         remoteTouchInput.start()
         if controlBarHost != nil, model.controlsVisible {
-            scheduleAutoHide()
+            scheduleAutoHide(after: .initialPresentation)
         }
 #endif
     }
@@ -1554,7 +1555,7 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
     /// delivered it: reveal the transport and count the idle timeout from now.
     private func revealAfterPlayPause() {
         guard ControlsAutoHidePolicy.playPauseRevealsTransport(focus: focusContext.policyFocus) else { return }
-        flashControls(afterResume: !model.intendsPause)
+        flashControls(after: .playPause)
     }
 
     @objc func handleMenu() {
@@ -1564,7 +1565,7 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
             model.betterVersions.dismissAutomaticPrompt()
         } else if model.controlsVisible {
             hideControls()
-        } else {
+        } else if !autoHideBackGuard.consumeBack(at: ContinuousClock.now) {
             actions.dismiss()
         }
     }
@@ -1663,19 +1664,26 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
 
     // MARK: Controls visibility
 
-    private func flashControls(afterResume: Bool = false) {
+    private func flashControls(after trigger: PlaybackControlsDelay.Trigger = .interaction) {
         model.controlsVisible = true
-        scheduleAutoHide(afterResume: afterResume)
+        scheduleAutoHide(after: trigger)
     }
 
-    private func hideControls() {
+    private func hideControls(automatically: Bool = false) {
         cancelAutoHide()
+        guard model.controlsVisible else { return }
+        if automatically {
+            autoHideBackGuard.arm(at: ContinuousClock.now)
+        }
         model.controlsVisible = false
     }
 
-    private func scheduleAutoHide(afterResume: Bool = false) {
+    private func scheduleAutoHide(after trigger: PlaybackControlsDelay.Trigger = .interaction) {
         cancelAutoHide()
         guard autoHideMode.allowsHiding(paused: model.intendsPause) else { return }
+        let delay = PlaybackControlsDelay.seconds(after: trigger)
+        let inputAt = Date()
+        let waitForLoad = delay > 0 && !model.intendsPause && (trigger == .initialPresentation || engine.status == .loading)
         autoHideTask = Task { [weak self] in
             // Anchor the idle countdown to the playhead ACTUALLY ADVANCING, not to
             // the reveal request, the engine's .ready status, or a single
@@ -1715,16 +1723,16 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
                 return false
             }
 
-            // The last input is when this countdown was (re)armed — a reveal, a
-            // skip, a focus move in the control bar, etc.
-            let inputAt = Date()
-            guard await awaitPlaybackPresenting() else { return }
+            var loadDoneAt: Date?
+            if waitForLoad {
+                guard await awaitPlaybackPresenting() else { return }
+                loadDoneAt = Date()
+            }
             while !Task.isCancelled {
-                let loadDoneAt = Date()
                 let hideAt = ControlsAutoHidePolicy.hideDate(
                     loadDoneAt: loadDoneAt,
                     inputAt: inputAt,
-                    afterResume: afterResume,
+                    delay: delay,
                     infoCardOpen: self?.model.controlBar.infoCardOpen ?? false,
                     episodeBrowserOpen: self?.model.controlBar.episodeBrowserOpen ?? false
                 )
@@ -1734,8 +1742,9 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
                 // A re-resolve / transcode reload dropped frames mid-window:
                 // re-anchor to the re-presented playback rather than hiding over
                 // a spinner. Checked weakly so a torn-down container isn't held.
-                if self?.model.intendsPause == false, self?.engine.preventsDisplaySleep == false, self?.engine.status == .loading {
+                if delay > 0, self?.model.intendsPause == false, self?.engine.preventsDisplaySleep == false, self?.engine.status == .loading {
                     guard await awaitPlaybackPresenting() else { return }
+                    loadDoneAt = Date()
                     continue
                 }
                 guard let self, !Task.isCancelled else { return }
@@ -1752,10 +1761,10 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
                     // each re-arms auto-hide when it ends, so ending here is safe.
                     return
                 case .hide:
-                    self.model.controlsVisible = false
+                    self.hideControls(automatically: true)
                 case .returnFocusThenHide:
                     self.returnFocusToSurface()
-                    self.model.controlsVisible = false
+                    self.hideControls(automatically: true)
                 case .keepForAffordance:
                     break
                 }
@@ -1765,6 +1774,7 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
     }
 
     private func cancelAutoHide() {
+        autoHideBackGuard.reset()
         autoHideTask?.cancel()
         autoHideTask = nil
     }
