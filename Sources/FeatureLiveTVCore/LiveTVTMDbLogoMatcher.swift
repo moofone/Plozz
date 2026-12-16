@@ -190,7 +190,11 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         }
         if !descriptors {
             if let exact = entry(collapsedKey(alternate)) { return exact }
-            return familyCuratedEntry(alternate, entry: entry)
+            // A numbered family member can be a different channel. Let the country
+            // directory try its own identity before the descriptor fallback.
+            guard let family = familyCuratedEntry(alternate, entry: entry) else { return nil }
+            if family.acceptsDescriptors, alternate.contains(where: \.isNumber) { return nil }
+            return family
         }
         let words = splitGlued(alternate.split(separator: " ").map(String.init))
         for size in stride(from: words.count, through: 1, by: -1) {
@@ -300,7 +304,10 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         if normalized(prefix) == normalized("THE FIRST") { return false }
         let letters = prefix.filter(\.isLetter).count
         guard letters >= 2 else { return false }
-        return !genericBrandWords.contains(normalized(prefix)) || prefix.contains(" ")
+        return prefix.split(whereSeparator: \.isWhitespace).contains { word in
+            let key = normalized(String(word))
+            return key.contains(where: \.isLetter) && !genericBrandWords.contains(key)
+        }
     }
 
     /// "CTV2" is "CTV" and "2": a trailing number glued to a word of two or more letters.
@@ -384,7 +391,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     /// and `TELEMUNDO`/`UNIVISION`/`UNIMAS` groups hold ~1,400 stations named "NBC 13 (KCWY) CASPER" or "PHOENIX: UNIVISION 33 KTVW-DT".
     static let affiliateBrands: Set<String> = ["abc", "nbc", "cbs", "fox", "cw", "pbs", "telemundo", "univision", "unimas", "ion", "mynetworktv"]
 
-    private static let parenCallSign = try! NSRegularExpression(pattern: #"\(\s*(?!WEST\b)[KWC][A-Z]{2,3}(?:-[A-Z]{1,2})?\d?\s*\)"#)
+    private static let parenCallSign = try! NSRegularExpression(pattern: #"\(\s*(?!(?:WEST|KIDS)\b)[KWC][A-Z]{2,3}(?:-[A-Z]{1,2})?\d?\s*\)"#)
     private static let bareCallSignBefore = try! NSRegularExpression(pattern: #"\b[KW][A-Z]{2,3}(?:-[A-Z0-9]{1,3})?\s+(?:ABC|NBC|CBS|FOX|CW|PBS|MNT|UNIVISION|UNIMAS|TELEMUNDO)\b"#)
     private static let trailingCallSign = try! NSRegularExpression(pattern: #"\b[KW][A-Z]{3}(?:-(?:DT|CD|LP|LD|TV)\d?)\b"#)
 
@@ -609,7 +616,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
 
     /// A local affiliate's channel number: "FOX 9", "NBC 10", "CW 18".
     private static let affiliateNumber = try! NSRegularExpression(
-        pattern: #"^(ABC|NBC|CBS|FOX|CW|PBS|UNIVISION|TELEMUNDO|ION|MYNETWORKTV|CTV2?|CITYTV)\s+\d{1,2}\b"#,
+        pattern: #"^(ABC|NBC|CBS|FOX|CW|PBS|UNIVISION|TELEMUNDO|ION|MYNETWORKTV|CITYTV)\s+\d{1,2}\b"#,
         options: [.caseInsensitive]
     )
 

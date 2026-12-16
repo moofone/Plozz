@@ -44,7 +44,12 @@ public enum LiveTVCuratedBrands {
     }
 
     static let table: [Row] = [
-        // Canada
+        // Distinct numbered networks. Names, countries and original PNGs verified against
+        // the public TMDB network pages (2026-12-16); do not fold into a parent brand.
+        row("CTV 2", tmdb: 494, country: "CA"),                       // CTV Two
+        row("FOX SPORTS 1", tmdb: 2317, country: "US"),              // FS1
+        row("FOX SPORTS 2", tmdb: 875, country: "US"),               // Fox Sports 2
+        row("ESPN2", tmdb: 70, country: "US"),                       // ESPN2
         // Canada: brands the same on both sides of the border, or that TMDB lists only under a foreign origin (verified 2026-11-16)
         row("A&E CANADA", tmdb: 129),                                  // TMDB 129 "A&E", US, logo; A&E Canada carries the A&E logo
         row("NBA TV", tmdb: 301),                                      // TMDB 301 "NBA TV", US, logo; "NBA TV Canada" carries it
