@@ -1746,10 +1746,12 @@ public final class LiveTVPrototypeImportModel {
             guard request == revision, !Task.isCancelled, catalogIsAuthorized() else { throw CancellationError() }
             if !indexed.isEmpty { return indexed }
         }
+        guard let terms = LiveTVGuideChannelOption.searchTerms(query) else { return [] }
         return Array((cachedGuides[sourceID]?.guideChannels ?? [:]).compactMap { id, names -> LiveTVGuideChannelOption? in
             let option = LiveTVGuideChannelOption(id: id, name: names.first ?? id)
-            guard query.isEmpty || names.contains(where: { $0.localizedCaseInsensitiveContains(query) })
-                || (option.displayID?.localizedCaseInsensitiveContains(query) ?? false) else { return nil }
+            guard LiveTVGuideChannelOption.matchesSearch(
+                query: query, terms: terms, names: names, displayID: option.displayID
+            ) else { return nil }
             return option
         }
             .sorted { ($0.name, $0.id) < ($1.name, $1.id) }.prefix(100))

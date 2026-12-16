@@ -1139,6 +1139,57 @@ final class LiveTVIndexedCacheTests: XCTestCase {
         XCTAssertTrue(mappings.isEmpty, "Finding a station must never save a mapping automatically.")
     }
 
+    func testGuideStationSearchRequiresEveryLiteralWordWithoutChangingMappings() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let xml = Data("""
+        <tv>
+          <channel id="CBLTDT.ca"><display-name>CBC (CBLT) Toronto, ON</display-name></channel>
+          <channel id="CBUTDT.ca"><display-name>CBC (CBUT) Vancouver, BC</display-name></channel>
+          <channel id="literal"><display-name>100% Word_ Station</display-name></channel>
+          <channel id="lookalike"><display-name>1000 Words Station</display-name></channel>
+          <channel id="noise"><display-name>MTV Pride</display-name></channel>
+          <channel id="Sportsnet360.ca"><display-name>Sportsnet 360</display-name></channel>
+          <channel id="TSN3.ca"><display-name>TSN3</display-name></channel>
+          <channel id="private/token"><display-name>Private station</display-name></channel>
+        </tv>
+        """.utf8)
+        _ = try await fixture.cache.importGuide(data: xml, sourceID: "guide", channels: [], provider: nil, now: now)
+        let reopened = fixture.reopen()
+        for query in ["CBC Toronto", "Toronto CBC", "CBC   Toronto", "Toronto CBLTDT.ca"] {
+            let options = try await reopened.guideChannels(sourceID: "guide", query: query)
+            XCTAssertEqual(options.map(\.id), ["CBLTDT.ca"], query)
+        }
+        for query in ["CBC Toronto Vancouver", "Toronto West", "Ride TV", "private/token", String(repeating: "CBC ", count: 17), String(repeating: "x", count: 4_097)] {
+            let options = try await reopened.guideChannels(sourceID: "guide", query: query)
+            XCTAssertTrue(options.isEmpty, query)
+        }
+        let numbered = try await reopened.guideChannels(sourceID: "guide", query: "TSN 3")
+        XCTAssertEqual(numbered.map(\.id), ["TSN3.ca"], "A word cannot start in the middle of Sportsnet")
+        let literal = try await reopened.guideChannels(sourceID: "guide", query: "100% Word_")
+        XCTAssertEqual(literal.map(\.id), ["literal"], "SQL wildcards remain literal")
+        let limited = try await reopened.guideChannels(sourceID: "guide", query: "CBC", limit: 1)
+        XCTAssertEqual(limited.count, 1)
+        let blank = try await reopened.guideChannels(sourceID: "guide", query: " \n ", limit: 2)
+        XCTAssertEqual(blank.count, 2)
+        let wrongSource = try await reopened.guideChannels(sourceID: "other", query: "CBC Toronto")
+        XCTAssertTrue(wrongSource.isEmpty)
+        let mappings = try await reopened.mappingOverrides()
+        XCTAssertTrue(mappings.isEmpty)
+    }
+
+    func testGuideWordSearchAppliesLimitAfterFilteringSubstringNoise() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let noise = (0..<130).map {
+            "<channel id=\"noise-\($0)\"><display-name>AAA MTV Pride \($0)</display-name></channel>"
+        }.joined()
+        let xml = Data("<tv>\(noise)<channel id=\"RideTV\"><display-name>Ride (Studio) TV</display-name></channel></tv>".utf8)
+        _ = try await fixture.cache.importGuide(data: xml, sourceID: "guide", channels: [], provider: nil, now: now)
+        let options = try await fixture.cache.guideChannels(sourceID: "guide", query: "Ride TV", limit: 1)
+        XCTAssertEqual(options.map(\.id), ["RideTV"])
+    }
+
     func testIndexedMillionProgrammeFixtureKeepsOnlyRequestedRowsInMemory() async throws {
         let fixture = try CacheFixture()
         defer { fixture.removeOwnedFiles() }

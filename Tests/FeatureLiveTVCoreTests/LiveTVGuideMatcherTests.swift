@@ -191,6 +191,93 @@ final class LiveTVGuideMatcherTests: XCTestCase {
         XCTAssertTrue(matcher.match(channels: [guided, unguided], guideChannels: stations).isEmpty)
     }
 
+    func testBroadcastStationIDMatchesAcrossNetworkAndStationNamespaces() {
+        let result = LiveTVGuideMatcher().matching(channels: [
+            channel(id: "toronto", name: "Network CBLT-DT (720p)", guideID: "Network.ca@CBLTDT"),
+            channel(id: "regina-fr", name: "French network CBKFT-DT", guideID: "FrenchNetwork.ca@CBKFT-DT"),
+            channel(id: "los-angeles", name: "Network KTLA", guideID: "Network.us@KTLA")
+        ], guideChannels: [
+            "CBLTDT.ca@SD": ["Network (CBLT) Toronto"],
+            "CBKFTDT.ca@SD": ["French network (CBKFT) Regina"],
+            "CBKTDT.ca@SD": ["English network Regina"],
+            "KTLA.us@HD": ["Los Angeles"]
+        ])
+        XCTAssertEqual(result.assignments["toronto"]?.guideChannelID, "CBLTDT.ca@SD")
+        XCTAssertEqual(result.assignments["regina-fr"]?.guideChannelID, "CBKFTDT.ca@SD")
+        XCTAssertEqual(result.assignments["los-angeles"]?.guideChannelID, "KTLA.us@HD")
+        XCTAssertTrue(result.assignments.values.allSatisfy { $0.method == .nativeID })
+    }
+
+    func testStationFallbackNeedsCorroborationNotJustACallSignShapedWord() {
+        for (title, id, station) in [
+            ("Network CBUT-DT", "Network.ca@CBLTDT", "CBLTDT.ca@SD"),
+            ("Network Kids", "Network.us@Kids", "Kids.us@SD"),
+            ("CBLT-DT", "CBLTDT.ca@HD", "CBLTDT.ca@SD"),
+            ("Network CBLT-DT +4", "Network.ca@CBLTDT", "CBLTDT.ca@SD")
+        ] {
+            XCTAssertTrue(LiveTVGuideMatcher().match(
+                channels: [channel(id: "one", name: title, guideID: id)],
+                guideChannels: [station: ["Regional station"]]
+            ).isEmpty, title)
+        }
+    }
+
+    func testBroadcastStationLookupDoesNotCrossCountriesOrAffiliates() {
+        let channels = [channel(id: "one", name: "Network", guideID: "Network.ca@CBLTDT")]
+        for guideID in ["CBLTDT.us@SD", "CBUTDT.ca@SD", "Network.ca@SD", "CBLTDT2.ca@SD"] {
+            XCTAssertTrue(LiveTVGuideMatcher().match(
+                channels: channels, guideChannels: [guideID: ["Network"]]
+            ).isEmpty, guideID)
+        }
+    }
+
+    func testBroadcastStationLookupRejectsUnknownFeedQualifiersAndTimeShifts() {
+        let guide = ["CBLTDT.ca@SD": ["Toronto"]]
+        for suffix in ["West", "French", "FR", "CA", "US", "Backup", "+1"] {
+            XCTAssertTrue(LiveTVGuideMatcher().match(channels: [
+                channel(id: "one", name: "Toronto", guideID: "CBLTDT.ca@\(suffix)")
+            ], guideChannels: guide).isEmpty, suffix)
+        }
+        for name in ["Network +1", "Network West", "Network Pacific"] {
+            XCTAssertTrue(LiveTVGuideMatcher().match(channels: [
+                channel(id: "one", name: name, guideID: "Network.ca@CBLTDT")
+            ], guideChannels: guide).isEmpty, name)
+        }
+    }
+
+    func testBroadcastStationLookupRejectsAmbiguousGuideAndPlaylistIdentities() {
+        let channel = channel(id: "one", name: "Toronto", guideID: "Network.ca@CBLTDT")
+        XCTAssertTrue(LiveTVGuideMatcher().match(channels: [channel], guideChannels: [
+            "CBLTDT.ca@SD": ["Toronto SD"], "CBLTDT.ca@HD": ["Toronto HD"]
+        ]).isEmpty)
+        let conflicting = self.channel(id: "two", name: "Vancouver", guideID: "Network.ca@CBLTDT")
+        XCTAssertTrue(LiveTVGuideMatcher().match(channels: [channel, conflicting], guideChannels: [
+            "CBLTDT.ca@SD": ["Toronto"]
+        ]).isEmpty)
+        XCTAssertTrue(LiveTVGuideMatcher().match(channels: [
+            self.channel(id: "conflicting-id", name: "Network", guideID: "CBLTDT.ca@CBUTDT")
+        ], guideChannels: ["CBUTDT.ca@SD": ["Network"]]).isEmpty)
+    }
+
+    func testBroadcastStationLookupPreservesProviderAndAccountBoundaries() {
+        let channels = [channel(id: "one", name: "Network", guideID: "Network.ca@CBLTDT")]
+        let guide = ["CBLTDT.ca@SD": ["Toronto"]]
+        XCTAssertTrue(LiveTVGuideMatcher(provider: .plex).match(channels: channels, guideChannels: guide).isEmpty)
+        XCTAssertTrue(LiveTVGuideMatcher().match(channels: channels, guideChannels: guide, trustsGuideIDs: true).isEmpty)
+        let pluto = channel(id: "pluto", name: "Network", guideID: "Network.ca@CBLTDT",
+                            streamURL: "https://pluto.tv/channel/0123456789abcdef01234567/live.m3u8")
+        XCTAssertTrue(LiveTVGuideMatcher().match(channels: [pluto], guideChannels: guide).isEmpty)
+    }
+
+    func testBroadcastStationLookupDoesNotReplaceExactIDsOrUserMappings() {
+        let channels = [channel(id: "one", name: "Toronto", guideID: "Network.ca@CBLTDT")]
+        let guide = ["Network.ca@CBLTDT": ["Toronto"], "CBLTDT.ca@SD": ["Toronto SD"], "chosen": ["Chosen"]]
+        XCTAssertEqual(LiveTVGuideMatcher().matching(channels: channels, guideChannels: guide)
+            .assignments["one"]?.method, .exactID)
+        let override = LiveTVGuideMatcher().matching(channels: channels, guideChannels: guide, overrides: ["one": "chosen"])
+        XCTAssertEqual(override.assignments["one"], LiveTVGuideMatch(guideChannelID: "chosen", method: .userConfirmed))
+    }
+
     func testNameMemoDoesNotWipeDuringMaximumLineupAndStaysBounded() {
         let memo = LiveTVGuideMatcher.NormalizedNames()
         var computed = 0

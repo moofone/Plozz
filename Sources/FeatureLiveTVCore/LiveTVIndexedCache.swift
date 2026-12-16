@@ -21,6 +21,49 @@ public struct LiveTVGuideMappingOverride: Codable, Equatable, Sendable {
 }
 
 public struct LiveTVGuideChannelOption: Codable, Identifiable, Equatable, Sendable {
+    /// Search words are candidates for a user-confirmed mapping, never identity evidence.
+    static func searchTerms(_ query: String) -> [String]? {
+        guard query.utf8.count <= 4_096 else { return nil }
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard terms.count <= 16 else { return nil }
+        return terms
+    }
+
+    static func matchesSearch(query: String, terms: [String], names: [String], displayID: String?) -> Bool {
+        let fields = names + [displayID].compactMap { $0 }
+        // Preserve existing substring searches; added multiword results need word starts.
+        if fields.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        return terms.allSatisfy { term in
+            names.contains { containsSearchWord(term, in: $0, identifier: false) }
+                || displayID.map { containsSearchWord(term, in: $0, identifier: true) } == true
+        }
+    }
+
+    private static func containsSearchWord(_ term: String, in text: String, identifier: Bool) -> Bool {
+        guard let first = term.first, first.isLetter || first.isNumber else {
+            return text.localizedCaseInsensitiveContains(term)
+        }
+        var start = text.startIndex
+        while start < text.endIndex,
+              let range = text.range(of: term, options: .caseInsensitive, range: start..<text.endIndex) {
+            let index = range.lowerBound
+            if index == text.startIndex { return true }
+            let previousIndex = text.index(before: index)
+            let previous = text[previousIndex], current = text[index]
+            if !previous.isLetter && !previous.isNumber { return true }
+            if identifier {
+                let next = text.index(after: index)
+                if current.isNumber && previous.isLetter { return true }
+                if current.isUppercase && previous.isLowercase { return true }
+                if current.isUppercase && previous.isUppercase && next < text.endIndex && text[next].isLowercase { return true }
+                if current.isLowercase && previous.isUppercase && previousIndex > text.startIndex
+                    && text[text.index(before: previousIndex)].isUppercase { return true }
+            }
+            start = text.index(after: index)
+        }
+        return false
+    }
+
     public let id: String
     public let name: String
     public var displayID: String? {
@@ -1307,12 +1350,33 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         let db = try database()
         let binding = try sourceBinding(kind: "guide", sourceID: sourceID, url: sourceURL)
         guard try storedSourceBinding(kind: "guide", sourceID: sourceID, database: db) == binding else { return [] }
-        let rows = try db.rows(
-            "SELECT payload FROM guide_channels WHERE source=? AND (name LIKE ? ESCAPE '\\' OR display_id LIKE ? ESCAPE '\\') ORDER BY name,id LIMIT ?",
-            [.text(sourceID), .text("%" + escapedLike(query) + "%"), .text("%" + escapedLike(query) + "%"),
-             .integer(min(max(1, limit), 500))]
-        )
-        return try rows.map { try open($0.blob(0), as: LiveTVGuideChannelOption.self, binding: binding) }
+        guard let terms = LiveTVGuideChannelOption.searchTerms(query) else { return [] }
+        let predicates = ["source=?"] + terms.map { _ in
+            "(name LIKE ? ESCAPE '\\' OR display_id LIKE ? ESCAPE '\\')"
+        }
+        let bindings: [LiveTVCacheValue] = [.text(sourceID)] + terms.flatMap { term in
+            let pattern = "%" + escapedLike(term) + "%"
+            return [LiveTVCacheValue.text(pattern), .text(pattern)]
+        }
+        let maximum = min(max(1, limit), 500)
+        var options: [LiveTVGuideChannelOption] = []
+        var offset = 0
+        repeat {
+            try Task.checkCancellation()
+            let rows = try db.rows(
+                "SELECT name,display_id,payload FROM guide_channels WHERE \(predicates.joined(separator: " AND ")) ORDER BY name,id LIMIT 128 OFFSET ?",
+                bindings + [.integer(offset)]
+            )
+            for row in rows where try LiveTVGuideChannelOption.matchesSearch(
+                query: query, terms: terms, names: [row.text(0)], displayID: row.text(1)
+            ) {
+                options.append(try open(row.blob(2), as: LiveTVGuideChannelOption.self, binding: binding))
+                if options.count == maximum { return options }
+            }
+            if rows.count < 128 { return options }
+            offset += rows.count
+        } while options.count < maximum
+        return options
     }
 
     public func freshness(kind: String, sourceID: String) throws -> LiveTVCacheFreshness? {
