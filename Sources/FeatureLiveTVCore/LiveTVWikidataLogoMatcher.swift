@@ -6,7 +6,9 @@ import MetadataKit
 /// A country is mandatory: the list is already one country's, so every item counts as that
 /// country. Two different items that tie stay unmatched.
 struct LiveTVWikidataLogoMatcher: Sendable {
-    private let entries: [WikidataLogoEntry]
+    // Pseudo IDs only mean something inside this matcher, even for equal refresh dates.
+    private let snapshot = UUID()
+    let entries: [WikidataLogoEntry]
     private let names: LiveTVTMDbLogoMatcher
     /// Pseudo network ID (a name's index) to the entry it came from and whether that name was its primary label.
     private let owners: [Int: (entryIndex: Int, isPrimaryLabel: Bool)]
@@ -28,8 +30,23 @@ struct LiveTVWikidataLogoMatcher: Sendable {
     }
 
     func match(_ query: LiveTVTMDbChannelQuery, country: String) -> WikidataLogoEntry? {
+        select(names.candidates(for: query), country: country)
+    }
+
+    func match(_ request: LiveTVLogoRequest, country: String, date: Date,
+               lookup: inout LiveTVArtworkLookup<WikidataLogoEntry>) -> WikidataLogoEntry? {
+        let candidates = names.candidates(for: request.query)
+        guard !candidates.isEmpty else { return nil }
+        let key = request.artworkIdentity.flatMap { $0.country == country ? $0 : nil }
+        if let hit = lookup.result(for: key, date: date, snapshot: snapshot, candidates: candidates) { return hit }
+        guard let entry = select(candidates, country: country) else { return nil }
+        lookup.record(entry, for: key, date: date, snapshot: snapshot, candidates: candidates)
+        return entry
+    }
+
+    private func select(_ candidates: [LiveTVTMDbCandidate], country: String) -> WikidataLogoEntry? {
         var best: [Int: (candidate: LiveTVTMDbCandidate, matchedName: String, isPrimary: Bool)] = [:]
-        for candidate in names.candidates(for: query) {
+        for candidate in candidates {
             guard let owner = owners[candidate.networkID] else { continue }
             if let existing = best[owner.entryIndex] {
                 if existing.candidate.confidence > candidate.confidence { continue }
@@ -47,7 +64,12 @@ struct LiveTVWikidataLogoMatcher: Sendable {
                 owner.isPrimaryLabel
             )
         }
-        let allCandidates = best.values.map(\.candidate)
+        // Resolve equal-score aliases before grouping collapsed names: the pseudo-ID
+        // tiebreaker within a single brand would otherwise depend on directory order.
+        let primaryScores = Set(best.values.filter(\.isPrimary).map(\.candidate.confidence))
+        let allCandidates = best.values.filter {
+            $0.isPrimary || !primaryScores.contains($0.candidate.confidence)
+        }.map(\.candidate)
         let countries = Dictionary(uniqueKeysWithValues: best.keys.map { ($0, Optional(country)) })
         var selected = LiveTVTMDbLogoMatcher.select(
             from: allCandidates, originCountries: countries, channelCountry: country
@@ -63,6 +85,12 @@ struct LiveTVWikidataLogoMatcher: Sendable {
         }
         guard let selected, let matched = best[selected.networkID] else { return nil }
         let entry = entries[selected.networkID]
+        // TMDB can break a same-brand tie by network ID. Here IDs are just array
+        // positions: equally strong claims by distinct items must not depend on order.
+        for (index, other) in best where entries[index].qid != entry.qid {
+            if other.candidate.confidence == selected.confidence,
+               other.isPrimary == matched.isPrimary { return nil }
+        }
         // A match through an alias whose logo file names the item's own, different brand is another channel's logo.
         return Self.fileNamesAnotherBrand(file: entry.file, label: entry.label, matchedName: matched.matchedName) ? nil : entry
     }

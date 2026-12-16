@@ -414,6 +414,16 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         lock.withLock { overrides[key] }
     }
 
+    /// Avoid parsing a display name on every scroll when there is nothing to validate.
+    func hasAutomaticLogo(for key: LiveTVChannelLogoKey, tmdbEnabled: Bool) -> Bool {
+        lock.withLock {
+            if case .logo? = wikidataMatches[key]?.value { return true }
+            guard tmdbEnabled, let match = matches[key]?.value else { return false }
+            if case .none = match { return false }
+            return true
+        }
+    }
+
     /// The stored automatic result for a channel, if it was made under the same name.
     /// With no `nameKey` the name is not checked, for a channel already on screen.
     public func match(for key: LiveTVChannelLogoKey, nameKey: String?) -> LiveTVChannelLogoMatch? {
