@@ -98,6 +98,9 @@ public struct LiveTVReminders: Equatable, Sendable {
 
     public mutating func cycleLead() { lead = lead.next }
     public mutating func cycleAction() { action = action.next }
+    /// A touch picker chooses the value directly instead of cycling to it.
+    public mutating func setLead(_ lead: Lead) { self.lead = lead }
+    public mutating func setAction(_ action: Action) { self.action = action }
 
     private mutating func toggle(_ entry: Entry) -> Change {
         if contains(channelID: entry.channelID, programID: entry.programID) {
@@ -137,4 +140,6 @@ public final class LiveTVReminderSession {
 
     public func cycleLead() { state.cycleLead() }
     public func cycleAction() { state.cycleAction() }
+    public func setLead(_ lead: LiveTVReminders.Lead) { state.setLead(lead) }
+    public func setAction(_ action: LiveTVReminders.Action) { state.setAction(action) }
 }

@@ -121,6 +121,7 @@ private struct LiveTVBrowsingSettingsSections: View {
             .settingsSearchAnchor("live-start")
             channelOrder
             channelFilterStyle
+            guideDisplay
             SettingsPageLink {
                 GroupedSettingsPage(title: "Guide preferences") {
                     LiveTVGuidePreferences(settings: $settings)
@@ -195,7 +196,7 @@ private extension LiveTVBrowsingSettingsSections {
         .settingsSearchAnchor("channel-filter-style")
     }
 
-    /// Apple TV only: the programme guide or the channel list. A lineup with no guide data shows the channel list either way.
+    /// The programme guide or the channel list. A lineup with no guide data shows the channel list either way.
     var guideDisplay: some View {
         SettingsMenuRow(
             title: "Show channels as",

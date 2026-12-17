@@ -58,6 +58,20 @@ final class LiveTVRemindersTests: XCTestCase {
         XCTAssertEqual(reminders.action, action)
     }
 
+    /// iOS chooses When and Then from pickers: each value is set directly, and setting changes nothing else.
+    func testSettingLeadAndActionChoosesThemDirectly() {
+        var reminders = LiveTVReminders()
+        _ = reminders.turnOn(setting: entry("a", "p1", start: 3_600))
+        reminders.setLead(.tenMinutes)
+        reminders.setAction(.switchToChannel)
+        XCTAssertEqual(reminders.lead, .tenMinutes)
+        XCTAssertEqual(reminders.action, .switchToChannel)
+        XCTAssertTrue(reminders.isOn)
+        XCTAssertEqual(reminders.entries.map(\.programID), ["p1"])
+        reminders.setLead(.atStart)
+        XCTAssertEqual(reminders.lead, .atStart)
+    }
+
     func testRemindersAreInMemoryOnlyAndNewSessionsStartEmpty() {
         var reminders = LiveTVReminders()
         _ = reminders.turnOn(setting: entry("a", "p1", start: 3_600))

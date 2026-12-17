@@ -236,6 +236,10 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
     var multiviews: (() -> Void)?
     let cancelSelection: (() -> Void)?
     let settings: (() -> Void)?
+    /// The Smart Guide in effect ("My Channels", a Smart Guide's or a group's name): the title button that opens the Smart Guide
+    /// picker (the tvOS heading). Nil keeps the category menu.
+    var smartGuideTitle: String?
+    var smartGuides: (() -> Void)?
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some ToolbarContent {
@@ -258,12 +262,17 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
                 )
                 .disabled(isDisabled)
             }
+            if (showsDirectory || hasSidebar) && !isSearching, let smartGuides, let smartGuideTitle {
+                smartGuideButton(title: smartGuideTitle, action: smartGuides)
+            }
         }
         if #available(iOS 26.0, *), !hasSidebar && !showsDirectory && !isSearching {
             ToolbarSpacer(.fixed, placement: .topBarLeading)
         }
         ToolbarItem(placement: .topBarLeading) {
-            if !hasSidebar && !showsDirectory && !isSearching {
+            if !hasSidebar && !showsDirectory && !isSearching, let smartGuides, let smartGuideTitle {
+                smartGuideButton(title: smartGuideTitle, action: smartGuides)
+            } else if !hasSidebar && !showsDirectory && !isSearching {
                 Menu {
                     Picker("Category", selection: Binding(get: { model.category }, set: selectCategory)) {
                         Text("All channels").tag(String?.none)
@@ -320,6 +329,21 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
                 .disabled(isDisabled)
             }
         }
+    }
+
+    private func smartGuideButton(title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.caption)
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: sizeClass == .compact ? 180 : 320)
+        }
+        .accessibilityLabel(Text("Smart Guides"))
+        .accessibilityValue(Text(verbatim: title))
+        .accessibilityIdentifier("live-tv-smart-guide-button")
+        .disabled(isDisabled)
     }
 
     private var categoryLabel: Text {
@@ -488,6 +512,9 @@ struct PrototypeSheetContent: View {
                     LiveTVChannelSettingsPage(model: model, channelID: id, isAvailable: canMutate)
                 case .changeLogo(let channel):
                     LiveTVChangeLogoView(model: model, channel: channel)
+                case .smartGuides, .smartGuideEditor, .myChannelsLineup, .channelInfo, .reminderSetup:
+                    // Presented by `LiveTVPrototypeView` itself, which owns what these sheets change.
+                    EmptyView()
                 case .filters:
                     PrototypeFilterForm(model: model, imports: imports, canMutate: canMutate)
                         #if os(iOS)

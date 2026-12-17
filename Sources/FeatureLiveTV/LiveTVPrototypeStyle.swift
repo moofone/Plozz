@@ -771,6 +771,15 @@ enum PrototypeSheet: Identifiable {
     case diagnostics(PlaybackDiagnosticReport)
     case renameChannel(String)
     case changeLogo(LiveTVPrototypeChannel)
+    /// iPhone and iPad: the Smart Guide picker, opened on its list or straight on the editor (a saved one's ID, or nil for new) or
+    /// Set Up My Channels.
+    case smartGuides
+    case smartGuideEditor(String?)
+    case myChannelsLineup
+    /// iPhone and iPad: the channel info sheet (the tvOS right channel panel).
+    case channelInfo(String)
+    /// iPhone and iPad: "Turn On Reminders", the session's first Remind Me.
+    case reminderSetup(LiveTVPrototypeProgram)
 
     var id: String {
         switch self {
@@ -786,12 +795,19 @@ enum PrototypeSheet: Identifiable {
         case .diagnostics: "diagnostics"
         case .renameChannel(let id): "rename-channel-\(id)"
         case .changeLogo(let channel): "change-logo-\(channel.id)"
+        case .smartGuides: "smart-guides"
+        case .smartGuideEditor(let id): "smart-guide-editor-\(id ?? "new")"
+        case .myChannelsLineup: "my-channels-lineup"
+        case .channelInfo(let id): "channel-info-\(id)"
+        case .reminderSetup(let program): "reminder-setup-\(program.id)"
         }
     }
 }
 
 
 extension EnvironmentValues {
+    /// Opens a channel's info sheet (iPhone and iPad); `nil` where the host offers none.
+    @Entry var showGuideChannelDetails: ((LiveTVPrototypeChannel) -> Void)?
     /// Settings > Live TV > Guide > Guide density, for the glass guide's programme cells.
     @Entry var liveTVGuideDensity: LiveTVGuideDensity = .dense
     /// The time row labels its first half-hour too: true on the search page, where the Smart Guide's name is not drawn there.
