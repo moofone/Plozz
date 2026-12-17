@@ -58,7 +58,9 @@ struct PlayerPresentation: View {
         @escaping @MainActor @Sendable () -> Bool,
         @escaping @MainActor @Sendable (BetterVersionCandidate, MediaItem, String, String?) -> Void
     ) -> Void
-
+    typealias PlayPreviews = @MainActor (CinemaPreviewSession, PlayRequest, @escaping @MainActor () -> Bool) async throws -> Void
+    let playPreviews: PlayPreviews?
+    @State private var cinema = CinemaPreviewSession()
     let make: (PlayRequest, PlayerViewModel.PrefetchedPlayback?, PlaybackContinuation?) throws -> PlayerViewModel
     /// Re-selects the next-best source after the current target fails to start,
     /// excluding every account already attempted; `nil` means no untried source
@@ -95,6 +97,7 @@ struct PlayerPresentation: View {
 
     init(
         request: PlayRequest,
+        playPreviews: PlayPreviews? = nil,
         make: @escaping (PlayRequest, PlayerViewModel.PrefetchedPlayback?, PlaybackContinuation?) throws -> PlayerViewModel,
         makeFailover: @escaping (_ failedItem: MediaItem, _ tried: Set<String>) -> MediaItem?,
         showDiagnostics: Bool,
@@ -106,6 +109,7 @@ struct PlayerPresentation: View {
         betterVersionResumeStore: (any BetterVersionResumeStoring)? = nil,
         startBetterVersionDiscovery: StartBetterVersionDiscovery? = nil
     ) {
+        self.playPreviews = playPreviews
         self.make = make
         self.makeFailover = makeFailover
         self.showDiagnostics = showDiagnostics
@@ -122,7 +126,10 @@ struct PlayerPresentation: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let viewModel {
+            if let clip = cinema.player {
+                PlayerView(viewModel: clip, showDiagnostics: showDiagnostics, themePalette: themePalette)
+                    .id(ObjectIdentifier(clip))
+            } else if let viewModel {
                 PlayerView(
                     viewModel: viewModel,
                     showDiagnostics: showDiagnostics,
@@ -159,6 +166,14 @@ struct PlayerPresentation: View {
                         return
                     }
                     try checkPresentationAuthorization()
+                    if playbackSettings.cinemaPreviews.isEnabled, let playPreviews {
+                        let identity = externalContext?().identity
+                        try await playPreviews(cinema, activeRequest) {
+                            isPresented && externalContext?().identity == identity
+                                && externalContext?().isAuthorized != false && activeRequest.linkAuthorization?() != false
+                        }
+                        try checkPresentationAuthorization()
+                    }
                     created = try make(activeRequest, nil, nil)
                     if let consumedResumeItem {
                         betterVersionResumeStore?.consume(for: consumedResumeItem)
@@ -191,6 +206,7 @@ struct PlayerPresentation: View {
             betterVersionBridge.activeViewModel = nil
             betterVersionBridge.onSelectPlayable = nil
             betterVersionCoordinator.cancel()
+            cinema.cancel()
             versionChoice.cancel()
             handoffTask?.cancel()
             viewModel?.controls.versions.onSelect = nil
@@ -203,15 +219,20 @@ struct PlayerPresentation: View {
         .onChange(of: versionAuthorizationScope) { _, _ in
             guard versionChoice.isPreparing || viewModel == nil else { return }
             betterVersionCoordinator.cancel()
+            cinema.cancel()
             versionChoice.cancel()
             handoffTask?.cancel()
             dismiss()
         }
         .onChange(of: externalContext?().identity) { _, _ in
-            if viewModel == nil { dismiss() }
+            if viewModel == nil {
+                cinema.cancel()
+                dismiss()
+            }
         }
         // Even a no-op handler consumes Back; loaded playback owns the command.
-        .onExitCommand(perform: viewModel == nil ? {
+        .onExitCommand(perform: viewModel == nil && cinema.player?.phase != .ready ? {
+            cinema.cancel()
             versionChoice.cancel()
             dismiss()
         } : nil)

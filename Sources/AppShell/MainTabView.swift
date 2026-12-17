@@ -2087,6 +2087,8 @@ struct MainTabView: View {
             audioPolicy: audioPolicyModel.resolvedPolicy(settings: playbackModel.settings),
             seriesTrackStore: seriesTrackStore,
             subtitleProfileID: activeProfile.id,
+            isKids: activeProfile.isKids,
+            disabledLibraryKeys: homeVisibility.visibility.disabledKeys,
             versionPreferences: VersionPreferenceStore(namespace: liveTVPreferencesNamespace),
             scrobbler: playbackScrobbler,
             watchBridge: watchBridge,
@@ -2100,6 +2102,11 @@ struct MainTabView: View {
             // that can see both.
             onOpenPerson: openPersonFromPlayer,
             onOpenTitle: openTitleFromPlayer,
+            cinemaActions: CinemaPreviewActionBar.factory(
+                profileID: activeProfile.id, profiles: sourceProfiles, accounts: accountsProviders,
+                isAuthorized: isLiveTVProfileAuthorized, identitySources: identitySources,
+                handler: mediaItemActionHandler, seer: seer, status: transientStatusPresenter
+            ),
             continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow },
             accountsProviders: accountsProviders,
             seer: seer,
