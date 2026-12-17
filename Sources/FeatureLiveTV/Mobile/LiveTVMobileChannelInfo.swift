@@ -3,6 +3,7 @@ import CoreModels
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
+import UIKit
 
 /// What the channel info sheet can do. The host (`LiveTVPrototypeView`) closes the sheet before it plays or opens another sheet.
 struct LiveTVMobileChannelInfoActions {
@@ -184,6 +185,8 @@ struct LiveTVMobileChannelInfoSheet: View {
                 Button(action: actions.remind) {
                     Label(reminder.isSet ? LocalizedStringKey("Reminder Set") : "Remind Me", systemImage: reminder.isSet ? "bell.fill" : "bell")
                         .frame(maxWidth: .infinity)
+                        // The accent is monochrome (white on dark themes): the label takes its inverse so it stays readable.
+                        .foregroundStyle(palette.onAccent)
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("live-tv-panel-remind")
@@ -196,6 +199,7 @@ struct LiveTVMobileChannelInfoSheet: View {
                         Image(systemName: "play.fill")
                     }
                     .frame(maxWidth: .infinity)
+                    .foregroundStyle(content.reminder == nil ? palette.onAccent : palette.primaryText)
                 }
                 .buttonStyle(content.reminder == nil ? AnyPrimitiveButtonStyle(.borderedProminent) : AnyPrimitiveButtonStyle(.bordered))
                 .accessibilityIdentifier("live-tv-panel-watch")
@@ -395,25 +399,30 @@ struct LiveTVMobileReminderSetupSheet: View {
                     }
                     .accessibilityIdentifier(LiveTVReminderSetupControl.then.accessibilityIdentifier)
                 }
-                Section {
-                    Button(action: onTurnOn) {
-                        Text("Turn On").frame(maxWidth: .infinity).fontWeight(.semibold)
-                    }
-                    .accessibilityIdentifier(LiveTVReminderSetupControl.turnOn.accessibilityIdentifier)
-                    Button(action: onNotNow) {
-                        Text("Not Now").frame(maxWidth: .infinity)
-                    }
-                    .tint(.secondary)
-                    .accessibilityIdentifier(LiveTVReminderSetupControl.notNow.accessibilityIdentifier)
-                }
             }
             .scrollContentBackground(.hidden)
             .background { AppBackground(palette: palette) }
             .navigationTitle(Text("Turn On Reminders"))
             .toolbarTitleDisplayMode(.inline)
+            // In the toolbar so both stay in reach at the medium height.
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(action: onNotNow) { Text("Not Now") }
+                        .accessibilityIdentifier(LiveTVReminderSetupControl.notNow.accessibilityIdentifier)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(action: onTurnOn) { Text("Turn On").fontWeight(.semibold) }
+                        .accessibilityIdentifier(LiveTVReminderSetupControl.turnOn.accessibilityIdentifier)
+                }
+            }
         }
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(false)
+        // Opened from Program details in search, the search bar takes the keyboard back as that sheet closes; it would cover the
+        // pickers here, and this sheet has nothing to type.
+        .onAppear {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         .accessibilityIdentifier("live-tv-reminder-setup")
     }
 }

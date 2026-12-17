@@ -132,11 +132,13 @@ struct LiveTVMobileSmartGuidesSheet: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if case let .filter(id)? = row {
+                // Explicit tints: the app accent is white in dark mode, which would hide the white labels.
                 Button("Delete", systemImage: "trash", role: .destructive) {
                     deleting = model.favoriteFilterList.first { $0.id == id }
                 }
+                .tint(.red)
                 Button("Edit", systemImage: "pencil") { path.append(.editor(id)) }
-                    .tint(.accentColor)
+                    .tint(.blue)
             }
         }
     }

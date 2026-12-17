@@ -479,6 +479,8 @@ struct PrototypeSheetContent: View {
     var sourceManagement: ((PrototypeSheet) -> AnyView)? = nil
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
     var canMutate: () -> Bool = { true }
+    /// Remind Me on a later programme's details (the view owns reminders and their setup sheet).
+    var remind: ((LiveTVPrototypeProgram) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.themePalette) private var palette
 
@@ -546,7 +548,9 @@ struct PrototypeSheetContent: View {
                             isFavorite: model.favoriteIDs.contains(program.channelID),
                             toggleFavorite: { model.toggleFavoriteWithFeedback(program.channelID) },
                             watchTitle: channelActionTitle ?? "Watch channel",
-                            openLibraryItem: channel.source == .plozz ? openLibraryItem : nil
+                            openLibraryItem: channel.source == .plozz ? openLibraryItem : nil,
+                            isReminded: model.reminders.contains(channelID: program.channelID, programID: program.id),
+                            remind: remind.map { remind in { remind(program) } }
                         ) {
                             guard imports.isProgramSearchResultAvailable(program, catalog: model) else { return }
                             tune(program.channelID)

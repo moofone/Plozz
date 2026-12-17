@@ -1168,7 +1168,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     pendingLibraryNavigation = $0
                     sheet = nil
                 },
-                canMutate: { isActive && isProfileAuthorized() }
+                canMutate: { isActive && isProfileAuthorized() },
+                remind: sheetRemind
             )
             .environment(model)
             .environment(\.themePalette, palette)
@@ -1603,6 +1604,21 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         #endif
         .modifier(LiveTVLinkReceiver(readiness: linkReadiness, perform: performLink))
         .task(id: siriSnapshotKey) { await saveSiriSnapshot() }
+        #endif
+        #if os(iOS)
+        // On iPhone and iPad Settings opens over the guide rather than as another tab, so the guide takes its changes as they are saved.
+        .onReceive(NotificationCenter.default.publisher(for: LiveTVViewSettingsStore.didChange)) { _ in
+            guard isActive, isProfileAuthorized() else { return }
+            applyViewSettings()
+        }
+        // Settings > Live TV > Set Up My Channels saved this profile's lineup: reload the channels from it, as Apply here does.
+        .onReceive(NotificationCenter.default.publisher(for: LiveTVLineupStore.didSave)) { note in
+            guard let identity = lineup.storeIdentity,
+                  note.userInfo?[LiveTVLineupStore.storeKey] as? String == identity,
+                  lineup.reloadSaved() else { return }
+            showCategory(model.category, enteringGuide: false, keepsFavoriteFilter: true)
+            reloadRequest &+= 1
+        }
         #endif
         #if os(tvOS)
         .onChange(of: imports.catalogPhase) { old, new in
@@ -2427,6 +2443,15 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     /// G7: Select on a later programme (tvOS), or Remind Me in its menu (iOS), is a reminder, not its details.
     private var guideProgramRemind: ((LiveTVPrototypeChannel, LiveTVPrototypeProgram) -> Void)? {
         { _, program in remind(program) }
+    }
+
+    /// Remind Me in Program details (iPhone and iPad search). tvOS reminds from the glass search and guide instead.
+    private var sheetRemind: ((LiveTVPrototypeProgram) -> Void)? {
+        #if os(iOS)
+        { remind($0) }
+        #else
+        nil
+        #endif
     }
 
     /// G7 and I1: the first reminder of the session opens "Turn On Reminders"; afterwards Select toggles the programme's reminder

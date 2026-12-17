@@ -54,6 +54,8 @@ struct LiveTVMobileLineupForm: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        // Adult is listed but stays off until a Parental PIN prompt guards it (as on tvOS).
+                        .disabled(chip.kind == .adult && !lineup.isAdultAvailable)
                         .accessibilityIdentifier("live-tv-lineup-\(section.id)-\(chip.id)")
                     }
                 } header: {
@@ -86,6 +88,8 @@ struct LiveTVMobileLineupForm: View {
                 }
             }
         }
+        // The app's native switch (system tint): the white dark-mode accent would hide the thumb of an "on" switch.
+        .toggleStyle(SettingsSwitchToggleStyle())
         .scrollContentBackground(.hidden)
         .background { AppBackground(palette: palette) }
         .searchable(
@@ -128,8 +132,7 @@ public struct LiveTVLineupSettingsLink: View {
     public var body: some View {
         SettingsSectionGroup("My Channels") {
             SettingsPageLink {
-                LiveTVMobileLineupForm(
-                    lineup: lineup, onApply: { _ = lineup.apply() }, hiddenChannelsRow: hiddenChannelsRow)
+                LiveTVLineupSettingsEditor(namespace: namespace, hiddenChannelsRow: hiddenChannelsRow)
             } label: {
                 SettingsDisclosureLabel {
                     VStack(alignment: .leading, spacing: 2) {
@@ -152,6 +155,27 @@ public struct LiveTVLineupSettingsLink: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: LiveTVLineupStore.didSave)) { _ in
             _ = lineup.reloadSaved()
+        }
+    }
+}
+
+/// The page behind the Settings link. It edits its own copy of the saved lineup, made when the page opens and dropped when it closes,
+/// so leaving without Apply discards the draft (the tvOS Back) and the link's summary always shows the saved lineup.
+private struct LiveTVLineupSettingsEditor: View {
+    let namespace: String?
+    let hiddenChannelsRow: AnyView?
+    @State private var lineup: LiveTVLineupState?
+
+    var body: some View {
+        Group {
+            if let lineup {
+                LiveTVMobileLineupForm(lineup: lineup, onApply: { _ = lineup.apply() }, hiddenChannelsRow: hiddenChannelsRow)
+            } else {
+                Color.clear
+            }
+        }
+        .onAppear {
+            if lineup == nil { lineup = LiveTVLineupState(store: LiveTVLineupStore(namespace: namespace)) }
         }
     }
 }

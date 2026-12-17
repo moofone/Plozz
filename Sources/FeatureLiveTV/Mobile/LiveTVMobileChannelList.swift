@@ -50,7 +50,7 @@ struct LiveTVMobileChannelList: View {
                 Button { perform("details", channel.id) } label: {
                     Label("Channel Details", systemImage: "info.circle")
                 }
-                .tint(.accentColor)
+                .tint(.blue)
             }
             .accessibilityIdentifier("live-tv-channel-list-\(channel.id)")
         }
@@ -106,6 +106,8 @@ private struct LiveTVMobileChannelRow: View {
                     .foregroundStyle(.secondary)
                 }
             }
+            // The separator starts at the name column, not at a placeholder logo's own text (which varies with its width).
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 8)
             if isPlaying {
                 Image(systemName: "speaker.wave.2.fill")
