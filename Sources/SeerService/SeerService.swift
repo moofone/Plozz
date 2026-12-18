@@ -1592,7 +1592,7 @@ public final class SeerService {
                 return .failure(.unknown("There’s no open request to change."))
             }
             guard request.status == Self.pendingRequestStatus else { return .failure(.unknown(Self.approvedRequestMessage)) }
-            guard let server = await defaultRadarr(using: client, revision: activeRevision, useCache: false),
+            guard let server = await defaultRadarr(using: client, revision: activeRevision, useCache: true),
                   let profileID = server.activeProfileId
             else { return .failure(.noDefaults) }
             guard isCurrentRequestConfiguration(activeRevision, generation: generation) else { return .failure(.cancelled) }
