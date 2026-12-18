@@ -964,6 +964,7 @@ private struct PlozziOSCanonicalItemDetailView: View {
                 isRequesting: isRequesting,
                 actingName: appModel.activeSeerrRequestActingName,
                 onRequest: { beginRequest($0) },
+                readiness: currentSeasonRequestRefreshFailed(for: detail) ? .retrySeasons : .ready,
                 seasonAvailability: availability,
                 onOpenSeasonRequests: { seasonSheet = .requests }
             )

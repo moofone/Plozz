@@ -1935,7 +1935,8 @@ struct PrototypeGuideRow: View {
             #else
             PrototypeProgramLabel(
                 program: program, now: now,
-                availableWidth: max(0, cell - PrototypeLayout.rowInset * 2)
+                availableWidth: max(0, cell - PrototypeLayout.rowInset * 2),
+                hasReminder: onProgramRemind != nil && reminderProgramIDs.contains(program.id)
             )
             .padding(.horizontal, min(PrototypeLayout.rowInset, slotWidth / 4))
             .frame(
@@ -1977,11 +1978,18 @@ struct PrototypeGuideRow: View {
         .disabled(isFocusDisabled(programFocus(program.id)))
         .optionalContextMenu(isAttached: onProgramHold == nil) {
             Button("Program details", systemImage: "info.circle") { details(program) }
+            // G7 by touch: a programme that starts later can be remembered (or its reminder removed) from its menu.
+            if selectionAction == nil, let onProgramRemind, LiveTVProgramPhase(program: program, now: now) == .upcoming {
+                let isSet = reminderProgramIDs.contains(program.id)
+                Button(isSet ? LocalizedStringKey("Remove Reminder") : "Remind Me", systemImage: isSet ? "bell.slash" : "bell") {
+                    onProgramRemind(program)
+                }
+            }
             PrototypeChannelActions(
                 favorite: favorite, play: tune, toggleFavorite: toggleFavorite, hide: hide,
                 primaryTitle: selectionAction ?? "Play channel", isSelection: selectionAction != nil,
                 libraryItem: channel.source == .plozz ? program.libraryItem : nil,
-                openLibraryItem: openLibraryItem)
+                openLibraryItem: openLibraryItem, channel: channel)
             Button("Search channels", systemImage: "magnifyingglass", action: controls)
             Button(action: sources) {
                 Label {
@@ -2224,6 +2232,8 @@ private struct PrototypeChannelActions: View {
     var channel: LiveTVPrototypeChannel?
     @Environment(\.renameGuideChannel) private var renameChannel
     @Environment(\.changeChannelLogo) private var changeLogo
+    @Environment(\.showGuideChannelDetails) private var showDetails
+    @Environment(\.addGuideChannelToMultiview) private var addToMultiview
     @Environment(LiveTVPrototypeModel.self) private var logoModel: LiveTVPrototypeModel?
 
     var body: some View {
@@ -2234,10 +2244,16 @@ private struct PrototypeChannelActions: View {
                 Image(systemName: isSelection ? "rectangle.split.2x2" : "play.fill")
             }
         }
+        if !isSelection, let addToMultiview {
+            Button("Add to Multiview", systemImage: "square.grid.2x2", action: addToMultiview)
+        }
         Button(
             favorite ? "Remove from Favorites" : "Add to Favorites",
             systemImage: favorite ? "star.slash" : "star", action: toggleFavorite
         )
+        if !isSelection, let channel, let showDetails {
+            Button("Channel Details", systemImage: "info.circle") { showDetails(channel) }
+        }
         if !isSelection, let libraryItem, let openLibraryItem {
             LibraryChannelNavigationButton(item: libraryItem, action: openLibraryItem)
         }
@@ -2257,6 +2273,8 @@ struct PrototypeProgramLabel: View {
     let program: LiveTVPrototypeProgram
     let now: Date
     var availableWidth: CGFloat? = nil
+    /// A reminder is set for this programme: a bell leads its title (the tvOS cell's bell).
+    var hasReminder = false
     @ScaledMetric(relativeTo: .subheadline) private var minimumTitleWidth: CGFloat = 44
     @ScaledMetric(relativeTo: .subheadline) private var fontSize = PrototypeLayout.guideFontSize
 
@@ -2265,8 +2283,16 @@ struct PrototypeProgramLabel: View {
             if let availableWidth, availableWidth < minimumTitleWidth {
                 Image(systemName: "ellipsis").font(.caption)
             } else {
-                Text(program.title).font(.system(size: fontSize, weight: .regular))
-                    .lineLimit(availableWidth == nil ? 2 : 1)
+                HStack(spacing: 4) {
+                    if hasReminder {
+                        Image(systemName: "bell.fill")
+                            .font(.system(size: fontSize * 0.8))
+                            .foregroundStyle(.tint)
+                            .accessibilityLabel(Text("Reminder Set"))
+                    }
+                    Text(program.title).font(.system(size: fontSize, weight: .regular))
+                        .lineLimit(availableWidth == nil ? 2 : 1)
+                }
             }
             if availableWidth == nil {
                 Text(program.start, format: .dateTime.hour().minute())

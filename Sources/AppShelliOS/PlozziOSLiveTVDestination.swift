@@ -332,7 +332,8 @@ struct PlozziOSLiveTVSourcesDestination: View {
             PlozziOSLiveTVSourcesContent(
                 runtime: runtime, library: library, accounts: accountsProviders,
                 connectServer: connectServer, didConfigurePlaylist: didConfigurePlaylist,
-                settingsPreferences: settingsPreferences, sourcePresentation: sourcePresentation
+                settingsPreferences: settingsPreferences, sourcePresentation: sourcePresentation,
+                preferencesNamespace: preferencesNamespace
             )
         }
     }
@@ -346,6 +347,7 @@ private struct PlozziOSLiveTVSourcesContent: View {
     let didConfigurePlaylist: () -> Void
     var settingsPreferences: AnyView? = nil
     var sourcePresentation: LiveTVSourcesView.Presentation = .settingsPane
+    var preferencesNamespace: String?
     @State private var managesChannels = false
     @State private var scansChannels = false
     @State private var scanOfferSourceID: String?
@@ -402,7 +404,15 @@ private struct PlozziOSLiveTVSourcesContent: View {
                 scanChannels: { scansChannels = true },
                 scanCoordinator: runtime.scanBinding.coordinator,
                 didImportPlaylist: { scanOfferSourceID = $0 },
-                settingsPreferences: settingsPreferences,
+                settingsPreferences: settingsPreferences.map { preferences in
+                    // My Channels (the guide's set-up, also in its Smart Guide picker) heads the settings, before the guide's, as on tvOS.
+                    AnyView(Group {
+                        if sourcePresentation == .settingsPane, runtime.isPresentationCurrent {
+                            LiveTVLineupSettingsLink(namespace: preferencesNamespace)
+                        }
+                        preferences
+                    })
+                },
                 automaticChannels: library?.automaticChannelsPresentation,
                 customChannelCount: library?.service.visibleDefinitions.filter { !$0.isAutomatic }.count ?? 0
             )

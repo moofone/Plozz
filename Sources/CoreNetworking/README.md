@@ -199,7 +199,7 @@ round above the logical 64-KiB-plus-separator line cap; whole-process resident
 snapshots are not allocation or leak measurements. No additional I/O or altered
 cancellation frequency is introduced.
 
-The bundled M3U corpus does not represent XtremeQ, Xtream JSON responses or
+The bundled M3U corpus does not represent specific commercial providers, Xtream JSON responses or
 unknown future formats. It cannot establish stream availability or universal
 provider support.
 

@@ -273,6 +273,8 @@ public struct LiveTVProgramDetailsView: View {
     private let watchTitle: LocalizedStringResource
     private let openLibraryItem: ((LibraryChannelItem) -> Void)?
     private let replay: (() -> Void)?
+    private let isReminded: Bool
+    private let remind: (() -> Void)?
 
     public init(
         program: LiveTVPrototypeProgram, channelName: String, now: Date,
@@ -281,6 +283,8 @@ public struct LiveTVProgramDetailsView: View {
         watchTitle: LocalizedStringResource = "Watch channel",
         openLibraryItem: ((LibraryChannelItem) -> Void)? = nil,
         replay: (() -> Void)? = nil,
+        isReminded: Bool = false,
+        remind: (() -> Void)? = nil,
         watch: @escaping () -> Void
     ) {
         self.program = program
@@ -293,6 +297,8 @@ public struct LiveTVProgramDetailsView: View {
         self.watchTitle = watchTitle
         self.openLibraryItem = openLibraryItem
         self.replay = replay
+        self.isReminded = isReminded
+        self.remind = remind
     }
 
     public var body: some View {
@@ -334,6 +340,15 @@ public struct LiveTVProgramDetailsView: View {
                 if let item = program.libraryItem, let openLibraryItem {
                     LibraryChannelNavigationButton(item: item, action: openLibraryItem)
                         .buttonStyle(SettingsFormButtonStyle())
+                }
+                // A later programme can be reminded, as from the guide (G7) and the tvOS search.
+                if let remind, program.start > now {
+                    Button(action: remind) {
+                        Label(isReminded ? LocalizedStringKey("Remove Reminder") : "Remind Me",
+                              systemImage: isReminded ? "bell.slash" : "bell")
+                    }
+                    .buttonStyle(SettingsFormButtonStyle())
+                    .accessibilityIdentifier("live-tv-program-remind")
                 }
                 if let toggleFavorite {
                     Button(isFavorite ? "Remove from Favorites" : "Add to Favorites", action: toggleFavorite)
