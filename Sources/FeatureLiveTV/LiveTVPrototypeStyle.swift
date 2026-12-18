@@ -808,6 +808,8 @@ enum PrototypeSheet: Identifiable {
 extension EnvironmentValues {
     /// Opens a channel's info sheet (iPhone and iPad); `nil` where the host offers none.
     @Entry var showGuideChannelDetails: ((LiveTVPrototypeChannel) -> Void)?
+    /// A channel menu's Add to Multiview (iPhone and iPad), as on the tvOS menu; `nil` where the host offers none.
+    @Entry var addGuideChannelToMultiview: (() -> Void)?
     /// Settings > Live TV > Guide > Guide density, for the glass guide's programme cells.
     @Entry var liveTVGuideDensity: LiveTVGuideDensity = .dense
     /// The time row labels its first half-hour too: true on the search page, where the Smart Guide's name is not drawn there.

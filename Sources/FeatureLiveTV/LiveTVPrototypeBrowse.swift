@@ -2233,6 +2233,7 @@ private struct PrototypeChannelActions: View {
     @Environment(\.renameGuideChannel) private var renameChannel
     @Environment(\.changeChannelLogo) private var changeLogo
     @Environment(\.showGuideChannelDetails) private var showDetails
+    @Environment(\.addGuideChannelToMultiview) private var addToMultiview
     @Environment(LiveTVPrototypeModel.self) private var logoModel: LiveTVPrototypeModel?
 
     var body: some View {
@@ -2242,6 +2243,9 @@ private struct PrototypeChannelActions: View {
             } icon: {
                 Image(systemName: isSelection ? "rectangle.split.2x2" : "play.fill")
             }
+        }
+        if !isSelection, let addToMultiview {
+            Button("Add to Multiview", systemImage: "square.grid.2x2", action: addToMultiview)
         }
         Button(
             favorite ? "Remove from Favorites" : "Add to Favorites",

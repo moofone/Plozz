@@ -1106,6 +1106,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .environment(\.changeChannelLogo, { sheet = .changeLogo($0) })
         #if os(iOS)
         .environment(\.showGuideChannelDetails, multiviewSelection == nil ? { showChannelInfo($0.id) } : nil)
+        .environment(\.addGuideChannelToMultiview, multiviewSelection == nil ? { sheet = .multiviewFavorites } : nil)
         #endif
         .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width } action: { isPortraitCanvas = $0 }
         .modifier(PrototypeSheetPresentation(selection: $sheet, onDismiss: {
