@@ -58,7 +58,9 @@ struct LiveTVMobileChannelInfoSheet: View {
             Section {
                 header(content)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    // Row-content insets (not zero): the header lines up with the text in the cards below, and the number's
+                    // leading digit is not clipped at the row's edge.
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             }
             Section {
                 nowBlock(content)
