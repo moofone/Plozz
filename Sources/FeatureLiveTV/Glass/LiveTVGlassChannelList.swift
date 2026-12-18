@@ -1,4 +1,3 @@
-#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -18,6 +17,7 @@ enum LiveTVGlassChannelListMetrics {
     static let liftRoom = CGSize(width: 18, height: 6)
 }
 
+#if os(tvOS)
 /// The channel list (`LiveTVGuideDisplay.channelList`): the lineup the guide would show, as a grid of glass cards on the guide's
 /// own sheet, for lineups without guide data or people who don't want it. Laid out as the guide is: the Smart Guide's caption in
 /// the band where the guide's times are, then three columns of cards between the plates' leading edge and the programmes' trailing
@@ -156,14 +156,22 @@ enum LiveTVChannelListFocus {
     }
 }
 
+#endif
+
 /// One channel: its logo (or its sport's symbol), its name (an event's title and "service · start"), its number, and its quality
 /// and country. A channel with no logo gives the name the logo's room rather than drawing its name twice.
-private struct LiveTVGlassChannelCard: View {
+struct LiveTVGlassChannelCard: View {
     let channel: LiveTVPrototypeChannel
     let content: LiveTVChannelCardContent
     let hasMark: Bool
-    @Environment(\.isFocused) private var isFocused
+    /// Touch: the tapped card (the channel the hero describes) wears the white card focus wears on tvOS.
+    var selected = false
+    /// Touch: the card's height and title lines follow the text size.
+    var height: CGFloat?
+    @Environment(\.isFocused) private var focused
     @Environment(\.liveTVGlassLayout) private var glass
+
+    private var isFocused: Bool { focused || selected }
 
     private typealias Metrics = LiveTVGlassChannelListMetrics
 
@@ -210,10 +218,9 @@ private struct LiveTVGlassChannelCard: View {
         .padding(.leading, hasMark ? glass.ui(10) : glass.ui(22))
         .padding(.trailing, glass.ui(22))
         .frame(maxWidth: .infinity)
-        .frame(height: glass.ui(Metrics.cardHeight))
+        .frame(height: height ?? glass.ui(Metrics.cardHeight))
         // As the guide's cells: focus is a solid white card with black ink, switched on at once (no lift, glow or scale).
         .background { shape.fill(isFocused ? LiveTVGlassInk.focusedFill : .white.opacity(0.09)) }
         .accessibilityElement(children: .combine)
     }
 }
-#endif

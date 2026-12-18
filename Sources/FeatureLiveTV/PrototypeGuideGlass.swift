@@ -189,7 +189,6 @@ extension EnvironmentValues {
     @Entry var prototypeGuideAnimationsPaused = false
 }
 
-#if os(tvOS)
 /// Programme cell, drawn as Plozz's player chrome draws over video (mockup `.screen.pz`): a flat white fill (11%, finished or empty 6%) at
 /// rest; focus is a solid white card with black ink and a black 10% played track, switched on instantly (no lift, no glow, no scale).
 /// The title colour comes from `PrototypeGuideCellTitle`.
@@ -200,12 +199,14 @@ struct PrototypeGuideCellStyle: ButtonStyle {
     let elapsedWidth: CGFloat
     /// The programme began before the window: the leading side is flat.
     var clipsLeading = false
+    /// Touch: the tapped cell (the one the hero describes) wears the white card focus wears on tvOS.
+    var selected = false
     var focusChanged: ((Bool) -> Void)?
 
     func makeBody(configuration: Configuration) -> some View {
         PrototypeGuideCellBody(
             configuration: configuration, tone: tone, cellWidth: cellWidth,
-            elapsedWidth: elapsedWidth, clipsLeading: clipsLeading, focusChanged: focusChanged)
+            elapsedWidth: elapsedWidth, clipsLeading: clipsLeading, selected: selected, focusChanged: focusChanged)
     }
 }
 
@@ -215,13 +216,14 @@ private struct PrototypeGuideCellBody: View {
     let cellWidth: CGFloat
     let elapsedWidth: CGFloat
     let clipsLeading: Bool
+    let selected: Bool
     let focusChanged: ((Bool) -> Void)?
     @Environment(\.isFocused) private var focused
     @Environment(\.prototypeGuideFocusGate) private var gate
 
     var body: some View {
         // Only the focused cell reads the gate, so closing it re-renders that one cell.
-        let lit = focused && gate?.isDeferred != true
+        let lit = selected || (focused && gate?.isDeferred != true)
         let shape = UnevenRoundedRectangle(
             cornerRadii: PrototypeGuideCellMetrics.cornerRadii(
                 radius: PrototypeLayout.programRadius, clipsLeading: clipsLeading),
@@ -230,13 +232,19 @@ private struct PrototypeGuideCellBody: View {
             .background {
                 ZStack {
                     shape.fill(lit ? Color.white : Color.white.opacity(tone.fillOpacity))
-                    if lit, tone == .onNow {
+                    if tone == .onNow, lit || Self.restingTrackOpacity > 0 {
                         Rectangle()
-                            .fill(.black.opacity(PrototypePlayingGlass.focusedTrackOpacity))
+                            .fill(lit ? Color.black.opacity(PrototypePlayingGlass.focusedTrackOpacity)
+                                : Color.white.opacity(Self.restingTrackOpacity))
                             .frame(width: PrototypeGuideCellMetrics.elapsedFillWidth(elapsed: elapsedWidth, cellWidth: cellWidth))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .clipShape(shape)
                     }
+                    #if os(iOS)
+                    // The touch guide's cells are these SwiftUI cells (tvOS draws its own in `PrototypeGuideGlassRows`): a resting
+                    // cell's 1 pt glass edge, as there.
+                    if !lit { shape.strokeBorder(.white.opacity(PrototypePlayingGlass.cellRimOpacity), lineWidth: 1) }
+                    #endif
                 }
             }
             .environment(\.prototypeGuideFocusLit, lit)
@@ -244,6 +252,16 @@ private struct PrototypeGuideCellBody: View {
             .opacity(configuration.isPressed ? 0.85 : 1)
             .transaction { $0.animation = nil }
             .onChange(of: focused, initial: true) { _, value in focusChanged?(value) }
+    }
+
+    /// The aired part of a resting programme on now. tvOS draws its resting cells in UIKit and keeps the SwiftUI cell's track for
+    /// focus; touch shows the wash too, as the UIKit cell does.
+    private static var restingTrackOpacity: Double {
+        #if os(iOS)
+        PrototypePlayingGlass.restingTrackOpacity
+        #else
+        0
+        #endif
     }
 }
 
@@ -315,7 +333,7 @@ struct PrototypeGuideCellTitle: View {
                 Color.clear
             }
         }
-        #if DEBUG
+        #if DEBUG && os(tvOS)
         .observesGuideProgramme(program)
         #endif
         .accessibilityElement(children: .ignore)
@@ -444,6 +462,7 @@ struct PrototypeGuideEqBars: View {
     }
 }
 
+#if os(tvOS)
 /// The channel's name with the 4K word hung outside the text's top-right corner, as in the mockup: the text is at most `maxWidth`
 /// wide and keeps its own size, so the word never covers a glyph. The first subview is the text, the optional second the badge.
 struct PrototypeNameWithBadge: Layout {

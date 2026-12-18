@@ -590,6 +590,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         cornerRadius: cornerRadius))
                     #endif
                     .overlay {
+                        #if os(iOS)
+                        // The picture fills the screen behind the bar, the hero and the guide's glass: darken it where they sit.
+                        PrototypeMobilePlayingScrim()
+                            .opacity(expanded || usesMultiviewLayout ? 0 : 1)
+                            .animation(playerTransition, value: expanded)
+                        #endif
                         #if os(tvOS)
                         LinearGradient(
                             stops: [
@@ -2253,6 +2259,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     channelList(layout)
                     #else
                     mobileChannelList
+                        .modifier(PrototypeMobileGuideSheet(overPicture: hasPictureFrame))
                     #endif
                 } else {
                     guideBrowser(
@@ -2260,6 +2267,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                         leadingExit: !Self.hidesCategorySidebar && layout.availableSidebarWidth > 0
                             && categorySidebarCollapsed ? revealCategories : nil
                     )
+                    #if os(iOS)
+                    .modifier(PrototypeMobileGuideSheet(overPicture: hasPictureFrame))
+                    #endif
                     .prototypeFocusGate(usesNativeFullscreen && controlsActive && !categorySidebarCollapsed)
                 }
             }
@@ -2301,10 +2311,18 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private func browsingHeader(_ layout: PrototypePreviewLayout) -> some View {
         #if os(iOS)
         if layout.heroHeight > 0 {
-            Color.clear
-                .frame(height: layout.heroHeight)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            // The tvOS glass hero over the picture: what the selected cell (or the playing channel) has on, and its buttons.
+            LiveTVGuideHeroSlot(selection: heroSelection) {
+                let channel = heroChannel, program = heroProgram
+                return PrototypePreviewHero(
+                    channel: channel, program: program, layout: layout,
+                    watch: { if let id = heroChannel?.id { tune(id) } },
+                    watchTitle: multiviewSelection?.title,
+                    isLoading: isInitialCatalogLoading,
+                    glass: mobileGlassHeroInputs(channel: channel, program: program, layout: layout)
+                )
+            }
+            .disabled(blocksBrowseControls)
         }
         #else
         ZStack(alignment: .bottomLeading) {
@@ -3505,6 +3523,36 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     #if os(iOS)
+    /// The touch hero's inputs: the tvOS menu row's Watch, Multiview, Favourite and Channel Details. The Smart Guide button stays
+    /// in the navigation bar and Search in its search field; there is no focus to route.
+    private func mobileGlassHeroInputs(
+        channel: LiveTVPrototypeChannel?, program: LiveTVPrototypeProgram?, layout: PrototypePreviewLayout
+    ) -> PrototypeGlassHeroInputs {
+        let channelID = channel?.id
+        return PrototypeGlassHeroInputs(
+            headingTitle: smartGuideTitle,
+            isFiltered: model.selectedFavoriteFilterID != nil || model.category != nil,
+            isHeadingOpen: false,
+            openHeading: { sheet = .smartGuides },
+            focusScope: nil,
+            isPlaying: channelID != nil && channelID == model.playingChannelID,
+            now: model.now,
+            isFavorite: channelID.map { model.favoriteIDs.contains($0) } ?? false,
+            toggleFavorite: { if let channelID { model.toggleFavoriteWithFeedback(channelID) } },
+            multiview: multiviewSelection == nil ? { sheet = .multiviewFavorites } : nil,
+            info: { if let channelID { showChannelInfo(channelID) } },
+            hasReminder: program.map { model.reminders.contains(channelID: $0.channelID, programID: $0.id) } ?? false,
+            glassBacking: hasPictureFrame,
+            hidesDetails: showsChannelList,
+            awaitsListings: program == nil && channel.map {
+                let state = imports.gapState(for: $0)
+                return state == .loading || state == .unrequested
+            } ?? false,
+            showsSmartGuide: false,
+            showsDescription: !layout.short
+        )
+    }
+
     /// The title button over the guide (the tvOS heading): the Smart Guide, group or Events in effect, else My Channels.
     private var smartGuideTitle: String {
         if model.showsEvents { return LiveTVDisplayText.resolve("Events", locale: locale) }

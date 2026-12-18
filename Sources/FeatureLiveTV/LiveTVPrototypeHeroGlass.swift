@@ -1,4 +1,3 @@
-#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -40,6 +39,11 @@ struct PrototypeGlassHeroInputs {
     var hidesDetails = false
     /// The channel's listings are on their way: "No guide information" waits (its line keeps its place, so nothing moves).
     var awaitsListings = false
+    /// The Smart Guide button ends the menu row. iOS leaves it out: the navigation bar's Smart Guide title carries the name and
+    /// opens the picker, and a phone's row has no room for both.
+    var showsSmartGuide = true
+    /// The description's two lines (a phone on its side leaves them out: the guide needs the height).
+    var showsDescription = true
 }
 
 /// The tvOS hero: text and buttons only, upper left, with the Smart Guide's name as a quiet caption at the start of the guide's
@@ -93,6 +97,13 @@ struct PrototypeGlassHero: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        column
+            .frame(maxWidth: min(glass.ui(Self.columnWidth), layout.contentFrame.width), alignment: .leading)
+            .background { if inputs.glassBacking { backing } }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(.bottom, Self.mobileBottomGap)
+        #else
         ZStack(alignment: .bottom) {
             // The Smart Guide's name at the start of the guide's time row, inside the glass, where the first time was. Quiet text:
             // the Smart Guide button above carries the focus and the VoiceOver label. Placed the same whether or not a picture
@@ -109,6 +120,30 @@ struct PrototypeGlassHero: View {
         }
         .padding(.bottom, Self.bottomInset(glass))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        #endif
+    }
+
+    /// The touch hero's gap between its buttons and the guide's sheet.
+    static let mobileBottomGap: CGFloat = 14
+
+    /// A button's side: the 1080p 60 pt at this layout's scale, and never under the 44 pt touch target on iOS.
+    static func buttonSide(_ glass: LiveTVGlassLayout) -> CGFloat {
+        #if os(iOS)
+        max(44, glass.ui(buttonHeight))
+        #else
+        glass.ui(buttonHeight)
+        #endif
+    }
+
+    /// The touch hero's height at `glass`: title, meta line, the description's two lines (when shown) and the buttons, with the
+    /// gaps the column draws between them and the gap below. The column sits at its slot's bottom, so a line it doesn't draw
+    /// leaves room above rather than moving the buttons.
+    static func mobileBlockHeight(_ glass: LiveTVGlassLayout, showsDescription: Bool) -> CGFloat {
+        let line: (CGFloat) -> CGFloat = { glass.ui($0) * 1.22 }
+        let title = line(52)
+        let meta = glass.ui(6) + max(line(25), glass.ui(30))
+        let description = showsDescription ? glass.ui(12) + 2 * line(25) + glass.ui(25) * 0.3 : 0
+        return (title + meta + description + glass.ui(26) + buttonSide(glass) + mobileBottomGap).rounded(.up)
     }
 
     /// Drawn outside the column's frame, so the text keeps its place with or without it.
@@ -133,7 +168,7 @@ struct PrototypeGlassHero: View {
                     .tracking(-0.022 * glass.ui(52))
                     .lineLimit(1)
                 metaLine(for: program)
-                if let description = Self.description(of: program) {
+                if inputs.showsDescription, let description = Self.description(of: program) {
                     // Two lines (`.adesc`). The hero's height is fixed, so the text must not give its lines up to fit.
                     Text(verbatim: description)
                         .font(.system(size: glass.ui(25)))
@@ -281,17 +316,19 @@ struct PrototypeGlassHero: View {
                         .accessibilityIdentifier(LiveTVMenuRowItem.search.accessibilityIdentifier)
                         .menuRowFocus(.search, inputs.navigation)
                 }
-                PrototypeGlassSmartGuideButton(
-                    title: inputs.headingTitle, isFiltered: inputs.isFiltered, glass: glass, action: inputs.openHeading)
-                    .opacity(inputs.isHeadingOpen ? 0 : 1)
-                    .frame(width: smartGuideReservedWidth, alignment: .leading)
-                    .menuRowFocus(.smartGuide, inputs.navigation)
+                if inputs.showsSmartGuide {
+                    PrototypeGlassSmartGuideButton(
+                        title: inputs.headingTitle, isFiltered: inputs.isFiltered, glass: glass, action: inputs.openHeading)
+                        .opacity(inputs.isHeadingOpen ? 0 : 1)
+                        .frame(width: smartGuideReservedWidth, alignment: .leading)
+                        .menuRowFocus(.smartGuide, inputs.navigation)
+                }
             },
             navigation: inputs.navigation, items: menuItems)
         .modifier(PrototypeGlassHeadingFocusPreference(scope: inputs.focusScope, prefers: inputs.prefersFocus))
         // The host sizes to its row, wider than the text column once the Smart Guide button has room to open.
         .fixedSize(horizontal: true, vertical: false)
-        .frame(height: glass.ui(Self.buttonHeight))
+        .frame(height: Self.buttonSide(glass))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { host in
             // The button is the row's last stop, in the reserved width at its trailing end.
             inputs.reportSmartGuideFrame?(CGRect(
@@ -321,7 +358,7 @@ struct PrototypeGlassHero: View {
             .font(.system(size: glass.ui(Self.buttonFontSize), weight: .semibold))
             .lineLimit(1)
             .padding(.horizontal, glass.ui(28))
-            .frame(minWidth: glass.ui(Self.buttonHeight), minHeight: glass.ui(Self.buttonHeight))
+            .frame(minWidth: Self.buttonSide(glass), minHeight: Self.buttonSide(glass))
         }
         // A new channel's words replace the old at once: inside a channel switch's animation they cross-fade and the glass capsule
         // morphs to the new width, which leaves a ghost of the old label behind the new one when channels change quickly.
@@ -365,7 +402,7 @@ private struct PrototypeGlassPillBackground: View {
             Capsule().fill(Color.white)
         } else if reduceTransparency {
             Capsule().fill(Color.white.opacity(0.22))
-        } else if #available(tvOS 26.0, *) {
+        } else if #available(iOS 26.0, tvOS 26.0, *) {
             Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
         } else {
             Capsule().fill(.ultraThinMaterial)
@@ -384,7 +421,7 @@ private struct PrototypeGlassIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: glass.ui(26), weight: .semibold))
-                .frame(width: glass.ui(PrototypeGlassHero.buttonHeight), height: glass.ui(PrototypeGlassHero.buttonHeight))
+                .frame(width: PrototypeGlassHero.buttonSide(glass), height: PrototypeGlassHero.buttonSide(glass))
         }
         .buttonStyle(PrototypeGlassHeroButtonStyle())
         .accessibilityLabel(Text(label))
@@ -580,6 +617,7 @@ struct PrototypeGuideMenuRowFocus<Content: View>: View {
     let items: [LiveTVMenuRowItem]
 
     @ViewBuilder var body: some View {
+        #if os(tvOS)
         if let navigation {
             PrototypeGuideMenuRowFocusHost(
                 content: content.onExitCommand {
@@ -593,8 +631,13 @@ struct PrototypeGuideMenuRowFocus<Content: View>: View {
         } else {
             content
         }
+        #else
+        content
+        #endif
     }
 }
+
+#if os(tvOS)
 
 /// Scope directional vetoes to the menu row alone. SwiftUI's move command can
 /// be bypassed when UIKit already has a spatial target (notably on Down).
@@ -701,12 +744,18 @@ private struct PrototypeGuideMenuRowFocusHost<Content: View>: UIViewControllerRe
     }
 }
 
+#endif
+
 private struct PrototypeGlassHeadingFocusPreference: ViewModifier {
     let scope: Namespace.ID?
     let prefers: Bool
 
     @ViewBuilder func body(content: Content) -> some View {
+        #if os(tvOS)
         if let scope { content.prefersDefaultFocus(prefers, in: scope) } else { content }
+        #else
+        content
+        #endif
     }
 }
 
@@ -727,4 +776,3 @@ extension PrototypePreviewLayout {
         max(0, contentFrame.maxX - (bounds.maxX - glassHeroScreenMaxXInset))
     }
 }
-#endif

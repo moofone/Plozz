@@ -106,6 +106,8 @@ enum PrototypeLayout {
     static let cellInset = rowInset
     /// Sizes the ruler-time width estimate; the touch guide draws its times in the caption style.
     static let rulerFontSize: CGFloat = 12
+    /// The tvOS ruler's label inset, for the shared glass heading's geometry.
+    static let rulerLabelInset: CGFloat = 6
     #endif
     static var guideShape: UnevenRoundedRectangle {
         #if os(tvOS)

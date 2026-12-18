@@ -1872,10 +1872,9 @@ struct PrototypeGuideRow: View {
             focusChanged: { focusChanged(target, $0) }))
         .holdsForPresentation(onProgramHold.map { hold in { frame in hold(nil, frame) } }, consumed: $holdConsumedSelect)
         #else
-        .buttonStyle(PrototypeGuideButtonStyle(
-            selected: selectedTarget == target,
-            surface: .guide, focusChanged: { focusChanged(target, $0) }
-        ))
+        .buttonStyle(PrototypeGuideCellStyle(
+            tone: .noData, cellWidth: cellWidth ?? viewportWidth, elapsedWidth: 0,
+            selected: selectedTarget == target, focusChanged: { focusChanged(target, $0) }))
         #endif
         #if os(tvOS)
         .focusEffectDisabled()
@@ -1933,11 +1932,10 @@ struct PrototypeGuideRow: View {
                 .padding(.horizontal, PrototypeLayout.cellInset)
                 .frame(width: cell, height: PrototypeLayout.programHeight(in: rowHeight), alignment: .leading)
             #else
-            PrototypeProgramLabel(
-                program: program, now: now,
-                availableWidth: max(0, cell - PrototypeLayout.rowInset * 2),
-                hasReminder: onProgramRemind != nil && reminderProgramIDs.contains(program.id)
-            )
+            // The tvOS glass cell's title: toned by the clock, the playing bars, and the reminder at the trailing edge.
+            PrototypeGuideCellTitle(
+                program: program, now: now, cellWidth: cell - PrototypeLayout.rowInset * 2, channelIsPlaying: playing,
+                reminder: onProgramRemind == nil || !reminderProgramIDs.contains(program.id) ? nil : .init(isSet: true))
             .padding(.horizontal, min(PrototypeLayout.rowInset, slotWidth / 4))
             .frame(
                 width: cell,
@@ -1945,9 +1943,6 @@ struct PrototypeGuideRow: View {
                 alignment: .leading
             )
             .clipped()
-            .background {
-                PrototypeElapsedProgramFill(elapsedWidth: elapsedWidth)
-            }
             #endif
         }
         #if os(tvOS)
@@ -1957,11 +1952,11 @@ struct PrototypeGuideRow: View {
             focusChanged: { focusChanged(programFocus(program.id), $0) }))
         .holdsForPresentation(onProgramHold.map { hold in { frame in hold(program, frame) } }, consumed: $holdConsumedSelect)
         #else
-        .buttonStyle(PrototypeButtonStyle(
+        .buttonStyle(PrototypeGuideCellStyle(
+            tone: PrototypeGuideTone(program: program, now: now), cellWidth: cell, elapsedWidth: elapsedWidth,
+            clipsLeading: PrototypeGuideCellMetrics.continuesBeforeWindow(programStart: program.start, slotStart: slot.start),
             selected: selectedTarget == programFocus(program.id),
-            padded: false, surface: .program,
-            focusChanged: { focusChanged(programFocus(program.id), $0) }
-        ))
+            focusChanged: { focusChanged(programFocus(program.id), $0) }))
         #endif
         .focusEffectDisabled()
         .overlay {
@@ -2335,8 +2330,9 @@ struct PrototypeGuideGap: View {
             }
             #else
             Text(channelName)
-                .font(.system(size: fontSize))
-                .foregroundStyle(palette.primaryText.opacity(0.8))
+                .font(.system(size: fontSize, weight: .medium))
+                // The glass cell's quiet ink, black on its selected white card.
+                .foregroundStyle(PrototypeGuideCellTitle.ink(tone: .noData, focused: focused))
                 .lineLimit(2)
             #endif
         }
