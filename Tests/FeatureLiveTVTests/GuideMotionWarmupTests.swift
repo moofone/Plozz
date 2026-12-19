@@ -27,6 +27,19 @@ final class GuideMotionWarmupTests: XCTestCase {
         XCTAssertLessThan(resumed - started, 0.6)
     }
 
+    /// The touch guide's list and a dragged timeline row report separately: one stopping keeps the guide moving.
+    func testGuideMovesWhileAnyReportedSourceMoves() {
+        let gate = LiveTVGuideMotionGate()
+        gate.setMoving(true, source: "list")
+        gate.setMoving(true, source: "timeline")
+        gate.setMoving(false, source: "list")
+        XCTAssertTrue(gate.isMoving)
+        gate.setMoving(false, source: "timeline")
+        XCTAssertFalse(gate.isMoving)
+        gate.setMoving(false, source: "timeline")
+        XCTAssertFalse(gate.isMoving)
+    }
+
     func testLongestWaitPassingMidGlideReleasesHeldWorkWhenTheGlideStops() async {
         let gate = LiveTVGuideMotionGate(longestWait: .milliseconds(50))
         gate.isMoving = true

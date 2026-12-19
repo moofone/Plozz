@@ -4,124 +4,114 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-/// Show channels as: Channel List on iPhone and iPad (the tvOS channel list, also what a lineup with no guide at all shows): one row per
-/// channel with its logo, number, name (or its event, or its 24/7 show) and badges, from the channel list alone. A tap previews the
-/// channel as a guide row does; the context menu is the tvOS hold menu (`LiveTVGlassContextEntry.entries`).
+/// Show channels as: Channel List on iPhone and iPad (the tvOS channel list, also what a lineup with no guide at all shows): the tvOS
+/// layout, the Smart Guide's caption in the band where the guide's times are, then the grid of glass cards
+/// (`LiveTVGlassChannelCard`) with each channel's logo, number, name (or its event, or its 24/7 show) and badges, from the channel
+/// list alone. The tvOS card at the touch hero's scale; three columns as on tvOS where the width allows (an iPad on its side),
+/// fewer on narrower screens. A tap previews the channel as a guide row does and lights its card as focus does on tvOS; the
+/// context menu is the tvOS hold menu (`LiveTVGlassContextEntry.entries`).
 struct LiveTVMobileChannelList: View {
     let model: LiveTVPrototypeModel
     let offersMultiview: Bool
     let select: (String) -> Void
     /// A context-menu entry (`watch`, `multiview`, `favorite`, `details`, `logo`) for a channel.
     let perform: (_ entryID: String, _ channelID: String) -> Void
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.liveTVGuideHeadingTitle) private var headingTitle
+    @ScaledMetric(relativeTo: .caption) private var headingFontSize = PrototypeLayout.sectionFontSize
+    /// The tvOS card's height (104 of 1080) at the touch hero's scale, with the text size.
+    @ScaledMetric(relativeTo: .body) private var scaledCardHeight: CGFloat = 1
+
+    /// The cards' sizes: the tvOS 1080p card scaled as the touch hero is, on the touch guide's own corners and gaps.
+    private var glass: LiveTVGlassLayout {
+        var glass = LiveTVGlassLayout.hd1080
+        glass.uiScale = PrototypePreviewLayout.mobileHeroScale(compact: sizeClass != .regular)
+        glass.cellRadius = PrototypeLayout.rowRadius
+        glass.cellGap = PrototypeLayout.cellGap
+        return glass
+    }
+
+    private var cardHeight: CGFloat { (glass.ui(LiveTVGlassChannelListMetrics.cardHeight) * scaledCardHeight).rounded() }
+
+    /// As many of the tvOS three columns as leave each card about its TV width at the touch scale.
+    private func columns(_ width: CGFloat, glass: LiveTVGlassLayout) -> Int {
+        let card = glass.ui(1_800 / CGFloat(LiveTVGlassChannelListMetrics.columns)) * 0.7
+        return max(1, min(LiveTVGlassChannelListMetrics.columns, Int((width + glass.cellGap) / (card + glass.cellGap))))
+    }
 
     var body: some View {
         let now = model.now
-        List(model.visibleChannels) { channel in
-            Button { select(channel.id) } label: {
-                LiveTVMobileChannelRow(
-                    channel: channel, content: LiveTVChannelCardContent(channel: channel, measured: channel.measuredResolution(), now: now),
-                    logoURL: channel.eventSlot == nil ? model.effectiveLogoURL(for: channel) : nil,
-                    placeholderScreeningKey: model.placeholderScreeningKey(for: channel),
-                    isFavorite: model.favoriteIDs.contains(channel.id), isPlaying: channel.id == model.playingChannelID)
-            }
-            .tint(.primary)
-            .contextMenu {
-                ForEach(LiveTVGlassContextEntry.entries(
-                    offersWatch: channel.eventSlot?.isIdle != true, isPlayingChannel: channel.id == model.playingChannelID,
-                    offersMultiview: offersMultiview, isFavorite: model.favoriteIDs.contains(channel.id),
-                    canChangeLogo: model.canChangeLogo(of: channel))
-                ) { entry in
-                    Button { perform(entry.id, channel.id) } label: {
-                        Label {
-                            Text(entry.titleResource)
-                        } icon: {
-                            Image(systemName: entry.icon)
+        let glass = glass
+        GeometryReader { geometry in
+            let count = columns(geometry.size.width - 2 * PrototypeMobileGuideSheet.padding, glass: glass)
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: PrototypeLayout.rulerGap) {
+                    if let headingTitle {
+                        // The tvOS caption over the cards: quiet; the hero's Smart Guide button carries the action.
+                        Text(verbatim: headingTitle)
+                            .font(.system(size: headingFontSize, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                            .padding(.horizontal, PrototypeLayout.rowInset)
+                            .frame(height: PrototypeLayout.rulerHeight, alignment: .leading)
+                            .accessibilityHidden(true)
+                    }
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: glass.cellGap), count: count),
+                        spacing: glass.cellGap
+                    ) {
+                        ForEach(model.visibleChannels) { channel in
+                            card(channel, now: now)
                         }
                     }
                 }
+                .padding(.horizontal, PrototypeMobileGuideSheet.padding)
+                .padding(.bottom, PrototypeMobileGuideSheet.padding)
             }
-            .swipeActions(edge: .trailing) {
-                let isFavorite = model.favoriteIDs.contains(channel.id)
-                Button { perform("favorite", channel.id) } label: {
-                    Label(isFavorite ? LocalizedStringKey("Remove from Favorites") : "Add to Favorites",
-                          systemImage: isFavorite ? "star.slash" : "star")
-                }
-                .tint(.yellow)
-                Button { perform("details", channel.id) } label: {
-                    Label("Channel Details", systemImage: "info.circle")
-                }
-                .tint(.blue)
-            }
-            .accessibilityIdentifier("live-tv-channel-list-\(channel.id)")
+            .scrollIndicators(.hidden)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        .environment(\.liveTVGlassLayout, glass)
         .accessibilityIdentifier("live-tv-channel-list")
     }
-}
 
-private struct LiveTVMobileChannelRow: View {
-    let channel: LiveTVPrototypeChannel
-    let content: LiveTVChannelCardContent
-    let logoURL: URL?
-    let placeholderScreeningKey: String?
-    let isFavorite: Bool
-    let isPlaying: Bool
-    @ScaledMetric(relativeTo: .body) private var logoWidth: CGFloat = 72
-    @ScaledMetric(relativeTo: .body) private var logoHeight: CGFloat = 40
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ChannelLogoArtwork(
-                name: channel.name, logoURL: logoURL, size: CGSize(width: logoWidth, height: logoHeight), cornerRadius: 8,
-                artworkInset: 4, logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
-                placeholderScreeningKey: placeholderScreeningKey)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if channel.eventSlot == nil {
-                        Text(verbatim: String(content.number))
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(verbatim: content.title)
-                        .font(.body.weight(isPlaying ? .semibold : .regular))
-                        .lineLimit(1)
-                }
-                if let subtitle = content.subtitle {
-                    Text(verbatim: subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                if !content.badges.isEmpty {
-                    HStack(spacing: 4) {
-                        ForEach(content.badges, id: \.self) { badge in
-                            Text(verbatim: badge)
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        }
-                    }
-                    .foregroundStyle(.secondary)
+    private func card(_ channel: LiveTVPrototypeChannel, now: Date) -> some View {
+        Button { select(channel.id) } label: {
+            LiveTVGlassChannelCard(
+                channel: channel,
+                content: LiveTVChannelCardContent(channel: channel, measured: channel.measuredResolution(), now: now),
+                hasMark: model.effectiveLogoURL(for: channel) != nil || model.sportsGlyphSymbol(for: channel) != nil,
+                selected: channel.id == model.playingChannelID,
+                height: cardHeight
+            )
+            .environment(model)
+            .overlay(alignment: .topTrailing) {
+                if model.favoriteIDs.contains(channel.id) {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                        .padding(6)
+                        .accessibilityLabel(Text("Favorite"))
                 }
             }
-            // The separator starts at the name column, not at a placeholder logo's own text (which varies with its width).
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            Spacer(minLength: 8)
-            if isPlaying {
-                Image(systemName: "speaker.wave.2.fill")
-                    .foregroundStyle(.tint)
-                    .accessibilityLabel(Text("Playing"))
-            }
-            if isFavorite {
-                Image(systemName: "star.fill")
-                    .foregroundStyle(.yellow)
-                    .accessibilityLabel(Text("Favorite"))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: glass.cellRadius, style: .continuous))
+        }
+        .buttonStyle(LiveTVGlassButtonStyle())
+        .contextMenu {
+            ForEach(LiveTVGlassContextEntry.entries(
+                offersWatch: channel.eventSlot?.isIdle != true, isPlayingChannel: channel.id == model.playingChannelID,
+                offersMultiview: offersMultiview, isFavorite: model.favoriteIDs.contains(channel.id),
+                canChangeLogo: model.canChangeLogo(of: channel))
+            ) { entry in
+                Button { perform(entry.id, channel.id) } label: {
+                    Label {
+                        Text(entry.titleResource)
+                    } icon: {
+                        Image(systemName: entry.icon)
+                    }
+                }
             }
         }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
+        .accessibilityIdentifier("live-tv-channel-list-\(channel.id)")
     }
 }
 #endif

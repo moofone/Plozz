@@ -1,4 +1,4 @@
-#if DEBUG && os(tvOS)
+#if DEBUG && (os(tvOS) || os(iOS))
 import FeatureLiveTVCore
 import SwiftUI
 import UIKit

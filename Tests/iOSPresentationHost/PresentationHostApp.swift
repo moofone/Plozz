@@ -387,6 +387,9 @@ struct PresentationHostApp: App {
                 PlexHomeSettingsOnboardingFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--iptv-organization-fixture") {
                 IPTVOrganizationFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--guide-travel") {
+                LiveTVCategorySearchFixture()
+                    .task { await GuideTravelProbe().run() }
             } else if ProcessInfo.processInfo.arguments.contains("--category-search-fixture") {
                 LiveTVCategorySearchFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--sync-erasure-fixture") {

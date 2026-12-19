@@ -86,9 +86,15 @@ final class PrototypeGuideGlassTests: XCTestCase {
         XCTAssertEqual(ThemePalette.dark.secondaryText, Color.white.opacity(PrototypePlayingGlass.rulerInkOpacity), "ThemePalette.dark.secondaryText")
     }
 
-    func testTitleHidesBelowOneHundredTenPoints() {
-        XCTAssertFalse(PrototypeGuideCellMetrics.showsTitle(cellWidth: 109.9))
-        XCTAssertTrue(PrototypeGuideCellMetrics.showsTitle(cellWidth: 110))
+    func testTitleHidesBelowItsMinimumWidth() {
+        #if os(tvOS)
+        XCTAssertEqual(PrototypeGuideCellMetrics.minimumTitleWidth, 110)
+        #else
+        XCTAssertEqual(PrototypeGuideCellMetrics.minimumTitleWidth, 40)
+        #endif
+        let minimum = PrototypeGuideCellMetrics.minimumTitleWidth
+        XCTAssertFalse(PrototypeGuideCellMetrics.showsTitle(cellWidth: minimum - 0.1))
+        XCTAssertTrue(PrototypeGuideCellMetrics.showsTitle(cellWidth: minimum))
     }
 
     /// The played track is drawn in the cell's own size (no focus scale): its right edge is where now is.

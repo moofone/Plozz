@@ -30,7 +30,14 @@ private struct ShimmerModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.shimmerAnimationsEnabled) private var animationsEnabled
     @Environment(\.plozzShimmerEnabled) private var shimmerEnabled
-    @State private var phase: CGFloat = -1
+    /// When the sweep started: each sweep runs from -1 (off the leading edge) to 1, eased in and out, then starts again.
+    @State private var start = Date()
+
+    static func phase(at date: Date, since start: Date, duration: Double) -> CGFloat {
+        let elapsed = max(0, date.timeIntervalSince(start))
+        let progress = elapsed.truncatingRemainder(dividingBy: duration) / duration
+        return CGFloat(UnitCurve.easeInOut.value(at: progress)) * 2 - 1
+    }
 
     private var intensity: Double {
         colorScheme == .dark ? darkIntensity : lightIntensity
@@ -45,39 +52,35 @@ private struct ShimmerModifier: ViewModifier {
         return AnyView(
             content
                 .overlay {
-                    GeometryReader { geo in
-                        let width = geo.size.width
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: .white.opacity(intensity), location: 0.5),
-                                .init(color: .clear, location: 1.0)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        // A wide, soft band that travels well past both edges, so
-                        // it's off-screen for part of each cycle — that gap is what
-                        // gives the calm "breathe in / pause / breathe in" feel
-                        // instead of a relentless strobe.
-                        .frame(width: max(width, 1) * 0.95)
-                        // Keep the gradient raster stable while only its translation animates.
-                        .drawingGroup()
-                        .offset(x: phase * max(width, 1) * 2.0)
-                        // Keep the repeat off transactions used to mount unrelated native content.
-                        .animation(
-                            .easeInOut(duration: duration).repeatForever(autoreverses: false),
-                            value: phase
-                        )
-                        .blendMode(.plusLighter)
-                        .allowsHitTesting(false)
+                    // Driven by the clock, not by a repeating animation: a `repeatForever` animation started as the
+                    // placeholder appeared kept a placeholder removed in the same update alive off screen (its removal never
+                    // completed), redrawing the band every frame for as long as the page lived.
+                    TimelineView(.animation) { timeline in
+                        GeometryReader { geo in
+                            let width = geo.size.width
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .white.opacity(intensity), location: 0.5),
+                                    .init(color: .clear, location: 1.0)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            // A wide, soft band that travels well past both edges, so
+                            // it's off-screen for part of each cycle — that gap is what
+                            // gives the calm "breathe in / pause / breathe in" feel
+                            // instead of a relentless strobe.
+                            .frame(width: max(width, 1) * 0.95)
+                            // Keep the gradient raster stable while only its translation animates.
+                            .drawingGroup()
+                            .offset(x: Self.phase(at: timeline.date, since: start, duration: duration) * max(width, 1) * 2.0)
+                            .blendMode(.plusLighter)
+                            .allowsHitTesting(false)
+                        }
                     }
                     .mask(content)
                 }
-                .onAppear {
-                    phase = 1
-                }
-                .onDisappear { phase = -1 }
         )
     }
 }
