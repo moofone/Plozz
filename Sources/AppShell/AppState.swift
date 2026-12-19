@@ -1671,6 +1671,7 @@ public final class AppState {
     /// the acting Seerr user is per-profile and applied per request.
     @MainActor
     private static func makeDefaultSeerService() -> SeerService {
+        RemovedBetterVersionCleanup.runOnce()
         #if canImport(Security)
         let store = HouseholdSeerConnectionStore(secureStore: KeychainStore(service: "com.plozz.app.household"))
         return SeerServiceFactory.make(

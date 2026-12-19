@@ -917,6 +917,7 @@ final class PlozziOSAppModel {
         )
         if offline { accountsProviders.localProviders = [:] }
         let shareScanStatus = ShareScanStatusModel()
+        if suppliedSeerService == nil { RemovedBetterVersionCleanup.runOnce() }
         let seerService = suppliedSeerService ?? SeerServiceFactory.make(
             connectionStore: HouseholdSeerConnectionStore(
                 secureStore: KeychainStore(service: "com.plozz.app.household")

@@ -38,9 +38,10 @@ public enum IPTVSeerrRequestState {
 
     /// Whether the parent series must be loaded to resolve the Seerr subject.
     public static func needsParentSeries(
-        for item: MediaItem, providerKind: ProviderKind?, seerConnected: Bool
+        for item: MediaItem, providerKind: ProviderKind?, seerConnected: Bool,
+        allowsDiscovery: Bool = true
     ) -> Bool {
-        seerConnected && item.kind == .episode
+        allowsDiscovery && seerConnected && item.kind == .episode
             && isEligible(kind: .episode, providerKind: providerKind)
             && (item.seasonNumber ?? 0) > 0
             && item.seriesID?.isEmpty == false
@@ -48,14 +49,16 @@ public enum IPTVSeerrRequestState {
 
     /// The item Seerr is asked about: the movie itself, or an episode's series
     /// (an episode's own TMDB id identifies the episode, never the show). Also
-    /// accepts an IPTV series page directly. `nil` hides the button.
+    /// accepts an IPTV series page directly. `nil` hides the button, including
+    /// when the active profile's discovery policy denies Seerr (`allowsDiscovery`).
     public static func subject(
         for item: MediaItem,
         providerKind: ProviderKind?,
         seerConnected: Bool,
-        parentSeries: MediaItem?
+        parentSeries: MediaItem?,
+        allowsDiscovery: Bool = true
     ) -> MediaItem? {
-        guard seerConnected, providerKind == .iptv else { return nil }
+        guard allowsDiscovery, seerConnected, providerKind == .iptv else { return nil }
         switch item.kind {
         case .movie:
             return item.requestTMDbID == nil ? nil : item

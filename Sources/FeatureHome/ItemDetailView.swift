@@ -54,6 +54,10 @@ public struct ItemDetailView: View {
     private var isDiscoveryItem: Bool { viewModel.isDiscoveryItem }
     /// Whether Seerr is currently connected — gates the discovery Request pill.
     private let seerConnected: Bool
+    /// The active profile's live discovery policy. Gates only the IPTV hero's
+    /// "Request in Seerr" button (and its lookup); evaluated at each use so a profile
+    /// change during an async lookup is seen.
+    private let allowsIPTVSeerr: @MainActor () -> Bool
     /// One-tap Seerr request for a not-in-library discovery title. Returns a
     /// provider-agnostic ``MediaRequestActionResult`` — a status on success (the
     /// pill flips to Requested/Downloading), or a user-facing failure the page
@@ -168,6 +172,7 @@ public struct ItemDetailView: View {
         initialEpisode: MediaItem? = nil,
         linkedPlaybackItem: MediaItem? = nil,
         seerConnected: Bool = false,
+        allowsIPTVSeerr: @escaping @MainActor () -> Bool = { true },
         onRequest: ((MediaItem) async -> MediaRequestActionResult)? = nil,
         requestAvailabilityRefresh: (@Sendable (MediaItem) async -> MediaRequestAvailability?)? = nil,
         onRequestSeasons: ((MediaItem, [Int]) async -> MediaRequestActionResult)? = nil,
@@ -191,6 +196,7 @@ public struct ItemDetailView: View {
         _linkedPlaybackItem = State(initialValue: linkedPlaybackItem)
         _versionOverride = State(initialValue: linkedPlaybackItem?.selectedVersionID)
         self.seerConnected = seerConnected
+        self.allowsIPTVSeerr = allowsIPTVSeerr
         self.onRequest = onRequest
         self.requestAvailabilityRefresh = requestAvailabilityRefresh
         self.onRequestSeasons = onRequestSeasons
@@ -233,14 +239,12 @@ public struct ItemDetailView: View {
                     viewModel: viewModel,
                     spoilerSettings: spoilerSettings,
                     onPlay: onPlay,
-                    // An IPTV show gets only the hero's per-episode Seerr button, not
-                    // the season request menu.
-                    requestAvailability: iptvProviderKind == .iptv ? nil : seasonRequestAvailability?.markingPresentInLibrary(
+                    requestAvailability: seasonRequestAvailability?.markingPresentInLibrary(
                         detail.children.compactMap { child in
                             child.kind == .season || child.kind == .episode ? child.seasonNumber : nil
                         }
                     ),
-                    requestAvailabilityFailed: iptvProviderKind == .iptv ? false : seasonRequestAvailabilityFailed,
+                    requestAvailabilityFailed: seasonRequestAvailabilityFailed,
                     onRefreshRequests: { seasonRequestRetryToken += 1 },
                     isRequestingSeasons: isSeasonRequestInFlight,
                     onRequestSeasons: onRequestSeasons == nil ? nil : { seasons in
@@ -359,7 +363,8 @@ public struct ItemDetailView: View {
         .task(id: iptvParentSeriesKey) {
             guard let item = viewModel.state.value?.item, initialEpisode == nil, !isDiscoveryItem,
                   IPTVSeerrRequestState.needsParentSeries(
-                      for: item, providerKind: iptvProviderKind, seerConnected: seerConnected
+                      for: item, providerKind: iptvProviderKind, seerConnected: seerConnected,
+                      allowsDiscovery: allowsIPTVSeerr()
                   ) else {
                 iptvParentSeries = nil
                 return
@@ -649,7 +654,8 @@ public struct ItemDetailView: View {
             for: item,
             providerKind: iptvProviderKind,
             seerConnected: seerConnected,
-            parentSeries: iptvParentSeries.flatMap { $0.id == item.seriesID ? $0 : nil }
+            parentSeries: iptvParentSeries.flatMap { $0.id == item.seriesID ? $0 : nil },
+            allowsDiscovery: allowsIPTVSeerr()
         )
         #else
         return nil
@@ -658,7 +664,7 @@ public struct ItemDetailView: View {
 
     private var iptvParentSeriesKey: String {
         let item = viewModel.state.value?.item
-        return "\(item?.id ?? "-")|\(item?.sourceAccountID ?? "_")|\(seerConnected)|\(iptvProviderKind?.rawValue ?? "-")"
+        return "\(item?.id ?? "-")|\(item?.sourceAccountID ?? "_")|\(seerConnected)|\(allowsIPTVSeerr())|\(iptvProviderKind?.rawValue ?? "-")"
     }
 
     /// The button for `item` (the movie, or the episode fronted by the hero), once

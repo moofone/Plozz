@@ -160,6 +160,11 @@ final class SeerRequestOptionsTests: XCTestCase {
         http.stub(pathSuffix: "/auth/me", json: #"{"id":10,"permissions":8224}"#)
         http.stub(pathSuffix: "/request", json: #"{"id":42}"#, status: 201)
         let service = try sessionService(http)
+        // Saved defaults skip the first-request introduction picker, which nothing here answers.
+        try service.setRequestDefaults(
+            .init(), connectionID: try XCTUnwrap(service.profileConnections.defaultID),
+            isTV: false, expectedRevision: service.connectionRevision
+        )
 
         _ = await service.request(movie)
 

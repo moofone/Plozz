@@ -62,6 +62,46 @@ final class IPTVSeerrRequestTests: XCTestCase {
         ))
     }
 
+    func testDeniedDiscoveryPolicyHidesTheButtonSubject() {
+        // A profile that may not use discovery (e.g. kids) never gets the Seerr button,
+        // even with Seerr connected; the same inputs with the policy allowed do.
+        XCTAssertNotNil(IPTVSeerrRequestState.subject(
+            for: movie(), providerKind: .iptv, seerConnected: true, parentSeries: nil, allowsDiscovery: true
+        ))
+        XCTAssertNil(IPTVSeerrRequestState.subject(
+            for: movie(), providerKind: .iptv, seerConnected: true, parentSeries: nil, allowsDiscovery: false
+        ))
+        XCTAssertNil(IPTVSeerrRequestState.subject(
+            for: series(), providerKind: .iptv, seerConnected: true, parentSeries: nil, allowsDiscovery: false
+        ))
+        XCTAssertNil(IPTVSeerrRequestState.subject(
+            for: episode(), providerKind: .iptv, seerConnected: true, parentSeries: series(),
+            allowsDiscovery: false
+        ))
+        // No parent-series lookup is made for a denied profile.
+        XCTAssertTrue(IPTVSeerrRequestState.needsParentSeries(
+            for: episode(), providerKind: .iptv, seerConnected: true, allowsDiscovery: true
+        ))
+        XCTAssertFalse(IPTVSeerrRequestState.needsParentSeries(
+            for: episode(), providerKind: .iptv, seerConnected: true, allowsDiscovery: false
+        ))
+    }
+
+    func testPolicyChangeDuringLookupDropsTheSubject() {
+        // The view re-evaluates the subject after its async lookup; flipping the policy
+        // in between must yield no subject, so the stale result is discarded.
+        var allowed = true
+        let before = IPTVSeerrRequestState.subject(
+            for: movie(), providerKind: .iptv, seerConnected: true, parentSeries: nil, allowsDiscovery: allowed
+        )
+        allowed = false
+        let after = IPTVSeerrRequestState.subject(
+            for: movie(), providerKind: .iptv, seerConnected: true, parentSeries: nil, allowsDiscovery: allowed
+        )
+        XCTAssertNotNil(before)
+        XCTAssertNil(after)
+    }
+
     func testSeerrMustBeConnected() {
         XCTAssertNil(IPTVSeerrRequestState.subject(
             for: movie(), providerKind: .iptv, seerConnected: false, parentSeries: nil
