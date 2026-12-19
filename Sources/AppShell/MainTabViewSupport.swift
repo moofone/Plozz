@@ -786,7 +786,6 @@ extension View {
         onOpenPerson: @escaping (MediaPerson, String?) -> Void,
         /// Leave the film for one of a person's credits (in-player Cast card).
         onOpenTitle: @escaping (MediaItem) -> Void,
-        seer: SeerService,
         cinemaActions: @escaping CinemaPreviewSession.Actions,
         /// Home's Continue Watching row, for the player's tab.
         continueWatching: @escaping @MainActor () -> [MediaItem] = { [] },

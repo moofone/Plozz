@@ -558,9 +558,6 @@ public struct LiveChannelPlayerView: View {
                         LiveChannelRevealSurface(onReveal: revealControls)
                             .accessibilityLabel("Show controls")
                             .focused($focusedControl, equals: .surface)
-                            .onChange(of: previewHandoff, initial: true) { _, handoff in
-                                if handoff != .dismissingGuide { focusAfterPresentation(.surface) }
-                            }
                             .transition(.identity)
                     }
                     #endif
