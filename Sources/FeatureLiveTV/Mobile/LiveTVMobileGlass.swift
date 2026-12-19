@@ -4,11 +4,15 @@ import SwiftUI
 
 /// The tvOS guide sheet on iPhone and iPad: one sheet of glass behind the time ruler and the rows (or the channel list's cards),
 /// drawn the way `PrototypeGuideBacking` draws it on tvOS (`PrototypePlayingGlass`): system glass over a playing picture, the
-/// frost and brighter rim over the plain background, the lit edge on both. Its top corners round; it runs off the screen's bottom
-/// under the tab bar. Reduce Transparency and increased contrast draw the plain solid sheet.
+/// frost and brighter rim over the plain background. On a phone its top corners round and it runs off the screen's bottom
+/// under the tab bar. `closed` (iPad's guide), it is the tvOS sheet: it ends `padding` under the last whole row and holds the
+/// ruler and rows `padding` in from every edge, so all four corners are concentric with the cells'. Reduce Transparency and
+/// increased contrast draw the plain solid sheet.
 struct PrototypeMobileGuideSheet: ViewModifier {
     /// A picture plays under the sheet.
     let overPicture: Bool
+    /// The sheet closes under the rows (read from `PrototypeGuideListBoundsKey`) instead of running off the screen.
+    var closed = false
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
     @Environment(\.plozzReducePanelGlass) private var reducePanelGlass
     @Environment(\.colorSchemeContrast) private var contrast
@@ -19,14 +23,30 @@ struct PrototypeMobileGuideSheet: ViewModifier {
     static let padding: CGFloat = 10
 
     func body(content: Content) -> some View {
-        content
-            .padding(.top, Self.padding)
-            .background { sheet.padding(.bottom, -200) }
+        if closed {
+            content
+                .padding(Self.padding)
+                .backgroundPreferenceValue(PrototypeGuideListBoundsKey.self, alignment: .top) { list in
+                    GeometryReader { proxy in
+                        // Until the list reports its bounds, the sheet fills the guide's room.
+                        let bottom = list.map { min(proxy.size.height, proxy[$0].maxY + Self.padding) } ?? proxy.size.height
+                        sheet(bottomRadius: Self.cornerRadius)
+                            .frame(height: max(0, bottom))
+                    }
+                }
+        } else {
+            content
+                .padding(.top, Self.padding)
+                .background { sheet(bottomRadius: 0).padding(.bottom, -200) }
+        }
     }
 
-    private var sheet: some View {
+    /// One concrete shape for both sheets (its bottom corners square when it runs off the screen).
+    private func sheet(bottomRadius: CGFloat) -> some View {
         let shape = UnevenRoundedRectangle(
-            cornerRadii: .init(topLeading: Self.cornerRadius, topTrailing: Self.cornerRadius), style: .continuous)
+            cornerRadii: .init(topLeading: Self.cornerRadius, bottomLeading: bottomRadius,
+                               bottomTrailing: bottomRadius, topTrailing: Self.cornerRadius),
+            style: .continuous)
         let plain = reduceTransparency || reducePanelGlass || contrast == .increased
         let style = PrototypePlayingGlass.guideSheetStyle(overPicture: overPicture)
         return ZStack {
@@ -45,15 +65,8 @@ struct PrototypeMobileGuideSheet: ViewModifier {
                         stops: PrototypePlayingGlass.guideFrost.map { .init(color: .white.opacity($0.opacity), location: $0.location) },
                         startPoint: .top, endPoint: .bottom))
                 }
-                // Light gathered at the edges, as Liquid Glass shows.
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(PrototypePlayingGlass.edgeSheenTopOpacity),
-                                 .white.opacity(PrototypePlayingGlass.edgeSheenBottomOpacity)],
-                        startPoint: .top, endPoint: .bottom),
-                    lineWidth: PrototypePlayingGlass.edgeSheenWidth)
-                    .blur(radius: PrototypePlayingGlass.edgeSheenWidth / 2)
-                    .clipShape(shape)
+                // No blurred edge sheen (tvOS draws one): it shares the guide's render layer, so every guide update re-blurs a
+                // screen-sized band. The system glass lights its own edge.
             }
             shape.strokeBorder(.white.opacity(plain ? PrototypePlayingGlass.rimOpacity : style.rimOpacity), lineWidth: 1)
         }

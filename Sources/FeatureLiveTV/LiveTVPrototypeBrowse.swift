@@ -13,7 +13,7 @@ enum PrototypeGuidePlateRequest: Equatable {
     case firstVisibleRow
 }
 
-#if DEBUG && os(tvOS)
+#if DEBUG && (os(tvOS) || os(iOS))
 /// Installed only by the app-hosted navigation profiler, never by the product app.
 @MainActor enum GuideNavigationProfileHook {
     static var focus: ((LiveTVGuideFocusTarget) -> Void)?
@@ -107,7 +107,7 @@ struct PrototypeBrowser: View {
     @State private var timeline = PrototypeTimelineScroll()
     @State private var appliedPreparationRevision = 0
     @Environment(LiveTVGuidePreparationModel.self) private var guidePreparation: LiveTVGuidePreparationModel?
-    #if os(tvOS)
+    #if os(tvOS) || os(iOS)
     @State private var nativeScroll = PrototypeGuideScrollController()
     @State private var browsesTimeline = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -115,6 +115,10 @@ struct PrototypeBrowser: View {
     @Environment(\.prototypeGuideSheetPlan) private var sheetPlan
     @ScaledMetric(relativeTo: .subheadline) private var nativeRowHeight = PrototypeLayout.rowHeight
     @Environment(\.displayScale) private var displayScale
+    #if os(iOS)
+    /// The height the row list is offered (`PrototypeWholeGuideRows`): a tablet's rows grow to fill it with the TV's row count.
+    @State private var guideListRoom: CGFloat = 0
+    #endif
     /// The glass rows are UIKit (`PrototypeGuideGlassRow`): focus moves into them through the list, not `@FocusState`.
     @FocusState private var nativeListFocused: Bool
     @ScaledMetric(relativeTo: .subheadline) private var scaledGlassFontSize = PrototypeLayout.guideFontSize
@@ -134,8 +138,34 @@ struct PrototypeBrowser: View {
     /// One row and the gap under it, as the list lays rows out. On the glass sheet it is the sheet's own pitch, so the
     /// sheet and the list can never disagree about where a row ends.
     private func rowPitch(width: CGFloat) -> CGFloat {
-        sheetPlan?.rowPitch ?? PrototypeLayout.pixelAligned(
-            PrototypeLayout.rowHeight(for: width, scaledHeight: nativeRowHeight), scale: displayScale) + PrototypeLayout.rowGap
+        sheetPlan?.rowPitch ?? PrototypeLayout.pixelAligned(guideRowHeight(width: width), scale: displayScale) + PrototypeLayout.rowGap
+    }
+
+    /// Takes the list's room on a tablet, whose rows fill it (`guideRowHeight`); nothing elsewhere, so the room never
+    /// re-renders a guide whose rows don't depend on it.
+    private var roomChanged: ((CGFloat) -> Void)? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return nil }
+        let room = $guideListRoom
+        return { height in
+            // Whole points: a sub-point wobble while the page settles would rebuild every row for nothing.
+            let rounded = height.rounded(.down)
+            if room.wrappedValue != rounded { room.wrappedValue = rounded }
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    /// The height the list draws a row at: the layout's (larger text scales it), and on a tablet at least the height that
+    /// shows the TV guide's row count in the list's room (`PrototypeLayout.touchRowHeight(filling:)`).
+    private func guideRowHeight(width: CGFloat) -> CGFloat {
+        let scaled = PrototypeLayout.rowHeight(for: width, scaledHeight: nativeRowHeight)
+        #if os(iOS)
+        return max(scaled, PrototypeLayout.touchRowHeight(filling: guideListRoom, width: width, scale: displayScale))
+        #else
+        return scaled
+        #endif
     }
     #endif
     @FocusState private var focused: PrototypeBrowseFocus?
@@ -276,9 +306,16 @@ struct PrototypeBrowser: View {
                             .focusEffectDisabled()
                     }
                 } else {
-                    #if os(tvOS)
+                    #if os(tvOS) || os(iOS)
                     let gatesFocus = (railActive && restrictDirectionalEntry)
                         || isRestoringFocus || requiresContentFocusHandoff
+                    #if os(tvOS)
+                    let directional = !gatesFocus && !voiceOver
+                    #else
+                    // Touch has no Up/Down/Left/Right: the remote's focus handoffs stay off.
+                    let directional = false
+                    #endif
+                    let plateDirectional = directional && plateRequest != nil
                     PrototypeNativeGuideList(
                         rows: guideOpenTraced("browse.guideRowIDs") { model.guideRowIDs },
                         rowHeight: rowPitch(width: geometry.size.width),
@@ -296,39 +333,18 @@ struct PrototypeBrowser: View {
                         initialViewport: isEmbeddedInPlayer ? nil : imports.restoredGuideViewport.map {
                             PrototypeGuideListViewport(row: $0.anchor, relativeOffset: CGFloat($0.relativeOffset))
                         },
-                        revision: { row in
-                            model.guideEntry(for: row).map { entry in
-                                PrototypeGuideRowRevision(
-                                    entry: entry,
-                                    showsSection: Self.showsSectionLabels
-                                        && entry.startsSection && entry.section != model.guideChannels.first?.section,
-                                    programs: model.programs(for: row.channelID, from: guideStart, hours: guideHours),
-                                    start: guideStart, hours: guideHours, now: model.now,
-                                    width: geometry.size.width, gatesFocus: gatesFocus,
-                                    returnTarget: gatesFocus && focusReturnTarget?.rowID == row ? focusReturnTarget : nil,
-                                    favorite: model.favoriteIDs.contains(row.channelID),
-                                    playing: model.playingChannelID == row.channelID,
-                                    gapState: imports.gapState(
-                                        for: entry.channel, from: dataRange.start, to: dataRange.end),
-                                    selectionAction: selectionAction,
-                                    selectionMarked: selectedChannelIDs.contains(row.channelID),
-                                    canHide: hideChannel != nil,
-                                    routesGlassPresentation: onChannelSelect != nil || onProgramHold != nil,
-                                    reminders: onProgramRemind == nil ? [] : model.reminders.programIDs(on: row.channelID),
-                                    searchMatches: model.searchGuideProgramIDs(on: row.channelID),
-                                    page: timeline.page)
-                            }
-                        },
-                        leadingExit: !gatesFocus && !voiceOver ? leadingExit : nil,
-                        topExit: !gatesFocus && !voiceOver ? topExit : nil,
-                        focusNow: plateRequest != nil && !gatesFocus && !voiceOver ? focusNowOnRow : nil,
-                        nowTimelineX: plateRequest != nil && !gatesFocus && !voiceOver ? nowTimelineX : nil,
-                        isAtNowBoundary: plateRequest != nil && !gatesFocus && !voiceOver ? isAtNowBoundary : nil,
+                        revision: { nativeRowRevision($0, width: geometry.size.width, gatesFocus: gatesFocus,
+                                                       returnTarget: focusReturnTarget) },
+                        leadingExit: directional ? leadingExit : nil,
+                        topExit: directional ? topExit : nil,
+                        focusNow: plateDirectional ? focusNowOnRow : nil,
+                        nowTimelineX: plateDirectional ? nowTimelineX : nil,
+                        isAtNowBoundary: plateDirectional ? isAtNowBoundary : nil,
                         focusChannel: focusChannelPlate,
-                        focusEarlierSlot: plateRequest != nil && !gatesFocus && !voiceOver ? focusEarlierSlot : nil,
+                        focusEarlierSlot: plateDirectional ? focusEarlierSlot : nil,
                         didBrowseHorizontally: { if !browsesTimeline { browsesTimeline = true } },
-                        focusAdjacentCurrent: !browsesTimeline && !voiceOver && !gatesFocus ? focusCurrentRow : nil,
-                        focusAcceleratedRow: !voiceOver && !gatesFocus ? focusCurrentRow : nil,
+                        focusAdjacentCurrent: !browsesTimeline && directional ? focusCurrentRow : nil,
+                        focusAcceleratedRow: directional ? focusCurrentRow : nil,
                         hasProgrammePlane: { row in
                             !model.programs(for: row.channelID, from: guideStart, hours: guideHours).isEmpty
                         },
@@ -345,21 +361,26 @@ struct PrototypeBrowser: View {
                                                  returnTarget: focusReturnTarget),
                         glassFocusChanged: confirmFocus,
                         requestListFocus: { nativeListFocused = true },
-                        motionChanged: { imports.guideMotion.isMoving = $0 }
+                        motionChanged: { imports.guideMotion.setMoving($0, source: "list") }
                     ) { row in
+                        // Touch draws every row with the UIKit glass row (`glassRow`); nothing is hosted.
+                        #if os(tvOS)
                         if let entry = model.guideEntry(for: row) {
                             let content = guideRow(entry, width: geometry.size.width, returnTarget: focusReturnTarget,
                                                    scrollTo: nativeScroll.scrollTo)
                             rowPlane(entry) { content.inPlane(.stationary) }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         }
+                        #endif
                     } scrollingContent: { row in
+                        #if os(tvOS)
                         if let entry = model.guideEntry(for: row) {
                             let content = guideRow(entry, width: geometry.size.width, returnTarget: focusReturnTarget,
                                                    scrollTo: nativeScroll.scrollTo)
                             content.inPlane(.programmes)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         }
+                        #endif
                     }
                     .focused($nativeListFocused)
                     // The list holds whole rows only: on the glass sheet it ends where the sheet's last row does, elsewhere
@@ -370,7 +391,8 @@ struct PrototypeBrowser: View {
                         pitch: rowPitch(width: geometry.size.width),
                         gap: PrototypeLayout.rowGap,
                         // A short Smart Guide ends at its last row: the sheet behind follows, with no empty space under it.
-                        maxRows: max(1, min(PrototypeLayout.guideVisibleRows, model.guideRowIDs.count))))
+                        maxRows: Self.maxVisibleRows(count: model.guideRowIDs.count),
+                        roomChanged: roomChanged))
                     .onChange(of: topRequest) { _, _ in
                         goToTop(scrollTo: nativeScroll.scrollTo, movesFocus: !railActive && topRequestMovesFocus)
                     }
@@ -398,6 +420,15 @@ struct PrototypeBrowser: View {
                             .padding(.top, PrototypeLayout.sectionLabelGap)
                         }
                         .scrollIndicators(.hidden)
+                        // As the tvOS list's `motionChanged`: listings that arrive mid-scroll publish once the guide is still.
+                        .onScrollPhaseChange { _, phase in
+                            imports.guideMotion.setMoving(phase.isScrolling, source: "list")
+                            #if DEBUG
+                            GuideFramePacingProbe.shared.noteMotion()
+                            #endif
+                        }
+                        .environment(\.liveTVGuideMotion, imports.guideMotion)
+                        .onDisappear { imports.guideMotion.setMoving(false, source: "list") }
                         .verticalEdgeFadeMask(
                             fadeHeight: PrototypeLayout.verticalFade,
                             topStrength: verticalFade.leading,
@@ -693,7 +724,7 @@ struct PrototypeBrowser: View {
         let page: Int
     }
 
-    #if os(tvOS)
+    #if os(tvOS) || os(iOS)
     private func focusCurrentRow(_ row: LiveTVGuideRowID) {
         requestRowFocus(.defaultContent(in: model, row: row, from: guideStart, hours: guideHours),
                         usesNativeCell: true)
@@ -1002,7 +1033,7 @@ struct PrototypeBrowser: View {
         #endif
     }
 
-    #if os(tvOS)
+    #if os(tvOS) || os(iOS)
     /// Everything `glassRowInput` reads that isn't observable model data, so the list reuses a row's input until one changes.
     private struct GlassInputs: Hashable {
         let start: Date
@@ -1014,6 +1045,8 @@ struct PrototypeBrowser: View {
         let dataRange: DateInterval
         let gatesFocus: Bool
         let returnTarget: PrototypeBrowseFocus?
+        /// Touch: the tapped control, drawn with the focused look.
+        let touchSelection: PrototypeBrowseFocus?
         let selectionAction: String?
         let selected: Set<String>
         let offersReminders: Bool
@@ -1030,8 +1063,9 @@ struct PrototypeBrowser: View {
 
     private func glassInputs(width: CGFloat, gatesFocus: Bool, returnTarget: PrototypeBrowseFocus?) -> AnyHashable {
         AnyHashable(GlassInputs(
-            start: guideStart, hours: guideHours, width: width, rowHeight: nativeRowHeight, fontSize: glassFontSize,
+            start: guideStart, hours: guideHours, width: width, rowHeight: guideRowHeight(width: width), fontSize: glassFontSize,
             titleLines: guideDensity.titleLines, dataRange: dataRange, gatesFocus: gatesFocus, returnTarget: gatesFocus ? returnTarget : nil,
+            touchSelection: touchSelection,
             // The native collection cache needs a Hashable signature; UIKit resolves the actual row label.
             selectionAction: selectionAction.map { LiveTVDisplayText.resolve($0, locale: locale) }, selected: selectedChannelIDs,
             offersReminders: onProgramRemind != nil, isLight: palette.isLight,
@@ -1039,6 +1073,42 @@ struct PrototypeBrowser: View {
             isEnabled: isEnabled, animatesBars: !reduceMotion && !animationsPaused,
             actions: [hideChannel != nil, renameChannel != nil, changeLogo != nil, previewChannel != nil, onChannelSelect != nil,
                       onProgramHold != nil, openLibraryItem != nil]))
+    }
+
+    /// The most rows the list holds. tvOS: `guideVisibleRows`. Touch: as many as fit, the screen's height being the limit.
+    private static func maxVisibleRows(count: Int) -> Int {
+        #if os(tvOS)
+        max(1, min(PrototypeLayout.guideVisibleRows, count))
+        #else
+        max(1, count)
+        #endif
+    }
+
+    /// What a native list row draws, compared to decide whether its hosted content is rebuilt.
+    private func nativeRowRevision(
+        _ row: LiveTVGuideRowID, width: CGFloat, gatesFocus: Bool, returnTarget focusReturnTarget: PrototypeBrowseFocus?
+    ) -> PrototypeGuideRowRevision? {
+        model.guideEntry(for: row).map { entry in
+            PrototypeGuideRowRevision(
+                entry: entry,
+                showsSection: Self.showsSectionLabels
+                    && entry.startsSection && entry.section != model.guideChannels.first?.section,
+                programs: model.programs(for: row.channelID, from: guideStart, hours: guideHours),
+                start: guideStart, hours: guideHours, now: model.now,
+                width: width, gatesFocus: gatesFocus,
+                returnTarget: gatesFocus && focusReturnTarget?.rowID == row ? focusReturnTarget : nil,
+                favorite: model.favoriteIDs.contains(row.channelID),
+                playing: model.playingChannelID == row.channelID,
+                gapState: imports.gapState(
+                    for: entry.channel, from: dataRange.start, to: dataRange.end),
+                selectionAction: selectionAction,
+                selectionMarked: selectedChannelIDs.contains(row.channelID),
+                canHide: hideChannel != nil,
+                routesGlassPresentation: onChannelSelect != nil || onProgramHold != nil,
+                reminders: onProgramRemind == nil ? [] : model.reminders.programIDs(on: row.channelID),
+                searchMatches: model.searchGuideProgramIDs(on: row.channelID),
+                page: timeline.page)
+        }
     }
 
     /// One glass row's drawing and actions (the UIKit counterpart of `guideRow`).
@@ -1051,10 +1121,10 @@ struct PrototypeBrowser: View {
         let slots = programs.isEmpty ? [] : PrototypeGuideRow.drawnSlots(
             programs: programs, start: guideStart, span: guideSpan, width: width)
         let marked = selectedChannelIDs.contains(channel.id)
-        let rowModel = PrototypeGuideGlassRowModel(
+        var rowModel = PrototypeGuideGlassRowModel(
             row: row, channel: channel, programs: programs, slots: slots,
             start: guideStart, span: guideSpan, now: model.now, width: width,
-            rowHeight: PrototypeLayout.rowHeight(for: width, scaledHeight: nativeRowHeight),
+            rowHeight: guideRowHeight(width: width),
             fontSize: glassFontSize,
             favorite: model.favoriteIDs.contains(channel.id),
             playing: model.playingChannelID == channel.id,
@@ -1075,6 +1145,11 @@ struct PrototypeBrowser: View {
             isRightToLeft: layoutDirection == .rightToLeft,
             isEnabled: isEnabled, locale: locale, timeZone: timeZone, calendar: calendar,
             titleLines: guideDensity.titleLines)
+        if let selection = touchSelection, selection.rowID == row { rowModel.touchSelection = selection }
+        #if os(iOS)
+        let unfilled = PrototypeLayout.rowHeight(for: width, scaledHeight: nativeRowHeight)
+        if unfilled < rowModel.rowHeight { rowModel.plateContentHeight = unfilled }
+        #endif
         var actions = PrototypeGuideGlassRowActions()
         actions.tune = { tune(row) }
         actions.details = details
@@ -1379,6 +1454,10 @@ struct PrototypeTimeRuler: View {
     #endif
     @Environment(\.layoutDirection) private var direction
     @ScaledMetric(relativeTo: .caption) private var scaledHeight: CGFloat = PrototypeLayout.rulerHeight
+    #if os(iOS)
+    @Environment(\.liveTVGuideHeadingTitle) private var headingTitle
+    @ScaledMetric(relativeTo: .caption) private var headingFontSize = PrototypeLayout.sectionFontSize
+    #endif
 
     /// The sheet's shorter ruler while the guide sits on it.
     private var height: CGFloat {
@@ -1400,6 +1479,17 @@ struct PrototypeTimeRuler: View {
                     PrototypeSkeletonText(font: .caption, fraction: 0.6)
                         .padding(.horizontal, PrototypeLayout.rowInset)
                         .frame(height: height)
+                } else if let headingTitle {
+                    // The tvOS caption: quiet text (the hero's Smart Guide button carries the action and VoiceOver label).
+                    Text(verbatim: headingTitle)
+                        .font(.system(size: headingFontSize, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1).truncationMode(.tail)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, PrototypeLayout.rowInset)
+                        .frame(height: height)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 } else {
                     PrototypeGuideSectionLabel(section: section)
                 }
@@ -1934,9 +2024,9 @@ struct PrototypeGuideRow: View {
             #else
             // The tvOS glass cell's title: toned by the clock, the playing bars, and the reminder at the trailing edge.
             PrototypeGuideCellTitle(
-                program: program, now: now, cellWidth: cell - PrototypeLayout.rowInset * 2, channelIsPlaying: playing,
+                program: program, now: now, cellWidth: cell - PrototypeGuideCellMetrics.titleInset * 2, channelIsPlaying: playing,
                 reminder: onProgramRemind == nil || !reminderProgramIDs.contains(program.id) ? nil : .init(isSet: true))
-            .padding(.horizontal, min(PrototypeLayout.rowInset, slotWidth / 4))
+            .padding(.horizontal, min(PrototypeGuideCellMetrics.titleInset, slotWidth / 4))
             .frame(
                 width: cell,
                 height: PrototypeLayout.programHeight(in: rowHeight),
@@ -2018,6 +2108,9 @@ struct PrototypeGuideRow: View {
     ) -> [LiveTVGuideSlot] {
         #if os(tvOS)
         let minimumWidth = max(PrototypeLayout.rowRadius * 2, PrototypeLayout.minimumCellWidth + PrototypeLayout.cellGap)
+        #elseif os(iOS)
+        let minimumWidth = PrototypeGuideCellMetrics.minimumCellWidth(
+            timelineWidth: PrototypeLayout.timelineWidth(for: width), viewportSeconds: PrototypeLayout.viewportSeconds(for: width))
         #else
         let minimumWidth = PrototypeLayout.rowRadius * 2
         #endif
@@ -2030,6 +2123,13 @@ struct PrototypeGuideRow: View {
             viewportSeconds: PrototypeLayout.viewportSeconds(for: width),
             timelineWidth: Double(PrototypeLayout.timelineWidth(for: width)),
             minimumSlotWidth: Double(PrototypeGuideCellMetrics.minimumTitleWidth + PrototypeLayout.cellGap))
+        #elseif os(iOS)
+        // Back-to-back airings too narrow for their title are drawn as one titled cell, as on tvOS.
+        let titleDuration = LiveTVGuideTimeline.minimumDuration(
+            viewportSeconds: PrototypeLayout.viewportSeconds(for: width),
+            timelineWidth: Double(PrototypeLayout.timelineWidth(for: width)),
+            minimumSlotWidth: Double(PrototypeGuideCellMetrics.minimumTitleWidth
+                + PrototypeGuideCellMetrics.titleInset * 2 + PrototypeLayout.cellGap))
         #else
         let titleDuration: TimeInterval = 0
         #endif
@@ -2417,7 +2517,7 @@ final class PrototypeTimelineScroll {
     }
 }
 
-#if os(tvOS)
+#if os(tvOS) || os(iOS)
 /// Fits the native guide list to whole rows in the height it is offered, top-aligned.
 ///
 /// One structure whether or not it is fitting: the guide moves on and off the glass sheet when a picture mounts
@@ -2427,6 +2527,8 @@ struct PrototypeWholeGuideRows: ViewModifier {
     let pitch: CGFloat
     let gap: CGFloat
     var maxRows: Int?
+    /// The height offered to the list, as it changes.
+    var roomChanged: ((CGFloat) -> Void)?
 
     func body(content: Content) -> some View {
         GeometryReader { geometry in
@@ -2439,6 +2541,7 @@ struct PrototypeWholeGuideRows: ViewModifier {
                 .anchorPreference(key: PrototypeGuideListBoundsKey.self, value: .bounds) { $0 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { roomChanged?($0) })
     }
 }
 #endif
@@ -2464,6 +2567,7 @@ private struct PrototypeTouchSynchronizedTimeline<Content: View>: View {
     @State private var position = ScrollPosition(x: 0)
     @State private var tracking = Tracking()
     @State private var isDragging = false
+    @Environment(\.liveTVGuideMotion) private var guideMotion
 
     private final class Tracking {
         var current: CGFloat = 0
@@ -2482,7 +2586,13 @@ private struct PrototypeTouchSynchronizedTimeline<Content: View>: View {
         .modifier(PrototypeTouchTimelineEdgeFade(timeline: timeline, maximumOffset: maximumOffset))
         .scrollPosition($position)
         .onScrollPhaseChange { _, phase in
-            isDragging = phase == .tracking || phase == .interacting || phase == .decelerating
+            #if DEBUG && os(iOS)
+            GuideFramePacingProbe.shared.noteMotion()
+            #endif
+            let dragging = phase == .tracking || phase == .interacting || phase == .decelerating
+            // Only the row being dragged reports; the rows following it scroll programmatically.
+            if dragging != isDragging { guideMotion?.setMoving(dragging, source: "timeline") }
+            isDragging = dragging
             if isDragging { tracking.synchronizationTarget = nil }
         }
         .onScrollGeometryChange(for: CGFloat.self) {
@@ -2501,6 +2611,8 @@ private struct PrototypeTouchSynchronizedTimeline<Content: View>: View {
             synchronize: synchronize
         ))
         .onAppear { synchronize(to: timeline.offset) }
+        // A row recycled mid-drag never reports its end; held listings must not wait on it.
+        .onDisappear { if isDragging { guideMotion?.setMoving(false, source: "timeline") } }
     }
 
     private func synchronize(to value: CGFloat) {

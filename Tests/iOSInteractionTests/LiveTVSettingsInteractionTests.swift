@@ -22,10 +22,11 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(source.frame.height, 44)
                 XCTAssertLessThanOrEqual(source.frame.height, 72, "A standard two-line source must stay compact.")
             }
-            let startView = app.descendants(matching: .any)["live-tv-start-view"].firstMatch
-            XCTAssertTrue(app.staticTexts["Live TV opens to"].exists, app.debugDescription)
+            let guideDisplay = app.descendants(matching: .any)["live-tv-guide-display"].firstMatch
+            XCTAssertTrue(app.staticTexts["Show channels as"].exists, app.debugDescription)
+            XCTAssertFalse(app.staticTexts["Live TV opens to"].exists, "Live TV opens to its guide, as on Apple TV.")
             try assertNeutralInk(app.buttons["live-tv-add-source"])
-            try assertNeutralInk(startView)
+            try assertNeutralInk(guideDisplay)
             let attachment = XCTAttachment(screenshot: app.screenshot())
             attachment.name = "live-tv-compact-shared-logos-\(options.isEmpty ? "dark" : "light")"
             attachment.lifetime = .keepAlways
@@ -155,9 +156,7 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
         XCTAssertTrue(app.buttons["live-tv-add-source"].waitForExistence(timeout: 10))
         for (current, choice, identifier, saved) in [
             ("Channel number", "Name", "fixture-sort-metrics", "Order by name"),
-            ("Name", "Channel number", "fixture-sort-metrics", "Order by number"),
-            ("Categories", "Guide", "fixture-start-view-metrics", "Start with guide"),
-            ("Guide", "Categories", "fixture-start-view-metrics", "Start with categories")
+            ("Name", "Channel number", "fixture-sort-metrics", "Order by number")
         ] {
             tapVisible(app.buttons[current], in: app)
             XCTAssertTrue(app.buttons[choice].waitForExistence(timeout: 5), app.debugDescription)
@@ -169,6 +168,19 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [savedOrder], timeout: 5), .completed)
             XCTAssertTrue(app.navigationBars["Live TV"].exists)
             XCTAssertFalse(app.navigationBars["Channel order"].exists)
+        }
+        // "Live TV opens to" is gone: Live TV always opens to its guide. "Show channels as" picks the guide or the
+        // channel list, and the row shows the choice at once. The fixture has no metric for it, so the row is the oracle.
+        let display = app.descendants(matching: .any)["live-tv-guide-display"].firstMatch
+        for (current, choice) in [("Guide", "Channel List"), ("Channel List", "Guide")] {
+            tapVisible(app.buttons[current], in: app)
+            XCTAssertTrue(app.buttons[choice].waitForExistence(timeout: 5), app.debugDescription)
+            app.buttons[choice].tap()
+            let shown = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label CONTAINS %@", choice), object: display
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed, app.debugDescription)
+            XCTAssertTrue(app.navigationBars["Live TV"].exists)
         }
     }
 

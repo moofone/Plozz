@@ -1140,6 +1140,17 @@ private struct PendingPairing: Identifiable {
     var id: String { invite }
 }
 
+extension PlozziOSDestination {
+    /// Pages whose picture runs under the regular top tab bar: Home's hero art, and Live TV's full-screen picture behind its
+    /// glass (as on tvOS). The bar's full-width backdrop would cut a band off the top of either.
+    var hidesRegularTabBackdrop: Bool {
+        switch self {
+        case .home, .liveTV: true
+        default: false
+        }
+    }
+}
+
 enum PlozziOSDestination: Identifiable, Hashable {
     case home
     case watchlist
@@ -1356,6 +1367,7 @@ private struct PlozziOSPickerHost: UIViewControllerRepresentable {
 
 struct PlozziOSTabShell: View {
     @Environment(\.locale) private var locale
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.themePalette) private var palette
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
@@ -1909,6 +1921,10 @@ struct PlozziOSTabShell: View {
         )
     }
 
+    private var usesSystemSelectionTint: Bool {
+        effectiveSelectedDestination == .liveTV && !isShowingMorePage && horizontalSizeClass == .regular
+    }
+
     private var contentAwareTabs: some View {
         TabView(selection: destinationSelection) {
             ForEach(tabDestinations) { destination in
@@ -1930,9 +1946,11 @@ struct PlozziOSTabShell: View {
         }
 
         .tabViewStyle(.sidebarAdaptable)
-        .tint(palette.primaryText)
+        // The monochrome tint doubles as the sidebar's selected-row label colour, which matches the selection
+        // capsule over Live TV's full-bleed picture (backdrop hidden below); let the system pick it there.
+        .tint(usesSystemSelectionTint ? nil : palette.primaryText)
         .modifier(PlozziOSNavigationBackground(
-            hidesRegularTabBackdrop: effectiveSelectedDestination == .home && !isShowingMorePage
+            hidesRegularTabBackdrop: effectiveSelectedDestination.hidesRegularTabBackdrop && !isShowingMorePage
         ))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if usesOpaqueBottomBar {

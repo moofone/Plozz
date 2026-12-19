@@ -159,6 +159,12 @@ extension EnvironmentValues {
     }
 }
 
+/// Where the guide's row list is, for the glass behind it.
+struct PrototypeGuideListBoundsKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
 #if os(tvOS)
 /// The picture behind the guide when nothing plays: dark pools, two soft lighter bands and faint cyan and pink glows at the edges,
 /// for the glass sheet to pick up without competing with the guide. Ported from the mockup's `.pic.idle` (its CSS gradients drawn
@@ -307,12 +313,6 @@ struct PrototypePanelGlass<S: InsettableShape>: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
-}
-
-/// Where the guide's row list is, for the glass behind it.
-struct PrototypeGuideListBoundsKey: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 /// The frosted sheet behind the guide: from just above the time ruler to the gap under the last row, round the plates and

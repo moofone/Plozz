@@ -521800,6 +521800,7 @@
       }
     },
     "Guide & browsing" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -611134,6 +611135,7 @@
       }
     },
     "Live TV opens to" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -799227,7 +799229,6 @@
         }
       }
     },
-    "Playing" : {},
     "Playing from %@" : {
       "comment" : "Header text in the playback diagnostics overlay. %@ is the server or provider name the current stream is coming from.",
       "localizations" : {
@@ -1508284,6 +1508285,7 @@
       }
     },
     "start live channel guide categories default screen" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {

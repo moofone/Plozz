@@ -13,6 +13,15 @@ public struct LiveTVLoadingSkeleton: View {
 
     public init() {}
 
+    /// The tablet's guide stands in from the screen's sides, as the loaded guide's does (`LiveTVPrototypeView`).
+    private static var insetsGuide: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     /// The glass screen has no category sidebar on tvOS.
     private static var hidesSidebar: Bool {
         #if os(tvOS)
@@ -28,7 +37,7 @@ public struct LiveTVLoadingSkeleton: View {
                 size: geometry.size, safeAreaInsets: geometry.safeAreaInsets,
                 navigationInset: navigationInset, topNavigationInsets: topNavigationInsets,
                 largeText: typeSize.isAccessibilitySize,
-                hidesSidebar: Self.hidesSidebar, glass: glassLayout
+                hidesSidebar: Self.hidesSidebar, insetsGuide: Self.insetsGuide, glass: glassLayout
             )
             ZStack {
                 AppBackground(palette: palette)
@@ -268,10 +277,50 @@ struct PrototypeGuideSkeletonRows: View {
     let width: CGFloat
     @ScaledMetric(relativeTo: .subheadline) private var scaledHeight = PrototypeLayout.rowHeight
     @Environment(\.themePalette) private var palette
+    @Environment(\.displayScale) private var displayScale
+
+    /// The row height the loaded guide draws (`PrototypeBrowse.guideRowHeight`), so the skeleton's rows are the ones that
+    /// replace them. On a tablet that is at least the height at which the TV's row count fills `room`, the list's room
+    /// (the same space the skeleton is offered); on a phone, and on tvOS, the layout's scaled height.
+    static func rowHeight(
+        width: CGFloat, scaledHeight: CGFloat, room: CGFloat, scale: CGFloat, isTablet: Bool
+    ) -> CGFloat {
+        let scaled = PrototypeLayout.rowHeight(for: width, scaledHeight: scaledHeight)
+        #if os(iOS)
+        guard isTablet else { return scaled }
+        // Whole points, as the guide takes its room: a sub-point difference would size the rows differently.
+        let height = max(scaled, PrototypeLayout.touchRowHeight(filling: room.rounded(.down), width: width, scale: scale))
+        return PrototypeLayout.pixelAligned(height, scale: scale)
+        #else
+        return scaled
+        #endif
+    }
+
+    private var isTablet: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
+    /// The gap above the first row: the list's own lead-in on a tablet (where the rows are measured from it), else the
+    /// section label gap.
+    private var topInset: CGFloat {
+        #if os(iOS)
+        isTablet ? PrototypeLayout.guideLead : PrototypeLayout.sectionLabelGap
+        #elseif os(tvOS)
+        PrototypeLayout.smallGap
+        #else
+        PrototypeLayout.sectionLabelGap
+        #endif
+    }
 
     var body: some View {
         GeometryReader { geometry in
-            let height = PrototypeLayout.rowHeight(for: width, scaledHeight: scaledHeight)
+            let height = Self.rowHeight(
+                width: width, scaledHeight: scaledHeight, room: geometry.size.height,
+                scale: displayScale, isTablet: isTablet)
             let count = max(1, Int(ceil(geometry.size.height / (height + PrototypeLayout.rowGap))))
             let slots = Int(PrototypeLayout.viewportSeconds(for: width) / 1800)
             let slotWidth = PrototypeLayout.timelineWidth(for: width) / CGFloat(slots)
@@ -298,11 +347,7 @@ struct PrototypeGuideSkeletonRows: View {
                     .frame(height: height)
                 }
             }
-            #if os(tvOS)
-            .padding(.top, PrototypeLayout.smallGap)
-            #else
-            .padding(.top, PrototypeLayout.sectionLabelGap)
-            #endif
+            .padding(.top, topInset)
             .frame(width: width, alignment: .topLeading)
         }
         .clipped()

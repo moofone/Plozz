@@ -753,6 +753,55 @@ layout, including glass layout; it does not isolate a particular control as
 the cause. A row sizing/focus experiment did not materially improve p95 and
 was discarded.
 
+### iOS and iPadOS: guide travel, scroll and pan
+
+The touch guide uses the same native list as tvOS (`PrototypeNativeGuideList`), and
+`PlozziOSPresentationHost` runs the same probe on the same fixture: 240 channels ×
+48 half-hour programmes, with the bundled `live-continuity.mp4` playing in the
+preview. Build the `PlozziOSPresentationTests` scheme for the owned iOS simulator
+with Debug `SWIFT_OPTIMIZATION_LEVEL=-O`. Install the host, then launch it with
+the tvOS arguments:
+
+```sh
+xcrun simctl launch --stdout="$RUN/travel.out" --stderr=/dev/null \
+  "$PLOZZ_SIM_ID" com.thatcube.Plozz.PresentationHost \
+  --guide-travel --category-live-preview --category-search-guide-first
+python3 tools/guide-travel-summary.py "$RUN/travel.out" --max-p95-ms 17
+```
+
+Bound the run to 120 seconds and terminate the host afterward. Each of the six
+passes (`rep=0` is warmup) records three phases with the same `gapsUs`:
+
+- **`travel`** is the tvOS route (rows 1–12, then 11–0, with a 120 ms dwell). It
+  makes a touch selection instead of moving focus, and checks that the selected
+  programme control matches after every dwell.
+- **`scroll`** flings the list 40 rows at a time (0 → 120 → 0) and checks that each
+  destination row is on screen.
+- **`pan`** drags the timeline 600 pt twice and back. It sets one offset per frame
+  at about 1,000 pt/s, through the same `scrollViewDidScroll` path as a finger.
+
+All three check the same ready player layer and the advancing local media clock.
+The summary takes the nearest-rank p95 per pass and reports the median, as for
+tvOS. It also reports the median worst gap, gaps over 25 ms and over 50 ms, and
+median CPU. `--max-p95-ms 17` fails any phase that misses one 60 Hz refresh at
+p95.
+
+On Xcode 27.3 beta 2 with the iOS 27.0 simulator, under host load averages of
+330–870:
+
+| Run | Device, build | travel p95 | scroll p95 | pan p95 | Gaps over 25 ms (travel / scroll / pan) |
+|---|---|---:|---:|---:|---:|
+| 1 | iPad, -O | 16.67 ms | 16.67 ms | 16.67 ms | 0 / 0 / 1 |
+| 2 | iPad, -Onone | 16.67 ms | 16.67 ms | 16.67 ms | 3 / 2 / 1 |
+| 3 | iPhone 17 Pro, -O | 16.67 ms | 16.67 ms | 16.67 ms | 0 / 9 / 0 |
+
+No phase had a gap over 50 ms. This measures programmatic selection, scrolling
+and per-frame offsets on a synthetic fixture. It does not cover touch-event
+delivery, provider artwork or network listings, a real IPTV stream, or a
+physical device.
+
+**Automated cold-row gate:** `python3 tools/performance.py guide-travel --sim-id <owned iOS UUID>` builds the Debug `-O` presentation host, installs it, launches the same probe with `--guide-travel-rows 2000`, and waits at most 120 seconds by default for PASS/FAIL. The explicit simulator must already be booted; no other simulator is selected. The probe covers `travel` (touch selection), `fling` (vertical list travel), and `pan` (horizontal timeline drag). Its `cpuUs` values are per-frame main-thread CPU, not elapsed gap: high gap with low CPU can mean preemption; high CPU indicates app frame work. The gate requires phase p95 ≤17 ms, at most 3 intervals over 25 ms per phase (iPhone 17 Pro and iPad examples observed 0 in every phase, under heavy host load; the allowance absorbs host preemption, not app frame work), and zero fling/pan frames over 16.67 ms CPU. Use `--timeout` to adjust the bounded wait (60–600 s). Output is retained at `.build/performance/guide-travel.out`.
+
 ### Upcoming: loading personal Seerr requests
 
 On the same tvOS 26.2 simulator, `SeerPersonalRequestsTests` loaded one personal
@@ -1383,8 +1432,10 @@ this audit.
 2.3-second idle windows on either platform. It verifies all placeholders mounted
 and captures changing visible pixels before timing, so removing the animation
 cannot count as an optimization. `skeletons-static` uses the same content with
-implicit animations disabled and verifies stable pixels; it is an animation-cost
-control, not a simulated system Reduce Motion setting. `cards-idle` separately
+the sweep switched off (`shimmerAnimationsEnabled`, as a covered page has it) and
+verifies stable pixels; it is an animation-cost control, not a simulated system
+Reduce Motion setting. The sweep follows the clock rather than a repeating
+animation, so disabling implicit animations no longer stills it. `cards-idle` separately
 covers settled artwork. These fixtures are not the complete Home screen or a
 multi-server account. CPU measurements include the app process only; resident
 snapshots do not measure GPU/render-server memory or physical-device energy.

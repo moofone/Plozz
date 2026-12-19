@@ -99,9 +99,11 @@ struct PrototypeGlassHero: View {
     var body: some View {
         #if os(iOS)
         column
-            .frame(maxWidth: min(glass.ui(Self.columnWidth), layout.contentFrame.width), alignment: .leading)
+            .frame(maxWidth: min(glass.ui(Self.columnWidth), layout.contentFrame.width - layout.heroLeadingShift), alignment: .leading)
             .background { if inputs.glassBacking { backing } }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            // iPad: in line with the inset sheet's cells (leading edge, so right-to-left mirrors).
+            .padding(.leading, layout.heroLeadingShift)
             .padding(.bottom, Self.mobileBottomGap)
         #else
         ZStack(alignment: .bottom) {
@@ -123,6 +125,15 @@ struct PrototypeGlassHero: View {
         #endif
     }
 
+    /// Touch has no focus to light Watch, so it is the white capsule at rest (tvOS lights it by focusing it on entry).
+    static var watchIsSolidAtRest: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     /// The touch hero's gap between its buttons and the guide's sheet.
     static let mobileBottomGap: CGFloat = 14
 
@@ -137,8 +148,9 @@ struct PrototypeGlassHero: View {
 
     /// The touch hero's height at `glass`: title, meta line, the description's two lines (when shown) and the buttons, with the
     /// gaps the column draws between them and the gap below. The column sits at its slot's bottom, so a line it doesn't draw
-    /// leaves room above rather than moving the buttons.
-    static func mobileBlockHeight(_ glass: LiveTVGlassLayout, showsDescription: Bool) -> CGFloat {
+    /// leaves room above rather than moving the buttons. Without details (the channel list) it is the button row alone.
+    static func mobileBlockHeight(_ glass: LiveTVGlassLayout, showsDetails: Bool = true, showsDescription: Bool) -> CGFloat {
+        guard showsDetails else { return (buttonSide(glass) + mobileBottomGap).rounded(.up) }
         let line: (CGFloat) -> CGFloat = { glass.ui($0) * 1.22 }
         let title = line(52)
         let meta = glass.ui(6) + max(line(25), glass.ui(30))
@@ -149,6 +161,21 @@ struct PrototypeGlassHero: View {
     /// Drawn outside the column's frame, so the text keeps its place with or without it.
     private var backing: some View {
         let shade = Self.shade(glass)
+        #if os(iOS)
+        // Over a moving picture a live blur filter is redrawn by the compositor every video frame. The shade never changes, so it
+        // is blurred once into a bitmap (with room for the blur's spread) that the picture just moves under.
+        let spread = shade.blur * 3
+        return RoundedRectangle(cornerRadius: shade.cornerRadius, style: .continuous)
+            .fill(Color.black.opacity(Shade.opacity))
+            .padding(.vertical, -shade.vertical)
+            .padding(.horizontal, -shade.horizontal)
+            .padding(spread)
+            .blur(radius: shade.blur)
+            .drawingGroup()
+            .padding(-spread)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        #else
         return RoundedRectangle(cornerRadius: shade.cornerRadius, style: .continuous)
             .fill(Color.black.opacity(Shade.opacity))
             .padding(.vertical, -shade.vertical)
@@ -156,43 +183,61 @@ struct PrototypeGlassHero: View {
             .blur(radius: shade.blur)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+        #endif
     }
 
     private var column: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if inputs.hidesDetails {
-                // The channel list: the focused card already shows the channel, and there is no programme to describe.
-            } else if let program {
-                Text(verbatim: program.title)
-                    .font(.system(size: glass.ui(52), weight: .bold))
-                    .tracking(-0.022 * glass.ui(52))
-                    .lineLimit(1)
-                metaLine(for: program)
-                if inputs.showsDescription, let description = Self.description(of: program) {
-                    // Two lines (`.adesc`). The hero's height is fixed, so the text must not give its lines up to fit.
-                    Text(verbatim: description)
-                        .font(.system(size: glass.ui(25)))
-                        .lineSpacing(glass.ui(25) * 0.3)
-                        .foregroundStyle(.white.opacity(PrototypePlayingGlass.heroDescriptionOpacity))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, glass.ui(12))
-                }
-            } else if let channel {
-                // Mockup `appleHero` without a programme: only the line saying so, then the buttons. The channel's name and labels
-                // are the guide row's (no title, no tags here).
-                Text(channel.eventSlot?.isIdle == true ? "No event" : "No guide information")
-                    .font(.system(size: glass.ui(25)))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(1)
-                    .opacity(inputs.awaitsListings && channel.eventSlot?.isIdle != true ? 0 : 1)
-            }
+            details
+                #if os(iOS)
+                // Flattened with its shadow into one bitmap, redrawn only when the text changes: a shadow drawn live over the
+                // picture is an offscreen pass every video frame.
+                .padding(glass.ui(20))
+                .shadow(color: .black.opacity(0.45), radius: glass.ui(10), y: 1)
+                .drawingGroup()
+                .padding(-glass.ui(20))
+                #endif
             buttons
                 .padding(.top, inputs.hidesDetails ? 0 : glass.ui(26))
         }
         .foregroundStyle(.white)
+        #if os(tvOS)
         .shadow(color: .black.opacity(0.45), radius: glass.ui(10), y: 1)
+        #endif
         .accessibilityElement(children: .contain)
+    }
+
+    /// Title, meta line and description. On iOS only these cast the column's shadow: a shadow round the buttons would draw their
+    /// live glass offscreen on every update.
+    @ViewBuilder
+    private var details: some View {
+        if inputs.hidesDetails {
+            // The channel list: the focused card already shows the channel, and there is no programme to describe.
+        } else if let program {
+            Text(verbatim: program.title)
+                .font(.system(size: glass.ui(52), weight: .bold))
+                .tracking(-0.022 * glass.ui(52))
+                .lineLimit(1)
+            metaLine(for: program)
+            if inputs.showsDescription, let description = Self.description(of: program) {
+                // Two lines (`.adesc`). The hero's height is fixed, so the text must not give its lines up to fit.
+                Text(verbatim: description)
+                    .font(.system(size: glass.ui(25)))
+                    .lineSpacing(glass.ui(25) * 0.3)
+                    .foregroundStyle(.white.opacity(PrototypePlayingGlass.heroDescriptionOpacity))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, glass.ui(12))
+            }
+        } else if let channel {
+            // Mockup `appleHero` without a programme: only the line saying so, then the buttons. The channel's name and labels
+            // are the guide row's (no title, no tags here).
+            Text(channel.eventSlot?.isIdle == true ? "No event" : "No guide information")
+                .font(.system(size: glass.ui(25)))
+                .foregroundStyle(.white.opacity(0.88))
+                .lineLimit(1)
+                .opacity(inputs.awaitsListings && channel.eventSlot?.isIdle != true ? 0 : 1)
+        }
     }
 
     /// Mockup `appleHero`: one line holding the time (only when the programme is not on now), the episode, then the
@@ -364,7 +409,7 @@ struct PrototypeGlassHero: View {
         // morphs to the new width, which leaves a ghost of the old label behind the new one when channels change quickly.
         .transaction(value: "\(watchTitle ?? "")|\(String(describing: title))|\(left ?? "")") { $0.animation = nil }
         .disabled(channel?.eventSlot?.isIdle == true)
-        .buttonStyle(PrototypeGlassHeroButtonStyle())
+        .buttonStyle(PrototypeGlassHeroButtonStyle(isPrimary: Self.watchIsSolidAtRest))
         .accessibilityLabel(watchTitle.map { Text($0) } ?? title.map { Self.text(for: $0) } ?? Text("Watch"))
         .accessibilityIdentifier(LiveTVMenuRowItem.watch.accessibilityIdentifier)
     }
@@ -381,14 +426,18 @@ struct PrototypeGlassHero: View {
 /// One 60 pt control. Glass at rest; focus turns it into a white capsule with black ink. Watch, Multiview, Favourite and Info
 /// are all this one style.
 struct PrototypeGlassHeroButtonStyle: ButtonStyle {
-    @Environment(\.isFocused) private var isFocused
+    /// Drawn as the white capsule without focus: touch's Watch, the row's primary action (tvOS shows it by focusing Watch).
+    var isPrimary = false
+    @Environment(\.isFocused) private var focused
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
+
+    private var isFocused: Bool { focused || isPrimary }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(isFocused ? Color.black : Color.white)
             .background { PrototypeGlassPillBackground(isSolid: isFocused, reduceTransparency: reduceTransparency) }
-            .scaleEffect(isFocused ? 1.07 : (configuration.isPressed ? 0.97 : 1))
+            .scaleEffect(focused ? 1.07 : (configuration.isPressed ? 0.97 : 1))
             .animation(.easeOut(duration: 0.18), value: isFocused)
     }
 }

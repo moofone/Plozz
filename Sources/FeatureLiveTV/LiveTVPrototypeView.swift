@@ -143,9 +143,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     @State private var searchFocusRequest = 0
     @State private var searchOrigin: PrototypeSearchBookmark?
     @State private var pendingSearchCategory: String?
-    @State private var showsCategoryDirectory: Bool
     @State private var startsWithCategories: Bool
-    @State private var categoryDirectoryReturnID: String?
     @State private var topRequest = 0
     @State private var nowRequest = 0
     @State private var channelSequence = LiveTVChannelSequence(channels: [])
@@ -357,7 +355,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         let initialViewSettings = viewSettingsStore?.load()
         let startsWithCategories = initialViewSettings?.startsWithCategories ?? LiveTVViewSettings().startsWithCategories
         _startsWithCategories = State(initialValue: startsWithCategories)
-        _showsCategoryDirectory = State(initialValue: startsWithCategories)
         self.sourceStore = sourceStore
         self.enrollmentSuppression = LiveTVServerEnrollmentSuppressionStore(
             profileID: profileID, namespace: preferencesNamespace
@@ -505,6 +502,15 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         lifecycleContent
     }
 
+    /// The tablet's guide sheet stands in from the screen's sides like tvOS's (`PrototypePreviewLayout.guideLeadingInset`).
+    private static var insetsGuideSheet: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     private var playerAndGuideSurface: some View {
         GeometryReader { geometry in
             let layout = PrototypePreviewLayout(
@@ -514,9 +520,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 topNavigationInsets: isMultiviewWorkspace ? EdgeInsets() : topNavigationInsets,
                 largeText: typeSize.isAccessibilitySize,
                 isSearching: isSearching, hidesSidebar: Self.hidesCategorySidebar || categorySidebarCollapsed,
-                showsCategories: showsCategoryDirectory,
+                insetsGuide: Self.insetsGuideSheet,
                 showsVideoPreview: playback.preparation.current != nil || playback.pendingWatchChannelID != nil,
                 toolbarControlsBottom: toolbarControlsBottom.map { $0 - geometry.frame(in: .global).minY },
+                heroShowsDetails: !showsChannelList,
                 glass: guideGlassLayout
             )
             let expanded = multiviewSelection == nil && (presentsExpandedPlayer || multiview.isEnabled)
@@ -579,6 +586,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     .environment(\.colorScheme, .dark)
                     #if os(iOS)
                     .frame(width: videoFrame.width, height: videoFrame.height)
+                    // Behind the guide the picture covers the screen under live glass: a loading shimmer there redraws a
+                    // screen-sized offscreen layer and the glass over it every frame. The hero's Watch button says it is starting.
+                    .environment(\.plozzShimmerEnabled, expanded || usesMultiviewLayout)
                     #endif
                     // The tvOS card clips its picture, leaving the native focus shadow unbounded.
                     #if !os(tvOS)
@@ -726,10 +736,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 }
                 #endif
                 #if os(iOS)
-                .contentShape(PrototypeGuideHitRegion(
-                    top: layout.heroHeight > 0 ? max(0, layout.videoFrame.maxY) : 0,
-                    sidebarWidth: layout.sidebarWidth > 0 ? max(0, layout.videoFrame.minX) : 0,
-                    sidebarOnTrailing: layoutDirection == .rightToLeft))
+                // The picture fills the screen behind the hero and the guide's glass (as on tvOS): the guide takes every touch
+                // over it, and Watch opens the picture.
+                .contentShape(Rectangle())
                 #endif
                 .opacity(expanded || hidesGuideForPopup ? 0 : 1)
                 #if os(tvOS)
@@ -804,21 +813,15 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 PrototypeTouchBrowseToolbar(
                     model: model, configuration: browseConfiguration,
                     isSearching: isSearching || searchRetainsToolbar,
-                    showsDirectory: usesCategoryDirectory(layout),
                     hasSidebar: layout.sidebarWidth > 0,
                     isDisabled: blocksBrowseControls || !isActive || expanded,
-                    showGuide: { showCategory(nil) }, showCategories: showCategories,
                     selectSource: selectBrowseSource,
                     addSource: { sheet = .addSource },
-                    selectCategory: { showCategory($0, enteringGuide: layout.sidebarWidth == 0) },
-                    filters: { sheet = .filters },
                     search: openSearch,
                     sources: { sheet = .sources },
                     multiviews: multiviewSelection == nil ? { sheet = .multiviewFavorites } : nil,
                     cancelSelection: multiviewSelection == nil ? nil : finishMultiviewSelection,
-                    settings: onShowSettings,
-                    smartGuideTitle: multiviewSelection == nil ? smartGuideTitle : nil,
-                    smartGuides: { sheet = .smartGuides }
+                    settings: onShowSettings
                 )
             }
             .navigationTitle(Text(verbatim: ""))
@@ -2209,14 +2212,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .prototypeFocusGate(blocksBrowseControls)
     }
 
-    private func usesCategoryDirectory(_ layout: PrototypePreviewLayout) -> Bool {
-        #if os(iOS)
-        showsCategoryDirectory && layout.availableSidebarWidth == 0
-        #else
-        false
-        #endif
-    }
-
     private func browsingContent(_ layout: PrototypePreviewLayout) -> some View {
         browsingLayout(layout)
             .environment(\.liveTVGlassLayout, layout.glass)
@@ -2224,7 +2219,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     private func browsingLayout(_ layout: PrototypePreviewLayout) -> some View {
         PrototypeBrowseLayout(
-            layout: layout, extendsGuideToEdges: !usesCategoryDirectory(layout) && !isSearching
+            layout: layout, extendsGuideToEdges: !isSearching
         ) {
             browsingHeader(layout)
         } sidebar: {
@@ -2240,16 +2235,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     browseToolbar(layout)
                 }
                 #endif
-                if usesCategoryDirectory(layout) && !isSearching {
-                    if isInitialCatalogLoading || model.categoryChannelCount(nil) == 0 {
-                        guideBrowser(closeSearch: closeSearch)
-                    } else {
-                        PrototypeCategoryDirectory(
-                            categories: model.browsingCategories, totalCount: model.categoryChannelCount(nil),
-                            returnCategory: categoryDirectoryReturnID, select: { showCategory($0) }
-                        )
-                    }
-                } else if isSearching {
+                if isSearching {
                     #if os(tvOS)
                     searchScopePicker
                     #endif
@@ -2259,6 +2245,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     channelList(layout)
                     #else
                     mobileChannelList
+                        .environment(\.liveTVGuideHeadingTitle, smartGuideTitle)
                         .modifier(PrototypeMobileGuideSheet(overPicture: hasPictureFrame))
                     #endif
                 } else {
@@ -2268,7 +2255,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                             && categorySidebarCollapsed ? revealCategories : nil
                     )
                     #if os(iOS)
-                    .modifier(PrototypeMobileGuideSheet(overPicture: hasPictureFrame))
+                    .modifier(PrototypeMobileGuideSheet(
+                        overPicture: hasPictureFrame, closed: UIDevice.current.userInterfaceIdiom == .pad))
                     #endif
                     .prototypeFocusGate(usesNativeFullscreen && controlsActive && !categorySidebarCollapsed)
                 }
@@ -2456,6 +2444,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                      isSearching || PrototypeGlassHeading.captionLeavesFirstTime(glassHeadingTitle, glass: glassLayout))
         #else
         .environment(\.liveTVRulerShowsLeadingTime, isSearching)
+        .environment(\.liveTVGuideHeadingTitle, isSearching ? nil : smartGuideTitle)
         #endif
     }
 
@@ -3523,8 +3512,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
 
     #if os(iOS)
-    /// The touch hero's inputs: the tvOS menu row's Watch, Multiview, Favourite and Channel Details. The Smart Guide button stays
-    /// in the navigation bar and Search in its search field; there is no focus to route.
+    /// The touch hero's inputs: the tvOS menu row's Watch, Multiview, Favourite, Channel Details and Smart Guide buttons (the
+    /// guide's corner names the Smart Guide, as on tvOS). Search stays in the navigation bar; there is no focus to route.
     private func mobileGlassHeroInputs(
         channel: LiveTVPrototypeChannel?, program: LiveTVPrototypeProgram?, layout: PrototypePreviewLayout
     ) -> PrototypeGlassHeroInputs {
@@ -3548,7 +3537,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 let state = imports.gapState(for: $0)
                 return state == .loading || state == .unrequested
             } ?? false,
-            showsSmartGuide: false,
+            showsSmartGuide: multiviewSelection == nil,
             showsDescription: !layout.short
         )
     }
@@ -4396,8 +4385,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         // A provider group or Events and a Smart Guide are separate ways to narrow the guide.
         if !keepsFavoriteFilter { model.selectFavoriteFilter(nil) }
         model.category = category
-        categoryDirectoryReturnID = category
-        showsCategoryDirectory = false
         isSearching = false
         #if os(tvOS)
         searchOpenedFromQuickMenu = false
@@ -4438,7 +4425,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         model.configuredSourceID = sourceID
         if let category = model.category, !model.browsingCategories.contains(where: { $0.name == category }) {
             model.category = nil
-            categoryDirectoryReturnID = nil
         }
         searchOrigin = nil
         guideOffset = 0
@@ -4447,20 +4433,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         selectedChannelID = selectedRowID?.channelID
         focusedProgram = nil
         topRequest &+= 1
-    }
-
-    private func showCategories() {
-        playback.cancelWatch()
-        model.query = ""
-        model.category = nil
-        isSearching = false
-        #if os(tvOS)
-        searchOpenedFromQuickMenu = false
-        #endif
-        searchOrigin = nil
-        showsCategoryDirectory = true
-        searchFocusRequest = 0
-        controlsActive = true
     }
 
     private func enterGuide() {
@@ -4490,7 +4462,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         guard let settings = viewSettingsStore?.load() else { return }
         if startsWithCategories != settings.startsWithCategories {
             startsWithCategories = settings.startsWithCategories
-            showsCategoryDirectory = settings.startsWithCategories
             if settings.startsWithCategories { model.category = nil }
         }
         model.sort = settings.sortByName ? .name : .channelNumber
@@ -4556,7 +4527,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             return
         }
         guard model.channel(id: id)?.eventSlot?.isIdle != true else { return }
-        showsCategoryDirectory = false
         if let selection = multiviewSelection {
             guard let channel = model.channel(id: id) else {
                 multiviewFavoriteIssue = "This channel is no longer available."

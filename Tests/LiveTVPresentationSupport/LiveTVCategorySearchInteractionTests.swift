@@ -61,12 +61,17 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
     func testSingleSourceMenuShowsItsNameAndAddSourceWithoutAll() {
         let app = launch(managedSourceSetup: true, disabledSource: true)
         defer { app.terminate() }
+        #if os(tvOS)
         let source = app.buttons["live-tv-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertEqual(XCTWaiter.wait(for: [
             XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Sample TV"), object: source)
         ], timeout: 5), .completed, app.debugDescription)
         activate(source, in: app)
+        #else
+        XCTAssertTrue(app.navigationBars.buttons["live-tv-more"].waitForExistence(timeout: 15), app.debugDescription)
+        openSourceMenu(in: app)
+        #endif
         let selected = sourceMenuItem("Sample TV", in: app)
         XCTAssertTrue(selected.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(sourceMenuItem("All", in: app).exists)
@@ -76,9 +81,11 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         XCTAssertTrue(selected.waitForNonExistence(timeout: 5))
         #if os(tvOS)
         waitForSourceFocus(in: app)
-        #endif
         XCTAssertEqual(source.value as? String, "Sample TV")
         activate(source, in: app)
+        #else
+        openSourceMenu(in: app)
+        #endif
         let add = sourceMenuItem("live-tv-add-source", in: app)
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         activate(add, in: app)
@@ -439,7 +446,7 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
     #if os(iOS)
     func testToolbarSearchSpansCategoriesAndRestoresThePreviousCategory() {
         XCUIDevice.shared.orientation = .portrait
-        let app = launch()
+        let app = launch(guideFirst: true)
         defer {
             app.terminate()
             XCUIDevice.shared.orientation = .portrait
@@ -447,20 +454,25 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         let search = app.navigationBars.buttons["Search"]
         XCTAssertTrue(search.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertFalse(searchField(in: app).exists)
+        XCTAssertFalse(app.buttons["live-tv-category"].exists, "The touch guide has no Categories control.")
         capture("live-tv-collapsed-toolbar-search", in: app)
-        let sidebar = app.buttons["live-tv-sidebar-category-Sports"]
-        if sidebar.exists { sidebar.tap() }
-        else { app.buttons["live-tv-browse-category-Sports"].tap() }
+        // Categories are no longer browsed from the guide: a Search category result narrows the guide to one.
+        search.tap()
+        let field = searchField(in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("sports\n")
+        let sports = app.buttons["live-tv-search-category-Sports"]
+        XCTAssertTrue(sports.waitForExistence(timeout: 5), app.debugDescription)
+        sports.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
         XCTAssertTrue(channel("Arena One", in: app).waitForExistence(timeout: 5))
         XCTAssertFalse(channel("Daily News", in: app).exists)
         search.tap()
-        let field = searchField(in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText("News\n")
         let program = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "News Today")).firstMatch
         XCTAssertTrue(program.waitForExistence(timeout: 10))
         XCTAssertTrue(channel("Daily News", in: app).exists)
-        XCTAssertFalse(sidebar.exists)
         XCTAssertFalse(app.buttons["live-tv-category"].exists)
         XCTAssertFalse(app.buttons["live-tv-search-filter"].exists)
         capture("live-tv-expanded-toolbar-search", in: app)
@@ -468,15 +480,12 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue((field.value as? String)?.contains("News") == true)
         XCTAssertTrue(program.waitForExistence(timeout: 5))
-        XCTAssertFalse(sidebar.exists)
         capture("live-tv-expanded-toolbar-search-landscape", in: app)
         XCUIDevice.shared.orientation = .portrait
         app.navigationBars.buttons["Close"].tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 5))
         XCTAssertTrue(channel("Arena One", in: app).waitForExistence(timeout: 5))
         XCTAssertFalse(channel("Daily News", in: app).exists)
-        if sidebar.exists { XCTAssertTrue(sidebar.isSelected) }
-        else { XCTAssertEqual(app.buttons["live-tv-category"].value as? String, "Sports") }
         capture("live-tv-restored-category-guide", in: app)
         search.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -603,12 +612,10 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
     }
 
     func testUnifiedSearchKeepsTheSelectedSourceBoundary() {
-        let app = launch(multipleSources: true)
+        let app = launch(guideFirst: true, multipleSources: true)
         defer { app.terminate() }
-        let source = app.navigationBars.buttons["live-tv-source"]
-        XCTAssertTrue(source.waitForExistence(timeout: 15))
-        source.tap()
-        app.buttons["Local TV"].tap()
+        XCTAssertTrue(app.navigationBars.buttons["Search"].waitForExistence(timeout: 15))
+        selectBrowseSource("Local TV", in: app)
         app.navigationBars.buttons["Search"].tap()
         let field = searchField(in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -652,33 +659,6 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         XCTAssertFalse(searchField(in: app).exists)
     }
 
-    func testCategoryContentScrollsBehindTheNativeHeader() throws {
-        guard #available(iOS 26.0, *) else { throw XCTSkip("Native scroll-edge underlap requires iOS 26.") }
-        let app = launch(scrollContent: true)
-        defer { app.terminate() }
-        let source = app.navigationBars.buttons["live-tv-source"]
-        XCTAssertTrue(source.waitForExistence(timeout: 15))
-        let grid = app.scrollViews["live-tv-category-grid"]
-        guard grid.exists else { throw XCTSkip("The category directory requires a narrow layout.") }
-        let scroll = grid
-        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
-        capture("live-tv-categories-before-scroll", in: app)
-        XCTAssertLessThan(scroll.frame.minY, source.frame.minY,
-                          "The scroll viewport must extend behind the toolbar, not stop below it.")
-        let sourceFrame = source.frame
-        let before = app.screenshot()
-        scroll.swipeUp()
-        capture("live-tv-categories-behind-header", in: app)
-        try assertHeaderBackdropChanges(in: app, scroll: scroll, header: source, before: before)
-        XCTAssertEqual(source.frame, sourceFrame)
-        XCTAssertTrue(source.isHittable)
-        let rows = scroll.buttons.allElementsBoundByIndex
-        XCTAssertTrue(rows.contains { $0.frame.intersects(source.frame) },
-                      "Scrolled category content must reach the header, not just report a larger viewport.")
-        source.tap()
-        XCTAssertTrue(app.buttons["live-tv-add-source"].waitForExistence(timeout: 5))
-    }
-
     func testSearchResultsScrollBehindTheNativeHeader() throws {
         guard #available(iOS 26.0, *) else { throw XCTSkip("Native scroll-edge underlap requires iOS 26.") }
         let app = launch(guideFirst: true, scrollContent: true)
@@ -701,8 +681,8 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         XCTAssertTrue(field.isHittable)
         close.tap()
         XCTAssertTrue(field.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["live-tv-category"].isHittable
-                      || app.buttons["live-tv-sidebar-category-all"].isHittable)
+        XCTAssertTrue(app.navigationBars.buttons["Search"].isHittable)
+        XCTAssertTrue(channel("Channel 01", in: app).exists)
     }
 
     func testChannelAndProgrammeTapsStartTheTopPreviewWithoutOpeningFullscreen() {
@@ -727,8 +707,7 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         XCTAssertTrue(
             abs(frame.minY - filters.maxY - 8) <= 2 || frame.maxX <= filters.minX,
             "The video must sit 8 pt below a horizontal toolbar or clear a vertical toolbar. "
-                + "Video: \(frame); More: \(filters); "
-                + "Category: \(app.buttons["live-tv-category"].frame)"
+                + "Video: \(frame); More: \(filters)"
         )
         XCTAssertFalse(app.buttons["Watch channel"].exists)
         let programme = app.buttons["Championship Highlights"].firstMatch
@@ -917,37 +896,6 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         capture("iphone-automatic-live-fullscreen", in: app)
     }
 
-    func testWideSidebarStaysFullHeightBesideVideoPreview() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "Requires a wide iPad sidebar.")
-        XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch(guideFirst: true)
-        defer {
-            app.terminate()
-            XCUIDevice.shared.orientation = .portrait
-        }
-        let search = app.navigationBars.buttons["Search"]
-        let category = app.buttons["live-tv-sidebar-category-all"]
-        XCTAssertTrue(search.waitForExistence(timeout: 15), app.debugDescription)
-        let categoryFrame = category.frame
-        let arena = channel("Arena One", in: app)
-        XCTAssertTrue(arena.waitForExistence(timeout: 5))
-        arena.tap()
-        let preview = app.otherElements["category-search-playback"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 10))
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            abs(category.frame.minY - categoryFrame.minY) < 1
-                && arena.frame.minY >= self.videoFrame(in: app).maxY
-                && self.videoFrame(in: app).minX >= category.frame.maxX
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
-        XCTAssertEqual(category.frame.minY, categoryFrame.minY, accuracy: 1)
-        XCTAssertTrue(search.isHittable)
-        XCTAssertTrue(category.isHittable)
-        capture("ipad-full-height-sidebar-preview", in: app)
-        search.tap()
-        XCTAssertTrue(searchField(in: app).waitForExistence(timeout: 5))
-    }
-
     func testPreviewFullscreenRoundTripWithPortraitPreference() {
         verifyFullscreenRoundTrip(orientation: "portrait")
     }
@@ -1081,12 +1029,11 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         let profile = app.navigationBars.buttons["live-tv-profile"]
         let more = app.navigationBars.buttons["live-tv-more"]
         let search = app.navigationBars.buttons["Search"]
-        let source = app.navigationBars.buttons["live-tv-source"]
         XCTAssertTrue(search.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertFalse(profile.exists)
         XCTAssertTrue(more.exists, app.debugDescription)
-        XCTAssertTrue(source.isHittable)
-        XCTAssertEqual(source.value as? String, "Sample TV")
+        // The source moved into the More menu; the bar holds only Search and More.
+        XCTAssertFalse(app.navigationBars.buttons["live-tv-source"].exists)
         XCTAssertEqual(more.frame.midY, search.frame.midY, accuracy: 1)
         XCTAssertLessThanOrEqual(search.frame.maxX, more.frame.minX)
         XCTAssertLessThanOrEqual(more.frame.minX - search.frame.maxX, 16)
@@ -1096,37 +1043,19 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         }
         XCTAssertFalse(app.navigationBars.buttons["live-tv-filters"].exists)
         capture("live-tv-grouped-root-header", in: app)
-        openBrowseAction("live-tv-filters", in: app)
-        let close = app.buttons["live-tv-close-sheet"]
-        XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
-        close.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
         openBrowseAction("live-tv-settings", in: app)
         XCTAssertTrue(app.staticTexts["category-search-profile-settings"].waitForExistence(timeout: 5))
     }
 
-    func testGuideSeparatesBackAndCategoryAndRepeatsGroupedActions() {
+    func testGuideToolbarHasNoBackOrCategoryControlAndKeepsGroupedActions() {
         let app = launch(guideFirst: true)
         defer { app.terminate() }
         let more = app.navigationBars.buttons["live-tv-more"]
         let search = app.navigationBars.buttons["Search"]
         XCTAssertTrue(search.waitForExistence(timeout: 15))
-        let back = app.buttons["live-tv-categories"]
-        let category = app.buttons["live-tv-category"]
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
-        }
-        if back.exists {
-            XCTAssertTrue(back.isHittable)
-            XCTAssertTrue(category.isHittable)
-            XCTAssertGreaterThanOrEqual(
-                category.frame.minX - back.frame.maxX, 8,
-                "Back must precede the category menu with its own separated toolbar surface."
-            )
-            XCTAssertLessThanOrEqual(category.frame.minX - back.frame.maxX, 24)
-            XCTAssertGreaterThan(search.frame.minX - category.frame.maxX,
-                                 category.frame.minX - back.frame.maxX)
-        }
+        // The guide opens directly: no category directory to go back to, no Categories menu.
+        XCTAssertFalse(app.buttons["live-tv-categories"].exists)
+        XCTAssertFalse(app.buttons["live-tv-category"].exists)
         XCTAssertLessThanOrEqual(search.frame.maxX, more.frame.minX)
         XCTAssertLessThanOrEqual(more.frame.minX - search.frame.maxX, 16)
         XCTAssertFalse(app.buttons["live-tv-profile"].exists)
@@ -1135,19 +1064,12 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["category-search-profile-settings"].waitForExistence(timeout: 5))
     }
 
-    func testSourceAndCategoryMenusFilterWithoutChangingPlaybackOrConnectedSources() {
+    func testSourceMenuFiltersWithoutChangingPlaybackOrConnectedSources() {
         let app = launch(guideFirst: true, multipleSources: true)
         defer { app.terminate() }
-        let source = app.navigationBars.buttons["live-tv-source"]
         XCTAssertTrue(channel("Local Music", in: app).waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(channel("Arena One", in: app).exists)
-        if app.buttons["live-tv-categories"].exists {
-            XCTAssertFalse(source.exists)
-        } else {
-            XCTAssertEqual(source.label, "Source")
-            XCTAssertEqual(source.value as? String, "All")
-        }
-        assertBrowseCategory(nil, in: app)
+        XCTAssertFalse(app.navigationBars.buttons["live-tv-source"].exists, "The source is chosen from More.")
         channel("Arena One", in: app).tap()
         let preview = app.otherElements["category-search-playback"]
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
@@ -1157,114 +1079,43 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
 
         selectBrowseSource("Sample TV", in: app)
         XCTAssertTrue(channel("Local Music", in: app).waitForNonExistence(timeout: 5))
-        selectBrowseCategory("Sports", in: app)
-        assertBrowseCategory("Sports", in: app)
-        XCTAssertTrue(channel("Daily News", in: app).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(channel("Daily News", in: app).waitForExistence(timeout: 5))
         selectBrowseSource("Local TV", in: app)
-        assertBrowseCategory("Sports", in: app)
         XCTAssertTrue(channel("Local Sport", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(channel("Local Music", in: app).exists)
         XCTAssertFalse(channel("Arena One", in: app).exists)
         XCTAssertEqual(preview.label, "Arena One")
         XCTAssertEqual(app.staticTexts["category-preview-engine"].label, engine)
         XCTAssertEqual(app.staticTexts["category-preview-loads"].label, loads)
 
-        selectBrowseCategory("Music", in: app)
-        XCTAssertTrue(channel("Local Music", in: app).waitForExistence(timeout: 5))
-        selectBrowseSource("Sample TV", in: app)
-        assertBrowseCategory(nil, in: app)
-        XCTAssertTrue(channel("Daily News", in: app).waitForExistence(timeout: 5))
         selectBrowseSource("All", in: app)
         XCTAssertTrue(channel("Local Music", in: app).waitForExistence(timeout: 5))
         XCTAssertTrue(channel("Arena One", in: app).exists)
         XCTAssertEqual(app.staticTexts["category-preview-loads"].label, loads)
-        capture("live-tv-contextual-source-and-category", in: app)
+        capture("live-tv-contextual-source", in: app)
     }
 
-    func testLongSourceAndCategoryNamesKeepNavigationAccessible() {
+    func testLongSourceNameKeepsTheToolbarAccessible() {
         XCUIDevice.shared.orientation = .portrait
-        let app = launch(longSourceName: true)
+        let app = launch(guideFirst: true, longSourceName: true)
         defer { app.terminate() }
-        let source = app.navigationBars.buttons["live-tv-source"]
-        XCTAssertTrue(source.waitForExistence(timeout: 15))
-        source.tap()
-        app.buttons["Sample Television International Network"].tap()
-        XCTAssertEqual(source.value as? String, "Sample Television International Network")
         let more = app.navigationBars.buttons["live-tv-more"]
-        XCTAssertTrue(source.isHittable)
-        XCTAssertLessThanOrEqual(source.frame.maxX, more.frame.minX)
-        capture("live-tv-root-long-source-title", in: app)
-        let tile = app.buttons["live-tv-browse-category-International Sports"]
-        if tile.exists { tile.tap() }
-        let category = app.navigationBars.buttons["live-tv-category"]
-        if app.buttons["live-tv-sidebar-category-International Sports"].exists {
-            XCTAssertFalse(category.exists)
-            selectBrowseCategory("International Sports", in: app)
-            assertBrowseCategory("International Sports", in: app)
-            XCTAssertTrue(source.isHittable)
-            XCTAssertTrue(more.isHittable)
-            capture("live-tv-long-navigation-labels", in: app)
-            return
-        }
-        XCTAssertTrue(category.waitForExistence(timeout: 5))
-        selectBrowseCategory("International Sports", in: app)
-        assertBrowseCategory("International Sports", in: app)
-        for control in [category, more] {
-            XCTAssertTrue(control.isHittable, app.debugDescription)
-        }
-        capture("live-tv-long-navigation-labels", in: app)
-        XCTAssertGreaterThanOrEqual(category.frame.width, 44)
-        XCTAssertLessThanOrEqual(category.frame.maxX, more.frame.minX)
-        let back = app.buttons["live-tv-categories"]
-        if back.exists {
-            XCTAssertFalse(source.exists)
-            XCTAssertTrue(back.isHittable)
-            XCTAssertLessThanOrEqual(back.frame.maxX, category.frame.minX)
-            back.tap()
-            XCTAssertTrue(source.waitForExistence(timeout: 5))
-            XCTAssertEqual(source.value as? String, "Sample Television International Network")
-        } else {
-            XCTAssertTrue(source.isHittable)
-            XCTAssertLessThanOrEqual(source.frame.maxX, category.frame.minX)
-        }
-    }
-
-    func testSourceMenuUpdatesCategoryCountsWhenPlaybackUnavailable() {
-        let app = launch(multipleSources: true, playbackUnavailable: true)
-        defer { app.terminate() }
-        let sidebar = app.buttons["live-tv-sidebar-category-Sports"]
-        let tile = app.buttons["live-tv-browse-category-Sports"]
-        let ready = NSPredicate { _, _ in sidebar.exists || tile.exists }
-        XCTAssertEqual(XCTWaiter.wait(
-            for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 15
-        ), .completed)
-        let sports = sidebar.exists ? sidebar : tile
-        XCTAssertEqual(sports.value as? String, "3 channels")
-        let source = app.buttons["live-tv-source"]
-        source.tap()
-        capture("live-tv-source-options", in: app)
-        app.buttons["Local TV"].tap()
-        XCTAssertEqual(source.value as? String, "Local TV")
-        XCTAssertTrue((sports.value as? String)?.hasPrefix("1 ") == true, sports.debugDescription)
-        source.tap()
-        app.buttons["Sample TV"].tap()
-        XCTAssertEqual(sports.value as? String, "2 channels")
-        source.tap()
-        app.buttons["All"].tap()
-        XCTAssertEqual(sports.value as? String, "3 channels")
-        XCTAssertFalse(app.otherElements["category-search-playback"].exists)
+        let search = app.navigationBars.buttons["Search"]
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        selectBrowseSource("Sample Television International Network", in: app)
+        // The long name lives in the More menu, so it cannot crowd the bar.
+        XCTAssertFalse(app.navigationBars.buttons["live-tv-source"].exists)
+        XCTAssertTrue(search.isHittable)
+        XCTAssertTrue(more.isHittable)
+        XCTAssertLessThanOrEqual(search.frame.maxX, more.frame.minX)
+        capture("live-tv-long-source-toolbar", in: app)
     }
 
     func testSourceDropdownOpensTheExistingAddSourceChoices() {
         let app = launch(guideFirst: true, multipleSources: true, managedSourceSetup: true)
         defer { app.terminate() }
         XCTAssertTrue(channel("Arena One", in: app).waitForExistence(timeout: 15))
-        selectBrowseCategory(nil, in: app)
-        let back = app.buttons["live-tv-categories"]
-        if back.exists {
-            XCTAssertFalse(app.buttons["live-tv-source"].exists)
-            back.tap()
-        }
-        app.buttons["live-tv-source"].tap()
+        openSourceMenu(in: app)
         XCTAssertTrue(app.buttons["live-tv-add-source"].waitForExistence(timeout: 5))
         capture("live-tv-source-dropdown", in: app)
         app.buttons["live-tv-add-source"].tap()
@@ -1280,36 +1131,6 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         ), app.debugDescription)
     }
 
-    func testCategoryGridRetainsKeylinesAndEqualGapsAfterSearch() {
-        let app = launch()
-        defer { app.terminate() }
-        let first = app.buttons["live-tv-category-all"]
-        if !first.waitForExistence(timeout: 5) {
-            XCTAssertTrue(app.buttons["live-tv-sidebar-category-all"].waitForExistence(timeout: 10))
-            return
-        }
-        let second = app.buttons["live-tv-browse-category-Entertainment"]
-        let third = app.buttons["live-tv-browse-category-International Sports"]
-        let originalFrame = first.frame
-        let field = searchField(in: app)
-        XCTAssertFalse(field.exists)
-        XCTAssertEqual(app.staticTexts["Categories"].frame.minX, first.frame.minX, accuracy: 1)
-        XCTAssertGreaterThanOrEqual(first.frame.height, 44)
-        XCTAssertLessThanOrEqual(first.frame.height, 70, "Default category tiles should be compact.")
-        let horizontalGap = second.frame.minX - first.frame.maxX
-        let verticalGap = third.frame.minY - first.frame.maxY
-        XCTAssertGreaterThanOrEqual(horizontalGap, 8)
-        XCTAssertEqual(horizontalGap, verticalGap, accuracy: 1)
-        app.navigationBars.buttons["Search"].tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.typeText("sports")
-        app.navigationBars.buttons["Close"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
-        XCTAssertEqual(first.frame, originalFrame)
-        capture("category-browser-aligned", in: app)
-    }
     #endif
 
     func testCategoryEntryRetainsConnectionRecoveryActions() {
@@ -1320,69 +1141,6 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
         XCTAssertTrue(app.buttons["TV Sources"].exists)
         XCTAssertFalse(app.otherElements["category-search-playback"].exists)
         XCTAssertFalse(app.buttons["live-tv-category-all"].exists)
-    }
-
-    func testCategoryFirstBrowsingUsesGridOrSidebarAndShowsChannelCounts() {
-        let app = launch()
-        defer { app.terminate() }
-        let sidebar = app.buttons["live-tv-sidebar-category-Sports"]
-        let tile = app.buttons["live-tv-browse-category-Sports"]
-        let ready = NSPredicate { _, _ in sidebar.exists || tile.exists }
-        XCTAssertEqual(XCTWaiter.wait(
-            for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 15
-        ), .completed, app.debugDescription)
-        let usesSidebar = sidebar.exists
-        #if os(iOS)
-        let source = app.navigationBars.buttons["live-tv-source"]
-        XCTAssertTrue(source.isHittable)
-        #endif
-        let sports = usesSidebar ? sidebar : tile
-        XCTAssertEqual(sports.value as? String, "2 channels")
-        let originalX = usesSidebar ? sidebar.frame.minX : 0
-        if !usesSidebar {
-            XCTAssertFalse(channel("Arena One", in: app).exists)
-            #if os(iOS)
-            XCTAssertFalse(searchField(in: app).exists)
-            XCTAssertTrue(app.navigationBars.buttons["Search"].isHittable)
-            #endif
-        }
-        capture("category-browser", in: app)
-        activate(sports, in: app)
-        XCTAssertTrue(channel("World Arena", in: app).waitForNonExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(channel("Arena One", in: app).waitForExistence(timeout: 5))
-        XCTAssertTrue(channel("Stadium Live", in: app).exists)
-        XCTAssertFalse(channel("Daily News", in: app).exists)
-        capture("category-browser-guide", in: app)
-        #if os(iOS)
-        XCTAssertEqual(source.exists, usesSidebar, "Only the root directory or split view owns the source title.")
-        #endif
-        if usesSidebar {
-            XCTAssertTrue(sidebar.exists)
-            XCTAssertEqual(sidebar.frame.minX, originalX, accuracy: 1)
-            XCTAssertLessThan(sidebar.frame.maxX, channel("Arena One", in: app).frame.minX)
-            #if os(iOS)
-            XCTAssertFalse(app.navigationBars.buttons["live-tv-profile"].exists)
-            #endif
-        } else {
-            #if os(iOS)
-            let profile = app.navigationBars.buttons["live-tv-profile"]
-            XCTAssertFalse(profile.exists, app.debugDescription)
-            XCTAssertFalse(app.buttons["live-tv-guide-actions"].exists)
-            XCTAssertFalse(app.buttons["live-tv-guide-now"].exists)
-            openBrowseAction("live-tv-multiview-favorites", in: app)
-            let close = app.buttons["live-tv-close-sheet"]
-            XCTAssertTrue(close.waitForExistence(timeout: 5))
-            close.tap()
-            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
-            app.buttons["live-tv-categories"].tap()
-            XCTAssertTrue(tile.waitForExistence(timeout: 5))
-            XCTAssertTrue(source.isHittable)
-            XCTAssertFalse(profile.exists)
-            XCTAssertFalse(channel("Arena One", in: app).exists)
-            XCTAssertFalse(app.keyboards.firstMatch.exists)
-            #endif
-        }
-        XCTAssertFalse(app.otherElements["category-search-playback"].exists)
     }
 
     func testCategoryAndChannelResultsOpenTheSelectedCategoryWithoutPlayback() {
@@ -1547,50 +1305,21 @@ final class LiveTVCategorySearchInteractionTests: XCTestCase {
                              file: file, line: line)
     }
 
-    private func selectBrowseSource(_ name: String, in app: XCUIApplication) {
-        let category = app.navigationBars.buttons["live-tv-category"]
-        let previousCategory = category.exists ? category.value as? String : nil
-        let back = app.buttons["live-tv-categories"]
-        let returnsToDirectory = back.exists
-        if returnsToDirectory { back.tap() }
-        let source = app.navigationBars.buttons["live-tv-source"]
-        XCTAssertTrue(source.waitForExistence(timeout: 5))
+    /// Opens the More menu's Source submenu (the touch guide's only source control).
+    private func openSourceMenu(in app: XCUIApplication) {
+        let more = app.navigationBars.buttons["live-tv-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5), app.debugDescription)
+        more.tap()
+        let source = app.buttons["live-tv-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5), app.debugDescription)
         source.tap()
+    }
+
+    private func selectBrowseSource(_ name: String, in app: XCUIApplication) {
+        openSourceMenu(in: app)
         XCTAssertTrue(app.buttons["All"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["Paused TV"].exists)
         app.buttons[name].tap()
-        XCTAssertEqual(source.value as? String, name)
-        if returnsToDirectory {
-            let tile = app.buttons["live-tv-browse-category-\(previousCategory ?? "")"]
-            if tile.exists { tile.tap() }
-            else { app.buttons["live-tv-category-all"].tap() }
-            XCTAssertTrue(category.waitForExistence(timeout: 5))
-            XCTAssertFalse(source.exists)
-        }
-    }
-
-    private func selectBrowseCategory(_ name: String?, in app: XCUIApplication) {
-        let sidebar = app.buttons["live-tv-sidebar-category-\(name ?? "all")"]
-        if sidebar.exists {
-            sidebar.tap()
-        } else {
-            app.navigationBars.buttons["live-tv-category"].tap()
-            capture("live-tv-category-dropdown", in: app)
-            app.collectionViews.buttons[name ?? "All channels"].tap()
-        }
-    }
-
-    private func assertBrowseCategory(
-        _ name: String?, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
-    ) {
-        let sidebar = app.buttons["live-tv-sidebar-category-\(name ?? "all")"]
-        if sidebar.exists {
-            XCTAssertTrue(sidebar.isSelected, file: file, line: line)
-            XCTAssertFalse(app.navigationBars.buttons["live-tv-category"].exists, file: file, line: line)
-        } else {
-            XCTAssertEqual(app.navigationBars.buttons["live-tv-category"].value as? String,
-                           name ?? "All channels", file: file, line: line)
-        }
     }
 
     private func videoFrame(in app: XCUIApplication) -> CGRect {

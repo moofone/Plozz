@@ -21,6 +21,14 @@ struct PrototypePreviewLayout {
     /// side, halving the dead space beside the logos and the trailing fade.
     /// Nothing where the edge is a notch or rounded-corner inset.
     let guideSideBleed: CGFloat
+    /// iPad: how far the guide's sheet stands in from the content margins on each side (negative: out past them). The tvOS
+    /// sheet's 72 px of 1920 (3.75% of the width) becomes `round(0.0375 * width)` points from the screen's edge, but never
+    /// inside a safe-area inset. Zero where the guide isn't inset (phones, a navigation inset, search).
+    let guideLeadingInset: CGFloat
+    let guideTrailingInset: CGFloat
+    /// iPad: extra padding that puts the hero's text and buttons `4 * scale` left of the cells (as tvOS's heading is at the
+    /// cells' x - 4 px), which start the sheet's padding in from the sheet. Zero elsewhere.
+    let heroLeadingShift: CGFloat
     #if os(tvOS)
     /// Beside the shell rail the guide sits on the mockup's screen edges (144 / 80) and stops there.
     let guideIsScreenAligned: Bool
@@ -93,8 +101,7 @@ struct PrototypePreviewLayout {
     }
 
     #if os(iOS)
-    /// The glass guide has no category pane (as on tvOS): an iPad reaches categories through the directory, as a phone does,
-    /// and Smart Guides and My Channels take the pane's place.
+    /// The glass guide has no category pane (as on tvOS): Smart Guides and My Channels take its place.
     private static func hasRoomForCategorySidebar(_ size: CGSize) -> Bool {
         false
     }
@@ -134,7 +141,7 @@ struct PrototypePreviewLayout {
         #if os(tvOS)
         guideIsScreenAligned ? 0 : max(0, bounds.maxX - contentFrame.maxX)
         #else
-        guideSideBleed
+        guideSideBleed - guideTrailingInset
         #endif
     }
 
@@ -142,17 +149,21 @@ struct PrototypePreviewLayout {
         #if os(tvOS)
         0
         #else
-        guideSideBleed
+        guideSideBleed - guideLeadingInset
         #endif
     }
+
+    /// The share of the screen's width each side of the tvOS guide sheet leaves free (72 / 1920).
+    static let tabletSheetMarginFraction: CGFloat = 0.0375
 
     init(
         size: CGSize, safeAreaInsets: EdgeInsets = EdgeInsets(),
         navigationInset: CGFloat = 0, nativeNavigation: Bool = false,
         topNavigationInsets: EdgeInsets = EdgeInsets(),
         largeText: Bool = false, isSearching: Bool = false,
-        hidesSidebar: Bool = false, showsCategories: Bool = false,
+        hidesSidebar: Bool = false, insetsGuide: Bool = false,
         showsVideoPreview: Bool = false, toolbarControlsBottom: CGFloat? = nil,
+        heroShowsDetails: Bool = true,
         glass: LiveTVGlassLayout = .active
     ) {
         self.glass = glass
@@ -185,10 +196,20 @@ struct PrototypePreviewLayout {
             + (nativeNavigation || topNavigationInsets.top > 0 ? 16 : 0)
         let bottom: CGFloat = 20
         guideSideBleed = 0
+        guideLeadingInset = 0
+        guideTrailingInset = 0
+        heroLeadingShift = 0
         #else
         let side = max(16, safeAreaInsets.trailing)
         let leading = max(16, safeAreaInsets.leading)
-        guideSideBleed = side == 16 && leading == 16 && navigationInset == 0 ? 14 : 0
+        // iPad (`insetsGuide`): the sheet stands in from each screen edge like tvOS's, and doesn't bleed. A phone bleeds as before.
+        let insetsSheet = insetsGuide && navigationInset == 0
+        let margin = (Self.tabletSheetMarginFraction * bounds.width).rounded()
+        guideSideBleed = !insetsSheet && side == 16 && leading == 16 && navigationInset == 0 ? 14 : 0
+        guideLeadingInset = insetsSheet ? max(margin, safeAreaInsets.leading) - leading : 0
+        guideTrailingInset = insetsSheet ? max(margin, safeAreaInsets.trailing) - side : 0
+        heroLeadingShift = insetsSheet
+            ? max(0, guideLeadingInset + PrototypeMobileGuideSheet.padding - 4 * Self.mobileHeroScale(compact: compact)) : 0
         let top = max(12, safeAreaInsets.top)
         let bottom = max(12, safeAreaInsets.bottom)
         #endif
@@ -202,7 +223,7 @@ struct PrototypePreviewLayout {
         self.isSearching = isSearching
         #else
         short = !compact && !largeText && contentFrame.height < 500
-        self.isSearching = isSearching || (showsCategories && !Self.hasRoomForCategorySidebar(contentFrame.size))
+        self.isSearching = isSearching
         #endif
         let browsingHeroHeight = short ? 100 : min(
             contentFrame.height * (largeText ? 0.48 : 0.30),
@@ -233,7 +254,7 @@ struct PrototypePreviewLayout {
         heroGlass = scaled
         let heroTop = (toolbarControlsBottom ?? contentFrame.minY) + 4
         heroHeight = self.isSearching ? 0 : max(0, heroTop - contentFrame.minY)
-            + PrototypeGlassHero.mobileBlockHeight(scaled, showsDescription: !short)
+            + PrototypeGlassHero.mobileBlockHeight(scaled, showsDetails: heroShowsDetails, showsDescription: !short)
         // A 16:9 picture covering the screen, centred: the screen's edges crop it, as a TV's picture fills the TV.
         let coverHeight = max(bounds.height, bounds.width * 9 / 16)
         let coverWidth = coverHeight * 16 / 9
@@ -308,22 +329,6 @@ struct PrototypeVideoClip: Shape {
                                 width: rect.width + leftReflectionWidth + rightReflectionWidth,
                                 height: rect.height + reflectionHeight + topReflectionHeight),
              cornerRadius: cornerRadius)
-    }
-}
-
-struct PrototypeGuideHitRegion: Shape {
-    var top: CGFloat
-    var sidebarWidth: CGFloat = 0
-    var sidebarOnTrailing = false
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path(CGRect(x: rect.minX, y: rect.minY + top, width: rect.width,
-                               height: max(0, rect.height - top)))
-        if sidebarWidth > 0 {
-            path.addRect(CGRect(x: sidebarOnTrailing ? rect.maxX - sidebarWidth : rect.minX,
-                                y: rect.minY, width: sidebarWidth, height: max(0, top)))
-        }
-        return path
     }
 }
 

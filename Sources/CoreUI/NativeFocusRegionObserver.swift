@@ -1,4 +1,4 @@
-#if os(tvOS)
+#if os(tvOS) || os(iOS)
 import SwiftUI
 import UIKit
 import CoreNetworking
@@ -138,7 +138,9 @@ public enum NativeFocusRegion {
         return frame
     }
 }
+#endif
 
+#if os(tvOS)
 /// Observes UIKit focus entering a region, including native Menu controls whose
 /// focus can arrive before SwiftUI's FocusState binding catches up.
 /// Exit callbacks require a real handoff, not temporary nil focus or scrolling.

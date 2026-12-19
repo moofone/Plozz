@@ -2,49 +2,6 @@ import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
-struct PrototypeCategoryDirectory: View {
-    let categories: [LiveTVBrowseCategory]
-    let totalCount: Int
-    let returnCategory: String?
-    let select: (String?) -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: PrototypeLayout.gap) {
-                    Text("Categories").font(.headline).foregroundStyle(.secondary)
-                    LazyVGrid(
-                        columns: [GridItem(
-                            .adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 160),
-                            spacing: PrototypeLayout.gap
-                        )],
-                        spacing: PrototypeLayout.gap
-                    ) {
-                        PrototypeCategoryTile(name: nil, count: totalCount) { select(nil) }
-                            .accessibilityIdentifier("live-tv-category-all")
-                        ForEach(categories) { category in
-                            PrototypeCategoryTile(name: category.name, count: category.channelCount) {
-                                select(category.name)
-                            }
-                            .id(category.name)
-                            .accessibilityIdentifier("live-tv-browse-category-\(category.name)")
-                        }
-                    }
-                }
-                .padding(.vertical, PrototypeLayout.smallGap)
-            }
-            #if os(iOS)
-            .modifier(PrototypeScrollUnderlap())
-            #endif
-            .accessibilityIdentifier("live-tv-category-grid")
-            .onAppear {
-                if let returnCategory { proxy.scrollTo(returnCategory, anchor: .center) }
-            }
-        }
-    }
-}
-
 struct PrototypeCategoryTile: View {
     let name: String?
     let count: Int
