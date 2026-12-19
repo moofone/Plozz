@@ -989518,7 +989518,6 @@
       }
     },
     "Search in" : {
-      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {

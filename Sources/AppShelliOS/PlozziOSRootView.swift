@@ -215,6 +215,8 @@ public struct PlozziOSRootView: View {
             }
             pendingWidgetTap = nil
             if ExternalPlaybackRuntime.shared.receive(url) { return }
+            // `plozz://livetv/…`: search, a channel, a Smart Guide or My Channels, from a link, Siri or a Shortcut.
+            if LiveTVLinkRouter.shared.handle(url: url) { return }
             if let link = MediaDeepLink.parse(url) {
                 mediaLinks.receive(link, context: mediaLinkContext)
                 updateMediaLinkPresentation()
@@ -1570,8 +1572,44 @@ struct PlozziOSTabShell: View {
                 visibleLibraries: appModel.visibleNavigationLibraries,
                 hasMusic: appModel.music?.availability.hasMusic == true
             ),
-            hasUpcomingContent: navigationAvailability(appModel: appModel).hasUpcomingContent
+            hasUpcomingContent: navigationAvailability(appModel: appModel).hasUpcomingContent,
+            hasLiveTVSource: navigationAvailability(appModel: appModel).hasLiveTVSource
         )
+    }
+
+    /// Settings is actually gone (not merely closing): the deferred profile and pairing actions run now.
+    private func settingsDidDismiss() {
+        appModel.noteSettingsPresented(false)
+        if appModel.hasPendingProfileCreation {
+            appModel.completePendingProfileCreation()
+        } else if wantsProfileSwitcher {
+            wantsProfileSwitcher = false
+            showingProfileSwitcher = true
+        } else if let id = pendingSwitchProfileID {
+            // This direct Settings action uses the root's authorization
+            // cover, so it waits until Settings is actually gone.
+            pendingSwitchProfileID = nil
+            appModel.selectProfile(id)
+        }
+        if selectedDestination == .settings {
+            let fallback = tabDestinations.first {
+                $0 != .settings
+            } ?? .settings
+            selectDestination(tabDestinations.contains(lastContentDestination)
+                && lastContentDestination != .settings
+                ? lastContentDestination
+                : fallback)
+        }
+        consumeDeferredPairingURL()
+        onNotificationPresentationDismissed(.settings)
+    }
+
+    private func openLiveTVForLink() -> Bool {
+        guard appModel.isLiveTVProfileAuthorized else { return false }
+        showingSettings = false
+        retainsExplicitLiveTVEntry = true
+        openDestination(.liveTV)
+        return true
     }
 
     private func refreshWatchlistNavigation() {
@@ -2099,6 +2137,8 @@ struct PlozziOSTabShell: View {
             guard appModel.music?.authorizationID != nil else { return }
             openDestination(.music)
         }
+        // Shows Live TV for each outside request (link, Siri, Shortcut); the Live TV screen then carries it out.
+        .background { LiveTVLinkOpenRouter(open: openLiveTVForLink) }
         .homeLiveTVScope(
             profileID: appModel.profiles.activeProfileID,
             namespace: appModel.profiles.activeNamespace,
@@ -2220,31 +2260,7 @@ struct PlozziOSTabShell: View {
         .onChange(of: appModel.hasPendingProfileCreation) { _, pending in
             if pending { showingSettings = false }
         }
-        .plozzSheet(isPresented: $showingSettings, onDismiss: {
-            appModel.noteSettingsPresented(false)
-            if appModel.hasPendingProfileCreation {
-                appModel.completePendingProfileCreation()
-            } else if wantsProfileSwitcher {
-                wantsProfileSwitcher = false
-                showingProfileSwitcher = true
-            } else if let id = pendingSwitchProfileID {
-                // This direct Settings action uses the root's authorization
-                // cover, so it waits until Settings is actually gone.
-                pendingSwitchProfileID = nil
-                appModel.selectProfile(id)
-            }
-            if selectedDestination == .settings {
-                let fallback = tabDestinations.first {
-                    $0 != .settings
-                } ?? .settings
-                selectDestination(tabDestinations.contains(lastContentDestination)
-                    && lastContentDestination != .settings
-                    ? lastContentDestination
-                    : fallback)
-            }
-            consumeDeferredPairingURL()
-            onNotificationPresentationDismissed(.settings)
-        }) {
+        .plozzSheet(isPresented: $showingSettings, onDismiss: settingsDidDismiss) {
             PlozziOSSettingsView(
                 appModel: appModel,
                 onClose: { showingSettings = false },

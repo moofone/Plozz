@@ -1345,7 +1345,14 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 let observer = swiftUIEnvironment.liveTVGuideOpenObserver
                 glass.programmeAppeared = observer.map { observer in { observer.programmeAppeared($0) } }
                 #endif
-                frameSpan("row.apply") { glass.apply(input.model, actions: input.actions) }
+                var actions = input.actions
+                // iPhone and iPad: the host's Add to Multiview / Channel Details reach the UIKit menus through the environment.
+                if let details = swiftUIEnvironment.showGuideChannelDetails {
+                    let channel = input.model.channel
+                    actions.channelDetails = { details(channel) }
+                }
+                actions.addToMultiview = swiftUIEnvironment.addGuideChannelToMultiview
+                frameSpan("row.apply") { glass.apply(input.model, actions: actions) }
                 #if DEBUG
                 if appears, let observer {
                     let channel = input.model.channel

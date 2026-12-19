@@ -78,8 +78,8 @@ active scene environment, which a standalone hosting controller does not inherit
 from an app `Scene`. This keeps the production viewport-request tasks enabled;
 without it, only the explicitly started catalogue reload would be exercised.
 
-The stage counters separate provider entry, index results, provider preview,
-preview publication, model observation, and visible native label observation.
+The stage counters separate provider entry, index results, model observation,
+and visible native label observation.
 Visibility requires the label to match a bounded programme belonging to the
 selected source and intersect the window and every clipping ancestor; merely
 finding an offscreen label or a narrow cropped fragment is not success.

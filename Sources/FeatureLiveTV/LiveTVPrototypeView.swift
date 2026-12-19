@@ -1612,9 +1612,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         .modifier(LiveTVDebugRemoteReceiver(perform: performDebugRemote))
         .task { await churnCatalogForTesting() }
         #endif
+        #endif
+        // `plozz://livetv/…` links, Siri and Shortcuts, on every platform with the Live TV shell.
         .modifier(LiveTVLinkReceiver(readiness: linkReadiness, perform: performLink))
         .task(id: siriSnapshotKey) { await saveSiriSnapshot() }
-        #endif
         #if os(iOS)
         // On iPhone and iPad Settings opens over the guide rather than as another tab, so the guide takes its changes as they are saved.
         .onReceive(NotificationCenter.default.publisher(for: LiveTVViewSettingsStore.didChange)) { _ in
@@ -2246,7 +2247,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     #else
                     mobileChannelList
                         .environment(\.liveTVGuideHeadingTitle, smartGuideTitle)
-                        .modifier(PrototypeMobileGuideSheet(overPicture: hasPictureFrame))
+                        .modifier(PrototypeMobileGuideSheet(
+                            overPicture: hasPictureFrame, closed: UIDevice.current.userInterfaceIdiom == .pad))
                     #endif
                 } else {
                     guideBrowser(
@@ -3529,7 +3531,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             isFavorite: channelID.map { model.favoriteIDs.contains($0) } ?? false,
             toggleFavorite: { if let channelID { model.toggleFavoriteWithFeedback(channelID) } },
             multiview: multiviewSelection == nil ? { sheet = .multiviewFavorites } : nil,
-            info: { if let channelID { showChannelInfo(channelID) } },
+            // I1: the panel headlines the hero's programme when it starts later (as the tvOS hero's Info does).
+            info: { if let channelID { showChannelInfo(channelID, headlining: program) } },
             hasReminder: program.map { model.reminders.contains(channelID: $0.channelID, programID: $0.id) } ?? false,
             glassBacking: hasPictureFrame,
             hidesDetails: showsChannelList,
@@ -3606,9 +3609,12 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         reloadRequest &+= 1
     }
 
-    /// Channel Details: the info sheet, headlining what the channel has on now.
-    private func showChannelInfo(_ channelID: String) {
-        infoProgramID = nil
+    /// Channel Details: the info sheet, headlining what the channel has on now, or `program` when it is this channel's
+    /// and starts later (I1: its Remind Me is offered).
+    private func showChannelInfo(_ channelID: String, headlining program: LiveTVPrototypeProgram? = nil) {
+        infoProgramID = program.flatMap {
+            $0.channelID == channelID && LiveTVProgramPhase(program: $0, now: model.now) == .upcoming ? $0.id : nil
+        }
         sheet = .channelInfo(channelID)
     }
 
@@ -4001,7 +4007,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     }
     #endif
 
-    #if os(tvOS)
     /// What a waiting outside request (`LiveTVLinkRouter`) needs before it can be carried out; a change tries it again.
     private struct LinkReadiness: Equatable {
         let isActive: Bool
@@ -4029,7 +4034,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         guard !multiview.isEnabled else { return .refused("multiview") }
         // From full-screen playback, the guide comes back with the picture behind it, as Back does.
         func showGuide() {
+            #if os(tvOS)
             glassTransition(.close)
+            #endif
             sheet = nil
             if presentsExpandedPlayer, playback.ownsPlayerPresentation(playback.presentationID) {
                 leavePlaybackForGuide()
@@ -4041,8 +4048,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         case let .search(query):
             showGuide()
             openSearch()
+            #if os(tvOS)
             searchScope = .all
             searchWindowChoice = nil
+            #endif
             model.query = query
             return .done
         case let .watch(channelID):
@@ -4050,7 +4059,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 return .refused("channel-not-available")
             }
             if isSearching { closeSearch() }
+            #if os(tvOS)
             glassTransition(.close)
+            #endif
             sheet = nil
             tune(channelID)
             return .done
@@ -4088,7 +4099,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             LiveTVLinkRouter.logSnapshotFailure()
         }
     }
-    #endif
 
     #if DEBUG && os(tvOS)
     /// DEBUG, launch argument `-PlozzLiveTVCatalogChurn`: while search is open, hides and shows again, once a second, a channel

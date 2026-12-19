@@ -107,6 +107,7 @@ struct PlozziOSLiveTVDestination: View {
             importModel: importModel,
             profileID: profileID,
             preferencesNamespace: runtime.preferencesNamespace,
+            allowsManagingChannels: !profiles.activeProfile.isKids,
             libraryService: runtime.service,
             libraryHistory: runtime.history,
             libraryIssue: runtime.issue,

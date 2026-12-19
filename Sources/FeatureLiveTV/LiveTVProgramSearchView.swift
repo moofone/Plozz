@@ -11,6 +11,10 @@ public struct LiveTVProgramSearchView: View {
     private let watch: @MainActor (LiveTVPrototypeChannel) -> Void
     private let showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)?
     private let excludedChannelIDs: Set<String>
+    /// The time the search covers (the search page's time menu). Nil keeps the whole retained guide and shows no header.
+    private let window: Binding<LiveTVSearchWindow>?
+    /// Whether 24/7 channels (`LiveTVPrototypeChannel.loopTitle`) are listed (the search page's 24/7 menu).
+    private let includesLoopChannels: Bool
     @State private var programs: [LiveTVPrototypeProgram] = []
     @State private var completedRequest: LiveTVProgramSearchRequest?
     @State private var fallbackDetails: LiveTVPrototypeProgram?
@@ -21,7 +25,9 @@ public struct LiveTVProgramSearchView: View {
         imports: LiveTVPrototypeImportModel, model: LiveTVPrototypeModel,
         query: String, watch: @escaping @MainActor (LiveTVPrototypeChannel) -> Void,
         showDetails: (@MainActor (LiveTVPrototypeProgram) -> Void)? = nil,
-        excludedChannelIDs: Set<String> = []
+        excludedChannelIDs: Set<String> = [],
+        window: Binding<LiveTVSearchWindow>? = nil,
+        includesLoopChannels: Bool = true
     ) {
         self.imports = imports
         self.model = model
@@ -29,6 +35,8 @@ public struct LiveTVProgramSearchView: View {
         self.watch = watch
         self.showDetails = showDetails
         self.excludedChannelIDs = excludedChannelIDs
+        self.window = window
+        self.includesLoopChannels = includesLoopChannels
     }
 
     public var body: some View {
@@ -39,6 +47,16 @@ public struct LiveTVProgramSearchView: View {
         // later airings, then programmes that only mention the search in their details.
         let sections = LiveTVProgramSearchSections(programs: displayedPrograms, query: request.query, now: model.now)
         VStack(alignment: .leading, spacing: PrototypeLayout.sectionGap) {
+            if let window {
+                // What it covers (Now, Next 3 hours, Tonight, Any time) and what it found ("12 channels air “news” until 8:23 PM").
+                let answered = completedRequest?.answers(request) == true
+                let span = window.wrappedValue.interval(at: model.now)
+                PrototypeSearchGuideHeader(
+                    guide: answered ? LiveTVSearchGuide(
+                        programs: displayedPrograms, query: request.query, window: window.wrappedValue,
+                        interval: span, now: model.now) : nil,
+                    subject: LiveTVSearchPhrase.subject(of: request.query), window: window, now: model.now)
+            }
             if !sections.onNow.isEmpty {
                 SettingsSectionGroup("On now") {
                     // One row per channel, kept by channel, so the focused row survives its programme changing.
@@ -90,8 +108,10 @@ public struct LiveTVProgramSearchView: View {
                 if refreshing { try await Task.sleep(for: .milliseconds(500)) }
                 guard model.now.timeIntervalSince1970.isFinite else { throw LiveTVCacheError.invalidRange }
                 // Do not use the channel-name query to narrow schedule-title results.
+                let range = request.window?.interval(at: model.now)
+                    ?? DateInterval(start: model.now, duration: 28 * 86_400)
                 let matches = try await imports.searchPrograms(
-                    query: request.query, range: DateInterval(start: model.now, duration: 28 * 86_400),
+                    query: request.query, range: range,
                     allowedChannelIDs: request.channelIDs, catalog: model
                 )
                 try Task.checkCancellation()
@@ -181,7 +201,9 @@ public struct LiveTVProgramSearchView: View {
     }
 
     var searchRequest: LiveTVProgramSearchRequest {
-        Self.request(query: query, model: model, imports: imports, excludedChannelIDs: excludedChannelIDs)
+        Self.request(
+            query: query, model: model, imports: imports, excludedChannelIDs: excludedChannelIDs,
+            window: window?.wrappedValue)
     }
 
     /// A programme search for `query` among the channels `model` lets the search look in, as the catalogue, guide and
@@ -189,7 +211,7 @@ public struct LiveTVProgramSearchView: View {
     @MainActor
     static func request(
         query: String, model: LiveTVPrototypeModel, imports: LiveTVPrototypeImportModel,
-        excludedChannelIDs: Set<String> = []
+        excludedChannelIDs: Set<String> = [], window: LiveTVSearchWindow? = nil
     ) -> LiveTVProgramSearchRequest {
         let seconds = model.now.timeIntervalSince1970
         return LiveTVProgramSearchRequest(
@@ -199,12 +221,14 @@ public struct LiveTVProgramSearchView: View {
             modelIdentity: ObjectIdentifier(model), importerIdentity: ObjectIdentifier(imports),
             catalogRevision: model.catalogRevision, importRevision: imports.catalogRevision,
             guideRefresh: imports.lastGuideRefresh,
-            clockMinute: seconds.isFinite ? (seconds / 60).rounded(.down) : 0
+            clockMinute: seconds.isFinite ? (seconds / 60).rounded(.down) : 0,
+            window: window
         )
     }
 
     private func visiblePrograms(for request: LiveTVProgramSearchRequest) -> [LiveTVPrototypeProgram] {
         request.filtering(programs, completedRequest: completedRequest, model: model, imports: imports)
+            .filter { includesLoopChannels || model.channel(id: $0.channelID)?.loopTitle == nil }
     }
 }
 
@@ -218,11 +242,13 @@ struct LiveTVProgramSearchRequest: Hashable {
     let importRevision: Int
     let guideRefresh: Date?
     let clockMinute: TimeInterval
+    /// The time the search covers; nil searches the whole retained guide.
+    var window: LiveTVSearchWindow? = nil
 
-    /// Whether results found for this request still answer `other`: the same words, against the same model and importer.
+    /// Whether results found for this request still answer `other`: the same words and time, against the same model and importer.
     /// Catalogue, guide and clock changes only refresh them; every shown result is filtered against the live catalogue.
     func answers(_ other: Self) -> Bool {
-        query == other.query && modelIdentity == other.modelIdentity && importerIdentity == other.importerIdentity
+        query == other.query && window == other.window && modelIdentity == other.modelIdentity && importerIdentity == other.importerIdentity
     }
 
     @MainActor

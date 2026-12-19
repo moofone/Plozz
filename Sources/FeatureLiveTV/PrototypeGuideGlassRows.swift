@@ -158,6 +158,10 @@ struct PrototypeGuideGlassRowActions {
     var onProgramHold: ((LiveTVPrototypeProgram?, CGRect) -> Void)?
     /// Select on a later programme (G7). Nil keeps Select opening its details.
     var onProgramRemind: ((LiveTVPrototypeProgram) -> Void)?
+    /// "Add to Multiview" (iPhone, iPad), when the host offers it for this channel (not while choosing channels).
+    var addToMultiview: (() -> Void)?
+    /// "Channel Details" (iPhone, iPad): the channel's info sheet, when the host offers it.
+    var channelDetails: (() -> Void)?
     /// For a plate whose channel isn't synced: the SwiftUI plate content draws it, with this model in its environment.
     var logoModel: LiveTVPrototypeModel?
 }
@@ -543,17 +547,31 @@ final class PrototypeGuideGlassRow {
     }
 
     #if os(iOS)
-    /// A tap: the touch guide's Select (`PrototypeGuideRow` on touch). It selects the control, which the hero shows, and
-    /// previews the channel; picking channels (Multiview) tunes, and a programme that starts later opens or reminds as
-    /// Select does on tvOS.
+    /// A tap: the touch guide's Select. It selects the control, which the hero shows. Then it does what Select does on
+    /// tvOS: picking channels (Multiview) tunes; a programme that starts later is remembered (or opens its details where
+    /// there are no reminders); an ended programme does nothing more. Anything else (the programme airing now, a gap, the
+    /// plate) previews the channel, or tunes it where the host has no preview (the player's guide).
     func touchActivate(_ target: LiveTVGuideFocusTarget) {
         guard let model else { return }
         delegate?.glassRow(self, touched: target)
         if model.selectionAction != nil {
             activate(target)
-        } else {
-            actions.selectForPreview?()
+            return
         }
+        if case .program(_, let programID, _) = target,
+           let program = model.programs.first(where: { $0.id == programID }) {
+            switch LiveTVGuideCellSelection.action(for: program, now: model.now, picksChannel: false) {
+            case .details: activate(target)
+            case .nothing: break
+            case .tune: previewOrTune()
+            }
+            return
+        }
+        previewOrTune()
+    }
+
+    private func previewOrTune() {
+        if let preview = actions.selectForPreview { preview() } else { actions.tune() }
     }
     #endif
 
@@ -565,12 +583,22 @@ final class PrototypeGuideGlassRow {
             UIAction(title: model.text(title), image: UIImage(systemName: image)) { _ in handler() }
         }
         let isSelection = model.selectionAction != nil
-        func channelActions(libraryItem: LibraryChannelItem?) -> [UIMenuElement] {
-            var items: [UIMenuElement] = [
-                item(model.selectionAction ?? "Play channel", isSelection ? "rectangle.split.2x2" : "play.fill", actions.tune),
-                item(model.favorite ? "Remove from Favorites" : "Add to Favorites",
-                     model.favorite ? "star.slash" : "star", actions.toggleFavorite)
-            ]
+        let idleSlot = model.channel.eventSlot?.isIdle == true
+        func channelActions(libraryItem: LibraryChannelItem?, offersWatch: Bool = true) -> [UIMenuElement] {
+            var items: [UIMenuElement] = []
+            // An ended programme and an idle event slot have nothing to watch (`LiveTVGlassContextEntry.entries`).
+            if isSelection || offersWatch {
+                items.append(item(model.selectionAction ?? "Play channel",
+                                  isSelection ? "rectangle.split.2x2" : "play.fill", actions.tune))
+            }
+            if !isSelection, let addToMultiview = actions.addToMultiview {
+                items.append(item("Add to Multiview", "square.grid.2x2", addToMultiview))
+            }
+            items.append(item(model.favorite ? "Remove from Favorites" : "Add to Favorites",
+                              model.favorite ? "star.slash" : "star", actions.toggleFavorite))
+            if !isSelection, let channelDetails = actions.channelDetails {
+                items.append(item("Channel Details", "info.circle", channelDetails))
+            }
             if !isSelection, let libraryItem, let open = actions.openLibraryItem {
                 let action = UIAction(
                     title: model.text(libraryItem.navigationTitle),
@@ -592,18 +620,28 @@ final class PrototypeGuideGlassRow {
         switch target {
         case .program(_, let programID, _):
             guard let program = model.programs.first(where: { $0.id == programID }) else { return [] }
-            return [item("Program details", "info.circle") { actions.details(program) }]
-                + channelActions(libraryItem: model.channel.source == .plozz ? program.libraryItem : nil)
+            var leading = [item("Program details", "info.circle") { actions.details(program) }]
+            // G7: a programme that starts later can be remembered, or its reminder removed.
+            if !isSelection, let remind = actions.onProgramRemind,
+               LiveTVProgramPhase(program: program, now: model.now) == .upcoming {
+                let isSet = model.reminders.contains(program.id)
+                leading.append(item(isSet ? "Remove Reminder" : "Remind Me", isSet ? "bell.slash" : "bell") { remind(program) })
+            }
+            let ended = LiveTVProgramPhase(program: program, now: model.now) == .ended
+            return leading
+                + channelActions(libraryItem: model.channel.source == .plozz ? program.libraryItem : nil,
+                                 offersWatch: !ended && !idleSlot)
                 + [search, sources, item("Guide time", "calendar", actions.guideTime), top,
                    item("Now", "clock", actions.goToNow)]
         case .channelContent:
-            return channelActions(libraryItem: model.currentLibraryItem) + [search, sources, top]
+            return channelActions(libraryItem: model.currentLibraryItem, offersWatch: !idleSlot) + [search, sources, top]
         case .channel:
             if isSelection { return channelActions(libraryItem: nil) }
             var trailing: [UIMenuElement] = [search, sources]
             if !model.programs.isEmpty { trailing.append(item("Guide time", "calendar", actions.guideTime)) }
             trailing.append(top)
-            return channelActions(libraryItem: model.currentLibraryItem)
+            trailing.append(item("Now", "clock", actions.goToNow))
+            return channelActions(libraryItem: model.currentLibraryItem, offersWatch: !idleSlot)
                 + [UIMenu(options: .displayInline, children: trailing)]
         }
     }

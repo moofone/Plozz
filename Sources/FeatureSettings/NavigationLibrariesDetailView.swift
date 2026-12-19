@@ -9,6 +9,8 @@ public struct NavigationLibrariesDetailView: View {
     let navigation: NavigationStyleSettingsModel
     let includesIndividualLibraries: Bool
     let excludedKeys: Set<String>
+    /// iOS: a TV source shows Live TV by default, as in the tab bar.
+    let hasLiveTVSource: Bool
 
     @State private var isReordering = false
     @State private var renamedKey: String?
@@ -19,12 +21,14 @@ public struct NavigationLibrariesDetailView: View {
         scope: ProfileLibrariesScope,
         navigation: NavigationStyleSettingsModel,
         includesIndividualLibraries: Bool = true,
-        excludedKeys: Set<String> = []
+        excludedKeys: Set<String> = [],
+        hasLiveTVSource: Bool = false
     ) {
         self.scope = scope
         self.navigation = navigation
         self.includesIndividualLibraries = includesIndividualLibraries
         self.excludedKeys = excludedKeys
+        self.hasLiveTVSource = hasLiveTVSource
     }
 
     public var body: some View {
@@ -81,7 +85,9 @@ public struct NavigationLibrariesDetailView: View {
             visibleLibraries: includesIndividualLibraries ? visible : [],
             hasMusic: AppReleaseChannel.current.isBeta
         )
-        let automaticallyHiddenDestinations = NavigationDestinationDefaults.iOSAutomaticallyHiddenKeys(available: keys)
+        let automaticallyHiddenDestinations = NavigationDestinationDefaults.iOSAutomaticallyHiddenKeys(
+            available: keys, hasLiveTVSource: hasLiveTVSource
+        )
         #else
         let keys = NavigationRailPlan.customizableKeys(
             visibleLibraries: includesIndividualLibraries ? visible : [], style: navigation.style

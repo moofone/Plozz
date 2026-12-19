@@ -2208,7 +2208,8 @@ private struct PlozziOSNavigationSettingsView: View {
                 NavigationLibrariesDetailView(
                     scope: navigationLibrariesScope,
                     navigation: appModel.settings.navigation,
-                    excludedKeys: appModel.music?.availability.hasMusic == true ? [] : [NavigationLibraryLayout.musicKey]
+                    excludedKeys: appModel.music?.availability.hasMusic == true ? [] : [NavigationLibraryLayout.musicKey],
+                    hasLiveTVSource: appModel.accountsProviders.navigationAccounts.contains { $0.server.provider == .iptv }
                 )
                 .id(appModel.navigationLibrariesScopeKey)
             }

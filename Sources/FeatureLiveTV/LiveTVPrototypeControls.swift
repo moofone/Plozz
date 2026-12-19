@@ -250,8 +250,8 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
                     if !hasSidebar, let multiviews {
                         Button("Multiviews", systemImage: "rectangle.split.2x2", action: multiviews)
                             .accessibilityIdentifier("live-tv-multiview-favorites")
+                        Divider()
                     }
-                    Divider()
                     PrototypeBrowseSourceMenu(
                         configuration: configuration, selectedSourceID: model.configuredSourceID,
                         includesLibraryChannels: model.includesLibraryChannels,

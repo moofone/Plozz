@@ -36,7 +36,8 @@ final class LiveTVGuideContextMenuTests: XCTestCase {
     private func fixture(actions configure: (inout PrototypeGuideGlassRowActions) -> Void) -> Fixture {
         let channel = LiveTVPrototypeChannel(
             id: "ch-1", number: 7, name: "Test One", category: "News", symbol: "tv", accent: 0, source: .iptv, tagline: "")
-        let programs = [makeProgram("now", channel: channel.id, from: -1_800, to: 1_800),
+        let programs = [makeProgram("past", channel: channel.id, from: -5_400, to: -1_800),
+                        makeProgram("now", channel: channel.id, from: -1_800, to: 1_800),
                         makeProgram("later", channel: channel.id, from: 1_800, to: 5_400)]
         let start = now.addingTimeInterval(-1_800)
         let span: TimeInterval = PrototypeLayout.viewportSeconds(for: width)
@@ -151,6 +152,71 @@ final class LiveTVGuideContextMenuTests: XCTestCase {
         XCTAssertEqual(previews, 1, "and previews the channel")
         // The tap never asks for a menu: only the interaction's own long press does, so nothing else is presented.
         XCTAssertNil(fixture.window.rootViewController?.presentedViewController)
+    }
+
+    func testALaterProgrammesMenuOffersRemindMeAndRemoveReminder() throws {
+        var reminded: [String] = []
+        let fixture = fixture { $0.onProgramRemind = { reminded.append($0.id) } }
+        let model = fixture.model
+        let later = LiveTVGuideFocusTarget.program(channelID: "ch-1", programID: "later", section: model.row.section)
+        let actions = fixture.row.menu(for: later).compactMap { $0 as? UIAction }
+        let remind = try XCTUnwrap(actions.first { $0.title == model.text("Remind Me") })
+        remind.performWithSender(nil, target: nil)
+        XCTAssertEqual(reminded, ["later"])
+        let now = LiveTVGuideFocusTarget.program(channelID: "ch-1", programID: "now", section: model.row.section)
+        XCTAssertFalse(titles(of: fixture.row.menu(for: now)).contains(model.text("Remind Me")), "only later programmes")
+        let past = LiveTVGuideFocusTarget.program(channelID: "ch-1", programID: "past", section: model.row.section)
+        XCTAssertFalse(titles(of: fixture.row.menu(for: past)).contains(model.text("Remind Me")))
+    }
+
+    func testTheMenusOfferMultiviewAndChannelDetailsWhenTheHostDoes() throws {
+        var added = 0
+        var details = 0
+        let fixture = fixture { $0.addToMultiview = { added += 1 }; $0.channelDetails = { details += 1 } }
+        let model = fixture.model
+        for target in [try XCTUnwrap(fixture.row.plate.target),
+                       .program(channelID: "ch-1", programID: "now", section: model.row.section)] {
+            let actions = fixture.row.menu(for: target).flatMap { element -> [UIAction] in
+                (element as? UIMenu)?.children.compactMap { $0 as? UIAction } ?? [element as? UIAction].compactMap { $0 }
+            }
+            try XCTUnwrap(actions.first { $0.title == model.text("Add to Multiview") }).performWithSender(nil, target: nil)
+            try XCTUnwrap(actions.first { $0.title == model.text("Channel Details") }).performWithSender(nil, target: nil)
+        }
+        XCTAssertEqual(added, 2)
+        XCTAssertEqual(details, 2)
+        let bare = self.fixture { _ in }
+        XCTAssertFalse(titles(of: bare.row.menu(for: try XCTUnwrap(bare.row.plate.target))).contains(model.text("Add to Multiview")))
+        XCTAssertTrue(titles(of: fixture.row.menu(for: try XCTUnwrap(fixture.row.plate.target))).contains(model.text("Now")))
+    }
+
+    func testAnEndedProgrammeHasNothingToWatch() throws {
+        let fixture = fixture { _ in }
+        let model = fixture.model
+        let past = LiveTVGuideFocusTarget.program(channelID: "ch-1", programID: "past", section: model.row.section)
+        let shown = titles(of: fixture.row.menu(for: past))
+        XCTAssertFalse(shown.contains(model.text("Play channel")))
+        XCTAssertTrue(shown.contains(model.text("Add to Favorites")))
+    }
+
+    func testTappingALaterProgrammeRemindsAndAnEndedOneDoesNothingMore() throws {
+        var reminded: [String] = []
+        var previews = 0
+        let fixture = fixture { $0.onProgramRemind = { reminded.append($0.id) }; $0.selectForPreview = { previews += 1 } }
+        let section = fixture.model.row.section
+        fixture.row.touchActivate(.program(channelID: "ch-1", programID: "later", section: section))
+        fixture.row.touchActivate(.program(channelID: "ch-1", programID: "past", section: section))
+        XCTAssertEqual(reminded, ["later"], "Select on a later programme remembers it, as on tvOS")
+        XCTAssertEqual(previews, 0)
+        fixture.row.touchActivate(.program(channelID: "ch-1", programID: "now", section: section))
+        XCTAssertEqual(previews, 1, "the programme airing now still previews")
+    }
+
+    func testATapTunesWhereTheHostHasNoPreview() throws {
+        var tuned = 0
+        let fixture = fixture { $0.tune = { tuned += 1 } }
+        let programme = try cell(in: fixture, id: "now")
+        fixture.row.touchActivate(try XCTUnwrap(programme.target))
+        XCTAssertEqual(tuned, 1, "the player's guide chooses on a tap")
     }
 
     func testAPlainTapOnAPreviewPlateDoesNotOpenAMenu() throws {

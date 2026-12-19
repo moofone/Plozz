@@ -436,7 +436,7 @@ final class LiveTVPreviewPresentationTests: XCTestCase {
         let folder = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Fixtures", withExtension: nil))
         video.attach(engine)
         let surface = engine.makeVideoOutputView()
-        for _ in 0..<2 {
+        for iteration in 0..<2 {
             await engine.load(request: PlaybackRequest(
                 item: MediaItem(id: "retune", title: "Synthetic video", kind: .movie),
                 streamURL: folder.appendingPathComponent("live-continuity.mp4")
@@ -447,11 +447,49 @@ final class LiveTVPreviewPresentationTests: XCTestCase {
             while !engine.hasPresentedVideoFrame, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
-            XCTAssertTrue(engine.hasPresentedVideoFrame)
+            XCTAssertTrue(engine.hasPresentedVideoFrame, "Load \(iteration + 1) must present a frame")
             XCTAssertTrue(engine.makeVideoOutputView() === surface)
             video.updateReflection(height: 180, topHeight: 100)
             try await settle(window)
             video.updateReflection(height: 0, topHeight: 0)
+        }
+    }
+
+    /// A retune on a surface whose geometry never changes between loads (the real app's preview) must still present the
+    /// next player's frames: a kept `AVPlayerLayer` whose player is swapped never became ready for display again.
+    func testNativeVideoRetunePresentsFramesOnAStillSurface() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let engine = NativeVideoEngine(startsMuted: true)
+        let video = VideoPresentationView(frame: CGRect(x: 0, y: 100, width: 380, height: 214))
+        host.view.addSubview(video)
+        defer {
+            engine.stop()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        let folder = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Fixtures", withExtension: nil))
+        video.attach(engine)
+        let surface = engine.makeVideoOutputView()
+        for iteration in 0..<2 {
+            await engine.load(request: PlaybackRequest(
+                item: MediaItem(id: "retune", title: "Synthetic video", kind: .movie),
+                streamURL: folder.appendingPathComponent("live-continuity.mp4")
+            ), startPosition: 0)
+            video.attach(engine)
+            try await settle(window)
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !engine.hasPresentedVideoFrame, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(engine.hasPresentedVideoFrame, "Load \(iteration + 1) must present a frame")
+            XCTAssertTrue(engine.makeVideoOutputView() === surface)
+            try await settle(window)
         }
     }
 

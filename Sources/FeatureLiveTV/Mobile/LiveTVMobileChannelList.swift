@@ -96,6 +96,8 @@ struct LiveTVMobileChannelList: View {
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: glass.cellRadius, style: .continuous))
         }
         .buttonStyle(LiveTVGlassButtonStyle())
+        // The playing card is told apart only by its white fill; VoiceOver hears it as the selected card.
+        .accessibilityAddTraits(channel.id == model.playingChannelID ? .isSelected : [])
         .contextMenu {
             ForEach(LiveTVGlassContextEntry.entries(
                 offersWatch: channel.eventSlot?.isIdle != true, isPlayingChannel: channel.id == model.playingChannelID,

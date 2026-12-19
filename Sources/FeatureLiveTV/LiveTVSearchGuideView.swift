@@ -104,15 +104,52 @@ struct PrototypeSearchGuideHeader: View {
                     items: choices.map { (value: $0, title: $0.title) }, selection: $window,
                     accessibilityIdentifier: "live-tv-search-window")
             }
+            #else
+            if showsWindow {
+                windowMenu
+            }
             #endif
             summary
+                #if os(tvOS)
                 .font(.system(size: 21))
-                .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
                 .padding(.leading, 14)
+                #else
+                .font(.subheadline)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                #endif
+                .foregroundStyle(palette.secondaryText)
                 .accessibilityIdentifier("live-tv-search-guide-summary")
         }
     }
+
+    #if os(iOS)
+    /// The time the search covers, as the system menu of choices (a time said in the words that is not one of them is offered too).
+    private var windowMenu: some View {
+        let choices = LiveTVSearchWindow.choices.contains(window)
+            ? LiveTVSearchWindow.choices : LiveTVSearchWindow.choices + [window]
+        return Menu {
+            Picker(selection: $window) {
+                ForEach(choices, id: \.self) { Text($0.title).tag($0) }
+            } label: {
+                Text("Time")
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label {
+                Text(window.title)
+            } icon: {
+                Image(systemName: "clock")
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .fixedSize()
+        .accessibilityIdentifier("live-tv-search-window")
+    }
+    #endif
 
     @ViewBuilder
     private var summary: some View {

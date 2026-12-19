@@ -99,7 +99,7 @@ struct PrototypeGlassHero: View {
     var body: some View {
         #if os(iOS)
         column
-            .frame(maxWidth: min(glass.ui(Self.columnWidth), layout.contentFrame.width - layout.heroLeadingShift), alignment: .leading)
+            .frame(maxWidth: max(0, min(glass.ui(Self.columnWidth), layout.contentFrame.width - layout.heroLeadingShift)), alignment: .leading)
             .background { if inputs.glassBacking { backing } }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             // iPad: in line with the inset sheet's cells (leading edge, so right-to-left mirrors).

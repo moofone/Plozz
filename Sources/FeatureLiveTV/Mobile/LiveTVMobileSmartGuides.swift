@@ -10,6 +10,8 @@ enum LiveTVMobileSmartGuidesRoute: Hashable {
     case editor(String?)
     /// Edit Smart Guides: reorder, delete, open one.
     case editList
+    /// Edit Smart Guides already in edit mode (the options' Move): the drag handles are showing.
+    case moveList
     /// Set Up My Channels.
     case lineup
 }
@@ -61,6 +63,11 @@ struct LiveTVMobileSmartGuidesSheet: View {
                 .navigationDestination(for: LiveTVMobileSmartGuidesRoute.self, destination: destination)
                 .background { AppBackground(palette: palette) }
         }
+        // Leaving Set Up My Channels without Apply (back, or closing the sheet) drops the draft, as the tvOS Back does.
+        .onChange(of: path) { _, path in
+            if !path.contains(.lineup) { lineup.discard() }
+        }
+        .onDisappear { lineup.discard() }
     }
 
     private var list: some View {
@@ -150,7 +157,7 @@ struct LiveTVMobileSmartGuidesSheet: View {
             Button(role: option == .delete ? .destructive : nil) {
                 switch (option, row) {
                 case let (.edit, .filter(id)): path.append(.editor(id))
-                case (.move, .filter): path.append(.editList)
+                case (.move, .filter): path.append(.moveList)
                 case let (.delete, .filter(id)): deleting = model.favoriteFilterList.first { $0.id == id }
                 case (.setUp, _): path.append(.lineup)
                 default: break
@@ -175,6 +182,8 @@ struct LiveTVMobileSmartGuidesSheet: View {
                 onDelete: id.map { id in { actions.delete(id) } })
         case .editList:
             LiveTVMobileEditSmartGuides(model: model, onDelete: actions.delete)
+        case .moveList:
+            LiveTVMobileEditSmartGuides(model: model, startsEditing: true, onDelete: actions.delete)
         case .lineup:
             LiveTVMobileLineupForm(lineup: lineup, onApply: actions.applyLineup)
         }
@@ -369,7 +378,15 @@ struct LiveTVMobileSmartGuideEditor: View {
 struct LiveTVMobileEditSmartGuides: View {
     let model: LiveTVPrototypeModel
     let onDelete: (String) -> Void
+    @State private var editMode: EditMode
     @Environment(\.themePalette) private var palette
+
+    /// `startsEditing` opens the list in edit mode (the options' Move), so the rows can be dragged at once.
+    init(model: LiveTVPrototypeModel, startsEditing: Bool = false, onDelete: @escaping (String) -> Void) {
+        self.model = model
+        self.onDelete = onDelete
+        _editMode = State(initialValue: startsEditing ? .active : .inactive)
+    }
 
     var body: some View {
         List {
@@ -409,6 +426,7 @@ struct LiveTVMobileEditSmartGuides: View {
         .navigationTitle(Text("Edit Smart Guides"))
         .toolbarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
+        .environment(\.editMode, $editMode)
         .accessibilityIdentifier("live-tv-edit-smart-guides")
     }
 }
