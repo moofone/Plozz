@@ -202,19 +202,6 @@ private struct SeerRequestSettings: ViewModifier {
                 }
             }
         }
-        if editingID == nil, let profileID = seer.upgradeSettingsProfileID {
-            ArrUpgradeSettings(seer: seer, profileID: profileID).id(profileID)
-            if seer.profileConnections.connections.isEmpty,
-               ArrManager.allCases.contains(where: { seer.upgradeAddress(for: $0) != nil }) {
-                SettingsSectionGroup("Upgrade Comparison") {
-                    videoDefaultPicker(choices: MediaRequestVideo.allCases, upgradeProfileID: profileID)
-                    tvVideoDefaultPicker(choices: MediaRequestVideo.allCases, upgradeProfileID: profileID)
-                    Text("Choose a resolution to compare with your files. This does not change the manager’s quality profile.")
-                        .font(.footnote).plozzForeground(.secondary)
-                    if let error { Text(error).foregroundStyle(.red) }
-                }
-            }
-        }
     }
 
     private func hasChoices(_ connection: SeerAccountConnection?, _ loaded: SeerService.RequestOptions?) -> Bool {
@@ -310,13 +297,13 @@ private struct SeerRequestSettings: ViewModifier {
         }
     }
 
-    private func videoDefaultPicker(choices: [MediaRequestVideo], upgradeProfileID: String? = nil) -> some View {
+    private func videoDefaultPicker(choices: [MediaRequestVideo]) -> some View {
         SettingsMenuRow(title: "Movie video", value: seer.requestVideoDefault.displayTitle(defaultVideo: qualityCatalog?.bestAvailableVideo)) {
             Picker("Movie video", selection: Binding(
                 get: { seer.requestVideoDefault },
                 set: { video in
                     do {
-                        try seer.setRequestVideoDefault(video, upgradeProfileID: upgradeProfileID)
+                        try seer.setRequestVideoDefault(video)
                         error = nil
                     } catch { self.error = "Couldn’t save the Seerr preferences." }
                 }
@@ -354,13 +341,13 @@ private struct SeerRequestSettings: ViewModifier {
         }
     }
 
-    private func tvVideoDefaultPicker(choices: [MediaRequestVideo], upgradeProfileID: String? = nil) -> some View {
+    private func tvVideoDefaultPicker(choices: [MediaRequestVideo]) -> some View {
         SettingsMenuRow(title: "TV video", value: seer.requestTVVideoDefault.displayTitle(defaultVideo: tvQualityCatalog?.bestAvailableVideo)) {
             Picker("TV video", selection: Binding(
                 get: { seer.requestTVVideoDefault },
                 set: { video in
                     do {
-                        try seer.setRequestTVVideoDefault(video, upgradeProfileID: upgradeProfileID)
+                        try seer.setRequestTVVideoDefault(video)
                         error = nil
                     } catch { self.error = "Couldn’t save the Seerr preferences." }
                 }

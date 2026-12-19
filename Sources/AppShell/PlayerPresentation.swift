@@ -43,22 +43,7 @@ import LastFmService
 /// this view swaps the VM in-place — the `Color.black` ZStack stays up so the
 /// full-screen cover never dismisses and the series page never flashes through.
 @MainActor
-private final class BetterVersionSessionBridge {
-    weak var activeViewModel: PlayerViewModel?
-    var isPresented = false
-    var onSelectPlayable: ((BetterVersionCandidate, MediaItem, String, String?) -> Void)?
-}
-
-@MainActor
 struct PlayerPresentation: View {
-    typealias StartBetterVersionDiscovery = (
-        BetterVersionDiscoveryCoordinator,
-        MediaItem,
-        PlayerViewModel,
-        @escaping @MainActor @Sendable () -> Bool,
-        @escaping @MainActor @Sendable (BetterVersionCandidate, MediaItem, String, String?) -> Void
-    ) -> Void
-
     let make: (PlayRequest, PlayerViewModel.PrefetchedPlayback?, PlaybackContinuation?) throws -> PlayerViewModel
     /// Re-selects the next-best source after the current target fails to start,
     /// excluding every account already attempted; `nil` means no untried source
@@ -70,13 +55,9 @@ struct PlayerPresentation: View {
     let prepareVersion: (PlaybackVersionChoiceModel, MediaItem) async throws -> MediaItem
     let versionAuthorizationScope: [String]
     let playbackSettings: PlaybackSettings
-    let betterVersionResumeStore: (any BetterVersionResumeStoring)?
-    let startBetterVersionDiscovery: StartBetterVersionDiscovery?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.externalPlaybackContext) private var externalContext
     @State private var versionChoice = PlaybackVersionChoiceModel()
-    @State private var betterVersionCoordinator = BetterVersionDiscoveryCoordinator()
-    @State private var betterVersionBridge = BetterVersionSessionBridge()
     @State private var versionChoiceFailed = false
     @State private var rateLimited = false
     @State private var preparationAttempt = 0
@@ -102,9 +83,7 @@ struct PlayerPresentation: View {
         versionPreferences: any VersionPreferenceStoring,
         prepareVersion: @escaping (PlaybackVersionChoiceModel, MediaItem) async throws -> MediaItem,
         versionAuthorizationScope: [String],
-        playbackSettings: PlaybackSettings = .default,
-        betterVersionResumeStore: (any BetterVersionResumeStoring)? = nil,
-        startBetterVersionDiscovery: StartBetterVersionDiscovery? = nil
+        playbackSettings: PlaybackSettings = .default
     ) {
         self.make = make
         self.makeFailover = makeFailover
@@ -114,8 +93,6 @@ struct PlayerPresentation: View {
         self.prepareVersion = prepareVersion
         self.versionAuthorizationScope = versionAuthorizationScope
         self.playbackSettings = playbackSettings
-        self.betterVersionResumeStore = betterVersionResumeStore
-        self.startBetterVersionDiscovery = startBetterVersionDiscovery
         self._activeRequest = State(initialValue: request)
     }
 
@@ -149,20 +126,11 @@ struct PlayerPresentation: View {
                 let created: PlayerViewModel
                 do {
                     let prepared = try await preparedRequest(activeRequest)
-                    let (resolvedRequest, consumedResumeItem) = applyingDeferredResume(to: prepared)
-                    activeRequest = resolvedRequest
+                    activeRequest = prepared
                     try checkPresentationAuthorization()
-                    if await openExternalPlayer() {
-                        if let consumedResumeItem {
-                            betterVersionResumeStore?.consume(for: consumedResumeItem)
-                        }
-                        return
-                    }
+                    if await openExternalPlayer() { return }
                     try checkPresentationAuthorization()
                     created = try make(activeRequest, nil, nil)
-                    if let consumedResumeItem {
-                        betterVersionResumeStore?.consume(for: consumedResumeItem)
-                    }
                     viewModel = created
                 } catch is CancellationError {
                     if isPresented { dismiss() }
@@ -172,7 +140,6 @@ struct PlayerPresentation: View {
                     return
                 }
                 updateVersionMenu()
-                beginBetterVersionDiscovery(for: activeRequest.item, viewModel: created)
                 ScreenshotSeed.holdPlayerControlsIfRequested(viewModel)
                 HandoffDiagnostics.emit(
                     "viewModel CREATED trace=\(activeRequest.traceID.uuidString.prefix(8)) "
@@ -183,14 +150,9 @@ struct PlayerPresentation: View {
         }
         .onAppear {
             isPresented = true
-            betterVersionBridge.isPresented = true
         }
         .onDisappear {
             isPresented = false
-            betterVersionBridge.isPresented = false
-            betterVersionBridge.activeViewModel = nil
-            betterVersionBridge.onSelectPlayable = nil
-            betterVersionCoordinator.cancel()
             versionChoice.cancel()
             handoffTask?.cancel()
             viewModel?.controls.versions.onSelect = nil
@@ -202,7 +164,6 @@ struct PlayerPresentation: View {
         }
         .onChange(of: versionAuthorizationScope) { _, _ in
             guard versionChoice.isPreparing || viewModel == nil else { return }
-            betterVersionCoordinator.cancel()
             versionChoice.cancel()
             handoffTask?.cancel()
             dismiss()
@@ -359,82 +320,6 @@ struct PlayerPresentation: View {
         )
     }
 
-    private func applyingDeferredResume(to request: PlayRequest) -> (PlayRequest, MediaItem?) {
-        guard let resumeStore = betterVersionResumeStore,
-              request.startPosition < BetterVersionResumeStore.minimumPositionSeconds,
-              let pendingPosition = resumeStore.pendingPosition(for: request.item)
-        else { return (request, nil) }
-        return (request.withStartPosition(pendingPosition), request.item)
-    }
-
-    private func beginBetterVersionDiscovery(for item: MediaItem, viewModel: PlayerViewModel) {
-        guard [.movie, .episode].contains(item.kind), !item.isYouTubeTrailer else {
-            betterVersionCoordinator.cancel()
-            betterVersionBridge.activeViewModel = nil
-            betterVersionBridge.onSelectPlayable = nil
-            viewModel.controls.betterVersions.isAvailable = false
-            return
-        }
-        betterVersionBridge.isPresented = isPresented
-        betterVersionBridge.activeViewModel = viewModel
-        betterVersionBridge.onSelectPlayable = { candidate, targetItem, accountID, versionID in
-            switchToBetterVersion(
-                candidate,
-                targetItem: targetItem,
-                accountID: accountID,
-                versionID: versionID
-            )
-        }
-        guard let startBetterVersionDiscovery else { return }
-        let bridge = betterVersionBridge
-        startBetterVersionDiscovery(
-            betterVersionCoordinator,
-            item,
-            viewModel,
-            { [weak bridge, weak viewModel] in
-                guard let bridge, let viewModel else { return false }
-                return bridge.isPresented && bridge.activeViewModel === viewModel
-            },
-            { [weak bridge, weak viewModel] candidate, targetItem, accountID, versionID in
-                guard let bridge, let viewModel,
-                      bridge.isPresented, bridge.activeViewModel === viewModel
-                else { return }
-                bridge.onSelectPlayable?(candidate, targetItem, accountID, versionID)
-            }
-        )
-    }
-
-    private func switchToBetterVersion(
-        _ candidate: BetterVersionCandidate,
-        targetItem: MediaItem,
-        accountID: String,
-        versionID: String?
-    ) {
-        guard let outgoing = viewModel, handoffTask == nil, isPresented else { return }
-        let continuation = outgoing.continuationForVersionChange()
-        var retargeted = targetItem.taggingSource(accountID)
-        retargeted = retargeted.selectingVersion(versionID)
-        retargeted.selectedSourceAccountID = accountID
-        retargeted.explicitSourceSelection = true
-        retargeted.explicitVersionSelection = versionID != nil
-        var seenSources = Set(retargeted.sources.map(\.id))
-        for source in activeRequest.item.sources
-        where (source.kind == nil || source.kind == retargeted.kind) && seenSources.insert(source.id).inserted {
-            retargeted.sources.append(source)
-        }
-        triedAccountIDs = []
-        replacePlayback(
-            with: PlayRequest(
-                item: retargeted,
-                startPosition: continuation.position,
-                versionPreferences: versionPreferences,
-                playlist: retargeted.sourceAccountID == activeRequest.playlist?.accountID
-                    ? activeRequest.playlist : nil
-            ),
-            continuation: continuation
-        )
-    }
-
     private func replacePlayback(
         with request: PlayRequest,
         preparesEpisodeHandoff: Bool = false,
@@ -443,9 +328,6 @@ struct PlayerPresentation: View {
         playlistIndex: Int? = nil
     ) {
         guard let outgoing = viewModel, handoffTask == nil, isPresented else { return }
-        betterVersionCoordinator.cancel()
-        betterVersionBridge.activeViewModel = nil
-        betterVersionBridge.onSelectPlayable = nil
         outgoing.controls.versions.options = []
         outgoing.controls.versions.onSelect = nil
         let incomingRequest = request
@@ -465,7 +347,6 @@ struct PlayerPresentation: View {
                    activeRequest.linkAuthorization?() != false, viewModel === outgoing,
                    outgoing.restoreUpNextAfterCancelledChoice() {
                     updateVersionMenu()
-                    beginBetterVersionDiscovery(for: activeRequest.item, viewModel: outgoing)
                     return
                 }
                 if isPresented { dismiss() }
@@ -476,9 +357,7 @@ struct PlayerPresentation: View {
                 showVersionChoiceFailure(error)
                 return
             }
-            let (request, consumedResumeItem) = continuation == nil
-                ? applyingDeferredResume(to: preparedReq)
-                : (preparedReq, nil)
+            let request = preparedReq
             let versionDone = Date()
             let prepared = preparesEpisodeHandoff
                 ? await outgoing.prepareEpisodeHandoff(to: request.item) : nil
@@ -532,15 +411,11 @@ struct PlayerPresentation: View {
                 showVersionChoiceFailure(error)
                 return
             }
-            if let consumedResumeItem {
-                betterVersionResumeStore?.consume(for: consumedResumeItem)
-            }
             if let playlistIndex { request.playlist?.advance(to: playlistIndex) }
             activeRequest = request
             viewModel = incoming
             handoffTask = nil
             updateVersionMenu()
-            beginBetterVersionDiscovery(for: request.item, viewModel: incoming)
         }
     }
 

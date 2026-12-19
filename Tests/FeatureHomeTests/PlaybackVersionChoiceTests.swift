@@ -863,55 +863,6 @@ final class PlaybackVersionChoiceTests: XCTestCase {
         XCTAssertNotEqual(selected.selectedVersionID, version.id)
         XCTAssertEqual(provider.itemCallCount(for: "extended"), 1)
     }
-
-    func testDeferredCrossSourceDiscoverySkipsSourceResolverAndRetainsCachedSources() async throws {
-        settings.settings.versionSelectionMode = .automatic
-        var primary = item()
-        primary.versions.removeLast()
-        let cachedNAS = MediaSourceRef(
-            accountID: "nas-main",
-            itemID: "nas-movie-4k",
-            kind: .movie,
-            versions: [.init(id: "nas-v-4k", width: 3840, height: 2160)]
-        )
-        let rejectedRef = MediaSourceRef(
-            accountID: "rejected-server",
-            itemID: "rejected-movie",
-            kind: .movie
-        )
-        primary.rejectedSourceIDs = [rejectedRef.id]
-
-        let provider = FakeMediaProvider(allItems: [primary])
-        let resolverGate = VersionInventoryGate()
-        let resolverCalls = ResolverInvocationCounter()
-
-        let selected = try await model.prepare(
-            primary,
-            provider: provider,
-            settings: settings,
-            preferences: preferences,
-            sourceResolver: { _ in
-                await resolverCalls.increment()
-                await resolverGate.wait()
-                return .init()
-            },
-            deferCrossSourceDiscovery: true,
-            cachedSources: [cachedNAS, rejectedRef]
-        )
-
-        let callCount = await resolverCalls.count
-        XCTAssertEqual(callCount, 0, "Deferred discovery must not invoke the slow sourceResolver.")
-        XCTAssertEqual(selected.id, primary.id)
-        XCTAssertTrue(selected.sources.contains { $0.id == cachedNAS.id })
-        XCTAssertFalse(selected.sources.contains { $0.id == rejectedRef.id })
-        XCTAssertNil(model.prompt)
-        XCTAssertFalse(model.isPreparing)
-    }
-}
-
-private actor ResolverInvocationCounter {
-    private(set) var count = 0
-    func increment() { count += 1 }
 }
 
 private actor VersionInventoryGate {

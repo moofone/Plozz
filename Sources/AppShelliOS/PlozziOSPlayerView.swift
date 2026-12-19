@@ -137,7 +137,6 @@ struct PlozziOSPlayerView: View {
     @State private var announcedSDRPlayer: UUID?
     @State private var playbackStatus = TransientStatusPresenter()
     @State private var versionChoice = PlaybackVersionChoiceModel()
-    @State private var betterVersionCoordinator = BetterVersionDiscoveryCoordinator()
     @State private var versionChoiceFailed = false
     @State private var versionChoiceFailureMessage: LocalizedStringResource = "Please try playing this video again."
     /// See the bisect note in `body`.
@@ -208,8 +207,6 @@ struct PlozziOSPlayerView: View {
         // The portrait pre-play list fades to black before the player rotates.
         .animation(orientation.isPlaybackActive ? nil : .easeInOut(duration: 0.2), value: versionChoice.prompt?.id)
         .overlay { loadingOverlay }
-        .overlay(alignment: .topTrailing) { betterVersionBannerOverlay }
-        .animation(.easeInOut(duration: 0.2), value: showsBetterVersionBanner)
         .statusBarHidden()
         .playerTouchLevelSession(isActive: viewModel?.externalPlaybackRouteName == nil)
         .overlay(alignment: .top) {
@@ -224,8 +221,6 @@ struct PlozziOSPlayerView: View {
             isPresented = false
             keyboardActions.clear()
             versionChoice.cancel()
-            betterVersionCoordinator.cancel()
-            betterVersionCoordinator = BetterVersionDiscoveryCoordinator()
             playbackStatus.dismiss()
             handoffTask?.cancel()
             handoffTask = nil
@@ -281,10 +276,9 @@ struct PlozziOSPlayerView: View {
                     if await openExternalPlayer(item: item) { return }
                     guard !Task.isCancelled, isPresented, isCurrentPlaybackSession else { return }
                     orientation.beginPlayback()
-                    let startPosition = consumeInitialStartPosition(for: item)
+                    let startPosition = request.startPosition
                     let created = makeViewModel(item: item, startPosition: startPosition)
                     viewModel = created
-                    startBetterVersionDiscovery(for: item, viewModel: created)
                     PlozziOSScreenshotSeed.freezeIfRequested(created)
                 }
                 return
@@ -301,10 +295,9 @@ struct PlozziOSPlayerView: View {
                     ) { return }
                     guard !Task.isCancelled, isPresented, isCurrentPlaybackSession else { return }
                     orientation.beginPlayback()
-                    let startPosition = consumeInitialStartPosition(for: item)
+                    let startPosition = request.startPosition
                     let created = makeViewModel(item: item, startPosition: startPosition)
                     viewModel = created
-                    startBetterVersionDiscovery(for: item, viewModel: created)
                     PlozziOSScreenshotSeed.freezeIfRequested(created)
                 } else if streamingConnection != connection {
                     streamingConnection = connection
@@ -314,7 +307,6 @@ struct PlozziOSPlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: HomeViewPlaybackHandoff.requested)) { _ in
             handoffTask?.cancel()
-            betterVersionCoordinator.cancel()
             if let viewModel {
                 viewModel.yieldToHomeView()
             } else {
@@ -383,7 +375,6 @@ struct PlozziOSPlayerView: View {
                     handoffTask = nil
                     return
                 }
-                betterVersionCoordinator.cancel()
                 await outgoing.stop(advancingTo: candidate)
                 guard !Task.isCancelled, isPresented, viewModel === outgoing,
                       isCurrentPlaybackSession else {
@@ -405,7 +396,6 @@ struct PlozziOSPlayerView: View {
                 activeItem = next
                 playerIdentity = UUID()
                 handoffTask = nil
-                startBetterVersionDiscovery(for: next, viewModel: incoming)
             }
         }
         // A title picked in the player's Continue Watching tab.
@@ -439,7 +429,6 @@ struct PlozziOSPlayerView: View {
                     showVersionChoiceFailure(error)
                     return
                 }
-                betterVersionCoordinator.cancel()
                 await outgoing.stop()
                 guard !Task.isCancelled, isPresented, viewModel === outgoing,
                       isCurrentPlaybackSession else {
@@ -457,7 +446,6 @@ struct PlozziOSPlayerView: View {
                 activeItem = next
                 playerIdentity = UUID()
                 handoffTask = nil
-                startBetterVersionDiscovery(for: next, viewModel: incoming)
             }
         }
         .onChange(of: viewModel?.pendingPlaylistSelection?.index) { _, index in
@@ -487,7 +475,6 @@ struct PlozziOSPlayerView: View {
                     handoffTask = nil
                     return
                 }
-                betterVersionCoordinator.cancel()
                 await outgoing.stop()
                 guard !Task.isCancelled, isPresented, viewModel === outgoing,
                       isCurrentPlaybackSession else {
@@ -500,7 +487,6 @@ struct PlozziOSPlayerView: View {
                 activeItem = selected
                 playerIdentity = UUID()
                 handoffTask = nil
-                startBetterVersionDiscovery(for: selected, viewModel: incoming)
             }
         }
     }
@@ -510,30 +496,6 @@ struct PlozziOSPlayerView: View {
             && !presentsStreamingQuality && !presentsVersions
             && versionChoice.prompt == nil && !versionChoiceFailed
             && viewModel?.controls.diagnosticsEnabled != true
-            && viewModel?.controls.betterVersions.isDialogPresented != true
-    }
-
-    private var showsBetterVersionBanner: Bool {
-        guard let viewModel, versionChoice.prompt == nil else { return false }
-        return viewModel.phase == .ready
-            && !viewModel.showBringUpSpinner
-            && viewModel.controls.betterVersions.isPromptVisible
-            && !viewModel.controls.controlBarVisible
-            && !viewModel.controls.betterVersions.isDialogPresented
-    }
-
-    @ViewBuilder
-    private var betterVersionBannerOverlay: some View {
-        if let viewModel, showsBetterVersionBanner {
-            BetterVersionCountdownBanner(
-                model: viewModel.controls.betterVersions,
-                onPlayPause: { viewModel.togglePlayPause() }
-            )
-            .padding(.top, PlozzTheme.Spacing.large)
-            .padding(.trailing, PlozzTheme.Spacing.large)
-            .padding(.leading, PlozzTheme.Spacing.large)
-            .transition(.move(edge: .top).combined(with: .opacity))
-        }
     }
 
     @ViewBuilder private var loadingOverlay: some View {
@@ -607,8 +569,6 @@ struct PlozziOSPlayerView: View {
                 in: model.accountsProviders.resolvedActiveAccounts,
                 identitySources: { snapshot.sourceRefs(for: $0) }
             ),
-            deferCrossSourceDiscovery: model.settings.playback.settings.betterVersions.defersPrePlayCrossSourceDiscovery,
-            cachedSources: snapshot.sourceRefs(for: item),
             isCurrent: { isPresented && model.isCurrentPlaybackSession(session) }
         )
         try Task.checkCancellation()
@@ -674,7 +634,6 @@ struct PlozziOSPlayerView: View {
                 version, forTitle: DetailPlaybackSelection.versionPreferenceKey(for: versionItem)
             )
         }
-        betterVersionCoordinator.cancel()
         handoffTask = Task { @MainActor in
             await outgoing.stop()
             guard !Task.isCancelled, isPresented, isCurrentPlaybackSession else {
@@ -688,137 +647,6 @@ struct PlozziOSPlayerView: View {
             viewModel = incoming
             playerIdentity = UUID()
             handoffTask = nil
-            startBetterVersionDiscovery(for: incomingItem, viewModel: incoming)
-        }
-    }
-
-    private func consumeInitialStartPosition(for preparedItem: MediaItem) -> TimeInterval {
-        var startPosition = request.startPosition
-        if startPosition < BetterVersionResumeStore.minimumPositionSeconds,
-           let saved = appModel.settings.betterVersionResumeStore.pendingPosition(for: preparedItem) {
-            startPosition = saved
-            appModel.settings.betterVersionResumeStore.consume(for: preparedItem)
-        }
-        return startPosition
-    }
-
-    private func startBetterVersionDiscovery(for item: MediaItem, viewModel: PlayerViewModel) {
-        guard [.movie, .episode].contains(item.kind),
-              !item.isTrailer,
-              item.youTubeTrailerVideoID == nil,
-              !appModel.isOfflineMode else {
-            betterVersionCoordinator.cancel()
-            viewModel.controls.betterVersions.reset()
-            return
-        }
-        let preferences = appModel.settings.playback.settings.betterVersions
-        let accounts = appModel.accountsProviders
-        let expectedSignInGeneration = accounts.activeSignInGeneration
-        let status = playbackStatus
-        let dependencies = BetterVersionRuntimeFactory.makeDependencies(
-            item: item,
-            accounts: accounts,
-            identitySources: appModel.identityIndex.identitySourcesProvider,
-            seer: appModel.seerService,
-            resumeStore: appModel.settings.betterVersionResumeStore,
-            sampleCurrentQuality: { [weak viewModel] in
-                guard let viewModel else { return PlaybackQualitySnapshot.from(item: item) }
-                let liveItem = PlayerVersionSelection.item(
-                    opened: item,
-                    resolved: viewModel.currentPlaybackItem
-                )
-                let activeMediaSourceID = viewModel.currentMediaSourceID ?? liveItem.selectedVersionID
-                let selectedVersion = PlayerVersionSelection.versions(for: liveItem).first {
-                    PlayerVersionSelection.isSelected(
-                        $0,
-                        item: liveItem,
-                        mediaSourceID: activeMediaSourceID
-                    )
-                } ?? liveItem.versions.first { version in
-                    if let activeMediaSourceID {
-                        return version.id == activeMediaSourceID
-                            || version.playbackMediaSourceID == activeMediaSourceID
-                    }
-                    return version.isDefault
-                }
-                return viewModel.livePlaybackQualitySnapshot(
-                    for: liveItem,
-                    version: selectedVersion
-                )
-            },
-            currentPlaybackPosition: { [weak viewModel] in
-                guard let viewModel else { return (0, nil) }
-                let duration = viewModel.controls.duration
-                return (
-                    position: viewModel.controls.currentSeconds,
-                    duration: (duration.isFinite && duration > 0) ? duration : nil
-                )
-            },
-            capabilities: { MediaCapabilities.detected() },
-            isSessionCurrent: { [weak viewModel] in
-                guard let viewModel else { return false }
-                return isPresented
-                    && isCurrentPlaybackSession
-                    && accounts.activeSignInGeneration == expectedSignInGeneration
-                    && self.viewModel === viewModel
-            },
-            onSelectPlayable: { _, targetItem, accountID, versionID in
-                switchToBetterVersion(targetItem: targetItem, accountID: accountID, versionID: versionID)
-            },
-            onFeedback: { icon, text in
-                status.present(icon: icon, text: text)
-            }
-        )
-        betterVersionCoordinator.start(
-            for: item,
-            preferences: preferences,
-            model: viewModel.controls.betterVersions,
-            dependencies: dependencies
-        )
-    }
-
-    private func switchToBetterVersion(
-        targetItem: MediaItem,
-        accountID: String,
-        versionID: String?
-    ) {
-        guard let outgoing = viewModel, handoffTask == nil else { return }
-        guard let nextProvider = appModel.accountsProviders.provider(forAccountID: accountID) else {
-            playbackStatus.present(icon: "exclamationmark.circle", text: "Server unavailable")
-            return
-        }
-        let continuation = outgoing.continuationForVersionChange()
-        var retargeted = targetItem
-        retargeted.sourceAccountID = accountID
-        retargeted.selectedVersionID = versionID
-        retargeted.explicitSourceSelection = true
-        if versionID != nil {
-            retargeted.explicitVersionSelection = true
-        }
-        betterVersionCoordinator.cancel()
-        handoffTask = Task { @MainActor in
-            await outgoing.stop()
-            guard !Task.isCancelled, isPresented, viewModel === outgoing,
-                  isCurrentPlaybackSession else {
-                handoffTask = nil
-                return
-            }
-            switchedProvider = nextProvider
-            let incoming = makeViewModel(
-                item: retargeted,
-                startPosition: continuation.position,
-                continuation: continuation
-            )
-            guard !Task.isCancelled, isPresented else {
-                await incoming.stop()
-                handoffTask = nil
-                return
-            }
-            activeItem = retargeted
-            viewModel = incoming
-            playerIdentity = UUID()
-            handoffTask = nil
-            startBetterVersionDiscovery(for: retargeted, viewModel: incoming)
         }
     }
 

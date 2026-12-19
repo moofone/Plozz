@@ -485,7 +485,6 @@ public final class PlayerControlsModel {
 
     // MARK: Track menus
     public let versions = PlayerVersionMenuModel()
-    public let betterVersions = PlayerBetterVersionModel()
     public let videoZoom = PlayerVideoZoomModel()
     public var circadian: NightShiftSettingsModel?
     public var audioOptions: [PlayerTrackOption] = []
