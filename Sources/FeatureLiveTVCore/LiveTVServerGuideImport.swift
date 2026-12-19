@@ -12,6 +12,99 @@ extension LiveTVPrototypeImportModel {
         Date(timeIntervalSince1970: floor(date.timeIntervalSince1970 / 1_800) * 1_800)
     }
 
+    /// Publishes already-saved local guide listings immediately without touching the network
+    /// or marking uncovered channels as empty, so scrolling stays populated even when a
+    /// background refresh or per-channel gap-fill is in progress.
+    public func preloadCachedServerGuides(
+        channelIDs: [String], from: Date, to: Date, into model: LiveTVPrototypeModel
+    ) async {
+        var seen = Set<String>()
+        let requestedIDs = channelIDs.filter { seen.insert($0).inserted && serverChannelReferences[$0] != nil }
+        guard !requestedIDs.isEmpty else { return }
+        let duration = to.timeIntervalSince(from)
+        guard from.timeIntervalSince1970.isFinite, to.timeIntervalSince1970.isFinite, duration > 0,
+              duration <= Self.maximumServerGuideRequestDuration * Double(Self.maximumServerGuideWindows) else {
+            return
+        }
+        let request = serverRevision
+        for source in configuration.servers where source.isEnabled {
+            guard request == serverRevision, !Task.isCancelled else { return }
+            let globalIDs = requestedIDs.filter {
+                serverChannelReferences[$0]?.sourceID == source.id
+                    && serverChannelReferences[$0]?.accountID == source.accountID
+            }
+            guard !globalIDs.isEmpty, cachedServerCatalogs[source.id] != nil,
+                  serverSources.first(where: { $0.id == source.id })?.availability?.supportsGuide == true
+            else { continue }
+            guard let context = authorizedContext(for: source),
+                  cachedServerCatalogs[source.id]?.authorizationID == context.authorizationID,
+                  cachedServerCatalogs[source.id]?.kind == context.kind else { continue }
+            let sourceRevision = serverSourceRevisions[source.id, default: 0]
+            var start = from
+            while start < to {
+                guard currentServerRequest(source, request: request, sourceRevision: sourceRevision),
+                      !Task.isCancelled else { return }
+                let end = min(to, start.addingTimeInterval(Self.maximumServerGuideRequestDuration))
+                guard end > start else { return }
+                let chunkStart = start
+                start = end
+                let missingIDs = globalIDs.filter {
+                    switch serverGuideState(channelID: $0, from: chunkStart, to: end) {
+                    case .noListings: return false
+                    case .loading:
+                        return !serverGuideCoveragePhases(channelID: $0, from: chunkStart, to: end)
+                            .allSatisfy { $0 == .loaded }
+                    default: return true
+                    }
+                }
+                for offset in stride(from: 0, to: missingIDs.count, by: Self.maximumServerGuideChannelsPerRequest) {
+                    guard currentServerRequest(source, request: request, sourceRevision: sourceRevision),
+                          !Task.isCancelled else { return }
+                    let batch = Array(missingIDs[offset..<min(
+                        missingIDs.count, offset + Self.maximumServerGuideChannelsPerRequest
+                    )])
+                    let nativeIDs = batch.compactMap { serverChannelReferences[$0]?.channelID }
+                    guard nativeIDs.count == batch.count else { continue }
+                    guard let nativePrograms = try? await context.provider.cachedLiveTVGuide(
+                        channelIDs: nativeIDs, from: chunkStart, to: end
+                    ), !nativePrograms.isEmpty else { continue }
+                    // Publishing re-renders the page (about a frame's work): never on a moving frame. Saved listings
+                    // still show the moment the glide stops, without the quiet period network loads wait for.
+                    await guideMotion.waitUntilStopped()
+                    guard !Task.isCancelled,
+                          acceptServerResult(
+                            source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                          ),
+                          var catalog = cachedServerCatalogs[source.id] else { return }
+                    let requested = Set(batch)
+                    guard let programs = try? catalog.mapPrograms(nativePrograms, source: source).filter({
+                        requested.contains($0.channelID) && $0.end > chunkStart && $0.start < end
+                    }), !programs.isEmpty else { continue }
+                    let covered = Set(programs.map(\.channelID))
+                    var merged = Dictionary(uniqueKeysWithValues: catalog.programs.filter {
+                        !covered.contains($0.channelID) || $0.end <= chunkStart || $0.start >= end
+                    }.map { ($0.id, $0) })
+                    for program in programs { merged[program.id] = program }
+                    let previous = cachedServerCatalogs[source.id]
+                    let nextPrograms = merged.values.sorted {
+                        $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start
+                    }
+                    let pendingChanged = !catalog.pendingGuideChannelIDs.isDisjoint(with: covered)
+                    guard nextPrograms != catalog.programs || pendingChanged else { continue }
+                    catalog.programs = nextPrograms
+                    catalog.pendingGuideChannelIDs.subtract(covered)
+                    cachedServerCatalogs[source.id] = catalog
+                    do {
+                        try validateCacheBudget()
+                        try publishPlaylists(into: model)
+                    } catch {
+                        cachedServerCatalogs[source.id] = previous
+                    }
+                }
+            }
+        }
+    }
+
     /// Fills only the requested native channel/window coverage. Set force for an explicit refresh.
     public func reloadServerGuides(
         channelIDs: [String], from: Date, to: Date, into model: LiveTVPrototypeModel, force: Bool = false
@@ -99,17 +192,13 @@ extension LiveTVPrototypeImportModel {
                         sourceID: source.id, channelIDs: batch, from: chunkStart, to: end
                     )
                     do {
+                        openTrace("guide.providerReadBegin")
                         let nativePrograms: [ServerLiveTVProgramme]
                         var partialFailure: LiveTVServerImportError?
                         do {
                             nativePrograms = try await context.provider.liveTVGuide(
                                 channelIDs: nativeIDs, from: chunkStart, to: end
-                            ) { @MainActor rows in
-                                _ = try self.publishGuideRows(
-                                    rows, mode: .preview, window: window, source: source, context: context,
-                                    request: request, sourceRevision: sourceRevision, into: model
-                                )
-                            }
+                            )
                         } catch let partial as ServerLiveTVPartialGuideError {
                             let failure = LiveTVServerImportError.sanitizedGuide(partial.failure)
                             guard !isCancellation(partial.failure), failure != .permissionDenied,
@@ -117,18 +206,52 @@ extension LiveTVPrototypeImportModel {
                             nativePrograms = partial.programmes
                             partialFailure = failure
                         }
-                        let count = try publishGuideRows(
-                            nativePrograms, mode: partialFailure == nil ? .complete : .partial, window: window,
-                            source: source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                        openTrace("guide.providerReadDone")
+                        // Publishing re-renders the page; hold it while the guide is moving so it never costs a frame.
+                        await guideMotion.waitUntilStill()
+                        try Task.checkCancellation()
+                        guard activeServerGuideRequests.contains(window.id) else { return .cancelled }
+                        guard acceptServerResult(
+                            source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                        ) else { return .cancelled }
+                        guard var catalog = cachedServerCatalogs[source.id] else { return .cancelled }
+                        let requested = Set(batch)
+                        let programs = try catalog.mapPrograms(nativePrograms, source: source).filter {
+                            requested.contains($0.channelID) && $0.end > chunkStart && $0.start < end
+                        }
+                        // Partial results replace only channels with new listings; failures
+                        // must not erase saved listings or claim empty coverage elsewhere.
+                        let replaced = partialFailure == nil ? requested : Set(programs.map(\.channelID))
+                        let previous = cachedServerCatalogs[source.id]
+                        let mergedPrograms = LiveTVPrototypeProgram.mergingGuide(
+                            catalog.programs, incoming: programs, replacing: replaced, from: chunkStart, to: end
                         )
+                        if let mergedPrograms { catalog.programs = mergedPrograms }
+                        catalog.pendingGuideChannelIDs.subtract(replaced)
+                        cachedServerCatalogs[source.id] = catalog
+                        // Republishing rebuilds the whole catalog (and every view reading it), so
+                        // skip it when this window brought nothing new: say, a channel without
+                        // listings, or the lookback refetched for each preview. Coverage state
+                        // is published separately through `serverGuideWindows`.
+                        if mergedPrograms != nil
+                            || previous?.pendingGuideChannelIDs != catalog.pendingGuideChannelIDs {
+                            do {
+                                try validateCacheBudget()
+                                try publishPlaylists(into: model)
+                            } catch {
+                                cachedServerCatalogs[source.id] = previous
+                                throw LiveTVServerImportError.invalidGuide
+                            }
+                        }
+                        openTrace("guide.published")
                         if let partialFailure {
                             result = .failed
                             finishServerGuideWindow(window.id, phase: .failed, failure: partialFailure)
                         } else {
-                            finishServerGuideWindow(window.id, phase: .loaded, isEmpty: count == 0)
+                            finishServerGuideWindow(window.id, phase: .loaded, isEmpty: programs.isEmpty)
                         }
                         updateServerStatus(source.id) {
-                            $0.programCount = cachedServerCatalogs[source.id]?.programs.count ?? 0
+                            $0.programCount = catalog.programs.count
                             if partialFailure == nil { $0.lastGuideRefresh = Date() }
                         }
                     } catch {
@@ -137,17 +260,19 @@ extension LiveTVPrototypeImportModel {
                             finishServerGuideWindow(window.id, phase: .idle)
                             return .cancelled
                         }
-                        guard acceptServerResult(
-                            source, context: context, request: request, sourceRevision: sourceRevision, into: model
-                        ) else { return .cancelled }
                         if isCancellation(error) {
+                            // A move that changes the request cancels this fetch; clearing its loading state
+                            // re-renders the rows, so that waits for the guide to pause too.
+                            await guideMotion.waitUntilStill()
                             finishServerGuideWindow(window.id, phase: .idle)
                             return .cancelled
                         }
+                        guard acceptServerResult(
+                            source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                        ) else { return .cancelled }
                         let failure = LiveTVServerImportError.sanitizedGuide(error)
                         result = .failed
-                        let accessDenied = failure == .permissionDenied || failure == .subscriptionRequired
-                        if accessDenied {
+                        if failure == .permissionDenied {
                             cachedServerCatalogs[source.id]?.programs = []
                             cachedServerCatalogs[source.id]?.pendingGuideChannelIDs = []
                             try? publishPlaylists(into: model)
@@ -159,58 +284,43 @@ extension LiveTVPrototypeImportModel {
                         updateServerStatus(source.id) {
                             $0.programCount = cachedServerCatalogs[source.id]?.programs.count ?? 0
                         }
-                        if accessDenied { return .failed }
+                        if failure == .permissionDenied { return .failed }
                     }
                 }
             }
         }
+        captureServerGuideSnapshot(now: from)
         return result
     }
 
-    private enum GuideRowMode { case preview, partial, complete }
-
-    private func publishGuideRows(
-        _ rows: [ServerLiveTVProgramme], mode: GuideRowMode, window: LiveTVServerGuideWindowStatus,
-        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider,
-        request: Int, sourceRevision: Int, into model: LiveTVPrototypeModel
-    ) throws -> Int {
-        try Task.checkCancellation()
-        guard activeServerGuideRequests.contains(window.id),
-              acceptServerResult(source, context: context, request: request, sourceRevision: sourceRevision, into: model),
-              var catalog = cachedServerCatalogs[source.id] else { throw CancellationError() }
-        var requested = Set(window.channelIDs)
-        if mode == .preview {
-            // Fill blank channels only. A preview must not erase existing listings
-            // or mark the in-flight window (including omitted channels) complete.
-            for row in catalog.programs where row.end > window.from && row.start < window.to {
-                requested.remove(row.channelID)
+    /// DEBUG, only with `-PlozzLiveTVMetadataAudit`: writes `guide.jsonl` from the provider's saved guide (its stations and the
+    /// 48 hours from `now`), off the main actor and after the list is published, whatever was requested for the screen. A provider
+    /// with no saved guide falls back to the listings held in memory. Called after a server reload and after saved lists load.
+    func captureServerGuideSnapshot(now: Date) {
+        guard let directory = LiveTVGuideSnapshotWriter.launchDirectory(),
+              LiveTVGuideSnapshotWriter.beginCapture() else { return }
+        let providers = configuration.servers.filter(\.isEnabled).compactMap { authorizedContext(for: $0)?.provider }
+        let held = cachedServerCatalogs.values.flatMap(\.programs)
+        let channels = cachedServerCatalogs.values.flatMap(\.channels)
+        let references = serverChannelReferences
+        let lineupIsComplete = !cachedServerCatalogs.values.contains(where: \.isProvisional)
+        Task.detached(priority: .utility) {
+            defer { LiveTVGuideSnapshotWriter.endCapture() }
+            for provider in providers {
+                guard let records = await LiveTVGuideSnapshotWriter.captureGuide(from: provider, now: now, directory: directory)
+                else { continue }
+                let extraRecords = try? await provider.liveTVExtraGuideSnapshotRecords(
+                    from: now, to: now.addingTimeInterval(LiveTVGuideSnapshot.guideWindow)
+                )
+                if let line = LiveTVGuideCoverage.logLine(channels: channels, records: records, extraRecords: extraRecords) {
+                    LiveTVDiagnosticLog.notice(line)
+                }
+                await LiveTVEPGProbe.run(
+                    provider: provider, channels: channels, lineupIsComplete: lineupIsComplete, records: records, references: references)
+                return
             }
+            LiveTVGuideSnapshotWriter.writeGuide(guideChannels: [:], programmes: held, now: now, directory: directory)
         }
-        let programs = try catalog.mapPrograms(rows, source: source).filter {
-            requested.contains($0.channelID) && $0.end > window.from && $0.start < window.to
-        }
-        if mode == .preview, programs.isEmpty { return 0 }
-        let replaced = mode == .complete ? requested : Set(programs.map(\.channelID))
-        var merged = Dictionary(uniqueKeysWithValues: catalog.programs.filter {
-            !replaced.contains($0.channelID) || $0.end <= window.from || $0.start >= window.to
-        }.map { ($0.id, $0) })
-        for program in programs { merged[program.id] = program }
-        let previous = cachedServerCatalogs[source.id]
-        catalog.programs = merged.values.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
-        if mode != .preview { catalog.pendingGuideChannelIDs.subtract(replaced) }
-        cachedServerCatalogs[source.id] = catalog
-        do {
-            try validateCacheBudget()
-            try publishPlaylists(into: model)
-        } catch {
-            if activeServerGuideRequests.contains(window.id),
-               acceptServerResult(source, context: context, request: request, sourceRevision: sourceRevision, into: model) {
-                cachedServerCatalogs[source.id] = previous
-            }
-            if isCancellation(error) { throw error }
-            throw LiveTVServerImportError.invalidGuide
-        }
-        return programs.count
     }
 
     /// Loaded empty coverage is distinct from a channel/window which has never been requested.
@@ -220,8 +330,7 @@ extension LiveTVPrototypeImportModel {
         }
         guard let reference = serverChannelReferences[channelID],
               let status = serverSources.first(where: { $0.id == reference.sourceID }) else { return .unrequested }
-        if status.failure != nil || status.guideFailure == .permissionDenied
-            || status.guideFailure == .subscriptionRequired { return .failed }
+        if status.failure != nil || status.guideFailure == .permissionDenied { return .failed }
         if status.availability?.supportsGuide == false { return .disabled }
         var state = LiveTVGuideGapState.noListings
         for phase in serverGuideCoveragePhases(channelID: channelID, from: from, to: to) {

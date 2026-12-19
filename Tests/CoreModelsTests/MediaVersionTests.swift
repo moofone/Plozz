@@ -258,7 +258,7 @@ final class MediaVersionTests: XCTestCase {
             (.init(id: "dtsx-channels", audioCodec: "dts", audioChannels: 8, audioProfile: "DTS:X"),
              [MediaBadge("DTS", style: .dts, detail: "7.1"), MediaBadge("DTS:X", style: .dts)]),
             (.init(id: "dts", audioCodec: "dts", audioChannels: 8, audioProfile: "DTS-HD MA"),
-             [MediaBadge("DTS-HD", style: .dts, detail: "MA 7.1")]),
+             [MediaBadge("DTS-HD MA", style: .dts, detail: "7.1")]),
             (.init(id: "aac", audioCodec: "aac", audioChannels: 6),
              [MediaBadge("AAC", style: .audio, detail: "5.1")]),
             (.init(id: "channels", audioChannels: 6), [MediaBadge("5.1", style: .audio)])

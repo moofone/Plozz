@@ -712,7 +712,7 @@ final class MediaRowEpisodeEntryHostedTests: XCTestCase {
             system.updateFocusIfNeeded()
             await waitUntil { model.events.contains("episode-0") }
             XCTAssertFalse(host.heroIsFocused)
-            XCTAssertNotNil(system.focusedItem)
+            let episode = try XCTUnwrap(system.focusedItem)
             let rowFrame = host.row.view.convert(host.row.view.bounds, to: window)
             let insetEdge = rowFrame.minX + host.row.view.safeAreaInsets.left
             let y = Int(rowFrame.minY + EpisodeColumnCard.artworkSize.height / 2)
@@ -728,10 +728,8 @@ final class MediaRowEpisodeEntryHostedTests: XCTestCase {
             system.updateFocusIfNeeded()
             await waitUntil { host.heroIsFocused }
             let scroll = try XCTUnwrap(horizontalScroll(in: host.row.view))
-            scroll.setContentOffset(
-                CGPoint(x: scroll.contentOffset.x + 240, y: scroll.contentOffset.y),
-                animated: false
-            )
+            let targetOffset = scroll.contentOffset.x + 240
+            scroll.setContentOffset(CGPoint(x: targetOffset, y: scroll.contentOffset.y), animated: false)
             try await assertRedPixel(
                 in: window, x: 2, y: y,
                 message: "A scrolling \(style) episode must remain visible up to the physical screen edge."
@@ -739,13 +737,33 @@ final class MediaRowEpisodeEntryHostedTests: XCTestCase {
             capture(window, system: system, name: "episode-at-screen-edge-\(style)")
 
             let offset = scroll.contentOffset
+            XCTAssertEqual(offset.x, targetOffset, accuracy: 0.5)
             let unobscured = screenshot(window)
+            // Measure the card on screen, not the lazy stack's estimated offscreen extent.
+            let card = try XCTUnwrap(frame(episode, in: window))
+            XCTAssertGreaterThan(card.width, 0)
             model.navigationInset = 64
             try await assertRedPixel(
                 in: window, x: Int(insetEdge) + 2, y: y, present: false,
                 message: "The visible sidebar must dim scrolling \(style) artwork under its icons."
             )
-            let underSidebar = screenshot(window)
+            // A card fading in can also satisfy the negative red probe. Wait
+            // for its unmasked edge to recover before measuring the same frame.
+            let opaqueX = Int(insetEdge) + 64
+            let baseline = Int(try pixel(unobscured, x: opaqueX, y: y)[0])
+            let deadline = ContinuousClock.now + .seconds(3)
+            var underSidebar = screenshot(window)
+            while abs(Int(try pixel(underSidebar, x: opaqueX, y: y)[0]) - baseline) > 3,
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(30))
+                underSidebar = screenshot(window)
+            }
+            // Check the masked layout itself, not just the round trip: a moving
+            // slot can put the gap between episodes inside the feather samples.
+            let maskedCard = try XCTUnwrap(frame(episode, in: window))
+            XCTAssertEqual(maskedCard.width, card.width, accuracy: 0.5)
+            XCTAssertEqual(maskedCard.minX, card.minX, accuracy: 0.5)
+            XCTAssertEqual(scroll.contentOffset.x, offset.x, accuracy: 0.5)
             for x in [2, Int(insetEdge) + 2] {
                 let original = try pixel(unobscured, x: x, y: y)
                 let faint = try pixel(underSidebar, x: x, y: y)

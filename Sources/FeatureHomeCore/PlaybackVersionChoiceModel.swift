@@ -63,6 +63,35 @@ public final class PlaybackVersionChoiceModel {
         }
     }
 
+    /// The selected server has already returned an authoritative inventory. Give
+    /// optional discovery one budget across all servers and query variants. A task
+    /// group would still wait for a provider that ignores cancellation on exit.
+    private nonisolated static func discoverSources(
+        for item: MediaItem,
+        using resolve: @escaping @Sendable (MediaItem) async -> CrossServerSourceResolution
+    ) async -> CrossServerSourceResolution {
+        let (results, continuation) = AsyncStream<CrossServerSourceResolution>.makeStream()
+        let lookup = Task {
+            guard !Task.isCancelled else { return }
+            continuation.yield(await resolve(item))
+        }
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            continuation.finish()
+        }
+        defer {
+            continuation.finish()
+            deadline.cancel()
+            lookup.cancel()
+        }
+        var iterator = results.makeAsyncIterator()
+        if let result = await iterator.next() { return result }
+        if !Task.isCancelled {
+            PlozzLog.playback.info("Source discovery timed out; using the available playback inventory.")
+        }
+        return .init()
+    }
+
     public func prepare(
         _ opened: MediaItem,
         provider: any MediaProvider,
@@ -70,6 +99,8 @@ public final class PlaybackVersionChoiceModel {
         preferences: any VersionPreferenceStoring,
         offlineResolver: (any OfflinePlaybackResolving)? = nil,
         sourceResolver: (@Sendable (MediaItem) async -> CrossServerSourceResolution)? = nil,
+        deferCrossSourceDiscovery: Bool = false,
+        cachedSources: [MediaSourceRef] = [],
         capabilities: MediaCapabilities = .detected(),
         isCurrent: @escaping () -> Bool = { true }
     ) async throws -> MediaItem {
@@ -113,13 +144,22 @@ public final class PlaybackVersionChoiceModel {
             }
             if item.seriesID == nil { item.seriesID = resolved.seriesID }
             var discoveryTook = "none"
-            if let sourceResolver {
+            if deferCrossSourceDiscovery {
+                discoveryTook = "deferred"
+                let rejected = item.rejectedSourceIDs
+                item.sources.removeAll { rejected.contains($0.id) }
+                var known = Set(item.sources.map(\.id))
+                for source in cachedSources
+                where !rejected.contains(source.id) && known.insert(source.id).inserted {
+                    item.sources.append(source)
+                }
+            } else if let sourceResolver {
                 var discoveryItem = resolved
                 discoveryItem.sourceAccountID = item.sourceAccountID
                 discoveryItem.sources = item.sources
                 discoveryItem.rejectedSourceIDs.formUnion(item.rejectedSourceIDs)
                 let discoveryStart = Date()
-                let discovery = await sourceResolver(discoveryItem)
+                let discovery = await Self.discoverSources(for: discoveryItem, using: sourceResolver)
                 discoveryTook = HandoffDiagnostics.ms(discoveryStart)
                 try Task.checkCancellation()
                 guard owner == id, isCurrent() else { throw CancellationError() }

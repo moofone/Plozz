@@ -142,6 +142,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         return sourceRange(for: engine.sourceVideoFormat)
     }
 
+    public var decodedVideoHeight: Int? {
+        if let size = engine.softwareDisplaySize ?? engine.currentAVPlayer?.currentItem?.presentationSize,
+           size.height.isFinite, size.height > 0 {
+            return Int(size.height.rounded())
+        }
+        return engine.sourceVideoHeight > 0 ? Int(engine.sourceVideoHeight) : nil
+    }
+
     public var videoAspectRatio: Double? {
         if let size = engine.softwareDisplaySize ?? engine.currentAVPlayer?.currentItem?.presentationSize,
            size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 {
@@ -189,6 +197,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     }
     public var bufferedPosition: TimeInterval { engine.clock.bufferedPosition }
     public private(set) var liveStartupBuffer: LivePlaybackBuffer = .default
+    /// The cushion requested for this load: an explicit choice, else the adaptive step for Automatic.
+    public private(set) var liveStartupCushionSeconds: TimeInterval?
 
     public var liveSnapshot: LiveChannelEngineSnapshot {
         let phase: LiveChannelEnginePhase
@@ -344,7 +354,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             audioChannels: active?.channels,
             audioIsAtmos: active?.profile?.localizedCaseInsensitiveContains("atmos") == true,
             audioDecoder: engine.activeAudioDecoder,
-            activeAudioTrack: engine.videoRoute == .remoteBypass ? nil : active
+            activeAudioTrack: engine.videoRoute == .remoteBypass ? nil : active,
+            videoFrameRate: engine.sourceVideoFrameRate.flatMap { $0 > 0 ? $0 : nil }
         )
     }
 
@@ -503,6 +514,9 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     private let readAheadPreference: @MainActor () -> PlaybackReadAhead
     private let liveBufferPreference: @MainActor () -> LivePlaybackBuffer
     private let usesSystemLiveVideoPresentation: Bool
+    /// Cushion learned from earlier stalls; consulted only while the preference is Automatic.
+    private let liveAdaptiveCushion: @MainActor () -> TimeInterval?
+    private let liveDVRWindowPreference: @MainActor () -> TimeInterval?
     private let losslessAudioPreference: @MainActor () -> Bool
     private let videoUpscalingPreference: @MainActor () -> VideoUpscaling
     private let boostState: PlaybackVolumeBoost
@@ -558,6 +572,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         usesSystemLiveVideoPresentation: Bool = false,
         readAheadPreference: @escaping @MainActor () -> PlaybackReadAhead = { .default },
         liveBufferPreference: @escaping @MainActor () -> LivePlaybackBuffer = { .default },
+        liveAdaptiveCushion: @escaping @MainActor () -> TimeInterval? = { nil },
+        liveDVRWindowPreference: @escaping @MainActor () -> TimeInterval? = { nil },
         losslessAudioPreference: @escaping @MainActor () -> Bool = { LosslessAudioSettingsStore().load() },
         videoUpscalingPreference: @escaping @MainActor () -> VideoUpscaling = { .off },
         playbackPreferences: PlaybackPreferencesStore? = nil
@@ -573,6 +589,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         self.readAheadPreference = readAheadPreference
         self.liveBufferPreference = liveBufferPreference
         self.usesSystemLiveVideoPresentation = usesSystemLiveVideoPresentation
+        self.liveAdaptiveCushion = liveAdaptiveCushion
+        self.liveDVRWindowPreference = liveDVRWindowPreference
         self.losslessAudioPreference = losslessAudioPreference
         self.videoUpscalingPreference = videoUpscalingPreference
         self.boostState = PlaybackVolumeBoost(preferences: playbackPreferences)
@@ -1485,6 +1503,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         options.progressiveSegmentDelivery = false
         // Plozz displays server thumbnails or extracts a frame on demand; it never uses the idle preview cache.
         options.generatesBackgroundScrubPreviews = false
+        // The fork supports wider A/V offsets than upstream's progressive VOD path was tested with.
+        options.progressiveSegmentDelivery = false
         options.objectAudioRendering = .off
         options.readsContainerAttachmentsAtOpen = true
         options.preferDualLayerDolbyVision = false
@@ -1515,14 +1535,36 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         localRewind: Bool = false, preparesRewind: Bool = false, ingestHLS: Bool = false, outputPolicy: LiveChannelOutputPolicy = .init()
     ) -> LoadOptions {
         let buffer = liveBufferPreference()
+        let dvrWindow = liveDVRWindowPreference().flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         liveStartupBuffer = buffer
+        let format = Self.resolvedLiveFormat(url: url, sourceFormat: sourceFormat)
+        // Single-channel raw MPEG-TS with Automatic buffer and no explicit DVR window uses Aether's
+        // liveFastJoin + DirectLiveAudioReadAhead (0.5 s join, 2 -> 4 -> 6 -> 8 s per-session stall
+        // escalation), so a sticky server-level adaptive cushion must not force a DVR disk ring.
+        let usesFastJoinDirectTS = format == .transportStream && outputPolicy.allowsFastJoin && dvrWindow == nil
+        let adaptive = (buffer == .automatic && !usesFastJoinDirectTS) ? liveAdaptiveCushion() : nil
+        liveStartupCushionSeconds = buffer.seconds ?? adaptive
         return Self.liveLoadOptions(
             httpHeaders: httpHeaders, url: url, sourceFormat: sourceFormat,
             localRewind: localRewind, preparesRewind: preparesRewind, ingestHLS: ingestHLS,
             usesSystemLiveVideoPresentation: usesSystemLiveVideoPresentation,
-            buffer: buffer, losslessAudioEnabled: losslessAudioPreference(),
-            videoUpscaling: videoUpscalingPreference(), outputPolicy: outputPolicy
+            buffer: buffer, adaptiveCushionSeconds: adaptive, dvrWindowSeconds: dvrWindow,
+            losslessAudioEnabled: losslessAudioPreference(),
+            videoUpscaling: videoUpscalingPreference(), decodeHint: liveDecodeHint,
+            outputPolicy: outputPolicy
         )
+    }
+
+    public var liveVideoCodecName: String? { engine.sourceVideoCodecName }
+    public var supportsLiveSoftwareDecode: Bool { true }
+    public var liveDecodeHint: LiveChannelDecodeHint = .automatic
+
+    private nonisolated static func resolvedLiveFormat(
+        url: URL?, sourceFormat: PlozzigenLiveSourceProbe.Format?
+    ) -> PlozzigenLiveSourceProbe.Format {
+        let suffix = url?.pathExtension.lowercased() ?? ""
+        return sourceFormat ?? (["ts", "m2ts", "mts"].contains(suffix)
+            ? .transportStream : suffix == "m3u8" ? .hls : .other)
     }
 
     nonisolated static func liveLoadOptions(
@@ -1531,12 +1573,15 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         localRewind: Bool = false, preparesRewind: Bool = false, ingestHLS: Bool = false,
         usesSystemLiveVideoPresentation: Bool = false,
         buffer: LivePlaybackBuffer = .default,
+        adaptiveCushionSeconds: TimeInterval? = nil,
+        dvrWindowSeconds: TimeInterval? = nil,
         losslessAudioEnabled: Bool = LosslessAudioSettingsStore.defaultEnabled,
-        videoUpscaling: VideoUpscaling = .default, outputPolicy: LiveChannelOutputPolicy = .init()
+        videoUpscaling: VideoUpscaling = .default,
+        decodeHint: LiveChannelDecodeHint = .automatic,
+        outputPolicy: LiveChannelOutputPolicy = .init()
     ) -> LoadOptions {
-        let suffix = url?.pathExtension.lowercased() ?? ""
-        let format = sourceFormat ?? (["ts", "m2ts", "mts"].contains(suffix)
-            ? .transportStream : suffix == "m3u8" ? .hls : .other)
+        let format = resolvedLiveFormat(url: url, sourceFormat: sourceFormat)
+        let sanitizedDVR = dvrWindowSeconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let usesRewindIngest = ingestHLS && (localRewind || preparesRewind)
         // A bypass does not spool. Keep the duration in its options so an engine-initiated
         // reroute onto ingest still honors the watched pane's policy.
@@ -1548,11 +1593,11 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             httpHeaders: httpHeaders,
             audioBridgeMode: losslessAudioEnabled ? .lossless : .surroundCompat,
             isLive: true,
-            dvrWindowSeconds: localRewind ? LiveChannelRewindPolicy.maximumLocalSeconds : nil,
+            dvrWindowSeconds: localRewind ? LiveChannelRewindPolicy.maximumLocalSeconds : sanitizedDVR,
             // Raw live sources have no existing HLS window to fill the initial
             // holdback; long GOPs can otherwise outlast AVPlayer's playlist timeout.
             liveJoinProfile: format == .transportStream || usesRewindIngest || fastRelayJoin ? .fastZap : .standard,
-            liveEdgeCushionSeconds: buffer.seconds,
+            liveEdgeCushionSeconds: buffer.seconds ?? adaptiveCushionSeconds,
             nativeRemoteHLS: format == .hls && !receiverNeedsRelay && !usesRewindIngest,
             nativeRemoteHLSIngestFallback: true
         )
@@ -1560,11 +1605,17 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         options.foldsDolbyVisionFEL = false
         options.readsContainerAttachmentsAtOpen = true
         options.dolbyVisionHandling = .profile7MELOnly
-        options.liveFastJoin = outputPolicy.allowsFastJoin && buffer == .automatic
-        #if os(tvOS)
-        if options.liveFastJoin && format == .transportStream {
-            options.prefersDirectLiveH264 = true
+        options.liveFastJoin = outputPolicy.allowsFastJoin && buffer == .automatic && sanitizedDVR == nil
+        if format == .transportStream && outputPolicy.allowsFastJoin {
+            options.preferredDecodePath = .software
         }
+        if decodeHint == .software {
+            // AVPlayer decodes the bypass itself, so a decode-path preference only acts on a session
+            // the engine demuxes (AE#461): leave the bypass and decode with libavcodec.
+            options.nativeRemoteHLS = false
+            options.preferredDecodePath = .software
+        }
+        #if os(tvOS)
         // Even an HLS or unknown container can ultimately land on the software decoder.
         let needsGuideCushion = localRewind || preparesRewind
         #else
@@ -1614,6 +1665,12 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         #endif
         options.suppressDisplayCriteria = policy.suppressesDisplayMatching
         options.matchContentEnabled = !policy.suppressesDisplayMatching
+        // Explicit single-channel vs multiview policy: do not infer multiview from display-matching
+        // suppression, because tvOS guide-hold initial watch and previews also suppress display matching.
+        if !policy.allowsFastJoin {
+            options.liveFastJoin = false
+            options.preferredDecodePath = .automatic
+        }
     }
 
     private nonisolated static func configureOnDemandAudioSession(
@@ -1706,6 +1763,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         liveFailureDiagnostic?.diagnostic ?? liveDeliveryFailure?.diagnostic
     }
 
+    public var liveDeliveryEvidence: PlaybackDeliveryEvidence? { liveDeliveryFailure?.evidence }
+
     public var isCapturingLiveFailureDiagnostic: Bool {
         guard liveAttemptGate.activeGeneration != nil, liveFailureDiagnostic?.diagnostic == nil else { return false }
         // The phase can reach the guide before Combine delivers the error callback.
@@ -1721,6 +1780,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         liveStartupBuffer = .default
         liveScrubThumbnails = nil
         liveScrubThumbnailSource = nil
+        liveStartupCushionSeconds = nil
         liveSourceProbe?.cancel()
         liveSourceProbe = nil
         liveFailureCaptureTask?.cancel()
@@ -1750,6 +1810,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         liveStartupBuffer = .default
         liveScrubThumbnails = nil
         liveScrubThumbnailSource = nil
+        liveStartupCushionSeconds = nil
         liveSourceProbe?.cancel()
         liveSourceProbe = nil
         liveFailureCaptureTask?.cancel()
@@ -3000,6 +3061,16 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                             + " language=\(HandoffDiagnostics.redactedDetail(track?.language ?? "unknown"))"
                             + " delivery=\(self.engine.audioDelivery.rawValue)"
                     )
+                    #if DEBUG
+                    HandoffDiagnostics.emit(
+                        "audio TRACKS engine=plozzigen " + self.engine.audioTracks.map { track in
+                            "\(track.id):\(HandoffDiagnostics.redactedDetail(track.language ?? "-"))/\(track.channels)ch"
+                                + (track.isDefault ? "+default" : "") + (track.isVisualImpaired ? "+described" : "")
+                                + (track.isCommentary ? "+commentary" : "") + (track.isHearingImpaired ? "+hi" : "")
+                                + " name=\(HandoffDiagnostics.redactedDetail(track.name))"
+                        }.joined(separator: " | ")
+                    )
+                    #endif
                 }
                 #if canImport(DiscNavigation) && canImport(UIKit)
                 self.discSession?.tracksReady()

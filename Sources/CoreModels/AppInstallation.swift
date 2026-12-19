@@ -39,9 +39,17 @@ public enum AppInstallation: Equatable, Sendable {
         return id
     }
 
-    public var cloudContainerIdentifier: String {
-        firstRunCaseID == nil ? "iCloud.com.thatcube.Plozz" : "iCloud.com.thatcube.Plozz.FirstRun"
+    public var cloudContainerIdentifier: String { cloudContainerIdentifier(override: Self.bundleCloudContainer) }
+
+    /// The CloudKit container. A local build signed with another team names its own container in Info.plist
+    /// (`PlozzCloudContainer`, from the `PLOZZ_CLOUD_CONTAINER` build setting); empty means the shipping container.
+    public func cloudContainerIdentifier(override: String?) -> String {
+        guard firstRunCaseID == nil else { return "iCloud.com.thatcube.Plozz.FirstRun" }
+        let custom = override?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return custom.isEmpty || custom.hasPrefix("$(") ? "iCloud.com.thatcube.Plozz" : custom
     }
+
+    static let bundleCloudContainer = Bundle.main.object(forInfoDictionaryKey: "PlozzCloudContainer") as? String
 
     public var pairingServiceType: String {
         guard let id = firstRunCaseID else { return "_plozz-pair._tcp" }

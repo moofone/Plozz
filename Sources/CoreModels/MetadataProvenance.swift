@@ -34,6 +34,9 @@ public struct MetadataSource: RawRepresentable, Codable, Hashable, Sendable {
     public static let deezer = Self(rawValue: "deezer")
     public static let musicbrainz = Self(rawValue: "musicbrainz")
     public static let legacyUnknown = Self(rawValue: "legacyUnknown")
+    /// A picture the media provider listed for the title, held back behind the online sources the user's
+    /// Artwork Sources order puts first. It is shown only when none of them has artwork for the title.
+    public static let providerListing = Self(rawValue: "providerListing")
 }
 
 /// A stable, open identifier for a metadata field.

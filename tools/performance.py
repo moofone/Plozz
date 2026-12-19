@@ -480,6 +480,22 @@ SCENARIOS = {
                      "cachedReads", "maximumCachedReadMicroseconds", "mainActorSamples",
                      "mainActorMaxDelayMicroseconds"],
     },
+    "xtream-private-live": {
+        "suite": "core", "explicitOnly": True, "target": "ProviderIPTVTests",
+        "test": "IPTVPrivateCorpusTests/testPerformancePrivateXtreamLive",
+        "file": "Tests/ProviderIPTVTests/IPTVPrivateCorpusTests.swift",
+        "description": "Offline private live-catalogue replay: stream/decode, cold import and 20 cached lineup reads; requires owner-only external captures.",
+        "reports": ["xtream-live-json", "xtream-live-import", "xtream-live-cached"],
+        "counters": ["channels", "records", "requests", "bytes"],
+    },
+    "m3u-public-playlists": {
+        "suite": "core", "target": "ProviderIPTVTests",
+        "test": "IPTVPublicPlaylistTests/testPerformanceFrozenPublicPlaylistParsing",
+        "file": "Tests/ProviderIPTVTests/IPTVPublicPlaylistTests.swift",
+        "description": "Parse all 2,190 frozen FAST entries ten times, separately as Data and a drained 16-KiB catalogue stream; no network or fixture I/O in timing.",
+        "reports": ["m3u-public-data", "m3u-public-catalog"],
+        "counters": ["records", "bytes", "playlists"],
+    },
     "catalog-import": {
         "suite": "core", "target": "ProviderIPTVTests",
         "test": "IPTVPerformanceProbeTests/testPerformanceCatalogImport",

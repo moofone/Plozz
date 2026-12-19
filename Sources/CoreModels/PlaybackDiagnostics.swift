@@ -494,6 +494,7 @@ public extension PlaybackDiagnostics {
             if lower.contains("dts:x") || lower.contains("dts-x") || lower.contains("dts x")
                 || lower.contains("dtsx") { return "DTS:X" }
             if lower.contains("truehd") { return "Dolby TrueHD" }
+            if let dts = TrackLabeling.dtsFormat(codec: codec, profile: profile) { return dts }
             if lower.contains("dts-hd ma") || lower.contains("dts-hd master") { return "DTS-HD MA" }
             if lower.contains("dts-hd") { return "DTS-HD" }
         }
@@ -586,6 +587,8 @@ public extension PlaybackDiagnostics {
         case "ec-3", "eac3", "ec3": return "Dolby Digital+"
         case "truehd", "mlp": return "Dolby TrueHD"
         case "dtsc", "dts", "dtsh", "dca": return "DTS"
+        case "dca-ma", "dts-hd ma": return "DTS-HD MA"
+        case "dtshd", "dts-hd": return "DTS-HD"
         case "alac": return "ALAC"
         case "opus": return "Opus"
         case "flac": return "FLAC"

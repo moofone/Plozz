@@ -4,9 +4,9 @@
     {
       "identity" : "aetherengine",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/brandomoore/AetherEngine",
+      "location" : "https://github.com/moofone/AetherEngine",
       "state" : {
-        "revision" : "ffd6f631fc2107fa76acb838358557942c6538ec"
+        "revision" : "0469da97278b5ec3f933b0d50ce6a8f7ac4059f8"
       }
     },
     {

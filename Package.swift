@@ -61,6 +61,7 @@ let package = Package(
         .library(name: "MDBListService", targets: ["MDBListService"]),
         .library(name: "PublicMetaDBService", targets: ["PublicMetaDBService"]),
         .library(name: "SeerService", targets: ["SeerService"]),
+        .library(name: "SchedulesDirectService", targets: ["SchedulesDirectService"]),
         .library(name: "SimklService", targets: ["SimklService"]),        .library(name: "AniListService", targets: ["AniListService"]),
         .library(name: "MALService", targets: ["MALService"]),
         .library(name: "LastFmService", targets: ["LastFmService"]),
@@ -271,10 +272,10 @@ let package = Package(
         // Native media-selection IPC uses bounded off-main readers during media-service stalls.
         // Selective P7 conversion requires positive MEL/FEL evidence; unknown P7 keeps HDR10.
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
-        // 7.78.0 keeps Plozz's bounded native subtitle reads and gates MetalFX at tvOS 27.2.
+        // 7.77.0 + live fast join (`liveFastJoin`) and H.264 hardware decode: the plozz-7.77.0-live-perf pin from upstream #554.
         localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves"]) } ?? .package(
-            url: "https://github.com/brandomoore/AetherEngine",
-            revision: "ffd6f631fc2107fa76acb838358557942c6538ec",
+            url: "https://github.com/moofone/AetherEngine",
+            revision: "0469da97278b5ec3f933b0d50ce6a8f7ac4059f8",
             traits: ["DolbyVisionFelCurves"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n9.1 media libraries) and LibDovi (Dolby Vision
@@ -443,6 +444,10 @@ let package = Package(
             dependencies: ["CoreModels", "CoreNetworking"]
         ),
         .target(
+            name: "SchedulesDirectService",
+            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore"]
+        ),
+        .target(
             name: "SimklService",
             dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore"]
         ),
@@ -529,15 +534,16 @@ let package = Package(
         ),
         .target(
             name: "FeatureLiveTVCore",
-            dependencies: ["CoreModels", "CoreNetworking"]
+            dependencies: ["CoreModels", "CoreNetworking", "MetadataKit"],
+            resources: [.process("Resources")]
         ),
         .target(
             name: "FeatureLiveTV",
-            dependencies: ["CoreModels", "CoreUI", "FeatureLiveTVCore"]
+            dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "FeatureLiveTVCore", "MetadataKit"]
         ),
         .target(
             name: "FeatureSettings",
-            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "MDBListService", "PublicMetaDBService", "SeerService", "SimklService", "AniListService", "MALService", "LastFmService", "OpenSubtitlesService"]
+            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "MDBListService", "PublicMetaDBService", "SeerService", "SchedulesDirectService", "SimklService", "AniListService", "MALService", "LastFmService", "OpenSubtitlesService"]
         ),
         .target(
             name: "FeatureProfiles",
@@ -1075,7 +1081,7 @@ let package = Package(
         .testTarget(
             name: "AppRuntimeTests",
             dependencies: [
-                "AppRuntime", "CoreModels", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore", "FeatureSearchCore",
+                "AppRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore", "FeatureSearchCore",
                 .target(name: "FeatureHome", condition: .when(platforms: [.tvOS])),
                 "FeatureSyncCloud", "MediaTransportCore", "ProviderShare", "TestSupportPerformance", "TestSupportNetworking"
             ]
@@ -1090,7 +1096,8 @@ let package = Package(
         ),
         .testTarget(
             name: "CoreUITests",
-            dependencies: ["CoreUI", "CoreModels", "TopShelfKit", "TestSupportPerformance"]
+            dependencies: ["CoreUI", "CoreModels", "TopShelfKit", "TestSupportPerformance"],
+            resources: [.copy("Fixtures")]
         ),
         .testTarget(
             name: "CoreNetworkingTests",
@@ -1118,7 +1125,8 @@ let package = Package(
         ),
         .testTarget(
             name: "ProviderIPTVTests",
-            dependencies: ["ProviderIPTV", "CoreModels", "CoreNetworking", "FeatureLiveTVCore", "TestSupportPerformance"]
+            dependencies: ["ProviderIPTV", "CoreModels", "CoreNetworking", "FeatureLiveTVCore", "TestSupportPerformance"],
+            resources: [.copy("Fixtures")]
         ),
         .testTarget(
             name: "ProviderPlexTests",
@@ -1161,6 +1169,10 @@ let package = Package(
             dependencies: ["LastFmService", "CoreModels", "CoreNetworking", "TestSupportNetworking"]
         ),
         .testTarget(
+            name: "SchedulesDirectServiceTests",
+            dependencies: ["SchedulesDirectService", "CoreModels", "CoreNetworking"]
+        ),
+        .testTarget(
             name: "SeerServiceTests",
             dependencies: ["SeerService", "CoreModels", "CoreNetworking", "FeatureSearchCore", "TestSupportPerformance"]
         ),
@@ -1190,11 +1202,11 @@ let package = Package(
         ),
         .testTarget(
             name: "FeatureLiveTVCoreTests",
-            dependencies: ["CoreModels", "FeatureLiveTVCore", "TestSupportPerformance"]
+            dependencies: ["CoreModels", "FeatureLiveTVCore", "MetadataKit", "TestSupportPerformance"]
         ),
         .testTarget(
             name: "FeatureLiveTVTests",
-            dependencies: ["FeatureLiveTV", "FeatureLiveTVCore"]
+            dependencies: ["FeatureLiveTV", "FeatureLiveTVCore", "CoreModels", "CoreUI", "MetadataKit"]
         ),
         .testTarget(
             name: "FeatureProfilesTests",

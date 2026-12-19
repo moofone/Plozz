@@ -145,6 +145,7 @@ struct LiveTVSourcesRuntimeHost<Content: View>: View {
                 cache: cache,
                 loader: LiveTVCatalogStorage.loader(profileID: profileID, namespace: namespace),
                 preferencesStore: LiveTVPreferencesStore(namespace: namespace),
+                favoriteFilterStore: LiveTVFavoriteFilterStore(namespace: namespace),
                 scanCoordinator: LiveTVChannelScanCoordinator(
                     store: LiveTVChannelHealthStore(namespace: profileID)
                 ),

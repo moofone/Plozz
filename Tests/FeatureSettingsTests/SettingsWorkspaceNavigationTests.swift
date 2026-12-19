@@ -227,7 +227,7 @@ final class SettingsWorkspaceNavigationTests: XCTestCase {
     func testEveryCategoryIsTheFirstPageUntilExplicitReturn() {
         let navigation = SettingsNavigationModel()
         for route: SettingsRoute in [.playback, .myLibraries, .appearance, .customizeHome, .screensNavigation, .subtitles,
-                                     .trailersAndMusic, .liveTV, .metadata, .topShelf, .about] {
+                                     .trailersAndMusic, .liveTV, .metadata, .topShelf, .experimental, .about] {
             navigation.select(route)
             navigation.enterDetail()
             XCTAssertEqual(navigation.path, [route])
@@ -250,7 +250,7 @@ final class SettingsWorkspaceNavigationTests: XCTestCase {
 
     func testHouseholdRoutesRemainUnavailableToKidsEvenAfterUnlock() {
         let routes: [SettingsRoute] = [
-            .servers, .server(key: "server"), .profile, .parentalPIN, .topShelf,
+            .servers, .server(key: "server"), .profile, .parentalPIN, .topShelf, .experimental,
             .metadata, .metadataDiagnostics, .seerr, .seerUserPicker(profileID: "child"),
             .syncSetup, .syncTroubleshooting, .profileSettings(profileID: "adult"),
             .profileAppearance(profileID: "adult"), .profileLockSetup(profileID: "adult")

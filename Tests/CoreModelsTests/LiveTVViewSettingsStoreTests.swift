@@ -14,18 +14,53 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         let settings = LiveTVViewSettingsStore(defaults: makeDefaults()).load()
 
         XCTAssertFalse(settings.sortByName)
-        XCTAssertTrue(settings.cleanChannelNames)
         XCTAssertTrue(settings.autoPreview)
         XCTAssertFalse(settings.hasChosenAutoPreview)
         XCTAssertFalse(settings.allowsAutomaticPreview)
         XCTAssertFalse(settings.keepWatchingWhileBrowsing)
-        XCTAssertFalse(settings.favoritesOnly)
-        XCTAssertFalse(settings.guideOnly)
         XCTAssertFalse(settings.wifiOnly)
-        XCTAssertTrue(settings.previewAfterWatching)
         XCTAssertTrue(settings.showsRecentChannels)
         XCTAssertTrue(settings.startsWithCategories)
         XCTAssertEqual(settings.guideUpdateInterval, .twelveHours)
+        XCTAssertEqual(settings.channelFilterStyle, .favouriteFilters, "Smart Guides are the default")
+        XCTAssertEqual(settings.guideDensity, .dense, "Dense is the default: a short slot's title takes a second line")
+        XCTAssertEqual(settings.guideDisplay, .guide, "The guide is the default; the channel list is chosen or used when there's no guide")
+    }
+
+    func testGuideDisplayPersistsForEachProfileAndIgnoresUnknownValues() {
+        let defaults = makeDefaults()
+        let store = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a")
+        var settings = store.load()
+        settings.guideDisplay = .channelList
+        store.save(settings)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDisplay, .channelList)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-b").load().guideDisplay, .guide)
+        defaults.set("grid", forKey: SettingsKey.scoped(LiveTVViewSettingsStore.guideDisplayKey, namespace: "profile-a"))
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDisplay, .guide)
+    }
+
+    func testGuideDensityPersistsForEachProfileAndIgnoresUnknownValues() {
+        let defaults = makeDefaults()
+        let store = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a")
+        var settings = store.load()
+        settings.guideDensity = .normal
+        store.save(settings)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDensity, .normal)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-b").load().guideDensity, .dense)
+        defaults.set("compact", forKey: SettingsKey.scoped(LiveTVViewSettingsStore.guideDensityKey, namespace: "profile-a"))
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().guideDensity, .dense)
+    }
+
+    func testChannelFilterStylePersistsForEachProfileAndIgnoresUnknownValues() {
+        let defaults = makeDefaults()
+        let store = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a")
+        var settings = store.load()
+        settings.channelFilterStyle = .providerGroups
+        store.save(settings)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().channelFilterStyle, .providerGroups)
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-b").load().channelFilterStyle, .favouriteFilters)
+        defaults.set("tags", forKey: SettingsKey.scoped(LiveTVViewSettingsStore.channelFilterStyleKey, namespace: "profile-a"))
+        XCTAssertEqual(LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load().channelFilterStyle, .favouriteFilters)
     }
 
     func testGuideUpdateIntervalPersistsForEachProfileAndIgnoresUnknownValues() {
@@ -54,14 +89,10 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
             sortByName: true,
             autoPreview: false,
             keepWatchingWhileBrowsing: true,
-            favoritesOnly: true,
-            guideOnly: true,
             wifiOnly: true,
-            previewAfterWatching: false,
             showsRecentChannels: false,
             hasChosenAutoPreview: true,
             startsWithCategories: false,
-            cleanChannelNames: true,
             guideUpdateInterval: .threeHours
         )
 
@@ -73,70 +104,20 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
 
     func testPreviewChoicePersistsIndependentlyForEachProfile() {
         let defaults = makeDefaults()
-        for style in LiveTVPreviewStyle.allCases {
-            let namespace = "profile-\(style.rawValue)"
+        for enabled in [false, true] {
+            let namespace = "profile-\(enabled)"
             let store = LiveTVViewSettingsStore(defaults: defaults, namespace: namespace)
             var settings = store.load()
-            settings.choosePreviewStyle(style)
+            settings.chooseAutoPreview(enabled)
             store.save(settings)
-        }
-        for style in LiveTVPreviewStyle.allCases {
-            let namespace = "profile-\(style.rawValue)"
             let reopened = LiveTVViewSettingsStore(defaults: defaults, namespace: namespace).load()
             XCTAssertTrue(reopened.hasChosenAutoPreview)
-            XCTAssertEqual(reopened.previewStyle, style)
-            XCTAssertEqual(reopened.allowsAutomaticPreview, style != .off)
+            XCTAssertEqual(reopened.autoPreview, enabled)
+            XCTAssertEqual(reopened.allowsAutomaticPreview, enabled)
         }
 
         XCTAssertFalse(LiveTVViewSettingsStore(defaults: defaults).load().hasChosenAutoPreview)
         XCTAssertFalse(LiveTVViewSettingsStore(defaults: defaults).load().allowsAutomaticPreview)
-    }
-
-    func testUpgradedProfilesNeedAnExplicitStyleChoiceEvenIfAnOlderBuildSavedAStyle() {
-        let upgrades: [(enabled: Bool, style: LiveTVPreviewStyle?)] = [
-            (true, nil), (false, nil), (true, .behindGuide), (true, .topRight), (false, .off)
-        ]
-        for (enabled, legacyStyle) in upgrades {
-            let defaults = makeDefaults()
-            defaults.set(true, forKey: "com.plozz.liveTV.view.hasChosenAutoPreview")
-            defaults.set(enabled, forKey: LiveTVViewSettingsStore.autoPreviewKey)
-            defaults.set(legacyStyle?.rawValue, forKey: LiveTVViewSettingsStore.previewStyleKey)
-            let store = LiveTVViewSettingsStore(defaults: defaults)
-            var settings = store.load()
-            XCTAssertFalse(settings.hasChosenAutoPreview)
-            XCTAssertFalse(settings.allowsAutomaticPreview)
-            settings.favoritesOnly = true
-            store.save(settings)
-            settings = store.load()
-            XCTAssertEqual(settings.previewStyle, legacyStyle ?? (enabled ? .behindGuide : .off))
-            XCTAssertFalse(settings.hasChosenAutoPreview)
-            settings.choosePreviewStyle(.topRight)
-            store.save(settings)
-            let reopened = LiveTVViewSettingsStore(defaults: defaults).load()
-            XCTAssertTrue(reopened.hasChosenAutoPreview)
-            XCTAssertEqual(reopened.previewStyle, .topRight)
-        }
-    }
-
-    func testNameCleanupIsOnUntilTurnedOffProfileScopedAndSurvivesOtherPreferenceChanges() {
-        let defaults = makeDefaults()
-        let primary = LiveTVViewSettingsStore(defaults: defaults)
-        let secondary = LiveTVViewSettingsStore(defaults: defaults, namespace: "secondary")
-        var settings = secondary.load()
-        XCTAssertTrue(settings.cleanChannelNames)
-        settings.cleanChannelNames = false
-        secondary.save(settings)
-        XCTAssertTrue(primary.load().cleanChannelNames)
-        let reopened = LiveTVViewSettingsStore(defaults: defaults, namespace: "secondary")
-        XCTAssertFalse(reopened.load().cleanChannelNames)
-        settings = reopened.load()
-        settings.sortByName = true
-        reopened.save(settings)
-        XCTAssertFalse(secondary.load().cleanChannelNames)
-        settings.cleanChannelNames = true
-        reopened.save(settings)
-        XCTAssertTrue(secondary.load().cleanChannelNames)
-        XCTAssertTrue(secondary.load().sortByName)
     }
 
     func testCategoryEntryDefaultsApplyToExistingProfilesAndGuideChoiceIsIsolated() {
@@ -152,7 +133,7 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         XCTAssertFalse(LiveTVViewSettingsStore(defaults: defaults, namespace: "secondary").load().startsWithCategories)
         XCTAssertTrue(primary.load().startsWithCategories)
         XCTAssertTrue(primary.load().sortByName)
-        settings.favoritesOnly = true
+        settings.sortByName = false
         secondary.save(settings)
         XCTAssertFalse(secondary.load().startsWithCategories)
     }
@@ -179,7 +160,7 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         settings.chooseAutoPreview(true)
         store.save(settings)
         settings = store.load()
-        settings.favoritesOnly = true
+        settings.sortByName = true
         store.save(settings)
         XCTAssertTrue(store.load().hasChosenAutoPreview)
         XCTAssertTrue(store.load().allowsAutomaticPreview)
@@ -209,7 +190,7 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         )
 
         primary.save(LiveTVViewSettings(sortByName: true, autoPreview: false))
-        secondary.save(LiveTVViewSettings(keepWatchingWhileBrowsing: true, favoritesOnly: true, guideOnly: true))
+        secondary.save(LiveTVViewSettings(keepWatchingWhileBrowsing: true, wifiOnly: true))
 
         XCTAssertEqual(
             primary.load(),
@@ -217,7 +198,7 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         )
         XCTAssertEqual(
             secondary.load(),
-            LiveTVViewSettings(keepWatchingWhileBrowsing: true, favoritesOnly: true, guideOnly: true)
+            LiveTVViewSettings(keepWatchingWhileBrowsing: true, wifiOnly: true)
         )
         XCTAssertEqual(
             defaults.object(forKey: LiveTVViewSettingsStore.sortByNameKey) as? Bool,
@@ -226,7 +207,7 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         XCTAssertEqual(
             defaults.object(
                 forKey: SettingsKey.scoped(
-                    LiveTVViewSettingsStore.favoritesOnlyKey,
+                    LiveTVViewSettingsStore.wifiOnlyKey,
                     namespace: secondaryNamespace
                 )
             ) as? Bool,
@@ -250,29 +231,23 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
             LiveTVViewSettings(
                 sortByName: true,
                 autoPreview: false,
-                keepWatchingWhileBrowsing: true,
-                favoritesOnly: true,
-                guideOnly: false
+                keepWatchingWhileBrowsing: true
             )
         )
 
         XCTAssertEqual(defaults.object(forKey: LiveTVViewSettingsStore.sortByNameKey) as? Bool, true)
         XCTAssertEqual(defaults.object(forKey: LiveTVViewSettingsStore.autoPreviewKey) as? Bool, false)
         XCTAssertEqual(defaults.object(forKey: LiveTVViewSettingsStore.keepWatchingWhileBrowsingKey) as? Bool, true)
-        XCTAssertEqual(defaults.object(forKey: LiveTVViewSettingsStore.favoritesOnlyKey) as? Bool, true)
-        XCTAssertEqual(defaults.object(forKey: LiveTVViewSettingsStore.guideOnlyKey) as? Bool, false)
     }
 
     func testLegacySettingsKeepTheirValuesAndFollowFocusAfterWatching() {
         let defaults = makeDefaults()
         defaults.set(true, forKey: LiveTVViewSettingsStore.sortByNameKey)
         defaults.set(false, forKey: LiveTVViewSettingsStore.autoPreviewKey)
-        defaults.set(true, forKey: LiveTVViewSettingsStore.favoritesOnlyKey)
-        defaults.set(true, forKey: LiveTVViewSettingsStore.guideOnlyKey)
 
         XCTAssertEqual(
             LiveTVViewSettingsStore(defaults: defaults).load(),
-            LiveTVViewSettings(sortByName: true, autoPreview: false, favoritesOnly: true, guideOnly: true)
+            LiveTVViewSettings(sortByName: true, autoPreview: false)
         )
         XCTAssertNil(defaults.object(forKey: LiveTVViewSettingsStore.keepWatchingWhileBrowsingKey))
     }
@@ -316,11 +291,11 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         let defaults = makeDefaults()
         defaults.set("keep-watching", forKey: LiveTVViewSettingsStore.keepWatchingWhileBrowsingKey)
         defaults.set(false, forKey: LiveTVViewSettingsStore.autoPreviewKey)
-        defaults.set(true, forKey: LiveTVViewSettingsStore.guideOnlyKey)
+        defaults.set(true, forKey: LiveTVViewSettingsStore.sortByNameKey)
 
         XCTAssertEqual(
             LiveTVViewSettingsStore(defaults: defaults).load(),
-            LiveTVViewSettings(autoPreview: false, guideOnly: true)
+            LiveTVViewSettings(sortByName: true, autoPreview: false)
         )
     }
 

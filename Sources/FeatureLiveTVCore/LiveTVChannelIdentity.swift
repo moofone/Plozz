@@ -75,11 +75,9 @@ struct LiveTVChannelIdentity {
 
     private static func isSafeNativeID(_ value: String) -> Bool {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.:@+"))
-        guard !value.isEmpty, value.utf8.count <= 256, !(value.contains(":") && value.contains("@")) else {
-            return false
-        }
-        for scalar in value.unicodeScalars where !allowed.contains(scalar) { return false }
-        return true
+        return !value.isEmpty && value.utf8.count <= 256
+            && !(value.contains(":") && value.contains("@"))
+            && value.unicodeScalars.allSatisfy(allowed.contains)
     }
 
     func fingerprint(_ value: String) -> String {
@@ -225,7 +223,11 @@ struct LiveTVChannelIdentity {
             for old in record.legacyIDs { migrated[old] = record.id }
         }
         return LiveTVIdentityResolution(
-            playlist: playlist.replacingChannels(channels),
+            playlist: LiveTVPlaylistImport(
+                channels: channels, entryCount: playlist.entryCount, skippedEntryCount: playlist.skippedEntryCount,
+                declaredGuideURLs: playlist.declaredGuideURLs, permitsPersistence: playlist.permitsPersistence,
+                originURL: playlist.originURL
+            ),
             migratedIDs: migrated, reviews: reviews.map {
                 LiveTVIdentityReview(
                     channelID: $0.channelID, name: $0.name,
@@ -249,7 +251,7 @@ extension LiveTVPrototypeChannel {
             source: source, tagline: tagline, logoURL: logoURL, streamURL: streamURL,
             logoNeedsDarkBackground: logoNeedsDarkBackground, guideID: guideID, guideName: guideName,
             httpHeaders: httpHeaders, playlistSourceID: sourceID, language: language, country: country, groups: groups,
-            replayAvailability: replayAvailability
+            guideLogoURL: guideLogoURL
         )
     }
 }

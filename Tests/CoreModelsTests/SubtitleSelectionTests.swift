@@ -445,7 +445,7 @@ final class SubtitleBehaviorTests: XCTestCase {
 
     func testDefaultsAreSafe() {
         XCTAssertFalse(SubtitleBehavior.default.autoDownloadSubtitles)
-        XCTAssertEqual(SubtitleBehavior.default.subtitleMode, .all)
+        XCTAssertEqual(SubtitleBehavior.default.subtitleMode, .off)
         XCTAssertNil(SubtitleBehavior.default.preferredSubtitleLanguage)
     }
 

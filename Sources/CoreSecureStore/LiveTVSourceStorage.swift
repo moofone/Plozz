@@ -1,5 +1,9 @@
 import CoreModels
 
+extension KeychainStore {
+    static let liveTVCatalogService = "com.plozz.liveTV.catalog"
+}
+
 public enum LiveTVSourceStorage {
     /// Inject into the indexed catalog from the app composition layer.
     /// Only keys, identity associations and mapping overrides belong here.

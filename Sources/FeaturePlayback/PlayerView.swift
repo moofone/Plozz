@@ -89,6 +89,8 @@ public struct PlayerView: View {
     /// around it (with a timeout so it can never strand on black).
     @State private var localTransition = HDRTransitionModel()
     private var hdrTransition: HDRTransitionModel { viewModel.onDemandVeil ?? localTransition }
+    /// The Sonos speaker session for this player; the transport reads it from here.
+    @State private var sonos = SonosPlaybackHolder()
     @Environment(\.locale) private var locale
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.dismiss) private var dismiss
@@ -121,9 +123,17 @@ public struct PlayerView: View {
     }
 
 
+    /// Which sound profile fits the title, once it is known.
+    private var sonosKind: SonosProfileKind? {
+        viewModel.currentItemKind.map(SonosPlaybackStart.profileKind(for:))
+    }
+
     public var body: some View {
         configuredPlayerStack
-        .modifier(SpatialBoostAlert(prompt: viewModel.controls.audioEffects.spatialBoostPrompt, resolve: viewModel.resolveSpatialBoost))
+        .sonosPlayback(sonos, kind: sonosKind, transportVisible: false, hostsToast: false)
+        .onChange(of: viewModel.controls.selectedAudioBadges, initial: true) { _, badges in
+            sonos.contentBadges = badges
+        }
         #if canImport(UIKit)
         .transientStatusOverlay(presenter: discStatus, palette: themePalette)
         .onChange(of: discNotice, initial: true) { _, notice in
@@ -136,6 +146,15 @@ public struct PlayerView: View {
         .discPlaybackSheet(isPresented: $viewModel.showsDiscVideos) {
             DiscVideoPicker(model: viewModel, close: { viewModel.showsDiscVideos = false })
         }
+        .betterVersionSelectionSheet(
+            isPresented: Binding(
+                get: { viewModel.controls.betterVersions.isDialogPresented },
+                set: { isPresented in
+                    if !isPresented { viewModel.controls.betterVersions.closeDialog() }
+                }
+            ),
+            model: viewModel.controls.betterVersions
+        )
         #endif
         #if os(iOS)
         .modifier(MobilePlaybackDisplaySleepModifier(
@@ -306,6 +325,9 @@ public struct PlayerView: View {
             Color.black.ignoresSafeArea()
 
             phaseContent
+                #if os(tvOS)
+                .disabled(viewModel.controls.betterVersions.isBannerFocused)
+                #endif
         }
         // HDR/Dolby-Vision veil: a black layer above everything that hides the
         // panel's HDMI display-mode re-sync. Opacity is driven by the transition
@@ -321,6 +343,39 @@ public struct PlayerView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.showBringUpSpinner)
         .overlay(alignment: .topLeading) { diagnosticsOverlay }
+        .overlay(alignment: .topTrailing) { betterVersionBannerOverlay }
+        .onChange(of: showsBetterVersionBanner) { _, visible in
+            if !visible, viewModel.controls.betterVersions.isBannerFocused {
+                viewModel.controls.betterVersions.isBannerFocused = false
+            }
+        }
+    }
+
+    private var showsBetterVersionBanner: Bool {
+        showsSharedControls
+            && viewModel.phase == .ready
+            && viewModel.controls.betterVersions.isPromptVisible
+            && !viewModel.controls.controlBarVisible
+            && !viewModel.controls.betterVersions.isDialogPresented
+    }
+
+    @ViewBuilder
+    private var betterVersionBannerOverlay: some View {
+        if showsBetterVersionBanner {
+            BetterVersionCountdownBanner(
+                model: viewModel.controls.betterVersions,
+                onPlayPause: { viewModel.togglePlayPause() }
+            )
+            .environment(\.themePalette, themePalette)
+            #if os(tvOS)
+            .padding(.top, PlozzTheme.Spacing.xxxLarge)
+            .padding(.trailing, PlozzTheme.Spacing.xxxLarge)
+            #else
+            .padding(.top, PlozzTheme.Spacing.large)
+            .padding(.trailing, PlozzTheme.Spacing.large)
+            #endif
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
     }
 
     /// The HDR/Dolby-Vision exit veil content, extracted from `body` so its
@@ -478,7 +533,8 @@ public struct PlayerView: View {
                         player: viewModel,
                         palette: themePalette,
                         actions: actions,
-                        onExitToSurface: onExitToSurface
+                        onExitToSurface: onExitToSurface,
+                        sonos: sonos
                     ))
                 },
                 makeSkipButton: { model, onSkip, onDismiss, onPlayPause in

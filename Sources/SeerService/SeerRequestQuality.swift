@@ -65,7 +65,7 @@ public struct SeerRequestDefaults: Codable, Hashable, Sendable {
     }
 }
 
-public struct SeerRequestOptions: Sendable {
+public struct SeerRequestChoices: Sendable {
     public internal(set) var servers: [SeerRequestQuality] = []
     public var profiles: [SeerRequestQuality] = []
     public internal(set) var canAskForProfile = false

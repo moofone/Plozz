@@ -789,7 +789,12 @@ extension View {
         seer: SeerService,
         cinemaActions: @escaping CinemaPreviewSession.Actions,
         /// Home's Continue Watching row, for the player's tab.
-        continueWatching: @escaping @MainActor () -> [MediaItem] = { [] }
+        continueWatching: @escaping @MainActor () -> [MediaItem] = { [] },
+        accountsProviders: AccountsProvidersModel,
+        seer: SeerService,
+        betterVersionResumeStore: any BetterVersionResumeStoring,
+        isProfileSessionCurrent: @escaping @MainActor @Sendable () -> Bool,
+        onBetterVersionFeedback: @escaping @MainActor @Sendable (String, LocalizedStringResource) -> Void
     ) -> some View {
         playbackPresentation(playRequest: playRequest, resumePrompt: resumePrompt, onResume: { intent, startPosition in
             let item = intent.item
@@ -887,6 +892,8 @@ extension View {
                         item, provider: account.provider, settings: playbackSettingsModel,
                         preferences: versionPreferences, offlineResolver: offlinePlaybackResolver,
                         sourceResolver: crossServerSourceResolver(in: accounts, identitySources: identitySources),
+                        deferCrossSourceDiscovery: playbackSettingsModel.settings.betterVersions.defersPrePlayCrossSourceDiscovery,
+                        cachedSources: identitySources(item),
                         isCurrent: { playRequest.wrappedValue?.traceID == request.traceID }
                     )
                 },
@@ -894,7 +901,62 @@ extension View {
                     [$0.account.id, $0.provider.session.userID, $0.plexHomeUserID ?? "",
                      $0.credentialRevision.rawValue.uuidString]
                 },
-                playbackSettings: playbackSettingsModel.settings
+                playbackSettings: playbackSettingsModel.settings,
+                betterVersionResumeStore: betterVersionResumeStore,
+                startBetterVersionDiscovery: { coordinator, item, viewModel, isModelCurrent, onSelectPlayable in
+                    let expectedSignInGeneration = accountsProviders.activeSignInGeneration
+                    let dependencies = BetterVersionRuntimeFactory.makeDependencies(
+                        item: item,
+                        accounts: accountsProviders,
+                        identitySources: identitySources,
+                        seer: seer,
+                        resumeStore: betterVersionResumeStore,
+                        sampleCurrentQuality: { [weak viewModel] in
+                            guard let viewModel else { return PlaybackQualitySnapshot.from(item: item) }
+                            let activeItem = PlayerVersionSelection.item(
+                                opened: item,
+                                resolved: viewModel.currentPlaybackItem
+                            )
+                            let activeMediaSourceID = viewModel.currentMediaSourceID ?? activeItem.selectedVersionID
+                            let selectedVersion = PlayerVersionSelection.versions(for: activeItem).first {
+                                PlayerVersionSelection.isSelected(
+                                    $0,
+                                    item: activeItem,
+                                    mediaSourceID: activeMediaSourceID
+                                )
+                            } ?? activeItem.versions.first { version in
+                                if let activeMediaSourceID {
+                                    return version.id == activeMediaSourceID
+                                        || version.playbackMediaSourceID == activeMediaSourceID
+                                }
+                                return version.isDefault
+                            }
+                            return viewModel.livePlaybackQualitySnapshot(
+                                for: activeItem,
+                                version: selectedVersion
+                            )
+                        },
+                        currentPlaybackPosition: { [weak viewModel] in
+                            guard let viewModel else { return (0, nil) }
+                            let duration = viewModel.controls.duration
+                            return (viewModel.controls.currentSeconds, duration > 0 ? duration : nil)
+                        },
+                        capabilities: { .detected() },
+                        isSessionCurrent: {
+                            isProfileSessionCurrent()
+                                && accountsProviders.activeSignInGeneration == expectedSignInGeneration
+                                && isModelCurrent()
+                        },
+                        onSelectPlayable: onSelectPlayable,
+                        onFeedback: onBetterVersionFeedback
+                    )
+                    coordinator.start(
+                        for: item,
+                        preferences: playbackSettingsModel.settings.betterVersions,
+                        model: viewModel.controls.betterVersions,
+                        dependencies: dependencies
+                    )
+                }
             )
             .seerRequestDestination(seer)
         }

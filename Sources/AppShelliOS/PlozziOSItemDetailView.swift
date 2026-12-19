@@ -660,6 +660,20 @@ private struct PlozziOSCanonicalItemDetailView: View {
                 selectedVersionID: nil
             )
             : detailPlaybackOptions(for: versionTarget)
+        let upgradeItem: MediaItem? = {
+            guard !isDiscoveryItem,
+                  let playableHeroTarget,
+                  !playableHeroTarget.opensExternalSource,
+                  !viewModel.hasNoPlaybackStreams(for: versionTarget)
+            else { return nil }
+            var candidate = seriesTarget ?? detail.item
+            if seriesTarget == nil {
+                candidate.sources = viewModel.sources
+            } else if candidate.sources.isEmpty, !options.sources.isEmpty {
+                candidate.sources = options.sources
+            }
+            return candidate
+        }()
         let heroStyle: HeroArtworkStyle = horizontalSizeClass == .compact
             ? .compactPortrait
             : .landscape
@@ -693,6 +707,7 @@ private struct PlozziOSCanonicalItemDetailView: View {
                         style: heroStyle
                     ),
                     playableItem: playableHeroTarget,
+                    upgradeItem: upgradeItem,
                     showsPlayPlaceholder: showsPlayPlaceholder,
                     onRetryPlaybackInventory: viewModel.hasNoPlaybackStreams(for: versionTarget) ? {
                         Task { await viewModel.retryPlaybackInventory(for: versionTarget) }

@@ -415,6 +415,33 @@ final class SearchSectionTests: XCTestCase {
 
 @MainActor
 final class SearchViewModelTests: XCTestCase {
+    func testInceptionAppearsWhileAnotherLibraryIsStillSearching() async {
+        let release = AsyncStream<Void>.makeStream()
+        let started = expectation(description: "Slow library started")
+        let slow = SearchStubProvider(results: [], accountID: "slow")
+        slow.onSearch = {
+            started.fulfill()
+            for await _ in release.stream { break }
+            return [.init(id: "extra", title: "Inception Explained", kind: .movie)]
+        }
+        let fast = SearchStubProvider(results: [.init(id: "film", title: "Inception", kind: .movie)])
+        let model = makeVM(slow, fast)
+        model.query = "inception"
+        let start = ContinuousClock.now
+        let search = Task { await model.search() }
+        await fulfillment(of: [started], timeout: 3)
+        while model.state.value == nil && start.duration(to: .now) < .seconds(2) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let first = start.duration(to: .now)
+        XCTAssertEqual(model.state.value?.first?.items.map(\.id), ["film"])
+        release.continuation.finish()
+        await search.value
+        print("Inception preview: \(first), complete after release: \(start.duration(to: .now))")
+        XCTAssertEqual(model.state.value?.first?.items.map(\.id), ["film", "extra"])
+        XCTAssertEqual([slow.callCount, fast.callCount], [1, 1])
+    }
+
     func testDunePublishesOneCombinedRankingAcrossLibraries() async {
         let shows = SearchStubProvider(results: [.init(id: "show", title: "Dune: Prophecy", kind: .series)])
         let films = SearchStubProvider(results: [.init(id: "film", title: "Dune", kind: .movie)], accountID: "films")

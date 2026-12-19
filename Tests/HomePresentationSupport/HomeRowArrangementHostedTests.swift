@@ -1051,14 +1051,14 @@ extension HomeRowArrangementHostedTests {
             return Array(columns.rangeView)
         }
         for width: CGFloat in [1120, 1600] {
-            var alignMiddlePerson: (() -> Void)?
+            var alignPerson: ((String, UnitPoint) -> Void)?
             try await withWindow {
                 ScrollViewReader { proxy in
                     CastRowView(title: nil, people: people, leadingInset: 64)
                         .environment(\.plozzCardFocusStyle, .system)
                         .disabled(true) // Measure resting artwork, not focus projection.
                         .frame(width: width)
-                        .onAppear { alignMiddlePerson = { proxy.scrollTo(people[10].id, anchor: .leading) } }
+                        .onAppear { alignPerson = { proxy.scrollTo($0, anchor: $1) } }
                 }
             } inspect: { window in
                 func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
@@ -1076,15 +1076,16 @@ extension HomeRowArrangementHostedTests {
                 XCTAssertEqual(CGFloat(next.count), diameter / 4, accuracy: 1.5)
 
                 let initialOffset = rail.contentOffset.x
-                try XCTUnwrap(alignMiddlePerson)()
+                let align = try XCTUnwrap(alignPerson)
+                align(people[10].id, .leading)
                 let middle = try await self.snapshot(window, name: "Cast aligned middle at \(width)")
                 XCTAssertGreaterThan(rail.contentOffset.x - initialOffset, diameter)
                 let afterMiddle = try XCTUnwrap(try portraitRanges(middle, channel: 0).last)
                 XCTAssertEqual(CGFloat(afterMiddle.upperBound), edge, accuracy: 1)
                 XCTAssertEqual(CGFloat(afterMiddle.count), diameter / 4, accuracy: 1.5)
 
-                rail.setContentOffset(CGPoint(x: rail.contentSize.width - rail.bounds.width + rail.adjustedContentInset.right,
-                                              y: rail.contentOffset.y), animated: false)
+                // LazyHStack estimates its content width until the final credit is laid out.
+                align(try XCTUnwrap(people.last).id, .trailing)
                 let end = try await self.snapshot(window, name: "Cast end at \(width)")
                 let finalPortraits = try portraitRanges(end, channel: 1)
                 XCTAssertEqual(finalPortraits.count, 1)
@@ -2361,7 +2362,8 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                 }
                 let text = lines.map(\.0).joined(separator: " | ")
                 let headings = try observations.filter { $0.topCandidates(1).first?.string == "Collection row" }
-                    .map { try self.textInkBounds($0, bitmap: bitmap, pixels: pixels) }.sorted { $0.minY < $1.minY }
+                    .map { try self.textInkBounds($0.boundingBox, bitmap: bitmap, pixels: pixels, isolatesLine: true) }
+                    .sorted { $0.minY < $1.minY }
                 XCTAssertEqual(headings.count, 2, text)
                 let reference = try XCTUnwrap(headings.first)
                 let empty = try XCTUnwrap(headings.last)
@@ -2406,11 +2408,31 @@ final class HomeRowArrangementHostedTests: XCTestCase {
     }
 
     #if os(tvOS)
+    // Pixel probes need a painted surface, not the missing-artwork placeholder.
+    private func seedRailArtwork(in cache: URLCache) async throws -> URL {
+        let url = try XCTUnwrap(URL(string: "https://home-preview.invalid/\(UUID()).png"))
+        let size = CGSize(width: 240, height: 360)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.gray.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        try seedArtwork(image, at: url, in: cache)
+        let decoded = await ArtworkImageCache.shared.image(for: .remote(url), variant: .posterCard)
+        XCTAssertNotNil(decoded)
+        return url
+    }
+
     func testFeaturedRailUsesTheSharedPinnedNavigationKeyline() async throws {
         let controller = HeroTrailerController()
         let coordinator = FeaturedTrailerCoordinator()
         defer { coordinator.stop() }
-        let items = (0..<6).map { MediaItem(id: "aligned-\($0)", title: "Title \($0)", kind: .movie) }
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let url = try await seedRailArtwork(in: cache)
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
+        let items = (0..<6).map {
+            MediaItem(id: "aligned-\($0)", title: "Title \($0)", kind: .movie,
+                      backdropURL: url, allowsTitleBasedMetadataMatching: false)
+        }
         for pinned in [false, true] {
             try await withWindow {
                 ScrollView {
@@ -2833,9 +2855,12 @@ final class HomeRowArrangementHostedTests: XCTestCase {
 
     #if os(tvOS)
     func testCustomRowPreviewKeepsScrolledCardsVisibleOutsideEditorColumn() async throws {
+        let cache = try XCTUnwrap(ArtworkSession.shared.configuration.urlCache)
+        let url = try await seedRailArtwork(in: cache)
+        defer { cache.removeCachedResponse(for: URLRequest(url: url)) }
         let items: [MediaItem] = (1...12).map {
             .init(id: "orbit-\($0)", title: "Orbit \($0)", kind: .movie,
-                  productionYear: 2020, allowsTitleBasedMetadataMatching: false)
+                  productionYear: 2020, posterURL: url, backdropURL: url, allowsTitleBasedMetadataMatching: false)
         }
         for style in CollectionSection.CardStyle.allCases {
             let navigation = SettingsPageNavigation<String>()
@@ -3923,7 +3948,9 @@ final class HomeRowArrangementHostedTests: XCTestCase {
             try await withWindow {
                 HomeRowSettingsView(choice: choice, libraries: [], accounts: [], visibility: visibility)
             } inspect: { window in
-                let lines = try await self.capture(window, name: style == nil ? "Upcoming default layout" : "Upcoming landscape override").map(\.0)
+                let lines = try await self.capture(
+                    window, name: style == nil ? "Upcoming default layout" : "Upcoming landscape override", scale: 2
+                ).map(\.0)
                 XCTAssertTrue(lines.contains { $0.contains("Layout") }, lines.joined(separator: " | "))
                 XCTAssertTrue(lines.contains { $0.contains(style == nil ? "Default" : "Landscape") }, lines.joined(separator: " | "))
                 XCTAssertEqual(lines.contains { $0.contains("Logo") }, style == .landscape)
@@ -4232,7 +4259,8 @@ final class HomeRowArrangementHostedTests: XCTestCase {
                         }
                     }
                     if redPeaks.count == 2, let first = stripeRows.first, let last = stripeRows.last {
-                        let mirrorY = CGFloat(first + last) / (2 * image.scale)
+                        // Row indices mark pixel edges; compare their centers in points.
+                        let mirrorY = CGFloat(first + last + 1) / (2 * image.scale)
                         XCTAssertEqual(mirrorY, cardSize.height * ContinueWatchingCardShape.mirrorLine, accuracy: 2,
                                        "The midpoint between stripes must match the Continue Watching mirror line.")
                     }
