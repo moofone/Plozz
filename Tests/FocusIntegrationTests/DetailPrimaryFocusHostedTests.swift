@@ -11,53 +11,6 @@ import XCTest
 
 @MainActor
 final class DetailPrimaryFocusHostedTests: XCTestCase {
-    func testBetterVersionRendersAfterPlayWithoutTakingDefaultFocus() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
-        let previous = scene.windows.first(where: \.isKeyWindow)
-        let model = PrimaryFocusModel(mode: .ready)
-        let episode = MediaItem(id: "upgrade-episode", title: "Episode", kind: .episode,
-                                allowsTitleBasedMetadataMatching: false, sourceAccountID: "fixture")
-        model.actions.upgradeItemID = episode.id
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        let host = UIHostingController(rootView: DetailHeroView(
-            item: .init(id: "show", title: "Show", kind: .series, allowsTitleBasedMetadataMatching: false),
-            spoilerSettings: .default, playTitle: "Play", onPlay: {}, upgradeItem: episode
-        )
-        .environment(model.trailer)
-        .environment(model.background)
-        .mediaItemActionHandler(model.actions)
-        .environment(\.locale, Locale(identifier: "en_US")))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKeyAndVisible()
-        }
-        let system = try XCTUnwrap(UIFocusSystem.focusSystem(for: window))
-        try await waitUntil(timeout: .seconds(15)) {
-            NativeFocusRegion.contains(system.focusedItem, in: host.view)
-        }
-        let play = try XCTUnwrap(system.focusedItem)
-        let playFrame = try XCTUnwrap(nativeFrame(play, in: window))
-        XCTAssertLessThan(playFrame.minX, 150, "Play must still be the leading focused action.")
-        try await waitUntil(timeout: .seconds(15)) {
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
-            let request = VNRecognizeTextRequest()
-            request.recognitionLanguages = ["en-US"]
-            try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-            let upgrade = request.results?.first {
-                $0.topCandidates(1).first?.string.contains("Request Better Version") == true
-            }
-            return upgrade.map { $0.boundingBox.minX * window.bounds.width > playFrame.minX } ?? false
-        }
-        XCTAssertTrue(system.focusedItem === play, "The secondary action must not steal Play focus.")
-    }
-
     func testSeriesEpisodeRailReservesItsEnlargedCaptionHeightBelowTheHero() {
         let series = MediaItem(id: "rail-height", title: "Series", kind: .series, allowsTitleBasedMetadataMatching: false)
         for cardHeight: CGFloat in [459, 674] {
@@ -724,9 +677,6 @@ private struct PrimaryFocusRoot: View {
 @MainActor
 private final class PrimaryFocusActions: MediaItemActionHandling {
     var episodeMenuBuilds = 0
-    var upgradeItemID: String?
-
-    func canRequestBetterVersion(for item: MediaItem) -> Bool { item.id == upgradeItemID }
 
     func actions(for item: MediaItem, context: MediaItemActionContext) -> [MediaItemAction] {
         if item.kind == .episode { episodeMenuBuilds += 1 }

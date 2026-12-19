@@ -71,7 +71,6 @@ struct DetailHeroView: View, Equatable {
             && (lhs.onSelectRequestVideo == nil) == (rhs.onSelectRequestVideo == nil)
             && (lhs.onSwitchToBestAvailable == nil) == (rhs.onSwitchToBestAvailable == nil)
             // Presence, not identity — see above.
-            && lhs.upgradeItem == rhs.upgradeItem
             && (lhs.onPlay == nil) == (rhs.onPlay == nil)
             && (lhs.onPlayDisc == nil) == (rhs.onPlayDisc == nil)
             && (lhs.onPlayExternal == nil) == (rhs.onPlayExternal == nil)
@@ -151,8 +150,6 @@ struct DetailHeroView: View, Equatable {
     /// its focusable placeholder visible before a target has resolved.
     let playTitle: LocalizedStringResource?
     let onPlay: (() -> Void)?
-    /// The owned movie or exact episode that the Play row fronts, not its artwork subject.
-    var upgradeItem: MediaItem? = nil
     var onPlayDisc: ((DiscPlaybackBehavior) -> Void)? = nil
     var onPlayExternal: ((ExternalPlayer) -> Void)? = nil
     var showsPlayPlaceholder: Bool = false
@@ -295,7 +292,7 @@ struct DetailHeroView: View, Equatable {
     /// to the hero top" correction (see ``onHeroActionFocused``); the per-button
     /// bool focus states above still own their local colour/behaviour tweaks.
     private enum HeroRowAction: Hashable {
-        case play, upgrade, trailer, watchlist, watched, refresh, more, request, parent
+        case play, trailer, watchlist, watched, refresh, more, request, parent
     }
 
     /// The action-row control that currently holds focus, or `nil` when focus is
@@ -322,8 +319,6 @@ struct DetailHeroView: View, Equatable {
     @State private var userInitiatedSourceSwitch = false
     @State private var isVersionPickerPresented = false
     @State private var isPresentingSeasonChooser = false
-    @State private var upgradeScopeSeries: MediaItem?
-    @State private var upgradeScopeSeasons: [Int] = []
     @State private var isPresentingAudioChooser = false
     @State private var isPresentingVideoChooser = false
     @State private var isVisible = false
@@ -554,7 +549,7 @@ struct DetailHeroView: View, Equatable {
 
     private var heroContextMenuActions: [MediaItemAction] {
         heroMenuActions.filter {
-            !$0.isPrimaryDetailAction && $0 != heroParentNavigationAction && $0 != .searchForUpgrade
+            !$0.isPrimaryDetailAction && $0 != heroParentNavigationAction
         }
     }
 
@@ -1015,9 +1010,6 @@ struct DetailHeroView: View, Equatable {
                     } else {
                     if (playTitle != nil && onPlay != nil) || showsPlayPlaceholder {
                         playButton(title: playTitle ?? "Play", action: onPlay)
-                        if onPlay != nil, seriesUpgradeChoices.isEmpty == false {
-                            requestBetterVersionButton()
-                        }
                     }
                     if onPlayTrailer != nil {
                         Button { trailerFullscreenButtonRequest &+= 1 } label: {
@@ -1221,36 +1213,6 @@ struct DetailHeroView: View, Equatable {
             Button("Cancel", role: .cancel) { isPresentingVideoChooser = false }
         } message: {
             Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
-        }
-        .confirmationDialog(
-            MediaItemAction.searchForUpgrade.title,
-            isPresented: Binding(
-                get: { upgradeScopeSeries != nil },
-                set: { if !$0 { upgradeScopeSeries = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: upgradeScopeSeries
-        ) { series in
-            ForEach(
-                SeriesUpgradeChoice.choices(
-                    episode: eligibleUpgradeEpisode, seasons: upgradeScopeSeasons, seriesEligible: true
-                ), id: \.self
-            ) { choice in
-                switch choice {
-                case .episode(let episode):
-                    Button(episode.seasonEpisodeLabel ?? episode.title) {
-                        upgradeScopeSeries = nil
-                        actionHandler?.perform(.searchForUpgrade, on: episode, context: actionContext)
-                    }
-                case .scope(.allSeasons):
-                    Button("All Seasons") { chooseUpgradeScope(.allSeasons, for: series) }
-                case .scope(.season(0)):
-                    Button("Specials") { chooseUpgradeScope(.season(0), for: series) }
-                case .scope(.season(let number)):
-                    Button("Season \(number)") { chooseUpgradeScope(.season(number), for: series) }
-                }
-            }
-            Button("Cancel", role: .cancel) { upgradeScopeSeries = nil }
         }
         .confirmationDialog("Request Seasons", isPresented: $isPresentingSeasonChooser, titleVisibility: .visible) {
             if let seasonRequestAvailability {
@@ -1589,53 +1551,6 @@ struct DetailHeroView: View, Equatable {
             button
                 .prefersDefaultFocus(true, in: heroActionsScope)
         }
-    }
-
-    private func chooseUpgradeScope(_ scope: SeriesUpgradeScope, for series: MediaItem) {
-        upgradeScopeSeries = nil
-        actionHandler?.requestBetterVersion(for: series, scope: scope)
-    }
-
-    /// The episode Play would start, when it is itself eligible for an upgrade.
-    private var eligibleUpgradeEpisode: MediaItem? {
-        guard let upgradeItem, actionHandler?.canRequestBetterVersion(for: upgradeItem) == true else { return nil }
-        return upgradeItem
-    }
-
-    /// On a series page the series itself is upgradeable too.
-    private var upgradeSeries: MediaItem? {
-        backdrop.kind == .series && actionHandler?.canRequestBetterSeriesVersion(for: backdrop) == true
-            ? backdrop : nil
-    }
-
-    private var seriesUpgradeChoices: [SeriesUpgradeChoice] {
-        SeriesUpgradeChoice.choices(
-            episode: eligibleUpgradeEpisode, seasons: [], seriesEligible: upgradeSeries != nil
-        )
-    }
-
-    /// Keep this secondary action out of the Play focus and activation path.
-    /// A series with a series-level option opens the shared scope chooser;
-    /// otherwise it searches the episode directly.
-    private func requestBetterVersionButton() -> some View {
-        let action = MediaItemAction.searchForUpgrade
-        return Button {
-            if let series = upgradeSeries {
-                guard let actionHandler, upgradeScopeSeries == nil else { return }
-                Task {
-                    let seasons = await actionHandler.betterVersionSeasons(for: series)
-                    upgradeScopeSeasons = seasons
-                    upgradeScopeSeries = series
-                }
-            } else if let episode = eligibleUpgradeEpisode {
-                actionHandler?.perform(action, on: episode, context: actionContext)
-            }
-        } label: {
-            Label(action.title, systemImage: action.systemImage)
-        }
-        .modifier(HeroActionButtonStyle(prominent: false))
-        .focused($heroActionRowFocus, equals: .upgrade)
-        .accessibilityIdentifier("detail-hero-upgrade")
     }
 
     /// The request/status control in place of Play for an unowned discovery title.

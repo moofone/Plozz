@@ -16,7 +16,6 @@ import SeerService
 @MainActor
 public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryRemovalSyncHandling {
     private let providerResolver: (String?) -> (any MediaProvider)?
-    private let upgradeSearch: MediaUpgradeMenuRuntime?
     private let providerCapabilityResolver:
         (String?) -> (
             supportsWatchState: Bool,
@@ -182,11 +181,9 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         downloadState: @escaping (MediaItem) -> MediaItemDownloadState?? = { _ in nil },
         performDownloadAction: @escaping (MediaItemAction, MediaItem) -> Void = { _, _ in },
         makeActionConfirmation: @escaping @MainActor () -> (@MainActor () -> Void) = { {} },
-        makeWatchlistFailureFeedback: @escaping @MainActor () -> (@MainActor () -> Void) = { {} },
-        upgradeSearch: MediaUpgradeMenuRuntime? = nil
+        makeWatchlistFailureFeedback: @escaping @MainActor () -> (@MainActor () -> Void) = { {} }
     ) {
         self.providerResolver = providerResolver
-        self.upgradeSearch = upgradeSearch
         self.makeActionConfirmation = makeActionConfirmation
         self.makeWatchlistFailureFeedback = makeWatchlistFailureFeedback
         self.providerCapabilityResolver = providerCapabilityResolver
@@ -287,7 +284,7 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
             )
             : capabilities(for: item)
         let universalEnabled = universalWatchlistEnabled()
-        var actions = MediaItemActionCatalog.actions(
+        let actions = MediaItemActionCatalog.actions(
             for: item,
             supportsWatchState: capabilities.supportsWatchState,
             supportsWatchlist: universalEnabled
@@ -300,9 +297,6 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
             downloadState: isExternalDiscovery ? nil : downloadState(item),
             context: context
         )
-        if !isExternalDiscovery, upgradeSearch?.isAvailable(for: item, additionalSources: { sources }) == true {
-            actions.append(.searchForUpgrade)
-        }
         return trackerOnlyWatchHistory() ? actions.filter { supportsTrackerOnlyAction($0, item: item) } : actions
     }
 
@@ -316,23 +310,6 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
         default:
             return true
         }
-    }
-
-    public func canRequestBetterVersion(for item: MediaItem) -> Bool {
-        guard let upgradeSearch, item.locallyValidatedPlayableSource else { return false }
-        return upgradeSearch.isAvailable(for: item, additionalSources: { additionalSources(item) })
-    }
-
-    public func canRequestBetterSeriesVersion(for item: MediaItem) -> Bool {
-        upgradeSearch?.isSeriesAvailable(for: item) == true
-    }
-
-    public func betterVersionSeasons(for series: MediaItem) async -> [Int] {
-        await upgradeSearch?.seasons(for: series) ?? []
-    }
-
-    public func requestBetterVersion(for series: MediaItem, scope: SeriesUpgradeScope) {
-        upgradeSearch?.submit(forSeries: series, scope: scope)
     }
 
     public func watchlistAction(for item: MediaItem, context: MediaItemActionContext) -> MediaItemAction? {
@@ -357,8 +334,6 @@ public final class MediaItemActionCoordinator: MediaItemActionHandling, HistoryR
             performWatchlist(adding: action == .addToWatchlist, on: item)
         case .refreshMetadata:
             performRefresh(on: item)
-        case .searchForUpgrade:
-            upgradeSearch?.submit(for: item, additionalSources: { additionalSources(item) })
         case .removeFromContinueWatching:
             performRemoveFromContinueWatching(on: item)
         case .startDownload, .pauseDownload, .resumeDownload, .removeDownload:

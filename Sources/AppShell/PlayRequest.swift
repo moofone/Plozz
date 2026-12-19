@@ -95,12 +95,6 @@ struct PlayRequest: Identifiable, Equatable {
 
     var id: String { item.id }
 
-    func withStartPosition(_ startPosition: TimeInterval) -> PlayRequest {
-        var copy = self
-        copy.startPosition = startPosition
-        return copy
-    }
-
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.traceID == rhs.traceID && lhs.item == rhs.item
             && lhs.startPosition == rhs.startPosition

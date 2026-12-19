@@ -117,14 +117,6 @@ checks, not an atomic transaction with either remote service.
 
 - Domain value types: `MediaItem`, `MediaLibrary`, `MediaServer`,
   `UserSession`, `Account`, `Profile`, `MusicTrack`, `Person`, etc.
-- `MediaUpgradeQualityTarget` compares request video and audio preferences
-  against the viewer's accessible local-file versions. Best Available video
-  uses an identifiable resolution in the resolved server profile, not the
-  highest offered profile; Best Available audio imposes no specific format.
-  Unknown metadata alone does not establish a shortfall, and any one copy
-  meeting every known target takes precedence over a lower-quality copy.
-  Callers supply the authorized inventory, including a synthesized version
-  for a single-file item when only its item metadata is available.
 - `MediaItem` retains optional confirmed original language, series production
   status and whole-title catalog season/episode totals. These are independent
   of local ownership, unwatched counts, schedules and playable audio languages.

@@ -3469,58 +3469,6 @@ public final class PlayerViewModel {
     /// to populate the playback diagnostics overlay.
     public var sourceMetadata: MediaSourceMetadata? { request?.sourceMetadata }
 
-    /// Builds a live quality snapshot for the currently playing stream without
-    /// requiring the Playback Diagnostics HUD to be toggled on.
-    public func livePlaybackQualitySnapshot(
-        for item: MediaItem,
-        version: MediaVersion? = nil
-    ) -> PlaybackQualitySnapshot {
-        var observedBitrateBps: Int?
-        if let declared = currentStreamDetails.declaredBitrate, declared.isFinite, declared > 0 {
-            observedBitrateBps = Int(declared.rounded())
-        } else if deliveryMode != .plozzigen,
-                  let event = diagnosticsPlayer?.currentItem?.accessLog()?.events.last {
-            if event.indicatedBitrate.isFinite, event.indicatedBitrate > 0 {
-                observedBitrateBps = Int(event.indicatedBitrate.rounded())
-            } else if event.indicatedAverageBitrate.isFinite, event.indicatedAverageBitrate > 0 {
-                observedBitrateBps = Int(event.indicatedAverageBitrate.rounded())
-            } else if event.observedBitrate.isFinite, event.observedBitrate > 0 {
-                observedBitrateBps = Int(event.observedBitrate.rounded())
-            }
-        }
-
-        let activeMetadata: MediaSourceMetadata? = {
-            if let sourceMetadata { return sourceMetadata }
-            let streamMeta = currentStreamDetails.metadata
-            if streamMeta.video != nil || streamMeta.audio != nil || streamMeta.bitrate != nil {
-                return streamMeta
-            }
-            return nil
-        }()
-
-        var snapshot = PlaybackQualitySnapshot.from(
-            item: item,
-            version: version,
-            sourceMetadata: activeMetadata,
-            probedFacts: engineProbedFacts,
-            liveTelemetry: engineLiveTelemetry,
-            observedBitrateBps: observedBitrateBps
-        )
-
-        if snapshot.width == nil || snapshot.height == nil {
-            if let size = diagnosticsPlayer?.currentItem?.presentationSize,
-               size.width.isFinite, size.height.isFinite,
-               size.width > 0, size.height > 0 {
-                snapshot.width = snapshot.width ?? Int(size.width.rounded())
-                snapshot.height = snapshot.height ?? Int(size.height.rounded())
-            } else if snapshot.height == nil, let decodedHeight = engine.decodedVideoHeight, decodedHeight > 0 {
-                snapshot.height = decodedHeight
-            }
-        }
-
-        return snapshot
-    }
-
     /// Which backend (Plex / Jellyfin) resolved the active playback.
     public var sourceProvider: ProviderKind? { request?.sourceProvider }
     public var serverName: String? { request?.serverName }

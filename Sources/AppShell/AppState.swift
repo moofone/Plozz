@@ -491,15 +491,6 @@ public final class AppState {
             },
             seedLegacyUniversalWatchlist: { [weak self] _ in
                 try? await self?.seedLegacyUniversalWatchlist()
-            },
-            upgradeSearch: MediaUpgradeMenuRuntime(
-                seer: seerService,
-                accounts: accountsProviders,
-                preferredTarget: { [weak self] item in
-                    self?.profileSettings.playbackModel.settings.betterVersions.target(for: item.kind)
-                }
-            ) { [weak self] icon, text in
-                self?.transientStatusPresenter.present(icon: icon, text: text)
             }
         )
 
@@ -1589,10 +1580,6 @@ public final class AppState {
             )
         }
 
-        self.seerService.allowsUpgradeManagement = { [weak self] in
-            guard let self else { return false }
-            return isActiveProfileAuthorized && !profileFlow.managementRequiresParentalPIN
-        }
         accountsProviders.configureAuthenticatedArtwork()
         if let defaultAuthenticatedHTTPResolver { accountsProviders.configureAuthenticatedHTTP(defaultAuthenticatedHTTPResolver) }
 
@@ -1687,8 +1674,7 @@ public final class AppState {
         #if canImport(Security)
         let store = HouseholdSeerConnectionStore(secureStore: KeychainStore(service: "com.plozz.app.household"))
         return SeerServiceFactory.make(
-            connectionStore: store,
-            upgradeStore: KeychainStore(service: "com.plozz.app.arr-upgrades", userIndependent: false)
+            connectionStore: store
         )
         #else
         return SeerServiceFactory.make()

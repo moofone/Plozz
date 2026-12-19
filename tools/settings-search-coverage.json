@@ -3956,31 +3956,6 @@
       "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeSettings|body|Button|managerSummary(manager)": {
-      "count": 1,
-      "reason": "Contextual configuration editor for installed media managers on the active profile’s Seerr page.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|TextField|\"Server address\"": {
-      "count": 1,
-      "reason": "Connection credential entered in the profile-scoped manager editor.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|SecureField|\"API key\"": {
-      "count": 1,
-      "reason": "Connection secret entered in the profile-scoped manager editor.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|Button|\"Save\"": {
-      "count": 1,
-      "reason": "Commits only the currently open manager editor.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|Button|\"Remove Connection\"": {
-      "count": 1,
-      "reason": "Removes only the currently open manager credentials.",
-      "covered_by": []
-    },
     "Sources/FeatureSettings/SeerConnectionsView.swift|SeerAccountPage|body|Button|Text(dismissTitle)": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
@@ -4035,104 +4010,6 @@
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
       "covered_by": []
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Mode\"": {
-      "count": 1,
-      "reason": "Per-profile better-version playback prompt mode under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Better Version Checks\"": {
-      "count": 1,
-      "reason": "Choices within the better-version playback prompt mode menu under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Search Wait Limit\"": {
-      "count": 1,
-      "reason": "Per-profile background search timeout for better-version playback checks under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Search Wait Limit\"": {
-      "count": 1,
-      "reason": "Choices within the better-version search wait limit menu under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Prompt Countdown\"": {
-      "count": 1,
-      "reason": "Per-profile auto-dismiss countdown for automatic better-version prompts under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Prompt Countdown\"": {
-      "count": 1,
-      "reason": "Choices within the better-version prompt countdown menu under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Options Per Source\"": {
-      "count": 1,
-      "reason": "Per-profile cap on better-version options surfaced per source under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Options Per Source\"": {
-      "count": 1,
-      "reason": "Choices within the better-version options per source menu under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|SettingsMenuRow|\"Resolution\"": {
-      "count": 1,
-      "reason": "Per-profile movie and TV target resolution menus for better-version comparison under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Picker|\"Resolution\"": {
-      "count": 1,
-      "reason": "Choices within the movie and TV target resolution menus under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|SettingsMenuRow|\"Audio\"": {
-      "count": 1,
-      "reason": "Per-profile movie and TV target audio format menus for better-version comparison under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Picker|\"Audio\"": {
-      "count": 1,
-      "reason": "Choices within the movie and TV target audio format menus under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Toggle|\"Prefer HDR\"": {
-      "count": 1,
-      "reason": "Per-profile movie and TV HDR preference for better-version comparison under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Toggle|\"Avoid ISO disc images\"": {
-      "count": 1,
-      "reason": "Per-profile movie and TV ISO disc-image exclusion for better-version comparison under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
     },
     "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|SettingsMenuRow|\"Movie audio\"": {
       "count": 1,

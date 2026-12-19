@@ -214,17 +214,6 @@ struct InfoPanelView: View {
                 ) {
                     model.diagnosticsEnabled.toggle()
                 }
-                if model.betterVersions.isAvailable {
-                    infoActionButton(
-                        title: "Better Version",
-                        icon: "sparkles",
-                        prominent: model.betterVersions.hasBetterOptions,
-                        slot: .infoBetterVersion
-                    ) {
-                        onClose()
-                        model.betterVersions.openDialog()
-                    }
-                }
 
                 Spacer(minLength: 12)
 
@@ -426,21 +415,10 @@ struct InfoPanelView: View {
                 }
                 .plozzFocusSection()
                 Spacer(minLength: 0)
-                // Subtle Playback Info (diagnostics) toggle and Better Version action,
+                // Subtle Playback Info (diagnostics) toggle,
                 // bottom-right — balances the tech badges bottom-left.
                 HStack(spacing: 12) {
                     Spacer(minLength: 0)
-                    if model.betterVersions.isAvailable {
-                        infoActionButton(
-                            title: "Better Version",
-                            icon: "sparkles",
-                            prominent: model.betterVersions.hasBetterOptions,
-                            slot: .infoBetterVersion
-                        ) {
-                            onClose()
-                            model.betterVersions.openDialog()
-                        }
-                    }
                     infoActionButton(
                         title: "Playback Info",
                         icon: "cpu",

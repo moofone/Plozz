@@ -28,7 +28,6 @@ final class PlozziOSSettingsModel {
     let themeMusic: ThemeMusicSettingsModel
     let homeVisibility: HomeLibraryVisibilityModel
     let diagnostics: DiagnosticsSettingsModel
-    public private(set) var betterVersionResumeStore: BetterVersionResumeStore
 
     init(
         namespace: String? = nil,
@@ -116,7 +115,6 @@ final class PlozziOSSettingsModel {
         diagnostics = DiagnosticsSettingsModel(
             store: DiagnosticsSettingsStore(namespace: namespace)
         )
-        betterVersionResumeStore = BetterVersionResumeStore(namespace: namespace)
     }
 }
 #endif
