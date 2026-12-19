@@ -788,7 +788,8 @@ extension View {
         onOpenTitle: @escaping (MediaItem) -> Void,
         cinemaActions: @escaping CinemaPreviewSession.Actions,
         /// Home's Continue Watching row, for the player's tab.
-        continueWatching: @escaping @MainActor () -> [MediaItem] = { [] }
+        continueWatching: @escaping @MainActor () -> [MediaItem] = { [] },
+        seer: SeerService
     ) -> some View {
         playbackPresentation(playRequest: playRequest, resumePrompt: resumePrompt, onResume: { intent, startPosition in
             let item = intent.item

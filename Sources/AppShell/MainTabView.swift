@@ -2092,7 +2092,8 @@ struct MainTabView: View {
                 isAuthorized: isLiveTVProfileAuthorized, identitySources: identitySources,
                 handler: mediaItemActionHandler, seer: seer, status: transientStatusPresenter
             ),
-            continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow }
+            continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow },
+            seer: seer
         )
     }
 
