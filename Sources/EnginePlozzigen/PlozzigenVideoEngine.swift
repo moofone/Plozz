@@ -1507,6 +1507,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         options.progressiveSegmentDelivery = false
         options.objectAudioRendering = .off
         options.readsContainerAttachmentsAtOpen = true
+        // Resume on the keyframe up to 15 s earlier: an exact resume first decodes up to the position.
+        options.resumeSnapBackSeconds = 15
         options.preferDualLayerDolbyVision = false
         let convertsFEL = dolbyVisionFELConversion && AppReleaseChannel.current.isBeta
             && AEEngine.OptionalComponent.dolbyVisionFelCurves.isBuiltIn
