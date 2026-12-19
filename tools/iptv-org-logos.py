@@ -2,14 +2,10 @@
 """Generate the small, offline-resolved iptv-org logo directory.
 
 `--from DIR` reads api_channels.json, api_logos.json and a Wikidata SPARQL
-snapshot. `--database DIR` takes the logos from a checkout of our iptv-org database
-fork (https://github.com/moofone/database, data/logos.csv) instead of api_logos.json;
-the fork adds the original Wikimedia Commons SVGs behind iptv-org's PNG thumbnails.
-A Commons SVG wins over any raster: the app has Commons render it at the size it draws. With --refresh it fetches missing Wikidata claims in serial batches.
+snapshot. With --refresh it fetches missing Wikidata claims in serial batches.
 Raw API responses are cached under DIR; generated output is deterministic.
 """
 import argparse
-import csv
 import json
 import os
 import re
@@ -38,19 +34,6 @@ def qid(value):
 
 def norm(s):
     return re.sub(r"[^a-z0-9]+", " ", (s or "").casefold()).strip()
-
-def database_logos(checkout):
-    """data/logos.csv from an iptv-org database checkout, in the api_logos.json shape."""
-    rows = []
-    with (checkout / "data" / "logos.csv").open(encoding="utf-8", newline="") as f:
-        for r in csv.DictReader(f):
-            rows.append(dict(
-                channel=r["channel"], feed=r["feed"] or None, in_use=r["in_use"].strip().upper() == "TRUE",
-                tags=[t for t in (r["tags"] or "").split(";") if t],
-                width=int(float(r["width"] or 0)), height=int(float(r["height"] or 0)),
-                format=r["format"] or None, url=r["url"],
-            ))
-    return rows
 
 def fetch_batch(ids, cache):
     cache.mkdir(parents=True, exist_ok=True)
@@ -81,12 +64,11 @@ def fetch_batch(ids, cache):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--from", dest="source", type=Path, required=True, help="snapshot/cache directory")
-    ap.add_argument("--database", type=Path, help="iptv-org database checkout (moofone/database) supplying data/logos.csv")
     ap.add_argument("--refresh", action="store_true", help="fetch Wikidata claims for qualified QIDs")
     ap.add_argument("--output", type=Path, default=Path("Sources/FeatureLiveTVCore/Resources/iptv-org-logos.json"))
     a = ap.parse_args(); root = a.source
     channels = load(root / "api_channels.json")
-    logos = database_logos(a.database) if a.database else load(root / "api_logos.json")
+    logos = load(root / "api_logos.json")
     # Baseline snapshot may contain label/alias/logo/country. Keep only QIDs supported by
     # exact country-scoped names, or an exact website hostname on Wikidata.
     wd_path = next((p for p in sorted(root.glob("*wikidata*.json")) if "claims-" not in p.name), None)
@@ -123,7 +105,7 @@ def main():
             vector = url.startswith('https://upload.wikimedia.org/wikipedia/commons/') and url.lower().endswith('.svg')
             if not vector and (logo.get('format') != 'PNG' or (width < 702 and height < 248)): continue
             key = cid + ('@' + logo['feed'] if logo.get('feed') else '')
-            score = (vector, width * height, url)
+            score = (not vector, width * height, url)
             if key not in best or score > best[key][0]:
                 best[key] = score, dict(channelID=key, logoURL=url, width=width, height=height)
         for _, record in best.values():
