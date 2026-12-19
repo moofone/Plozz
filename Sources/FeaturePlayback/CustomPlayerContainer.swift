@@ -1579,8 +1579,6 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
     @objc func handleMenu() {
         if model.isScrubbing {
             cancelScrub()
-        } else if model.betterVersions.isPromptVisible, !model.controlBarVisible, !model.betterVersions.isDialogPresented {
-            model.betterVersions.dismissAutomaticPrompt()
         } else if model.controlsVisible {
             hideControls()
         } else if !autoHideBackGuard.consumeBack(at: ContinuousClock.now) {
@@ -1627,11 +1625,6 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
         }
         if presentingUpNext, model.upNextActive {
             enterUpNext(stealFocus: true)
-            return
-        }
-        if model.betterVersions.isPromptVisible, !model.controlBarVisible, !model.betterVersions.isDialogPresented {
-            model.betterVersions.pauseCountdown()
-            model.betterVersions.isBannerFocused = true
             return
         }
         // Falls back to a plain transport flash when this source has no track

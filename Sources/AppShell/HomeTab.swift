@@ -742,6 +742,7 @@ struct HomeTab: View {
                         heroTrailerResolver: makeHeroTrailerResolver(),
                         preservesHeroTrailerOnDisappear: preservesHeroTrailerOnReturn,
                         seerConnected: seer.isConfigured,
+                        allowsIPTVSeerr: iptvSeerrPolicy(),
                         requestAvailabilityRefresh: { await seer.requestAvailability(for: $0) },
                         onRequestSeasons: { item, seasons in
                             let outcome = await seer.request(
@@ -789,6 +790,7 @@ struct HomeTab: View {
                         preservesHeroTrailerOnDisappear: preservesHeroTrailerOnReturn,
                         initialSeasonID: route.season.id,
                         seerConnected: seer.isConfigured,
+                        allowsIPTVSeerr: iptvSeerrPolicy(),
                         requestAvailabilityRefresh: { await seer.requestAvailability(for: $0) },
                         onRequestSeasons: { item, seasons in
                             let outcome = await seer.request(
@@ -1339,6 +1341,17 @@ struct HomeTab: View {
         }
     }
 
+    /// The profile's live Seerr discovery policy for a detail page's IPTV request
+    /// button: same rule as Search (authorized, same non-kids profile). Re-read at
+    /// each use so a profile change during an async lookup is honoured.
+    private func iptvSeerrPolicy() -> @MainActor () -> Bool {
+        let profile = profilesModel?.activeProfileID
+        return { [profilesModel, isProfileAuthorized, heroSettings] in
+            isProfileAuthorized() && profilesModel?.activeProfileID == profile
+                && profilesModel?.activeProfile.isKids != true && heroSettings.allowsDiscovery
+        }
+    }
+
     private func openTag(_ tag: String, subject: MediaItem) {
         let profile = profilesModel?.activeProfileID
         guard let browser = TVRowBrowser.tagResults(
@@ -1542,6 +1555,7 @@ struct HomeTab: View {
                 initialEpisode: initialEpisode,
                 linkedPlaybackItem: mediaLinkScope != nil ? item : nil,
                 seerConnected: seer.isConfigured,
+                allowsIPTVSeerr: iptvSeerrPolicy(),
                 onRequest: { item in
                     let outcome = await seer.request(item, identity: activeSeerrIdentity)
                     return seerRequestResult(outcome, actingName: requestActingName)

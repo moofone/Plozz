@@ -155,6 +155,11 @@ final class SeerRequestVideoTests: XCTestCase {
         """)
         http.stub(pathSuffix: "/request", json: #"{"id":42}"#, status: 201)
         let service = try sessionService(http)
+        // Saved defaults skip the first-request introduction picker, which nothing here answers.
+        try service.setRequestDefaults(
+            .init(), connectionID: try XCTUnwrap(service.profileConnections.defaultID),
+            isTV: false, expectedRevision: service.connectionRevision
+        )
 
         service.selectRequestVideo(.uhd4K, for: movie)
         _ = await service.request(movie)
@@ -211,6 +216,13 @@ final class SeerRequestVideoTests: XCTestCase {
             expectedProfileID: profile.id,
             expectedRevision: service.connectionRevision
         )
+        // Saved defaults skip the first-request introduction picker, which nothing here answers.
+        for isTV in [false, true] {
+            try service.setRequestDefaults(
+                .init(), connectionID: try XCTUnwrap(service.profileConnections.defaultID),
+                isTV: isTV, expectedRevision: service.connectionRevision
+            )
+        }
         return service
     }
 }

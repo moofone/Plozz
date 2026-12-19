@@ -282,7 +282,6 @@ struct PlayerControls: View {
         case infoNext       // Info panel: Next Episode
         case infoPrev       // Info panel: Previous Episode
         case infoRestart    // Info panel: Restart
-        case infoBetterVersion // Info panel: Better Version dialog
         case infoStats      // Info panel: Playback Info (diagnostics) toggle
         case infoSong       // Info panel: the playing song
         /// One face in the Cast card, by position in the row.
@@ -1511,7 +1510,7 @@ struct PlayerControls: View {
         switch focus {
         case .button(let tab):
             return Self.usesBottomCard(tab)
-        case .infoNext, .infoPrev, .infoRestart, .infoBetterVersion, .infoStats, .infoSong:
+        case .infoNext, .infoPrev, .infoRestart, .infoStats, .infoSong:
             return true
         default:
             return false

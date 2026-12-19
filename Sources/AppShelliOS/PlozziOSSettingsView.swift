@@ -2525,7 +2525,6 @@ struct PlozziOSPlaybackSettingsView: View {
                     .settingsSearchAnchor("remember-series-version")
             }
             .settingsSearchGroup(["version-selection", "remember-series-version"])
-            BetterVersionSettingsSection(model: model)
         case .resuming:
             SettingsSectionGroup(section.title) {
                 Toggle("Ask to resume or start over", isOn: $model.settings.askBeforeResuming)

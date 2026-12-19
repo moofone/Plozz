@@ -197,7 +197,7 @@ leaves Seerr's quality rules intact for sessions and mapped users. A single opti
 retains the user's defaults; an unmapped API key seeds the chosen service's defaults.
 Cancelling any picker sends nothing. A 4K receipt does not mark the standard
 copy or its seasons as requested. Quality selection applies to existing Request
-actions, not to upgrades of titles already in the library.
+actions.
 
 Ordinary sessions always act as their authenticated user. Only explicitly
 authorized API-key connections expose **Request as**. Kids restrictions and
@@ -261,34 +261,6 @@ uncertain result after sending one still triggers a refresh.
 It includes pending and approved personal movie and TV requests, deduplicating
 season requests by media type and TMDB ID. Title details may omit `mediaType`;
 the requested endpoint supplies it, while an explicit conflicting type is rejected.
-
-## Upgrade searches for existing files
-
-Under **Settings → Seerr → Upgrade Searches**, an authorized non-Kids profile
-can save a separate Radarr or Sonarr base address and API key. These keys give
-that profile direct access to the configured manager. They are per profile,
-kept in this device’s Keychain, never transferred or inferred from a Seerr
-connection. Use HTTPS, especially outside a trusted LAN. Saving a connection
-makes no network request.
-
-On Apple TV, **Request Better Version** sits beside Play/Resume on Home and
-movie/episode/series details when an owned file is known to fall short of the
-profile’s request-quality preference and no known accessible copy meets it.
-It is also available in eligible item menus. Series Play/Resume compares the
-actual episode it will play. A generic or unknown Best Available target and
-missing file metadata do not imply a mismatch. If Seerr isn’t connected, set a
-video comparison preference under **Upgrade Comparison** after saving a manager.
-
-Radarr must match the movie’s TMDB ID; Sonarr must match the parent
-series’ TVDB ID and the exact episode’s TVDB ID and season/episode number.
-Both paths require one unambiguous existing record with a file. No title or
-series-wide search, add, or profile/monitoring change is made. Only the resolved
-movie or episode ID goes into the manager’s v3 command, using its existing
-upgrade policy, not the comparison preference. A queued search is not a
-promise of a replacement. If delivery is uncertain, check the manager rather
-than immediately retrying. The client suppresses simultaneous submissions and
-repeats within a minute of an accepted or unconfirmed command on that manager. The upgrade
-search never creates, retries or updates a Seerr request.
 
 ## Device transfer
 

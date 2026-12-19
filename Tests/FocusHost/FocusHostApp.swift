@@ -97,6 +97,8 @@ struct FocusHostApp: App {
     private var fixture: some View {
             if let firstFrame {
                 SignInFirstFrameFixture(run: firstFrame)
+            } else if IPTVSeerrFixture.isRequested {
+                IPTVSeerrFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--tracker-history-import-fixture") {
                 TrackerHistoryImportFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--publicmetadb-pairing-fixture") {

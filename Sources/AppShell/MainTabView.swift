@@ -531,7 +531,6 @@ struct MainTabView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.transientStatusPresenter) private var transientStatusPresenter
 
     /// The selected root tab, persisted so it survives MainTabView being torn
     /// down and rebuilt — e.g. the add-server flow swaps the whole root out for
@@ -2036,24 +2035,6 @@ struct MainTabView: View {
         }
     }
 
-    private var isBetterVersionProfileSessionCurrent: @MainActor @Sendable () -> Bool {
-        let expectedProfileID = activeProfile.id
-        let profiles = sourceProfiles
-        let isAuthorized = isLiveTVProfileAuthorized
-        return {
-            guard isAuthorized() else { return false }
-            if let profiles, profiles.activeProfileID != expectedProfileID { return false }
-            return true
-        }
-    }
-
-    private var presentBetterVersionFeedback: @MainActor @Sendable (String, LocalizedStringResource) -> Void {
-        let statusPresenter = transientStatusPresenter
-        return { icon, text in
-            statusPresenter?.present(icon: icon, text: text)
-        }
-    }
-
     private var playbackShell: some View {
         // Host the full-screen Now Playing player here, on the root TabView, so it
         // presents reliably on the first trigger under both tab styles. Hosting it
@@ -2111,12 +2092,7 @@ struct MainTabView: View {
                 isAuthorized: isLiveTVProfileAuthorized, identitySources: identitySources,
                 handler: mediaItemActionHandler, seer: seer, status: transientStatusPresenter
             ),
-            continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow },
-            accountsProviders: accountsProviders,
-            seer: seer,
-            betterVersionResumeStore: profileSettings.betterVersionResumeStore,
-            isProfileSessionCurrent: isBetterVersionProfileSessionCurrent,
-            onBetterVersionFeedback: presentBetterVersionFeedback
+            continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow }
         )
     }
 

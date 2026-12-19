@@ -146,15 +146,6 @@ public struct PlayerView: View {
         .discPlaybackSheet(isPresented: $viewModel.showsDiscVideos) {
             DiscVideoPicker(model: viewModel, close: { viewModel.showsDiscVideos = false })
         }
-        .betterVersionSelectionSheet(
-            isPresented: Binding(
-                get: { viewModel.controls.betterVersions.isDialogPresented },
-                set: { isPresented in
-                    if !isPresented { viewModel.controls.betterVersions.closeDialog() }
-                }
-            ),
-            model: viewModel.controls.betterVersions
-        )
         #endif
         #if os(iOS)
         .modifier(MobilePlaybackDisplaySleepModifier(
@@ -325,9 +316,6 @@ public struct PlayerView: View {
             Color.black.ignoresSafeArea()
 
             phaseContent
-                #if os(tvOS)
-                .disabled(viewModel.controls.betterVersions.isBannerFocused)
-                #endif
         }
         // HDR/Dolby-Vision veil: a black layer above everything that hides the
         // panel's HDMI display-mode re-sync. Opacity is driven by the transition
@@ -343,39 +331,6 @@ public struct PlayerView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.showBringUpSpinner)
         .overlay(alignment: .topLeading) { diagnosticsOverlay }
-        .overlay(alignment: .topTrailing) { betterVersionBannerOverlay }
-        .onChange(of: showsBetterVersionBanner) { _, visible in
-            if !visible, viewModel.controls.betterVersions.isBannerFocused {
-                viewModel.controls.betterVersions.isBannerFocused = false
-            }
-        }
-    }
-
-    private var showsBetterVersionBanner: Bool {
-        showsSharedControls
-            && viewModel.phase == .ready
-            && viewModel.controls.betterVersions.isPromptVisible
-            && !viewModel.controls.controlBarVisible
-            && !viewModel.controls.betterVersions.isDialogPresented
-    }
-
-    @ViewBuilder
-    private var betterVersionBannerOverlay: some View {
-        if showsBetterVersionBanner {
-            BetterVersionCountdownBanner(
-                model: viewModel.controls.betterVersions,
-                onPlayPause: { viewModel.togglePlayPause() }
-            )
-            .environment(\.themePalette, themePalette)
-            #if os(tvOS)
-            .padding(.top, PlozzTheme.Spacing.xxxLarge)
-            .padding(.trailing, PlozzTheme.Spacing.xxxLarge)
-            #else
-            .padding(.top, PlozzTheme.Spacing.large)
-            .padding(.trailing, PlozzTheme.Spacing.large)
-            #endif
-            .transition(.move(edge: .top).combined(with: .opacity))
-        }
     }
 
     /// The HDR/Dolby-Vision exit veil content, extracted from `body` so its

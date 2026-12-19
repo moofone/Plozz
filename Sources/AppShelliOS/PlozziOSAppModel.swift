@@ -770,17 +770,7 @@ final class PlozziOSAppModel {
                 }
             },
             makeActionConfirmation: { [unowned self] in self.makeLibraryActionFeedback() },
-            makeWatchlistFailureFeedback: { [unowned self] in self.makeLibraryActionFeedback(onCompletion: .error) },
-            upgradeSearch: MediaUpgradeMenuRuntime(
-                seer: seerService,
-                accounts: accountsProviders,
-                preferredTarget: { [weak self] item in
-                    self?.settings.playback.settings.betterVersions.target(for: item.kind)
-                },
-                feedback: { [weak self] icon, text in
-                    self?.transientStatusPresenter.present(icon: icon, text: text)
-                }
-            )
+            makeWatchlistFailureFeedback: { [unowned self] in self.makeLibraryActionFeedback(onCompletion: .error) }
         )
 
     /// Internal (not private) so the KeychainSync extension in another file can read
@@ -940,11 +930,11 @@ final class PlozziOSAppModel {
         )
         if offline { accountsProviders.localProviders = [:] }
         let shareScanStatus = ShareScanStatusModel()
+        if suppliedSeerService == nil { RemovedBetterVersionCleanup.runOnce() }
         let seerService = suppliedSeerService ?? SeerServiceFactory.make(
             connectionStore: HouseholdSeerConnectionStore(
                 secureStore: KeychainStore(service: "com.plozz.app.household")
-            ),
-            upgradeStore: KeychainStore(service: "com.plozz.app.arr-upgrades", userIndependent: false)
+            )
         )
         let trackerNamespace = profiles.activeNamespace
         TraktSharedRefreshBootstrap.install()
@@ -1169,10 +1159,6 @@ final class PlozziOSAppModel {
         SeerProfileAuthentication.configure(
             service: seerService, profiles: profiles, accounts: accountsProviders, plex: plexHomeUsers
         )
-        seerService.allowsUpgradeManagement = { [weak self] in
-            guard let self else { return false }
-            return isActiveProfileAuthorized && !managementRequiresParentalPIN
-        }
         Task {
             guard !isOfflineMode else { return }
             await seerService.refreshStatus()

@@ -711,7 +711,6 @@ struct PlozziOSDetailHeroSection: View {
     /// the full-size backdrop resolves.
     var seedArtwork: UIImage? = nil
     let playableItem: MediaItem?
-    var upgradeItem: MediaItem? = nil
     var showsPlayPlaceholder: Bool = false
     var onRetryPlaybackInventory: (() -> Void)?
     var isRetryingPlaybackInventory = false
@@ -769,7 +768,6 @@ struct PlozziOSDetailHeroSection: View {
                 item: item,
                 rootItem: backdropItem,
                 playableItem: playableItem,
-                upgradeItem: upgradeItem,
                 showsPlayPlaceholder: showsPlayPlaceholder,
                 onRetryPlaybackInventory: onRetryPlaybackInventory,
                 isRetryingPlaybackInventory: isRetryingPlaybackInventory,
@@ -2663,8 +2661,6 @@ struct PlozziOSHomeHeroForeground: View {
 struct PlozziOSDetailHeroForeground: View {
     @State private var isVersionPickerPresented = false
     @State var sourceMenu = PlaybackSourceMenuState()
-    @State private var upgradeScopeSeries: MediaItem?
-    @State private var upgradeScopeSeasons: [Int] = []
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discPlaybackDefault) private var discPlaybackDefault
     @Environment(PlozziOSAppModel.self) private var appModel
@@ -2672,7 +2668,6 @@ struct PlozziOSDetailHeroForeground: View {
     let item: MediaItem
     let rootItem: MediaItem
     let playableItem: MediaItem?
-    var upgradeItem: MediaItem? = nil
     var showsPlayPlaceholder: Bool = false
     var onRetryPlaybackInventory: (() -> Void)?
     var isRetryingPlaybackInventory = false
@@ -2756,37 +2751,12 @@ struct PlozziOSDetailHeroForeground: View {
         }
     }
 
-    /// The episode (or movie) Play fronts, when it is itself eligible for an upgrade.
-    private var heroUpgradeItem: MediaItem? {
-        guard playableItem != nil,
-              onRetryPlaybackInventory == nil,
-              let upgradeItem,
-              !upgradeItem.opensExternalSource,
-              actionHandler.canRequestBetterVersion(for: upgradeItem)
-        else { return nil }
-        return upgradeItem
-    }
-
-    /// On a series page the series itself is upgradeable too.
-    private var heroUpgradeSeries: MediaItem? {
-        guard playableItem != nil,
-              onRetryPlaybackInventory == nil,
-              rootItem.kind == .series,
-              actionHandler.canRequestBetterSeriesVersion(for: rootItem)
-        else { return nil }
-        return rootItem
-    }
-
-    private var hasHeroUpgrade: Bool { heroUpgradeItem != nil || heroUpgradeSeries != nil }
-
     private var contextActions: [ActionEntry] {
         let entries = actions
         let parentID = entries.first { $0.action == .goToSeason }?.id
-        let hidesUpgrade = hasHeroUpgrade
         return entries.filter {
             !$0.action.isPrimaryDetailAction
                 && $0.id != parentID
-                && !(hidesUpgrade && $0.action == .searchForUpgrade)
         }
     }
 
@@ -3006,7 +2976,6 @@ struct PlozziOSDetailHeroForeground: View {
             alignment: style == .compactPortrait ? .center : .leading
         ) {
             playActionButton(resume: resume)
-            heroUpgradeButton
             heroRequestButton
             ForEach(inline) { extra in
                 inlineExtraButton(extra)
@@ -3025,7 +2994,6 @@ struct PlozziOSDetailHeroForeground: View {
             alignment: style == .compactPortrait ? .center : .leading
         ) {
             playActionButton(wrapsText: true)
-            heroUpgradeButton
             heroRequestButton
             if !extras.isEmpty || hasSourceVersionOptions || fileBrowserAction != nil {
                 WrappingHStackLayout(alignment: style == .compactPortrait ? .center : .leading) {
@@ -3066,63 +3034,6 @@ struct PlozziOSDetailHeroForeground: View {
         if let heroRequest {
             PlozziOSHeroRequestButton(item: item, request: heroRequest)
         }
-    }
-
-    @ViewBuilder
-    private var heroUpgradeButton: some View {
-        if hasHeroUpgrade {
-            let action = MediaItemAction.searchForUpgrade
-            Button {
-                if let series = heroUpgradeSeries {
-                    guard upgradeScopeSeries == nil else { return }
-                    Task {
-                        upgradeScopeSeasons = await actionHandler.betterVersionSeasons(for: series)
-                        upgradeScopeSeries = series
-                    }
-                } else if let upgradeItem = heroUpgradeItem {
-                    actionHandler.perform(action, on: upgradeItem, context: .none)
-                }
-            } label: {
-                Label(action.title, systemImage: action.systemImage)
-            }
-            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
-            .accessibilityIdentifier("detail-hero-upgrade")
-            .confirmationDialog(
-                action.title,
-                isPresented: Binding(
-                    get: { upgradeScopeSeries != nil },
-                    set: { if !$0 { upgradeScopeSeries = nil } }
-                ),
-                titleVisibility: .visible,
-                presenting: upgradeScopeSeries
-            ) { series in
-                ForEach(
-                    SeriesUpgradeChoice.choices(
-                        episode: heroUpgradeItem, seasons: upgradeScopeSeasons, seriesEligible: true
-                    ), id: \.self
-                ) { choice in
-                    switch choice {
-                    case .episode(let episode):
-                        Button(episode.seasonEpisodeLabel ?? episode.title) {
-                            upgradeScopeSeries = nil
-                            actionHandler.perform(action, on: episode, context: .none)
-                        }
-                    case .scope(.allSeasons):
-                        Button("All Seasons") { chooseUpgradeScope(.allSeasons, for: series) }
-                    case .scope(.season(0)):
-                        Button("Specials") { chooseUpgradeScope(.season(0), for: series) }
-                    case .scope(.season(let number)):
-                        Button("Season \(number)") { chooseUpgradeScope(.season(number), for: series) }
-                    }
-                }
-                Button("Cancel", role: .cancel) { upgradeScopeSeries = nil }
-            }
-        }
-    }
-
-    private func chooseUpgradeScope(_ scope: SeriesUpgradeScope, for series: MediaItem) {
-        upgradeScopeSeries = nil
-        actionHandler.requestBetterVersion(for: series, scope: scope)
     }
 
     @ViewBuilder

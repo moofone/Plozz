@@ -3890,6 +3890,36 @@
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
       "covered_by": []
     },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|SettingsMenuRow|\"Movie audio\"": {
+      "count": 1,
+      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|Picker|\"Movie audio\"": {
+      "count": 1,
+      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|SettingsMenuRow|\"Movie video\"": {
+      "count": 1,
+      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|Picker|\"Movie video\"": {
+      "count": 1,
+      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|tvVideoDefaultPicker|SettingsMenuRow|\"TV video\"": {
+      "count": 1,
+      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|tvVideoDefaultPicker|Picker|\"TV video\"": {
+      "count": 1,
+      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
     "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Toggle|\"Use last account\"": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
