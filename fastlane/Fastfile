@@ -68,6 +68,13 @@ end
 ENV["GIT_CONFIG_PARAMETERS"] =
   [ENV["GIT_CONFIG_PARAMETERS"], "'safe.bareRepository=all'"].compact.reject(&:empty?).join(" ")
 
+# Local-only Debug object-audio traits (TrueHDObjectAudio / DTSXObjectAudio)
+# must never leak into Release, TestFlight, or App Store archives even when
+# exported in the caller's shell.
+if ENV.delete("PLOZZ_LOCAL_OBJECT_AUDIO") == "1"
+  UI.important("Unset PLOZZ_LOCAL_OBJECT_AUDIO for Release/distribution lanes.")
+end
+
 def asc_api_key
   app_store_connect_api_key(
     key_id: ENV.fetch("ASC_KEY_ID"),
@@ -677,6 +684,9 @@ lane :build do |options|
     )
     apps = Dir[File.join(REPO_ROOT, target[:archive_path], "Products", "Applications", "*.app")]
     UI.user_error!("Expected one archived app for #{target[:name]}") unless apps.length == 1
+    if Dir[File.join(apps.first, "**", "*LibTrueHD*")].any?
+      UI.user_error!("Archived #{target[:name]} app must not embed LibTrueHD (PLOZZ_LOCAL_OBJECT_AUDIO is Debug-only)")
+    end
     sh("cd .. && python3 tools/validate-disc-runtime.py --app #{apps.first.shellescape}")
   end
   end
