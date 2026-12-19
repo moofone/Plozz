@@ -18,6 +18,16 @@ let discJavaSources = experimentalDiscJava
     ? ["src/libbluray/bdj/bdj.c", "src/libbluray/bdj/native"]
     : ["BDJDisabled.c"]
 
+// Local-only Debug opt-in for AetherEngine's TrueHD Atmos + DTS:X spatial LPCM/MAT
+// rendering traits. Release builds always exclude the Swift define and guard against it.
+let localObjectAudio = ProcessInfo.processInfo.environment["PLOZZ_LOCAL_OBJECT_AUDIO"] == "1"
+let aetherEngineTraits: Set<Package.Dependency.Trait> = localObjectAudio
+    ? ["DolbyVisionFelCurves", "TrueHDObjectAudio", "DTSXObjectAudio"]
+    : ["DolbyVisionFelCurves"]
+let localObjectAudioSwiftSettings: [SwiftSetting] = localObjectAudio
+    ? [.define("PLOZZ_LOCAL_OBJECT_AUDIO", .when(configuration: .debug))]
+    : []
+
 // MARK: - Plozz modular package
 //
 // Plozz is split into small, single-responsibility modules so that:
@@ -272,10 +282,10 @@ let package = Package(
         // Selective P7 conversion requires positive MEL/FEL evidence; unknown P7 keeps HDR10.
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
         // 7.77.0 + live fast join (`liveFastJoin`) and H.264 hardware decode: the plozz-7.77.0-live-perf pin from upstream #554.
-        localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves"]) } ?? .package(
+        localASSEngine.map { .package(path: $0, traits: aetherEngineTraits) } ?? .package(
             url: "https://github.com/moofone/AetherEngine",
             revision: "77ffc511a0cdf9741b5a1a09288ce3a344c48e68",
-            traits: ["DolbyVisionFelCurves"]
+            traits: aetherEngineTraits
         ),
         // NOTE: FFmpegBuild (FFmpeg n8.1.x media libraries) and LibDovi (Dolby Vision
         // RPU parser) are transitive dependencies — AetherEngine declares and
@@ -866,7 +876,7 @@ let package = Package(
                 "Libass",
                 .target(name: "DiscNavigation", condition: .when(platforms: [.iOS, .tvOS])),
             ],
-            swiftSettings: assEngineSettings
+            swiftSettings: assEngineSettings + localObjectAudioSwiftSettings
         ),
 
         .target(
@@ -1309,7 +1319,7 @@ let package = Package(
             resources: [.copy("Fixtures"),
                         .copy("../SubtitlePresentationSupport/Fixtures/hevc-empty-sdtp-init.mp4"),
                         .copy("../SubtitlePresentationSupport/Fixtures/hevc-empty-sdtp-0.m4s")],
-            swiftSettings: assEngineSettings
+            swiftSettings: assEngineSettings + localObjectAudioSwiftSettings
         ),
     ],
     // Pin Swift 5 language mode: bumping tools-version to 6.0 (required for the
