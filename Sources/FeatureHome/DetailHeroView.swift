@@ -70,6 +70,8 @@ struct DetailHeroView: View, Equatable {
             && (lhs.onSelectRequestAudio == nil) == (rhs.onSelectRequestAudio == nil)
             && (lhs.onSelectRequestVideo == nil) == (rhs.onSelectRequestVideo == nil)
             && (lhs.onSwitchToBestAvailable == nil) == (rhs.onSwitchToBestAvailable == nil)
+            && lhs.iptvSeerr == rhs.iptvSeerr
+            && (lhs.onIPTVSeerrRequest == nil) == (rhs.onIPTVSeerrRequest == nil)
             // Presence, not identity — see above.
             && (lhs.onPlay == nil) == (rhs.onPlay == nil)
             && (lhs.onPlayDisc == nil) == (rhs.onPlayDisc == nil)
@@ -265,6 +267,11 @@ struct DetailHeroView: View, Equatable {
     var isRequestingSeasons: Bool = false
     var onRequestSeasons: (([Int]) -> Void)? = nil
     var onRetrySeasonRequestAvailability: (() -> Void)? = nil
+    /// The round "Request in Seerr" button shown right after Play on an IPTV movie
+    /// or episode (see ``IPTVSeerrRequestState``). `nil` hides it.
+    var iptvSeerr: IPTVSeerrRequestState.Presentation? = nil
+    /// Invoked when the actionable (``IPTVSeerrRequestState/Presentation/request``) button is pressed.
+    var onIPTVSeerrRequest: (() -> Void)? = nil
 
     /// Local focus state of the Play button, so the inline resume progress bar
     /// can flip its colours to stay visible against the button's focused (white)
@@ -292,7 +299,7 @@ struct DetailHeroView: View, Equatable {
     /// to the hero top" correction (see ``onHeroActionFocused``); the per-button
     /// bool focus states above still own their local colour/behaviour tweaks.
     private enum HeroRowAction: Hashable {
-        case play, trailer, watchlist, watched, refresh, more, request, parent
+        case play, trailer, watchlist, watched, refresh, more, request, parent, iptvSeerr
     }
 
     /// The action-row control that currently holds focus, or `nil` when focus is
@@ -668,6 +675,7 @@ struct DetailHeroView: View, Equatable {
     private var hasHeroActionButtons: Bool {
         heroWatchlistAction != nil || heroWatchedAction != nil
             || heroParentNavigationAction != nil
+            || iptvSeerr != nil
             || showsMoreMenu
     }
 
@@ -1010,6 +1018,9 @@ struct DetailHeroView: View, Equatable {
                     } else {
                     if (playTitle != nil && onPlay != nil) || showsPlayPlaceholder {
                         playButton(title: playTitle ?? "Play", action: onPlay)
+                    }
+                    if let iptvSeerr {
+                        iptvSeerrButton(iptvSeerr)
                     }
                     if onPlayTrailer != nil {
                         Button { trailerFullscreenButtonRequest &+= 1 } label: {
@@ -1869,6 +1880,53 @@ struct DetailHeroView: View, Equatable {
             target = item
         }
         actionHandler?.perform(action, on: target, context: actionContext)
+    }
+
+    /// Round Seerr-mark button asking for a proper copy of an IPTV title. Requested
+    /// titles keep the button (focusable, inert) with a clock badge; a download
+    /// shows a progress ring. The mark is template-rendered so focus colours match
+    /// the SF Symbols beside it.
+    @ViewBuilder
+    private func iptvSeerrButton(_ presentation: IPTVSeerrRequestState.Presentation) -> some View {
+        let cta = presentation.heroCTA
+        let downloadingProgress: Double? = if case let .downloading(progress) = presentation { progress } else { nil }
+        let label: Text = if presentation.isActionable {
+            Text("Request in Seerr")
+        } else if let downloadingProgress {
+            Text("Downloading \(Int((downloadingProgress * 100).rounded())) percent")
+        } else {
+            Text(cta.requestStatusTitle)
+        }
+        Button {
+            if presentation.isActionable { onIPTVSeerrRequest?() }
+        } label: {
+            ZStack {
+                if let progress = downloadingProgress {
+                    Circle().stroke(Color.primary.opacity(0.25), lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: max(0.02, min(1, progress)))
+                        .stroke(Color.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: progress)
+                }
+                Image("SeerrIcon")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: heroGlyphSize - (downloadingProgress != nil ? 12 : 3))
+                if case .requested = presentation {
+                    Image(systemName: cta.requestStatusSystemImage)
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(width: heroIconSize, height: heroIconSize, alignment: .bottomTrailing)
+                }
+            }
+            .frame(width: heroIconSize, height: heroIconSize)
+        }
+        .modifier(HeroActionButtonStyle(prominent: false, circular: true))
+        .focused($heroActionRowFocus, equals: .iptvSeerr)
+        .accessibilityIdentifier("detail-hero-iptv-seerr")
+        .accessibilityLabel(label)
+        .accessibilityHint(presentation.isActionable ? Text("Asks Seerr to get a higher quality copy") : Text(verbatim: ""))
     }
 
     /// Visible Watchlist toggle, shown when the resolving provider conforms to

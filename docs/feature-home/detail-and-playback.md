@@ -288,6 +288,18 @@ arrives during a navigation push, only the toolbar insertion waits for native
 entry to finish. Returning to the same page does not replay the entrance.
 Reduce Motion skips it.
 
+### IPTV "Request in Seerr" button
+
+On tvOS, an IPTV movie or episode (active source kind `.iptv`) shows a round
+Seerr-mark hero button right after Play while Seerr is connected. Play still
+streams the IPTV copy; the button asks Seerr for a proper one. Gating and status
+mapping live in `IPTVSeerrRequestState`. A movie uses its own TMDB id; an
+episode uses its parent series' (fetched from the provider, since an IPTV
+episode's own id names the episode) and follows its season's status.
+Requestable shows the mark and opens the normal request flow (episodes open the
+season chooser); requested shows a clock badge; downloading shows a progress
+ring. Available, unknown-TMDB and failed lookups hide it.
+
 ## Inventory failures
 
 Playback inventory failures on automatically selected TV sources use the existing

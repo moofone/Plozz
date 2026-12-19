@@ -591,6 +591,19 @@ public final class ItemDetailViewModel {
         )
     }
 
+    /// The loaded episode's parent series from the active provider, for Seerr
+    /// requests: an episode's own TMDB id identifies the episode, not the show.
+    /// `nil` for anything but an episode, or when the lookup fails or is stale.
+    public func parentSeriesForRequest() async -> MediaItem? {
+        guard let provider = activeProvider,
+              let episode = state.value?.item, episode.kind == .episode,
+              let seriesID = episode.seriesID, !seriesID.isEmpty else { return nil }
+        let generation = sourceGeneration
+        guard let series = try? await provider.item(id: seriesID), series.kind == .series,
+              !Task.isCancelled, generation == sourceGeneration else { return nil }
+        return series
+    }
+
     /// Numbered seasons owned across every currently-known server copy of this
     /// series. Seerr may be connected to only one library server; reconciling all
     /// Plozz sources prevents offering a season that is already playable elsewhere.

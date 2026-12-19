@@ -129,6 +129,9 @@ public struct ItemDetailView: View {
     @State private var seasonRequestAvailabilityFailed = false
     @State private var seasonRequestRetryToken = 0
     @State private var isSeasonRequestInFlight = false
+    /// The parent series of an IPTV episode page, whose TMDB id Seerr needs.
+    @State private var iptvParentSeries: MediaItem?
+    @State private var showingIPTVSeasonChooser = false
     /// One-time acknowledgement of the "requests as unrestricted admin" explainer.
     /// Device-wide (shared with any other request surface via this key): once the
     /// user has confirmed an admin request once, we don't nag on every subsequent
@@ -230,17 +233,21 @@ public struct ItemDetailView: View {
                     viewModel: viewModel,
                     spoilerSettings: spoilerSettings,
                     onPlay: onPlay,
-                    requestAvailability: seasonRequestAvailability?.markingPresentInLibrary(
+                    // An IPTV show gets only the hero's per-episode Seerr button, not
+                    // the season request menu.
+                    requestAvailability: iptvProviderKind == .iptv ? nil : seasonRequestAvailability?.markingPresentInLibrary(
                         detail.children.compactMap { child in
                             child.kind == .season || child.kind == .episode ? child.seasonNumber : nil
                         }
                     ),
-                    requestAvailabilityFailed: seasonRequestAvailabilityFailed,
+                    requestAvailabilityFailed: iptvProviderKind == .iptv ? false : seasonRequestAvailabilityFailed,
                     onRefreshRequests: { seasonRequestRetryToken += 1 },
                     isRequestingSeasons: isSeasonRequestInFlight,
                     onRequestSeasons: onRequestSeasons == nil ? nil : { seasons in
                         requestTapped(detail.item, seasons: seasons)
                     },
+                    iptvSeerr: { iptvSeerrPresentation(for: $0) },
+                    onIPTVSeerrRequest: { iptvSeerrRequestTapped() },
                     onSelectServer: { source in
                         // Switch to the chosen server's copy of this show IN PLACE
                         // (reload its seasons/episodes) rather than pushing a new
@@ -349,6 +356,16 @@ public struct ItemDetailView: View {
                 Task { await viewModel.reload() }
             }
         }
+        .task(id: iptvParentSeriesKey) {
+            guard let item = viewModel.state.value?.item, initialEpisode == nil, !isDiscoveryItem,
+                  IPTVSeerrRequestState.needsParentSeries(
+                      for: item, providerKind: iptvProviderKind, seerConnected: seerConnected
+                  ) else {
+                iptvParentSeries = nil
+                return
+            }
+            iptvParentSeries = await viewModel.parentSeriesForRequest()
+        }
         .task(id: seasonRequestRefreshKey) {
             await refreshVisibleSeasonRequests()
         }
@@ -428,6 +445,22 @@ public struct ItemDetailView: View {
             }
         } message: {
             Text("This profile isn’t linked to a Seerr user, so the request is made as the unrestricted admin. Link a user in Settings to track requests per person.")
+        }
+        .confirmationDialog("Request Seasons", isPresented: $showingIPTVSeasonChooser, titleVisibility: .visible) {
+            if let availability = seasonRequestAvailability, let subject = iptvRequestSubject {
+                SeasonRequestMenuContent(
+                    availability: availability,
+                    requestAllTitle: "Request All Seasons",
+                    isSubmitting: isSeasonRequestInFlight,
+                    refreshFailed: seasonRequestAvailabilityFailed,
+                    onRefresh: { seasonRequestRetryToken += 1 },
+                    onRequest: { seasons in
+                        showingIPTVSeasonChooser = false
+                        requestTapped(subject, seasons: seasons)
+                    }
+                )
+            }
+            Button("Cancel", role: .cancel) { showingIPTVSeasonChooser = false }
         }
         .alert(item: $requestFailure) { failure in
             Alert(
@@ -522,6 +555,7 @@ public struct ItemDetailView: View {
             defer { requestAudioReload &+= 1 }
             if let status = result.status {
                 requestOverride = status
+                if iptvRequestSubject != nil { seasonRequestRetryToken += 1 }
             } else {
                 requestOverride = nil
                 if let message = result.confirmation {
@@ -593,13 +627,70 @@ public struct ItemDetailView: View {
         }
     }
 
+    /// The title whose Seerr coverage this page tracks: a library series with a
+    /// TMDB id, or the IPTV movie / IPTV episode's series behind the hero's
+    /// "Request in Seerr" button.
+    private var seasonRequestSubject: MediaItem? {
+        guard seerConnected, let item = viewModel.state.value?.item else { return nil }
+        if item.kind == .series, item.providerIDs["Tmdb"] != nil { return item }
+        return iptvRequestSubject
+    }
+
+    private var iptvProviderKind: ProviderKind? { viewModel.currentSourceForDisplay?.providerKind }
+
+    /// The Seerr subject for an IPTV movie, episode (its series) or series page.
+    /// tvOS only; `nil` everywhere else.
+    private var iptvRequestSubject: MediaItem? {
+        #if os(tvOS)
+        guard !isDiscoveryItem, let item = viewModel.state.value?.item else { return nil }
+        // A series page seeded with its tapped episode is not an episode page.
+        if item.kind == .episode, initialEpisode != nil { return nil }
+        return IPTVSeerrRequestState.subject(
+            for: item,
+            providerKind: iptvProviderKind,
+            seerConnected: seerConnected,
+            parentSeries: iptvParentSeries.flatMap { $0.id == item.seriesID ? $0 : nil }
+        )
+        #else
+        return nil
+        #endif
+    }
+
+    private var iptvParentSeriesKey: String {
+        let item = viewModel.state.value?.item
+        return "\(item?.id ?? "-")|\(item?.sourceAccountID ?? "_")|\(seerConnected)|\(iptvProviderKind?.rawValue ?? "-")"
+    }
+
+    /// The button for `item` (the movie, or the episode fronted by the hero), once
+    /// Seerr's state has resolved and the matching request handler exists.
+    private func iptvSeerrPresentation(for item: MediaItem) -> IPTVSeerrRequestState.Presentation? {
+        guard iptvRequestSubject != nil, requestAvailabilityRefresh != nil,
+              seasonRequestAvailabilityResolved, !seasonRequestAvailabilityFailed
+        else { return nil }
+        if item.kind == .movie {
+            guard onRequest != nil else { return nil }
+        } else {
+            guard onRequestSeasons != nil else { return nil }
+        }
+        return IPTVSeerrRequestState.presentation(
+            for: item, availability: seasonRequestAvailability, optimisticStatus: requestOverride
+        )
+    }
+
+    /// A movie goes through the ordinary request flow; an episode opens the season
+    /// chooser for its series.
+    private func iptvSeerrRequestTapped() {
+        guard let subject = iptvRequestSubject else { return }
+        if subject.kind == .movie {
+            requestTapped(subject)
+        } else {
+            showingIPTVSeasonChooser = true
+        }
+    }
+
     private var seasonRequestScopeKey: String {
-        guard seerConnected,
-              let item = viewModel.state.value?.item,
-              item.kind == .series,
-              item.providerIDs["Tmdb"] != nil
-        else { return "disabled" }
-        return "\(seasonRequestContextID)|\(item.sourceAccountID ?? "_")|\(item.id)|\(item.providerIDs["Tmdb"] ?? "")"
+        guard let item = seasonRequestSubject else { return "disabled" }
+        return "\(seasonRequestContextID)|\(item.sourceAccountID ?? "_")|\(item.id)|\(item.requestTMDbID.map(String.init) ?? "")"
     }
 
     private var seasonRequestRefreshKey: String {
@@ -622,11 +713,20 @@ public struct ItemDetailView: View {
         repeat {
             await refreshSeasonRequestAvailability()
             guard !seasonRequestAvailabilityFailed,
-                  seasonRequestAvailability?.seasons.contains(where: \.isInFlight) == true,
+                  seasonRequestIsInFlight,
                   !Task.isCancelled else { return }
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
         } while !Task.isCancelled
+    }
+
+    /// Whether Seerr still has work in flight for the tracked title, so the page
+    /// keeps polling: a season, or a requested/downloading movie.
+    private var seasonRequestIsInFlight: Bool {
+        guard let availability = seasonRequestAvailability else { return false }
+        if availability.seasons.contains(where: \.isInFlight) { return true }
+        return seasonRequestSubject?.kind == .movie
+            && (availability.status == .pending || availability.status == .processing)
     }
 
     private func refreshSeasonRequestAvailability() async {
@@ -634,7 +734,7 @@ public struct ItemDetailView: View {
         let refreshID = UUID()
         seasonRequestRefreshID = refreshID
         guard scope != "disabled",
-              let item = viewModel.state.value?.item,
+              let item = seasonRequestSubject,
               let requestAvailabilityRefresh
         else {
             seasonRequestState.reset()
@@ -653,7 +753,8 @@ public struct ItemDetailView: View {
             seasonRequestAvailabilityFailed = true
             return
         }
-        let ownedSeasonNumbers = isDiscoveryItem
+        // Discovery titles own nothing; an IPTV copy must not hide the request.
+        let ownedSeasonNumbers = isDiscoveryItem || iptvRequestSubject != nil
             ? Set<Int>()
             : await viewModel.ownedSeasonNumbersAcrossSources()
         guard !Task.isCancelled, seasonRequestScope == scope,
@@ -885,7 +986,9 @@ public struct ItemDetailView: View {
                                 : nil,
                         onRetrySeasonRequestAvailability: usesExternalDetail
                             ? { seasonRequestRetryToken &+= 1 }
-                            : nil
+                            : nil,
+                        iptvSeerr: usesExternalDetail ? nil : iptvSeerrPresentation(for: detail.item),
+                        onIPTVSeerrRequest: { iptvSeerrRequestTapped() }
                     )
                     .environment(\.plozzArtworkSourceReady, viewModel.artworkSourceIsReady)
                     .id(Self.topAnchorID)
