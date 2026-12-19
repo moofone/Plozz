@@ -21,6 +21,7 @@ import TraktService
 import SeerService
 import SimklService
 import WetrakrService
+import MDBListService
 import AniListService
 import MALService
 import LastFmService
@@ -279,7 +280,7 @@ struct MainTabView: View {
                 .accessibilityHidden(true)
                 .onChange(of: runtime.topShelf.authorizationID, initial: true) { _, authorization in
                     guard authorization != nil else { return }
-                    runtime.homeViewModel.existingValue(forKey: runtime.scopeKey)?.publishCurrentContent()
+                    runtime.homeViewModel.existingValue(forKey: runtime.modelKey)?.publishCurrentContent()
                 }
         }
     }
@@ -381,6 +382,7 @@ struct MainTabView: View {
     private var trakt: TraktService { syncServices.trakt }
     private var simkl: SimklService { syncServices.simkl }
     private var wetrakr: WetrakrService { syncServices.wetrakr }
+    @Environment(\.mdbListService) private var mdbList
     private var seer: SeerService { syncServices.seer }
     private var anilist: AniListService { syncServices.anilist }
     private var mal: MALService { syncServices.mal }
@@ -529,6 +531,7 @@ struct MainTabView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.plozzArtworkPolicy) private var artworkPolicy
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.transientStatusPresenter) private var transientStatusPresenter
 
     /// The selected root tab, persisted so it survives MainTabView being torn
     /// down and rebuilt — e.g. the add-server flow swaps the whole root out for
@@ -893,7 +896,8 @@ struct MainTabView: View {
         RealtimePlaybackScrobbler(
             trakt: trakt.playbackScrobbler(),
             simkl: SimklServiceFactory.make(namespace: liveTVPreferencesNamespace).scrobbler,
-            wetrakr: wetrakr.playbackScrobbler()
+            wetrakr: wetrakr.playbackScrobbler(),
+            mdbList: mdbList?.playbackScrobbler()
         )
     }
 
@@ -1209,6 +1213,7 @@ struct MainTabView: View {
                 makeTraktHistoryImport: syncServices.makeTraktHistoryImport,
                 makeSimklHistoryImport: syncServices.makeSimklHistoryImport,
                 makeWetrakrHistoryImport: syncServices.makeWetrakrHistoryImport,
+                mdbListHistory: syncServices.mdbListHistory,
                 makeAniListHistoryImport: syncServices.makeAniListHistoryImport,
                 makeMALHistoryImport: syncServices.makeMALHistoryImport,
                 seer: seer,
@@ -2068,6 +2073,8 @@ struct MainTabView: View {
             audioPolicy: audioPolicyModel.resolvedPolicy(settings: playbackModel.settings),
             seriesTrackStore: seriesTrackStore,
             subtitleProfileID: activeProfile.id,
+            isKids: activeProfile.isKids,
+            disabledLibraryKeys: homeVisibility.visibility.disabledKeys,
             versionPreferences: VersionPreferenceStore(namespace: liveTVPreferencesNamespace),
             scrobbler: playbackScrobbler,
             watchBridge: watchBridge,
@@ -2081,7 +2088,13 @@ struct MainTabView: View {
             // that can see both.
             onOpenPerson: openPersonFromPlayer,
             onOpenTitle: openTitleFromPlayer,
-            continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow }
+            cinemaActions: CinemaPreviewActionBar.factory(
+                profileID: activeProfile.id, profiles: sourceProfiles, accounts: accountsProviders,
+                isAuthorized: isLiveTVProfileAuthorized, identitySources: identitySources,
+                handler: mediaItemActionHandler, seer: seer, status: transientStatusPresenter
+            ),
+            continueWatching: { [homeRuntime] in homeRuntime.continueWatchingRow },
+            seer: seer
         )
     }
 
@@ -2123,7 +2136,7 @@ struct MainTabView: View {
         )
         .environment(\.themeMusicPreviewResolver, {
             try await ThemeMusicPreviewResolver.resolve(
-                content: homeRuntime.homeViewModel.existingValue(forKey: homeRuntime.scopeKey)?.state.value,
+                content: homeRuntime.homeViewModel.existingValue(forKey: homeRuntime.modelKey)?.state.value,
                 accounts: currentAccounts()
             )
         })
@@ -2140,9 +2153,9 @@ struct MainTabView: View {
             "\(seer.connectionRevision)|\(activeProfile.id)|\(activeProfile.seerrUserID.map(String.init) ?? "admin")|\(activeProfile.seerrServerIdentity?.canonicalURL ?? "")"
         )
         .environment(heroTrailerController)
-        .environment(\.heroTrailerPlayerFactory, HeroTrailerPlayerFactory { player, surface, title, dismiss in
+        .environment(\.heroTrailerPlayerFactory, HeroTrailerPlayerFactory { player, surface, title, showsControls, dismiss in
             BorrowedTrailerPlayer(
-                player: player, surface: surface, title: title,
+                player: player, surface: surface, title: title, showsControls: showsControls,
                 playbackSettings: playbackModel, circadian: nightShiftModel, palette: resolvedPalette, onDismiss: dismiss
             )
         })

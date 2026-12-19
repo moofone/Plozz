@@ -856,6 +856,15 @@ final class LibraryNavigationTests: XCTestCase {
         XCTAssertEqual(second.diagnosticCategory, "library")
     }
 
+    func testOnlyFullBleedPagesHideTheRegularTabBackdrop() {
+        // Home's hero art and Live TV's full-screen picture run under the top tab bar; other pages keep its backdrop.
+        XCTAssertTrue(PlozziOSDestination.home.hidesRegularTabBackdrop)
+        XCTAssertTrue(PlozziOSDestination.liveTV.hidesRegularTabBackdrop)
+        for destination in [PlozziOSDestination.upcoming, .downloads, .search, .allLibraries, .library("plex:library")] {
+            XCTAssertFalse(destination.hidesRegularTabBackdrop, "\(destination)")
+        }
+    }
+
     private func makeApp(
         fixture: LibraryNavigationFixture = LibraryNavigationFixture(),
         usesDuplicateLibraryNames: Bool = false,

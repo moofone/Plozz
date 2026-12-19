@@ -8,6 +8,10 @@ extension LiveTVPrototypeImportModel {
     public static let maximumServerGuideChannelsPerRequest = 2_000
     private static let maximumServerGuideWindows = 128
 
+    public static func guideStart(at date: Date) -> Date {
+        Date(timeIntervalSince1970: floor(date.timeIntervalSince1970 / 1_800) * 1_800)
+    }
+
     /// Publishes already-saved local guide listings immediately without touching the network
     /// or marking uncovered channels as empty, so scrolling stays populated even when a
     /// background refresh or per-channel gap-fill is in progress.
@@ -345,8 +349,8 @@ extension LiveTVPrototypeImportModel {
         channelID: String, from: Date, to: Date, validatedAt: Date? = nil
     ) -> [LiveTVImportPhase?] {
         guard let reference = serverChannelReferences[channelID] else { return [nil] }
-        let windows = serverGuideWindows.filter {
-            $0.sourceID == reference.sourceID && $0.channelIDs.contains(channelID) && $0.from < to && $0.to > from
+        let windows = serverGuideWindows(covering: channelID).filter {
+            $0.sourceID == reference.sourceID && $0.from < to && $0.to > from
         }
         let boundaries = Set([from, to] + windows.flatMap { [max(from, $0.from), min(to, $0.to)] }).sorted()
         return zip(boundaries, boundaries.dropFirst()).map { start, end in

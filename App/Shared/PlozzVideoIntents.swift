@@ -47,7 +47,6 @@ struct RemoveFromPlozzWatchlistIntent: AppIntent {
 
 struct PlozzVideoShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        #if os(tvOS)
         AppShortcut(
             intent: WatchLiveTVChannelIntent(),
             phrases: [
@@ -94,7 +93,6 @@ struct PlozzVideoShortcuts: AppShortcutsProvider {
             shortTitle: "My Channels",
             systemImageName: "list.bullet.rectangle"
         )
-        #endif
         AppShortcut(intent: PlayPlozzVideoIntent(), phrases: ["Play a title in \(.applicationName)"],
                     shortTitle: "Play a Title", systemImageName: "play.fill")
         AppShortcut(intent: PlayPlozzTrailerIntent(), phrases: ["Play a trailer in \(.applicationName)"],

@@ -130,7 +130,11 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     }
     public var streamingOutputVideoCodec: DirectPlayVideoCodec? {
         guard engine.isSessionReady else { return nil }
-        switch engine.sourceVideoCodecName?.lowercased() {
+        return Self.videoCodec(engine.sourceVideoCodecName)
+    }
+
+    private nonisolated static func videoCodec(_ name: String?) -> DirectPlayVideoCodec? {
+        switch name?.lowercased() {
         case "h264", "avc", "avc1": return .h264
         case "hevc", "h265", "hvc1", "hev1": return .hevc
         case "av1", "av01": return .av1
@@ -258,7 +262,8 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             sessionCache: cache,
             statistics: engine.isSessionReady
                 ? Self.playbackStatistics(t, route: engine.videoRoute, decoder: engine.activeVideoDecoder) : nil,
-            audioDelivery: engine.isSessionReady ? Self.playbackAudioDelivery(engine.audioDelivery) : nil
+            audioDelivery: engine.isSessionReady ? Self.playbackAudioDelivery(engine.audioDelivery) : nil,
+            hdmiPassthroughActive: engine.isSessionReady ? engine.isHDMIPassthroughActive : nil
         )
     }
 
@@ -616,6 +621,9 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         let handoff = HandoffDiagnostics.isEnabled
         guard trace || handoff else { return }
         EngineLog.handler = { line in
+            if handoff, let event = Self.passthroughDiagnosticEvent(line) {
+                HandoffDiagnostics.emit("aether HDMI event=\(event)")
+            }
             let redacted = HandoffDiagnostics.redactedDetail(line)
             if trace { PlaybackTrace.note("AE " + redacted) }
             // Forward AetherEngine's load() phase timings AND display-criteria
@@ -632,6 +640,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                 || (line.contains("[HLSLocalServer]") && line.contains("GET "))
             if handoff,
                line.contains("[TTFF]")
+                || line.contains("[VideoGain]")
                 || line.contains("[disc]")
                 || line.contains("[DisplayCriteria]")
                 || isStallDiag
@@ -641,6 +650,20 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                 )
             }
         }
+    }
+
+    // The raw session log can contain device names. Keep only the routing decision.
+    nonisolated static func passthroughDiagnosticEvent(_ line: String) -> String? {
+        if line.hasPrefix("[Passthrough]") {
+            if line.contains("Continuous Audio Connection is on") { return "continuous-audio-detected" }
+            if line.contains("output NOT ready") { return "transport-refused" }
+            if line.contains("output ready") { return "transport-ready" }
+            if line.contains("frame not packed") { return "packet-dropped" }
+        } else if line.hasPrefix("[AetherEngine] bitstream passthrough:") {
+            if line.contains("picture needs the native route") { return "native-video-required" }
+            if line.contains("takes the software host") { return "bitstream-selected" }
+        }
+        return nil
     }
 
     // MARK: - Scrub stills
@@ -770,6 +793,11 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         furthestObservedPosition = startPosition
 
         var options = onDemandLoadOptions(for: request, outputPolicy: outputPolicy)
+        #if os(tvOS)
+        if HandoffDiagnostics.isEnabled {
+            HandoffDiagnostics.emit("playback HDMI mode=\(request.hdmiAudioPassthrough.rawValue) requested=\(options.audioBitstreamPassthrough)")
+        }
+        #endif
         if let archiveHeaders {
             options.httpHeaders = archiveHeaders
             options.maxConcurrentSourceRequests = 1
@@ -998,8 +1026,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
                     }
                     guard outputLoadGeneration == outputGeneration, !Task.isCancelled else { return }
                 }
-                // A long opening GOP can take longer to seal than the startup watchdog allows.
-                options.progressiveSegmentDelivery = Self.usesProgressiveSegments(for: request, url: url)
+                Self.configureRemoteMatroska(&options, for: request, url: url)
                 let boundedProbe = PlozzigenRemoteProbePolicy.apply(to: &options, request: request, url: url)
                 if boundedProbe {
                     HandoffDiagnostics.emit("aether PROBE_POLICY kind=bounded-remote-av1")
@@ -1419,14 +1446,28 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             && request.discPlayback != .openMenu
     }
 
-    nonisolated static func usesProgressiveSegments(for request: PlaybackRequest, url: URL) -> Bool {
+    nonisolated static func configureRemoteMatroska(
+        _ options: inout LoadOptions, for request: PlaybackRequest, url: URL
+    ) {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               request.deliveryMode == .directPlay || request.deliveryMode == .plozzigen,
               !request.isManifestStream, !request.isTranscoding, !request.suppressOrdinaryWatchReporting,
               request.discPlayback == .playVideo, request.externalAudioURL == nil,
               let metadata = request.localRemuxSource?.sourceMetadata ?? request.sourceMetadata,
-              ["matroska", "mkv"].contains(metadata.container?.lowercased() ?? "") else { return false }
-        return ["hevc", "h265", "hvc1", "hev1"].contains(metadata.video?.codec?.lowercased() ?? "")
+              ["matroska", "mkv"].contains(metadata.container?.lowercased() ?? ""),
+              let video = metadata.video, let codec = videoCodec(video.codec) else { return }
+        // Long HEVC keyframe intervals can outlast the startup watchdog even with shorter cuts.
+        options.progressiveSegmentDelivery = codec == .hevc
+        guard codec == .h264 || codec == .hevc, !options.isLive, !options.sequentialOrigin,
+              request.sourceProvider != .iptv, !request.usesUnidentifiedDiscTimeline,
+              !request.item.isTrailer, !request.item.isYouTubeTrailer else { return }
+        // Aether bounds only a resumed open, not subsequent range requests.
+        options.boundsResumedHeadFetch = true
+        // At 16 Mbps a four-second cut is already 8 MB. Only Automatic scales
+        // its segment count to preserve the buffer duration when cuts shrink.
+        if options.forwardBufferSegments == nil, let bitrate = video.bitrate, bitrate >= 16_000_000 {
+            options.vodSegmentDuration = 1
+        }
     }
 
     func onDemandLoadOptions(
@@ -1441,7 +1482,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         } else {
             isLocalFile = (request.streamURL ?? source?.publicURL)?.isFileURL == true
         }
-        let options = Self.onDemandLoadOptions(
+        var options = Self.onDemandLoadOptions(
             losslessAudioEnabled: losslessAudioPreference(),
             dolbyVisionFELConversion: request.dolbyVisionFELConversion
                 && Self.supportsFELConversion(for: request),
@@ -1453,6 +1494,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             readAhead: isLocalFile || request.suppressOrdinaryWatchReporting
                 ? .default : readAheadPreference()
         )
+        #if os(tvOS)
+        if outputPolicy.isAudible, !outputPolicy.sharesAudioSession,
+           !request.suppressOrdinaryWatchReporting, !request.item.isTrailer, !request.item.isYouTubeTrailer,
+           request.externalAudioURL == nil, request.sourceProvider != .iptv, !request.usesUnidentifiedDiscTimeline {
+            options.audioBitstreamPassthrough = request.hdmiAudioPassthrough != .off
+            options.audioBitstreamPassthroughLossless = request.hdmiAudioPassthrough == .includeLossless
+        }
+        #endif
         return options
     }
 
@@ -1636,6 +1685,12 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
     }
 
     nonisolated static func applyLiveOutputPolicy(_ policy: LiveChannelOutputPolicy, to options: inout LoadOptions) {
+        #if os(tvOS)
+        if policy.sharesAudioSession || !policy.isAudible {
+            options.audioBitstreamPassthrough = false
+            options.audioBitstreamPassthroughLossless = false
+        }
+        #endif
         options.preparesNativeHLSVolumeGain = !policy.sharesAudioSession
         #if os(tvOS)
         options.displayCriteriaOwner = policy.suppressesDisplayMatching ? .host : .engine
@@ -2098,12 +2153,17 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         guard !outputLoadInProgress, discMenu?.isOpening != true else { return }
         boostState.select(boost, replacingSpatial: replacingSpatialAudio, route: boostRoute, apply: applyVolumeBoost)
         restoreVolumeBoostIfReady()
+        HandoffDiagnostics.emit(
+            "audio BOOST requested=\(boost.rawValue) spatial=\(replacingSpatialAudio)"
+                + " prompt=\(boostState.prompt != nil) applied=\(boostState.applied.rawValue)"
+        )
     }
 
     public func resolveSpatialBoost(_ prompt: SpatialBoostPrompt, keepOn: Bool) {
         guard !outputLoadInProgress, discMenu?.isOpening != true else { return }
         boostState.resolve(prompt, keepOn: keepOn, route: boostRoute)
         restoreVolumeBoostIfReady()
+        HandoffDiagnostics.emit("audio BOOST keepOn=\(keepOn) applied=\(boostState.applied.rawValue)")
     }
 
     private func restoreVolumeBoostIfReady() {
@@ -2114,9 +2174,15 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         } else {
             radioGain.stop()
         }
+        let previous = boostState.applied
         if boostState.refresh(route: boostRoute, apply: applyVolumeBoost, amplitude: {
             radioGain.appliedAmplitude ?? engine.appliedSoftwareVideoGain ?? engine.appliedStreamingVideoGain
-        }) { onTracksChanged?() }
+        }) {
+            if previous != boostState.applied {
+                HandoffDiagnostics.emit("audio BOOST applied=\(boostState.applied.rawValue) previous=\(previous.rawValue)")
+            }
+            onTracksChanged?()
+        }
     }
 
     private func applyVolumeBoost(_ boost: PlayerVolumeBoost, spatial: Bool = false) -> Bool {
@@ -2747,7 +2813,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         let phase = Self.livePhase(engine.playbackPhase).diagnosticCode
         let identity = "\(outputLoadGeneration):\(phase):\(engine.videoRoute.rawValue):"
             + "\(engine.activeAudioTrackIndex ?? -1):\(engine.audioDelivery.rawValue):"
-            + "\(engine.activeSubtitleTrackIndex ?? -1)"
+            + "\(engine.activeSubtitleTrackIndex ?? -1):\(engine.isHDMIPassthroughActive)"
         guard pipelineDiagnosticCadence.shouldEmit(identity: identity, paused: phase == "paused", now: now) else { return }
         let active = engine.activeAudioTrackIndex.flatMap { id in
             audioTracks.first { $0.id == id }
@@ -2761,13 +2827,14 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             engineBuffer: liveTelemetry?.bufferedSecondsAhead,
             audio: active,
             audioDelivery: engine.audioDelivery.rawValue,
+            passthrough: engine.isHDMIPassthroughActive,
             subtitleID: engine.activeSubtitleTrackIndex
         ))
     }
 
     nonisolated static func pipelineDiagnosticLine(
         telemetry: LiveTelemetry, instance: String, phase: String, route: String, position: Double,
-        engineBuffer: Double?, audio: MediaTrack?, audioDelivery: String, subtitleID: Int?
+        engineBuffer: Double?, audio: MediaTrack?, audioDelivery: String, passthrough: Bool, subtitleID: Int?
     ) -> String {
         func number(_ value: Double?) -> String {
             guard let value, value.isFinite else { return "unknown" }
@@ -2785,6 +2852,7 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
             + " audioCodec=\(HandoffDiagnostics.redactedDetail(audio?.codec ?? "unknown"))"
             + " audioChannels=\(audio?.channels.map(String.init) ?? "unknown")"
             + " audioDelivery=\(audioDelivery)"
+            + " passthrough=\(passthrough)"
             + " engineSubtitleID=\(subtitleID.map(String.init) ?? "none")"
     }
 
@@ -3323,6 +3391,10 @@ extension PlozzigenVideoEngine {
         // could not decode them ("no tfhd") and a long seek then stalled playback
         // with HTTP 404, so song identification stays off on that route.
         guard engine.videoRoute != .remoteBypass else { return nil }
+        #if os(tvOS)
+        // A tap on a compressed software route starts a second, local decoder just for recognition.
+        guard engine.videoRoute != .software || engine.audioDelivery != .streamCopy else { return nil }
+        #endif
         let tap = engine.installAudioTap(channels: .downmix)
         guard engine.audioTapHasDeliverySource else {
             engine.removeAudioTap()

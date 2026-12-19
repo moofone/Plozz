@@ -1,7 +1,7 @@
-#if os(tvOS)
 import CoreUI
 import SwiftUI
 
+#if os(tvOS)
 /// The glass look shared by the Live TV panels: Apple's SDK Liquid Glass (`glassEffect(.regular)`) drawn as a background
 /// underlay (wrapping `.glassEffect` around focusable content hangs tvOS focus; see `PlozzGlassCardModifier`), a soft shadow,
 /// and an opaque dark fill when transparency is reduced. Every caller gets it; the blurred material is only the pre-tvOS 26 fallback.
@@ -50,6 +50,8 @@ extension View {
     }
 }
 
+#endif
+
 /// Focus feedback is drawn by the label (it reads `isFocused`); the style only removes the system lift.
 struct LiveTVGlassButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -72,4 +74,3 @@ enum LiveTVGlassInk {
     static let menuTertiary = Color.white.opacity(0.6)
     static let menuSecondary = Color.white.opacity(0.6)
 }
-#endif

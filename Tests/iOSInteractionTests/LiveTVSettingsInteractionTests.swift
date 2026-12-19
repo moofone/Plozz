@@ -22,10 +22,11 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(source.frame.height, 44)
                 XCTAssertLessThanOrEqual(source.frame.height, 72, "A standard two-line source must stay compact.")
             }
-            let startView = app.descendants(matching: .any)["live-tv-start-view"].firstMatch
-            XCTAssertTrue(app.staticTexts["Live TV opens to"].exists, app.debugDescription)
+            let guideDisplay = app.descendants(matching: .any)["live-tv-guide-display"].firstMatch
+            XCTAssertTrue(app.staticTexts["Show channels as"].exists, app.debugDescription)
+            XCTAssertFalse(app.staticTexts["Live TV opens to"].exists, "Live TV opens to its guide, as on Apple TV.")
             try assertNeutralInk(app.buttons["live-tv-add-source"])
-            try assertNeutralInk(startView)
+            try assertNeutralInk(guideDisplay)
             let attachment = XCTAttachment(screenshot: app.screenshot())
             attachment.name = "live-tv-compact-shared-logos-\(options.isEmpty ? "dark" : "light")"
             attachment.lifetime = .keepAlways
@@ -153,13 +154,14 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["live-tv-add-source"].waitForExistence(timeout: 10))
+        // Each row is a button with the row's identifier, its title as the label and the current choice as the value (as on
+        // tvOS); the choices are the menu's buttons.
+        let order = app.buttons["live-tv-channel-order"]
         for (current, choice, identifier, saved) in [
             ("Channel number", "Name", "fixture-sort-metrics", "Order by name"),
-            ("Name", "Channel number", "fixture-sort-metrics", "Order by number"),
-            ("Categories", "Guide", "fixture-start-view-metrics", "Start with guide"),
-            ("Guide", "Categories", "fixture-start-view-metrics", "Start with categories")
+            ("Name", "Channel number", "fixture-sort-metrics", "Order by number")
         ] {
-            tapVisible(app.buttons[current], in: app)
+            tapVisible(order, in: app)
             XCTAssertTrue(app.buttons[choice].waitForExistence(timeout: 5), app.debugDescription)
             app.buttons[choice].tap()
             let savedOrder = XCTNSPredicateExpectation(
@@ -167,33 +169,42 @@ final class LiveTVSettingsInteractionTests: XCTestCase {
                 object: app.staticTexts[identifier]
             )
             XCTAssertEqual(XCTWaiter.wait(for: [savedOrder], timeout: 5), .completed)
+            let shownOrder = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", choice), object: order
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [shownOrder], timeout: 5), .completed,
+                           "Was \(current); the row must show \(choice). \(app.debugDescription)")
             XCTAssertTrue(app.navigationBars["Live TV"].exists)
             XCTAssertFalse(app.navigationBars["Channel order"].exists)
         }
+        // "Live TV opens to" is gone: Live TV always opens to its guide. "Show channels as" picks the guide or the
+        // channel list, and the row shows the choice at once. The fixture has no metric for it, so the row is the oracle.
+        let display = app.buttons["live-tv-guide-display"]
+        for choice in ["Channel List", "Guide"] {
+            tapVisible(display, in: app)
+            XCTAssertTrue(app.buttons[choice].waitForExistence(timeout: 5), app.debugDescription)
+            app.buttons[choice].tap()
+            let shown = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", choice), object: display
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed, app.debugDescription)
+            XCTAssertTrue(app.navigationBars["Live TV"].exists)
+        }
     }
 
+    /// The "Clean channel names" toggle and its sample previews were removed from Live TV settings (638d88ed5, before the
+    /// Liquid Glass parity work): there is nothing to toggle, and showing the page must not touch the sources.
     func testChannelNameCleanupUpdatesPreviewAndPersistsWithoutSourceRequests() {
         let app = XCUIApplication(bundleIdentifier: "com.thatcube.Plozz.PresentationHost")
         app.launchArguments = ["--source-settings", "--configured-sources", "--channel-name-samples"]
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["live-tv-add-source"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["live-tv-channel-name-preview-2"].waitForExistence(timeout: 5))
-        let toggle = app.switches["live-tv-clean-channel-names"]
-        tapVisible(toggle, in: app)
-        let preview = app.staticTexts["live-tv-channel-name-preview"]
-        XCTAssertEqual(preview.label, "UK | NOW TV SPORT UHD 3840P")
-        XCTAssertEqual(app.staticTexts["live-tv-channel-name-preview-1"].label, "BBC One HD")
-        XCTAssertEqual(app.staticTexts["live-tv-channel-name-preview-2"].label, "FR | Canal+ FHD")
-        XCTAssertEqual(toggle.value as? String, "1")
-        tapVisible(app.buttons["live-tv-guide-preferences"], in: app)
-        XCTAssertTrue(app.navigationBars["Guide preferences"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
-        tapVisible(toggle, in: app)
-        XCTAssertEqual(toggle.value as? String, "0")
-        XCTAssertEqual(preview.label, "## UK|NOW TV SPORT U H D 3840P ##")
-        XCTAssertEqual(app.staticTexts["live-tv-channel-name-preview-1"].label, "** BBC One H D **")
-        XCTAssertEqual(app.staticTexts["live-tv-channel-name-preview-2"].label, "|FR| Canal+ F H D")
+        for _ in 0..<3 { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertFalse(app.switches["live-tv-clean-channel-names"].exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts["live-tv-channel-name-preview"].exists)
+        XCTAssertFalse(app.staticTexts["live-tv-channel-name-preview-1"].exists)
+        XCTAssertFalse(app.staticTexts["live-tv-channel-name-preview-2"].exists)
         XCTAssertEqual(app.staticTexts["fixture-source-metrics"].label, "Sources 1 writes 0 requests 0")
     }
 

@@ -16,7 +16,7 @@ struct LiveTVMarketAffiliate {
             LiveTVGazetteer.usMarkets.contains($0) && !LiveTVGazetteer.canadaCities.contains($0)
         }) else { return nil }
         let words = LiveTVGuideStationIndex.words(of: fields[2].replacingOccurrences(of: " ᴿᴬᵂ", with: ""))
-        guard words.count == 3 || (words.count == 4 && words[3] == "dt"),
+        guard words.count == 3 || (words.count == 4 && ["dt", "cd", "ld", "lp", "tv"].contains(words[3])),
               let network = LiveTVCallSignData.networks[words[0]],
               let number = Int(words[1]), (1...99).contains(number), String(number) == words[1],
               words[2].count == 4, words[2].hasPrefix("k"), words[2].allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }

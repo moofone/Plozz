@@ -87,21 +87,43 @@ public struct LiveTVSportsEvent: Equatable, Sendable {
 /// Reads provider event channels such as
 /// `(Apple) (MLS) 004 |  Seattle vs. Salt Lake  (2026-11-19 21:25:00)`.
 public enum LiveTVSportsEventParser {
-    /// `nil` unless a bracket tag names a league in the closed table.
+    /// `nil` unless a bracket tag, numbered league slot header, or group names a league in the closed table.
     public static func parse(_ name: String, groups: [String] = []) -> LiveTVSportsEvent? {
         let brackets = bracketGroups(in: name)
+        let header = slotHeader(in: name)
         guard let league = brackets.lazy.compactMap({ LiveTVSportsLeague.league(forTag: $0.text) }).first
+            ?? header?.league
             ?? LiveTVSportsLeague.league(inGroups: groups) else {
             return nil
         }
-        let teams = teams(in: name)
+        let teams = teams(in: name, slotTitleStart: header?.titleStart)
         return LiveTVSportsEvent(league: league, teams: teams.names, teamsAreAwayThenHome: teams.separator == " @ ")
     }
 
-    private static func teams(in name: String) -> (names: [String], separator: String?) {
-        // The title follows the last `|`; without one nothing is read as teams.
-        guard let bar = name.lastIndex(of: "|") else { return ([], nil) }
-        var title = String(name[name.index(after: bar)...])
+    /// Recognizes a numbered league slot header such as `CA | CFL 00ⓧ: Montreal Alouettes vs Hamilton Tiger-Cats`.
+    private static func slotHeader(in name: String) -> (league: LiveTVSportsLeague, titleStart: String.Index)? {
+        guard let colon = name.firstIndex(of: ":") else { return nil }
+        let header = name[..<colon]
+        guard let bar = header.firstIndex(of: "|") else { return nil }
+        let country = header[..<bar].trimmingCharacters(in: .whitespaces)
+        guard country.count == 2, country.allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }
+        let slot = header[header.index(after: bar)...].split(whereSeparator: \.isWhitespace)
+        guard slot.count == 2,
+              let league = LiveTVSportsLeague.league(forTag: String(slot[0])),
+              let first = slot[1].first, first.isASCII && first.isNumber else { return nil }
+        return (league, name.index(after: colon))
+    }
+
+    private static func teams(in name: String, slotTitleStart: String.Index?) -> (names: [String], separator: String?) {
+        var title: String
+        if let slotTitleStart {
+            let afterColon = name[slotTitleStart...]
+            title = String(afterColon.split(separator: "|", maxSplits: 1).first ?? afterColon)
+        } else {
+            // The title follows the last `|`; without one nothing is read as teams.
+            guard let bar = name.lastIndex(of: "|") else { return ([], nil) }
+            title = String(name[name.index(after: bar)...])
+        }
         for group in bracketGroups(in: title).reversed() {
             title.removeSubrange(group.range)
         }

@@ -315,7 +315,27 @@ final class LiveTVPreviewPresentationTests: XCTestCase {
         }
     }
 
-    func testPreviewRespectsEitherVerticalBarWithoutMirroringItsInset() {
+    func testTouchGuideDrawsNoCellTooNarrowForItsTitle() {
+        typealias M = PrototypeGuideCellMetrics
+        let titled = M.minimumTitleWidth + M.titleInset * 2 + PrototypeLayout.cellGap
+        // An iPad's 9+ pt a minute: every drawn cell has room for its title.
+        XCTAssertEqual(M.minimumCellWidth(timelineWidth: 672, viewportSeconds: 3_600), titled)
+        // A phone's hour: a programme of ten minutes or more is kept even when narrower than that.
+        XCTAssertEqual(M.minimumCellWidth(timelineWidth: 290, viewportSeconds: 3_600), 290 * 600 / 3_600, accuracy: 0.001)
+    }
+
+    func testTouchGuideShowsAtLeastNinePointsAMinute() {
+        for width: CGFloat in [402, 700, 820, 874, 1_024, 1_180, 1_366] {
+            let seconds = PrototypeLayout.viewportSeconds(for: width)
+            XCTAssertEqual(seconds.truncatingRemainder(dividingBy: 1_800), 0, "\(width)")
+            XCTAssertTrue((3_600...7_200).contains(seconds), "\(width)")
+            if seconds > 3_600 {
+                XCTAssertGreaterThanOrEqual(PrototypeLayout.timelineWidth(for: width) * 60 / seconds, 9, "\(width)")
+            }
+        }
+    }
+
+    func testGlassPictureCoversTheScreenWhateverTheVerticalBar() {
         for leading in [false, true] {
             let insets = EdgeInsets(
                 top: 24, leading: leading ? 96 : 0,
@@ -326,52 +346,74 @@ final class LiveTVPreviewPresentationTests: XCTestCase {
                 showsVideoPreview: true, toolbarControlsBottom: 24
             )
             XCTAssertEqual(layout.sidebarWidth, 0)
-            XCTAssertEqual(layout.videoFrame.minX, 0)
-            XCTAssertEqual(layout.videoFrame.maxX, 640)
-            XCTAssertEqual(layout.videoFrame.minY, 32)
+            // A 16:9 picture centred on the screen and covering it, as a TV's picture fills the TV.
+            XCTAssertEqual(layout.videoFrame.width / layout.videoFrame.height, 16 / 9, accuracy: 0.001)
+            XCTAssertEqual(layout.videoFrame.midX, layout.bounds.midX, accuracy: 0.001)
+            XCTAssertEqual(layout.videoFrame.midY, layout.bounds.midY, accuracy: 0.001)
+            XCTAssertTrue(layout.videoFrame.contains(layout.bounds))
             XCTAssertEqual(layout.contentFrame.minX, leading ? 0 : 16)
             XCTAssertEqual(layout.contentFrame.maxX, leading ? 624 : 640)
             XCTAssertEqual(layout.guideSideBleed, 0)
-            XCTAssertEqual(layout.videoLeadingReflectionWidth, leading ? 96 : 0)
-            XCTAssertEqual(layout.videoTrailingReflectionWidth, leading ? 0 : 96)
+            XCTAssertEqual(layout.videoReflectionHeight, 0)
+            XCTAssertEqual(layout.videoLeadingReflectionWidth, 0)
+            XCTAssertEqual(layout.videoTrailingReflectionWidth, 0)
         }
     }
 
-    func testPreviewSitsBelowToolbarAndLeavesRoomForTheGuide() {
+    func testTabletGuideSheetStandsInFromTheScreenSidesLikeTVOS() {
+        let insets = EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 0)
+        let tablet = PrototypePreviewLayout(size: CGSize(width: 820, height: 1_180), safeAreaInsets: insets, insetsGuide: true)
+        // 72 / 1920 of the width: 31 pt on an 820 pt iPad, on both sides, measured from the screen's edges.
+        let margin = (0.0375 * 820 as CGFloat).rounded()
+        XCTAssertEqual(margin, 31)
+        XCTAssertEqual(tablet.contentFrame.minX - tablet.guideLeadingExtension, margin, accuracy: 0.001)
+        XCTAssertEqual(tablet.bounds.maxX - (tablet.contentFrame.maxX + tablet.guideTrailingExtension), margin, accuracy: 0.001)
+        // The hero's text sits 4 * scale left of the cells: the margin plus the sheet's padding, less that.
+        XCTAssertEqual(
+            tablet.contentFrame.minX + tablet.heroLeadingShift,
+            margin + PrototypeMobileGuideSheet.padding - 4 * PrototypePreviewLayout.mobileHeroScale(compact: false), accuracy: 0.001)
+        // A phone, or an iPad not asked to inset, keeps the bleed and the hero's place.
+        let phone = PrototypePreviewLayout(size: CGSize(width: 393, height: 700), safeAreaInsets: insets)
+        XCTAssertEqual(phone.guideLeadingExtension, phone.guideSideBleed)
+        XCTAssertEqual(phone.heroLeadingShift, 0)
+        // A safe-area inset wider than the margin wins: the sheet stands on the safe area's edge (the layout's frames are
+        // measured inside the safe area, so that edge is x = 0).
+        let inset = PrototypePreviewLayout(
+            size: CGSize(width: 820, height: 1_180),
+            safeAreaInsets: EdgeInsets(top: 24, leading: 60, bottom: 20, trailing: 0), insetsGuide: true)
+        XCTAssertEqual(inset.contentFrame.minX - inset.guideLeadingExtension, 0, accuracy: 0.001)
+    }
+
+    func testGlassHeroSitsBelowToolbarWhetherOrNotAPicturePlays() {
         for size in [CGSize(width: 393, height: 700), CGSize(width: 852, height: 320),
                      CGSize(width: 834, height: 1000), CGSize(width: 1194, height: 700)] {
             let insets = EdgeInsets(top: 100, leading: 0, bottom: 34, trailing: 0)
-            let collapsed = PrototypePreviewLayout(size: size, safeAreaInsets: insets)
+            let idle = PrototypePreviewLayout(size: size, safeAreaInsets: insets)
             let playing = PrototypePreviewLayout(size: size, safeAreaInsets: insets, showsVideoPreview: true)
-            XCTAssertEqual(collapsed.heroHeight, 0)
-            XCTAssertEqual(playing.videoFrame.minY, playing.contentFrame.minY + 8)
-            XCTAssertEqual(playing.videoFrame.maxX, playing.bounds.maxX)
-            if playing.sidebarWidth > 0 {
-                XCTAssertEqual(playing.videoFrame.minX,
-                               playing.contentFrame.minX + playing.sidebarWidth
-                                   + PrototypeLayout.sectionGap - playing.guideLeadingExtension)
-            } else {
-                XCTAssertEqual(playing.videoFrame.width, playing.bounds.width)
-            }
-            XCTAssertEqual(playing.contentFrame.minY + playing.heroHeight, playing.videoFrame.maxY)
-            XCTAssertLessThanOrEqual(playing.videoFrame.height, playing.bounds.height * 0.48)
+            // Starting playback must not move the guide: the hero keeps its height, and there is no category pane (as on tvOS).
+            XCTAssertEqual(playing.heroHeight, idle.heroHeight)
             XCTAssertGreaterThan(playing.heroHeight, 80)
-            XCTAssertEqual(playing.guideWidth, collapsed.guideWidth)
-            XCTAssertEqual(playing.contentFrame, collapsed.contentFrame)
+            XCTAssertEqual(playing.sidebarWidth, 0)
+            XCTAssertEqual(playing.guideWidth, idle.guideWidth)
+            XCTAssertEqual(playing.contentFrame, idle.contentFrame)
+            XCTAssertTrue(playing.videoFrame.contains(playing.bounds))
+            XCTAssertEqual(playing.videoReflectionHeight, 0)
+            XCTAssertEqual(playing.videoTopReflectionHeight, 0)
             let searching = PrototypePreviewLayout(
                 size: size, safeAreaInsets: insets, isSearching: true, showsVideoPreview: true)
             XCTAssertEqual(searching.heroHeight, 0)
+            // The hero starts 4 pt below the toolbar's measured controls.
             let measured = PrototypePreviewLayout(
-                size: size, safeAreaInsets: insets, showsVideoPreview: true, toolbarControlsBottom: -14)
-            XCTAssertEqual(measured.videoFrame.minY, -6, "Keep an 8 pt gap below the actual toolbar controls.")
-            XCTAssertEqual(searching.videoReflectionHeight, 0)
-            XCTAssertEqual(collapsed.videoReflectionHeight, 0)
-            XCTAssertEqual(collapsed.videoTopReflectionHeight, 0)
-            XCTAssertEqual(searching.videoTopReflectionHeight, 0)
-            XCTAssertGreaterThan(playing.videoReflectionHeight, 0)
-            XCTAssertEqual(playing.videoTopReflectionHeight,
-                           min(playing.videoFrame.height, playing.videoFrame.minY - playing.bounds.minY))
-            XCTAssertLessThanOrEqual(playing.videoReflectionHeight, playing.videoFrame.height)
+                size: size, safeAreaInsets: insets, showsVideoPreview: true,
+                toolbarControlsBottom: idle.contentFrame.minY + 40)
+            XCTAssertEqual(measured.heroHeight - idle.heroHeight, 40, accuracy: 0.001)
+            // The channel list's hero is its button row alone: the lit card shows the channel.
+            let list = PrototypePreviewLayout(size: size, safeAreaInsets: insets, heroShowsDetails: false)
+            XCTAssertEqual(
+                list.heroHeight,
+                4 + PrototypeGlassHero.buttonSide(list.heroGlass) + PrototypeGlassHero.mobileBottomGap, accuracy: 1)
+            XCTAssertLessThan(list.heroHeight, idle.heroHeight)
+            XCTAssertGreaterThanOrEqual(PrototypeGlassHero.buttonSide(list.heroGlass), 44, "Keep the touch target.")
         }
     }
 
@@ -394,7 +436,7 @@ final class LiveTVPreviewPresentationTests: XCTestCase {
         let folder = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Fixtures", withExtension: nil))
         video.attach(engine)
         let surface = engine.makeVideoOutputView()
-        for _ in 0..<2 {
+        for iteration in 0..<2 {
             await engine.load(request: PlaybackRequest(
                 item: MediaItem(id: "retune", title: "Synthetic video", kind: .movie),
                 streamURL: folder.appendingPathComponent("live-continuity.mp4")
@@ -405,11 +447,49 @@ final class LiveTVPreviewPresentationTests: XCTestCase {
             while !engine.hasPresentedVideoFrame, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
-            XCTAssertTrue(engine.hasPresentedVideoFrame)
+            XCTAssertTrue(engine.hasPresentedVideoFrame, "Load \(iteration + 1) must present a frame")
             XCTAssertTrue(engine.makeVideoOutputView() === surface)
             video.updateReflection(height: 180, topHeight: 100)
             try await settle(window)
             video.updateReflection(height: 0, topHeight: 0)
+        }
+    }
+
+    /// A retune on a surface whose geometry never changes between loads (the real app's preview) must still present the
+    /// next player's frames: a kept `AVPlayerLayer` whose player is swapped never became ready for display again.
+    func testNativeVideoRetunePresentsFramesOnAStillSurface() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let engine = NativeVideoEngine(startsMuted: true)
+        let video = VideoPresentationView(frame: CGRect(x: 0, y: 100, width: 380, height: 214))
+        host.view.addSubview(video)
+        defer {
+            engine.stop()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        let folder = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Fixtures", withExtension: nil))
+        video.attach(engine)
+        let surface = engine.makeVideoOutputView()
+        for iteration in 0..<2 {
+            await engine.load(request: PlaybackRequest(
+                item: MediaItem(id: "retune", title: "Synthetic video", kind: .movie),
+                streamURL: folder.appendingPathComponent("live-continuity.mp4")
+            ), startPosition: 0)
+            video.attach(engine)
+            try await settle(window)
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !engine.hasPresentedVideoFrame, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(engine.hasPresentedVideoFrame, "Load \(iteration + 1) must present a frame")
+            XCTAssertTrue(engine.makeVideoOutputView() === surface)
+            try await settle(window)
         }
     }
 
@@ -813,18 +893,7 @@ final class LiveTVPreviewPresentationTests: XCTestCase {
             }
         }
 
-    func testSidebarRemainsInteractiveBesidePreviewInBothLayoutDirections() {
-        let bounds = CGRect(x: 0, y: 0, width: 1_024, height: 768)
-        for trailing in [false, true] {
-            let path = PrototypeGuideHitRegion(top: 300, sidebarWidth: 240, sidebarOnTrailing: trailing)
-                .path(in: bounds)
-            XCTAssertTrue(path.contains(CGPoint(x: trailing ? 900 : 100, y: 100)))
-            XCTAssertFalse(path.contains(CGPoint(x: 500, y: 100)), "Preview taps must reach player controls.")
-            XCTAssertTrue(path.contains(CGPoint(x: 500, y: 500)))
-        }
-    }
-
-    func testOpeningPreviewResizesExistingGuideWithoutChangingScrollOffset() async throws {
+    func testStartingAPreviewLeavesTheGuideInPlace() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
@@ -846,28 +915,22 @@ final class LiveTVPreviewPresentationTests: XCTestCase {
             let scrolling = scrollViews(window).filter {
                 $0.contentSize.height > $0.bounds.height + 400
             }
-            let scroll = try XCTUnwrap(scrolling.max { $0.bounds.width < $1.bounds.width })
-            let sidebar = scrolling.first { $0 !== scroll }
-            if size.width > 700 { XCTAssertNotNil(sidebar) }
-            sidebar?.setContentOffset(CGPoint(x: 0, y: 91), animated: false)
+            // One guide scroll view: the iPad has no category pane beside it (as on tvOS).
+            XCTAssertEqual(scrolling.count, 1)
+            let scroll = try XCTUnwrap(scrolling.first)
             scroll.setContentOffset(CGPoint(x: 0, y: 367), animated: false)
             try await settle(window)
             let offset = scroll.contentOffset
             let before = scroll.convert(scroll.bounds, to: window)
-            let sidebarFrame = sidebar.map { $0.convert($0.bounds, to: window) }
             state.showsPreview = true
             try await settle(window)
             XCTAssertTrue(scrollViews(window).contains { $0 === scroll }, "Keep the original guide scroll view.")
             XCTAssertEqual(scroll.contentOffset.y, offset.y, accuracy: 1, "Keep partial-row position, not just a row ID.")
+            // The picture plays behind the glass: the guide neither shrinks nor moves.
             let after = scroll.convert(scroll.bounds, to: window)
-            XCTAssertGreaterThan(after.minY, before.minY + 100)
+            XCTAssertEqual(after.minY, before.minY, accuracy: 1)
             XCTAssertEqual(after.maxY, before.maxY, accuracy: 1)
             XCTAssertEqual(after.width, before.width, accuracy: 1)
-            if let sidebar {
-                XCTAssertTrue(scrollViews(window).contains { $0 === sidebar })
-                XCTAssertEqual(sidebar.convert(sidebar.bounds, to: window), sidebarFrame)
-                XCTAssertEqual(sidebar.contentOffset.y, 91, accuracy: 1)
-            }
             state.showsPreview = false
             try await settle(window)
             XCTAssertEqual(scroll.contentOffset.y, offset.y, accuracy: 1)

@@ -153,10 +153,13 @@ public enum NavigationDestinationDefaults {
 
     /// New libraries stay in the editor until explicitly shown. This is a
     /// presentation default, not a persisted hide or a content restriction.
+    /// Live TV joins the visible defaults once a TV source exists; an explicit
+    /// hide still wins because it is resolved by `NavigationLibraryLayout`.
     public static func iOSAutomaticallyHiddenKeys(
-        available: [String], hasUpcomingContent: Bool = true
+        available: [String], hasUpcomingContent: Bool = true, hasLiveTVSource: Bool = false
     ) -> Set<String> {
         var hidden = Set(available).subtracting(iOSDefaultVisibleKeys + [NavigationLibraryLayout.musicKey])
+        if hasLiveTVSource { hidden.remove(NavigationLibraryLayout.liveTVKey) }
         if !hasUpcomingContent { hidden.insert(NavigationLibraryLayout.upcomingKey) }
         return hidden
     }

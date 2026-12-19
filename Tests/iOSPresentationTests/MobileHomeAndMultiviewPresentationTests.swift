@@ -42,9 +42,15 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                             window,
                             name: "live-guide-\(Int(width))-\(typeSize)-embedded-\(embedded)-opaque-\(reducedTransparency)"
                         )
+                        // The largest type truncates the label where its column is narrow (a phone); a tablet's wider
+                        // plate column shows it whole.
+                        let observations = try text(image)
+                        let showsWhole = observations.contains {
+                            $0.candidate.string.range(of: "\\bChannels\\b", options: .regularExpression) != nil
+                        }
                         let header = try textFrame(
-                            typeSize == .xxxLarge ? "Chan" : "Channels", observations: text(image), size: image.size
-                        )
+                            typeSize == .xxxLarge && !showsWhole ? "Chan" : "Channels",
+                            observations: observations, size: image.size)
                         let pixels = try rgbaPixels(image)
                         let imageWidth = try XCTUnwrap(image.cgImage).width
                         let sampleX = Int((header.minX - 4) * image.scale)

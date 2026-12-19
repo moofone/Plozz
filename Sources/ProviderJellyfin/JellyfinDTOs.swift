@@ -156,6 +156,9 @@ struct BaseItemDto: Decodable {
     let ExtraType: String?
     let LocationType: String?
     let MediaType: String?
+    let PlayAccess: String?
+    let IsPlaceHolder: Bool?
+    let IsFolder: Bool?
     /// Provider-native playback capability for this item.
     let SupportsResume: Bool?
     let CollectionType: String?
@@ -379,6 +382,7 @@ struct MediaSourceInfo: Decodable {
     let RequiresOpening: Bool?
     let RequiresClosing: Bool?
     let IsRemote: Bool?
+    let `Protocol`: String?
     let VideoType: String?
     let IsInfiniteStream: Bool?
     let Container: String?
@@ -394,6 +398,7 @@ struct MediaSourceInfo: Decodable {
     let Bitrate: Int?
     /// Per-source runtime in 100-nanosecond ticks.
     let RunTimeTicks: Int64?
+    let DefaultAudioStreamIndex: Int?
     let MediaStreams: [MediaStreamDto]?
     /// Why the server chose to transcode this source rather than direct-play it
     /// (e.g. `["SubtitleCodecNotSupported"]`, `["VideoRangeTypeNotSupported"]`,

@@ -1,8 +1,34 @@
-#if os(tvOS)
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
 
+/// "Canada, United States, France +2 more · 13,204 channels": the countries that are on, as many as fit on one line.
+struct LiveTVLineupSummary: View {
+    let lineup: LiveTVLineupState
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let countries = lineup.sections().first { $0.kind == .countries }?.chips.filter(\.isOn).map(\.title) ?? []
+        let channels = LiveTVDisplayText.resolve("\(lineup.draftCount) channels", locale: locale)
+        let lines = Self.candidates(countries: countries, channels: channels, locale: locale)
+        ViewThatFits(in: .horizontal) {
+            ForEach(lines.indices, id: \.self) { index in
+                Text(verbatim: lines[index]).lineLimit(1)
+            }
+        }
+    }
+
+    /// Every country first, then one fewer each time with "+N more", down to the channel count alone.
+    static func candidates(countries: [String], channels: String, locale: Locale = .current) -> [String] {
+        countries.indices.map { omitted in
+            let names = countries.dropLast(omitted).formatted(.list(type: .and, width: .narrow).locale(locale))
+            let more = omitted > 0 ? " " + LiveTVDisplayText.resolve("+\(omitted) more", locale: locale) : ""
+            return "\(names)\(more) · \(channels)"
+        } + [channels]
+    }
+}
+
+#if os(tvOS)
 /// Settings > Live TV > Set Up My Channels: the guide's My Channels sheet (countries, regions, groups without a country and Always
 /// Keep) as a settings page. It edits the same saved lineup; Apply saves it, and an open guide reloads its channels from it
 /// (`LiveTVLineupStore.didSave`). Nothing changes until Apply; leaving the page discards the draft.
@@ -36,32 +62,6 @@ public struct LiveTVLineupSettingsLink: View {
         .onReceive(NotificationCenter.default.publisher(for: LiveTVLineupStore.didSave)) { _ in
             _ = lineup.reloadSaved()
         }
-    }
-}
-
-/// "Canada, United States, France +2 more · 13,204 channels": the countries that are on, as many as fit on one line.
-struct LiveTVLineupSummary: View {
-    let lineup: LiveTVLineupState
-    @Environment(\.locale) private var locale
-
-    var body: some View {
-        let countries = lineup.sections().first { $0.kind == .countries }?.chips.filter(\.isOn).map(\.title) ?? []
-        let channels = LiveTVDisplayText.resolve("\(lineup.draftCount) channels", locale: locale)
-        let lines = Self.candidates(countries: countries, channels: channels, locale: locale)
-        ViewThatFits(in: .horizontal) {
-            ForEach(lines.indices, id: \.self) { index in
-                Text(verbatim: lines[index]).lineLimit(1)
-            }
-        }
-    }
-
-    /// Every country first, then one fewer each time with "+N more", down to the channel count alone.
-    static func candidates(countries: [String], channels: String, locale: Locale = .current) -> [String] {
-        countries.indices.map { omitted in
-            let names = countries.dropLast(omitted).formatted(.list(type: .and, width: .narrow).locale(locale))
-            let more = omitted > 0 ? " " + LiveTVDisplayText.resolve("+\(omitted) more", locale: locale) : ""
-            return "\(names)\(more) · \(channels)"
-        } + [channels]
     }
 }
 

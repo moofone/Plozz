@@ -148,6 +148,17 @@ checks, not an atomic transaction with either remote service.
   temporary-cache usage and the engine's effective playback-safe budget.
 - `PlaybackSettings.identifySongs` (#351) is a profile preference, on by
   default; payloads written before it existed decode as on.
+- `PlaybackSettings.cinemaPreviews` travels in the same profile playback
+  payload, including transfer and sync. Profiles without a cinema preference
+  default to Server for movies with zero Plex trailers. Saved choices, including
+  Off, take precedence. Unrecognized settings disable previews without resetting
+  other playback choices.
+  `CinemaPreviewSettings` bounds the count on decode, edits and source changes:
+  1–5 for Automatic and Plozz, 0–5 for Plex in Server (zero requests the
+  pre-roll only). Switching from zero to library picks starts at two.
+  Jellyfin and Emby determine their own count. The profile's
+  `LibraryContentLayout` uses `AggregatedLibrary.key` for Plozz trailer picks,
+  independently of the order and visibility of shortcuts in navigation.
 - `LosslessAudioSettingsStore` defaults on and remains device-local across
   profile changes and transfers. The audio bridge reads it for each new load;
   missing source-channel metadata does not downgrade the chosen output mode.
@@ -401,6 +412,21 @@ Next Up rows and their saved positions. Remove means hidden, not deleted;
 re-adding appends the section and retains its other settings. No-op actions
 do not turn a preset into a custom arrangement. Writes use the existing
 profile-scoped store and never mutate whole-library availability.
+
+**Shuffle daily** is off by default. The Home load captures a local calendar
+day, not a timer or a saved permutation. Only presentation shuffles the enabled
+rows, leaving pinned IDs in their manual or preset slots. The editor still
+reads and writes the unshuffled order. Continue Watching, Watchlist and Upcoming
+start pinned unless the profile already has a saved pin selection. An empty
+selection is explicit too. Pins and the shuffle preference travel with the
+profile, independently of preset selection.
+
+Custom rows combine their sources by default. With daily rotation enabled,
+`CollectionSection.presented` cycles through eligible sources in selection
+order, using the same day for preview, loading, diagnostics and browsing.
+The active source supplies the default heading. An explicit name overrides
+it; the editor and profile retain the complete source list. A new Home load
+can advance the day; opening the editor and paging do not advance it.
 
 Next Up merges into Continue Watching by default for every preset and for stored
 settings without a merge preference. An explicit opt-out remains profile-scoped

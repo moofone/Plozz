@@ -5,6 +5,7 @@ import SwiftUI
 public struct ProfileSourcesView: View {
     let scope: ProfileLibrariesScope
     private let canManage: @MainActor () -> Bool
+    private let editLibrary: (@MainActor () -> AnyView)?
     @Environment(\.profileSourceDestination) private var destination
     @Environment(\.profileSourcePlaylists) private var playlists
     @Environment(\.profileSourceGuideStore) private var guideStore
@@ -36,8 +37,12 @@ public struct ProfileSourcesView: View {
         }
     }
 
-    public init(scope: ProfileLibrariesScope, canManage: @escaping @MainActor () -> Bool) {
+    public init(
+        scope: ProfileLibrariesScope, editLibrary: (@MainActor () -> AnyView)? = nil,
+        canManage: @escaping @MainActor () -> Bool
+    ) {
         self.scope = scope
+        self.editLibrary = editLibrary
         self.canManage = canManage
     }
 
@@ -98,6 +103,14 @@ public struct ProfileSourcesView: View {
                     }
                 }
                 SettingsSectionGroup {
+                    if let editLibrary {
+                        SettingsPageLink { editLibrary() } label: {
+                            SettingsDisclosureLabel { Label("Edit library", systemImage: "pencil") }
+                        }
+                        .settingsActionRow()
+                        .settingsSearchAnchor("edit-library")
+                        .accessibilityIdentifier("sources-edit-library")
+                    }
                     Button {
                         guard canManage(), profiles?.activeProfileID == profile.id else { return }
                         scope.onAddAccount()
@@ -389,13 +402,14 @@ public struct ProfileSourceDetail<LiveControls: View>: View {
                 } label: { Label("Live stream format", systemImage: "bolt.horizontal") }
             }
             .menuStyle(.button)
+            .settingsSearchAnchor("source-live-stream-format")
             #else
             SettingsControlMenu("Live stream format", value: Text(verbatim: selected.label), icon: "bolt.horizontal") {
                 options
             }
+            .settingsSearchAnchor("source-live-stream-format")
             #endif
         }
-        .settingsSearchAnchor("source-live-stream-format")
         .accessibilityLabel(Text("Live stream format"))
         .accessibilityValue(Text(verbatim: selected.label))
         .accessibilityIdentifier("source-live-stream-format")

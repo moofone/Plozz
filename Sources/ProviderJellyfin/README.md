@@ -173,6 +173,10 @@ one badge. Selected audio stream profile, display title, and track title retain
 explicit Atmos/JOC or DTS:X hints. No other track or filename supplies those
 facts, and this does not add probes or requests.
 
+For an original MPEG-TS movie without per-track default flags, the selected
+source's `DefaultAudioStreamIndex` identifies a provider row, not a decoder
+index. Playback verifies the match against the file's audio tracks.
+
 ## Playback chapters
 
 Playback detail's `Chapters` array supplies chapter navigation on both backends.
@@ -424,6 +428,25 @@ Quality remains a prediction of negotiation, not a measurement of server output.
 duplicates, pagination/failure, and matching request/quality profiles for Jellyfin
 and Emby. Universal-profile syntax is defined by released Jellyfin's
 [`UniversalAudioController`](https://github.com/jellyfin/jellyfin/blob/v10.11.0/Jellyfin.Api/Controllers/UniversalAudioController.cs).
+
+## Cinema Trailers
+
+`cinemaPreviews` reads the authenticated viewer's native `Items` result:
+`GET /Items/{id}/Intros?userId=…` on Jellyfin and
+`GET /Users/{userId}/Items/{id}/Intros` on Emby. Both servers choose the
+sequence and trailer count. An empty result is valid; the feature's own
+trailer list is not a substitute for the server's selection.
+
+Custom intros, codec clips and local trailers retain their own video IDs in
+server order. Only a trailer with a `ParentId` resolving to an accessible
+movie gets an advertised title; a folder, filename or title match is not
+enough. When libraries are hidden, the movie must belong to an enabled
+viewer library, verified by its direct parent or a unique matching ancestor.
+A virtual movie can identify a request target only with an exact
+TMDb ID; it never supplies a playable source. Preview playback uses normal
+`PlaybackInfo` negotiation for the clip,
+not its parent. It rejects changed identities, remote sources, placeholders
+and mismatched stream paths, releasing any pending encoding session on failure.
 
 ## Playback negotiation
 

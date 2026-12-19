@@ -413,6 +413,8 @@ public struct PlayerView: View {
         case .ready:
             readyPlayerContainer
 
+        case .failed where viewModel.isCinemaPreview:
+            Color.black.ignoresSafeArea()
         case .failed:
             VStack(spacing: 24) {
                 StreamingPlaybackFailureView(
@@ -525,6 +527,7 @@ public struct PlayerView: View {
     }
 
     private func dismissPlayer() {
+        viewModel.cinemaSession?.cancel()
         if let onDismiss { onDismiss() } else { dismiss() }
     }
 

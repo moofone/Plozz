@@ -112,7 +112,7 @@ struct PrototypeGuideEdgeFade: Equatable {
     }
 }
 
-#if os(tvOS)
+#if os(tvOS) || os(iOS)
 import UIKit
 
 /// A plain, non-scrolling parent of the guide's collection view. It carries the one static gradient mask: a mask on

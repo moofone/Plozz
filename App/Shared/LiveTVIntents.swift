@@ -93,6 +93,7 @@ struct SearchLiveTVIntent: ShowInAppSearchResultsIntent {
         IntentDescription("Searches the Live TV guide for channels and programs.")
     }
     static var searchScopes: [StringSearchScope] { [.tv, .general] }
+    static let openAppWhenRun = true
 
     @Parameter(title: "Search", requestValueDialog: IntentDialog("What would you like to find?"))
     var criteria: StringSearchCriteria
@@ -159,6 +160,7 @@ struct WatchLiveTVChannelIntent: AppIntent {
 struct OpenLiveTVSmartGuideIntent: OpenIntent {
     static var title: LocalizedStringResource { "Open Smart Guide" }
     static var description: IntentDescription { IntentDescription("Shows a saved Smart Guide in Live TV.") }
+    static let openAppWhenRun = true
 
     @Parameter(title: "Smart Guide", requestValueDialog: IntentDialog("Which Smart Guide?"))
     var target: LiveTVSmartGuideEntity

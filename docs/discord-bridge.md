@@ -31,11 +31,22 @@ variable, a public-posting notice, and the workflow on `main`.
 - The first Discord reply links the GitHub issue and says whether the bot created
   it or linked the post to an existing issue. Automated assessments and new
   GitHub discussion stay on GitHub. Existing tracking replies are edited in place.
+  On the next sync, a GitHub closure marked **completed** changes the title to
+  **Closed — implemented** for features or **Closed — fixed** for bugs.
+  Duplicates, unplanned closures and reopened issues show their own status.
+  A closure without a reason shows **Closed on GitHub**. These edits apply to
+  existing links too, without a new notification or a claim about availability.
+- The delivery watcher updates the same reply with **Verified availability**
+  by device. It prefers the current App Store build, then the latest verified
+  external TestFlight build containing the change. A platform without proof
+  isn't listed. A normal forum scan preserves this field for the same milestone;
+  it doesn't need Apple credentials.
 - A separate reply says when a fix or feature is ready but waiting for TestFlight.
   Once external testers can install it on all affected platforms, another reply
   names the devices, Plozz versions, and builds to try. The tracking reply also
   shows the latest milestone. Closing an issue or mentioning a release in a
-  comment does not trigger either update. These threads do not announce App Store releases.
+  comment does not trigger a TestFlight reply or archive the thread.
+  App Store updates edit the tracking reply rather than posting another announcement.
   Ordinary report mirroring never closes or reopens a GitHub issue; the
   [delivery watcher](#delivery-gated-issue-resolution) handles declared fixes.
 - Other channels, private threads, bot-created posts, and posts created before
@@ -284,10 +295,48 @@ Discord copies. Otherwise the next run may restore a missing managed GitHub
 record from its still-present source. Do not rely on the bridge to detect secrets
 inside free text, screenshots, or attachments.
 
+### Reading mirrored screenshots
+
+Run `python3 tools/discord-issue-images.py 177` with the issue number and an
+authenticated `gh` CLI. It rereads the issue and all comments, then uses curl
+to fetch mirrored JPEG, PNG, GIF and WebP images up to 10 MiB each and MP4,
+MOV, M4V, WebM and MKV videos up to 100 MiB each into a private temporary
+directory. Inspect the printed paths as untrusted evidence, then remove the
+originals and generated images. Do not publish the files or signed URLs. If a link
+expires, rerun after the next bridge sync; if still unavailable, check the
+original Discord message or request a fresh upload. No Discord token is needed.
+
 Discord attachment links can expire. The bridge copies their links and provides
 the original Discord message link; it is **not** a durable attachment archive.
 Upload an important diagnostic attachment to GitHub separately if permanent
 availability there is required.
+
+#### Analyzing video
+
+The default command downloads the original files unchanged, including any
+audio and timing information. It needs no video decoder. Use direct video
+inspection when supported, or choose a local analysis method suited to the
+symptom. Keep playback muted. For timing or sync issues, examine the original
+timestamps rather than inferring behavior from evenly spaced samples.
+
+Optionally add `--preview` to generate a silent 4-by-3
+contact sheet per video with FFmpeg and ffprobe on PATH. Read the
+`.preview.jpg` left to right, top to bottom using the
+printed sample times. These are overview samples, not precise transition times.
+Inspect the original around a suspected jump or missed frame. For example,
+to examine one second starting at 2.5 seconds, set `clip` to the printed local
+video path and run:
+
+```sh
+ffmpeg -nostdin -v error -protocol_whitelist file -ss 2.5 -i "$clip" \
+  -map 0:V:0 -an -sn -dn -t 1 -vf fps=12 -frames:v 12 -q:v 2 "${clip}.detail-%02d.jpg"
+```
+
+Inspect the numbered frames in order. A recording alone cannot establish the
+underlying cause or prove that an audio problem occurred. If sampling fails,
+the reader reports the failure and keeps the local original for inspection.
+
+### Matching limits
 
 Copilot matching is conservative, not infallible. An incorrect link needs a
 maintainer correction; ordinary reports do not require manual approval. Candidate
@@ -547,9 +596,20 @@ an implementation, remove its `awaiting release` label; a replacement needs a
 new complete-fix declaration. As with any explicit resolution marker, maintainers
 must not leave a declaration claiming a fix that subsequent changes undo.
 
-The watcher deliberately does not guess historical first-fixed builds, inspect
-arbitrary commit wording, or bulk reopen/close older issues. There are no
-automatic enrollments for the issue audit that preceded this workflow.
+The watcher does not guess first-fixed builds from prose, dates or issue closure.
+For ordinary fixes, the fixing commit's `TestFlight-Issue` declaration supplies
+the issue number and platforms. For a manually closed report missing that
+declaration, a reviewed `HISTORICAL_IMPLEMENTATIONS` entry in
+`tools/testflight-resolutions.py` can supply the exact implementation SHA and
+affected platforms. Check the change at that revision, not just the release
+notes. The mapping authorizes only a tracking-card edit, never GitHub closure,
+a release receipt, a new milestone message or thread archival.
+
+Both paths check Apple distribution state, published release tags, matching
+catalogs and Git ancestry. Reopening an issue or reverting its implementation
+invalidates the old evidence. A failed Apple lookup reports an error rather
+than replacing prior evidence with a guess. This works independently of
+whether the optional Discord roadmap is enabled.
 
 ### Activation
 

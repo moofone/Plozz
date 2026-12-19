@@ -889,10 +889,10 @@ headers when updating the vendored sources, and update sources, public headers,
 binary checksums, and bundled notices together.
 
 Plozz pins the playback-corrected
-[AetherEngine fork](https://github.com/brandomoore/AetherEngine/tree/449ca4b81f6ec4da02904752586266e940302170)
-at commit `449ca4b81f6ec4da02904752586266e940302170`, integrating upstream
-**7.78.0** (`be269bb8ce92bd983bb9210636accbbc88060b70`).
-Playback diagnostics show `AetherEngine v7.78.0`, read from the linked engine
+[AetherEngine fork](https://github.com/brandomoore/AetherEngine/tree/ffd6f631fc2107fa76acb838358557942c6538ec)
+at commit `ffd6f631fc2107fa76acb838358557942c6538ec`, integrating upstream
+**7.84.0** (`da31ca6ab0286ae2363c6a53b728f7379e81bd76`).
+Playback diagnostics show `AetherEngine v7.84.0`, read from the linked engine
 rather than a duplicated version constant. The exact fork commit remains in
 attributions because the upstream version does not identify Plozz's patches.
 This fork applies Volume Boost on decoded soundtracks and progressive native tracks.
@@ -900,11 +900,22 @@ For audio-only channels, the native host keeps its Now Playing `AVPlayer` and ap
 gain on the selected track. The software host uses its existing PCM renderer. Neither
 path restarts the station, and shared-audio previews do not apply the profile's gain.
 On OS 27 a dedicated audio queue feeds the decoded output of eligible HLS items,
-including player-managed streams, against the original video clock. For a remux,
+including player-managed streams, against the original video clock. The boosted
+renderer follows the player's speed and pauses with the item clock. Small clock
+rate corrections do not restart queued audio. For a remux,
 spatial consent follows the selected source track; PCM uses the format actually
-served by the muxer. Older systems can decode the selected audio from a local
+served by the muxer. On-demand converted and multichannel audio, including
+stream-copied AAC 5.1, uses that local mix on all OS versions, without
+relying on AVPlayer to supply decoded samples.
+Older systems can decode the selected audio from a local
 remux's cached fragments. For on-demand playback, the opening video timestamp
-of the buffered run anchors boosted audio after a seek. Live playback uses the
+of the buffered run anchors boosted audio after a seek. The fragment lookup
+allows for a rounded-down start, but placement still uses the original
+buffered time. If the buffered range
+starts on a later audio packet, the reader subtracts the measured track gap
+before checking the picture boundary. If the opening file has already left
+the cache, the reader uses the measured timeline at the playhead and the
+current fragment's timestamp offset, without pausing or seeking. Live playback uses the
 offset stated by the item's first playlist. For direct HLS on earlier systems,
 the relay indexes the playlists AVPlayer requests and decodes the selected audio
 on a worker. It retains up to 4 MiB of fragment data before Boost and up to
@@ -923,7 +934,7 @@ Native audio readback and subtitle selection use bounded off-main media-selectio
 reads, so an unresponsive media service does not block the UI actor. Plozz treats
 AVFoundation's media-services reset as one fresh same-engine recovery, not a
 codec failure, and retains numeric audio-session failure evidence.
-The 7.78.0 integration uses FFmpegBuild 3.19.3 and LibDovi 2.2.0.
+The 7.84.0 integration uses FFmpegBuild 4.2.0 (FFmpeg n9.1) and LibDovi 2.2.0.
 The fork preserves authored seek intervals alongside the upstream HLS timeline
 origin and reports native subtitle selection from the bounded readback. MetalFX
 spatial scaling requires tvOS 27.2; earlier systems retain their existing fallback.
@@ -993,7 +1004,8 @@ Automatic enhances only sources at most 1280 pixels wide and 720 pixels tall.
 Higher resolutions (including cropped 1080p movies) use normal display scaling.
 The cap applies to both the initial probe and subsequent decoded size changes.
 Within that limit Automatic uses the animation scaler for anime identities or animation
-genres/tags and the general-purpose scaler otherwise. Episodes can use their exact
+genres/tags. For other eligible SDR video, the engine uses Lanczos above SD (including
+720p) and keeps its existing super-resolution route for SD. Episodes can use their exact
 same-account series metadata, with a two-second cooperative timeout. If that lookup
 fails, the player logs the failure and keeps the general-purpose scaler. Classification uses metadata, not visual
 analysis, and cannot reliably distinguish drawn animation from CGI. Explicit
@@ -1001,8 +1013,8 @@ Standard and Animation override classification. Raw IPTV without item metadata
 uses the general-purpose scaler in Automatic; library channels use the playing item's metadata.
 Bitrate is not used as a quality threshold for this selection.
 
-Standard scales eligible 1080p SDR (8- or 10-bit, including cropped movies)
-to a larger display with Lanczos-3. For lower-resolution 8-bit SDR it uses
+Standard scales eligible SDR above SD through 1080p (8- or 10-bit, including
+cropped movies) to a larger display with Lanczos-3. For 8-bit SD it uses
 VideoToolbox super resolution where supported and MetalFX spatial scaling
 where available. Animation requests Anime4K for drawn content
 up to 1920x1080 inclusive, including 10-bit SDR. Neither mode enhances 4K.
@@ -1103,9 +1115,8 @@ LibDTSX **1.0.1**. Upstream 7.36.0 added another object-audio rendering path, co
 spatial speaker positions and a tvOS spatial-output activator for receivers that need it.
 It also includes live-replay recovery, software-video recovery after a screen lock,
 and the intervening 7.35.x playback fixes; these are upstream changes, not new
-Plozz-specific implementations. The current pin uses FFmpegBuild **3.15.0**
-and LibDovi **2.2.x**. LibTrueHD and LibDTSX are no longer linked in Plozz. It also includes
-single-connection spatial-audio probe safeguards and system-composited Dolby Vision
+Plozz-specific implementations. LibTrueHD and LibDTSX are no longer linked in Plozz.
+The fork also includes single-connection spatial-audio probe safeguards and system-composited Dolby Vision
 held pictures. The fork retains the persistent HTTP body-reader isolation
 correction from its previous integration.
 
@@ -1145,8 +1156,11 @@ unaffected. Explicit track selections, language preferences, buffering and
 progressive segment delivery defaults are unchanged.
 
 Native E-AC-3/JOC stream-copy keeps spatial audio until the viewer chooses
-**Use Volume Boost** in the Volume Boost alert. On a compatible OS 27 local remux, the
-player reads 5.1 or 7.1 PCM from the same item. Native audio continues until
+**Use Volume Boost** in the Volume Boost alert. For on-demand local remuxes,
+the player decodes the selected E-AC-3 surround bed from cached fragments,
+independent of the output device's AVPlayer sample delivery. For progressive
+remuxes it reads complete fragments as they arrive, then reads only the
+remaining tail when the segment closes. Native audio continues until
 the boosted surround renderer is ready. **Use spatial audio** keeps
 the original mix without disabling boost on an ordinary dub of the same video.
 Channel count alone does not identify a spatial E-AC-3 track; an unidentified
@@ -1290,7 +1304,19 @@ code, including MEL metadata conversion. Open-source licensing and Apple API ava
 are not a substitute for reviewing the actual shipped implementation and applicable
 third-party rights.
 
-## Remote HEVC Matroska startup
+## Remote Matroska startup
+
+For original HTTP(S) H.264 and HEVC Matroska movies and episodes, Plozzigen
+asks Aether to limit the initial header request on resume to 4 MiB instead of
+32 MiB. A header that needs more data can trigger another request. This does
+not cap later range reads or require the player to fill its buffer before starting.
+
+With **Video buffer** set to **Automatic** and a declared video bitrate of at
+least 16 Mbps, the native remux targets one-second segments instead of four.
+The source keyframes determine the actual cuts. Aether scales the automatic
+window to retain roughly 40 seconds; shorter segments cost more temporary
+files and local requests. Explicit buffer presets keep their original cuts
+and counts. The software decoder does not use the native segment plan.
 
 When playing an original HTTP(S) file identified as HEVC in Matroska,
 Plozzigen lets AVPlayer read fragments of each local HLS segment as they are
@@ -1557,8 +1583,38 @@ retention assertions; they do not establish physical-device frame pacing.
 | Full-timeline seek | ✅ | ✅ (if not live transcode) |
 | PGS subtitles | ✅ (engine-owned subtitle paths) | ❌ (server burn-in needed) |
 | Spatial audio conversion with heights | ❌ (disabled; ordinary channel audio remains available) | ❌ |
-| DTS bitstream | ❌ (channel audio uses FLAC/E-AC-3 bridge) | ❌ |
-| TrueHD bitstream | ❌ (channel audio uses FLAC/E-AC-3 bridge) | ❌ |
+| DTS bitstream | Experimental on Apple TV; core only unless lossless formats are included | ❌ |
+| TrueHD bitstream | Experimental on Apple TV when lossless formats are included | ❌ |
+
+## Experimental HDMI audio passthrough
+
+Apple TV only, off by default. In Settings → Playback → Audio, **Standard**
+requests AC-3, E-AC-3 and DTS core. **Standard + lossless** additionally
+requests DTS-HD and TrueHD. Connect Apple TV directly to a compatible receiver
+for these formats. In Apple TV Settings → Video and Audio, turn off Enhance Dialogue
+and Reduce Loud Sounds. Under Audio Format, turn off Continuous Audio Connection
+and turn on Dolby Atmos. Start playback at low volume: incompatible
+equipment can produce loud static or silence even if tvOS accepts the output.
+App volume adjustments cannot safely scale the encoded signal.
+
+The on-demand player snapshots this device choice at load. Live TV, shared
+or muted players, previews and separate audio sources do not opt in. The engine
+requires an HDMI-only route, normal speed, no audio shaping and a compatible
+transport. A non-HDMI output temporarily disables passthrough. Returning to
+HDMI alone retries an eligible track once at the current playhead. Removing
+headphones can pause playback; switching back does not override that pause. The
+existing **Prefer lossless audio** setting still controls decoded audio where
+bridging is needed. Volume Boost and song identification do not process HDMI
+bursts. A receiver may take several seconds to lock after opening, seeking or
+resuming. A successful load does not establish what the receiver decoded.
+
+This is not a native compressed HDMI handoff. The [engine](https://github.com/brandomoore/AetherEngine/blob/ffd6f631fc2107fa76acb838358557942c6538ec/Sources/AetherEngine/Audio/BitstreamOutput.swift)
+plays a silent media clip to prepare the link and sends IEC 61937 bursts
+described as linear PCM. [FFmpeg's S/PDIF muxer](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavformat/spdifenc.c)
+reads packet headers and timing, builds MAT frames for TrueHD and can drop
+DTS-HD extensions when the transport cannot carry them. Neither the setting
+nor a stream-copy diagnostic guarantees lossless delivery or spatial playback.
+The optional object renderers remain disabled.
 
 ## AirPlay 2 / HomePod Audio Recovery
 

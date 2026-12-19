@@ -29,7 +29,7 @@ final class RegionalArtworkTests: XCTestCase {
             let other = try XCTUnwrap(LiveTVMarketAffiliate("CA| Los Angeles| " + mismatch))
             XCTAssertNil(index.icon(for: other))
         }
-        for suffix in ["-CD", "-DT2", " +1", " Sports", " 2"] {
+        for suffix in ["-XX", "-DT2", " +1", " Sports", " 2"] {
             XCTAssertNil(LiveTVMarketAffiliate(title + suffix))
         }
         XCTAssertNil(LiveTVMarketAffiliate("CA: Toronto: Univision 34 KZZZ"))

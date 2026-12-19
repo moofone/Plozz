@@ -56,12 +56,11 @@ struct LiveTVLogoSeamCounts: Equatable, Sendable {
     var tmdb = 0
     var wikidata = 0
     var xmltv = 0
-    var iptvOrg = 0
     var text = 0
     var tmdbAccess = false
 
     var line: String {
-        "LIVE_TV event=logoSeam tmdbAccess=\(tmdbAccess) override=\(override) tmdb=\(tmdb) wikidata=\(wikidata) xmltv=\(xmltv) iptvOrg=\(iptvOrg) text=\(text)"
+        "LIVE_TV event=logoSeam tmdbAccess=\(tmdbAccess) override=\(override) tmdb=\(tmdb) wikidata=\(wikidata) xmltv=\(xmltv) text=\(text)"
     }
 }
 
@@ -123,8 +122,6 @@ public actor LiveTVChannelLogoService {
     }
 
     private let measureLogoColour: @Sendable (URL) async -> Bool?
-    private let stationResolver: @Sendable (LiveTVPrototypeChannel) -> IPTVOrgStationID?
-    private let iptvOrgLogos: IPTVOrgLogoDirectory
     /// Which logo images are black/white/grey (`true`) or coloured (`false`), measured once per session.
     private nonisolated let colourState: ColourState
 
@@ -151,13 +148,9 @@ public actor LiveTVChannelLogoService {
         accessProvider: @escaping AccessProvider,
         http: MetadataDiscoveryHTTPClient = MetadataDiscoveryHTTPClient(),
         measureGuideIcon: @escaping @Sendable (URL) async -> LiveTVLogoSize? = { await LiveTVGuideIconMeasurer.measure($0) },
-        measureLogoColour: @escaping @Sendable (URL) async -> Bool? = { await LiveTVLogoColourMeasurer.isMonochrome(at: $0) },
-        stationResolver: @escaping @Sendable (LiveTVPrototypeChannel) -> IPTVOrgStationID? = { IPTVOrgStationDirectory.shared.logoStationID(for: $0) },
-        iptvOrgLogos: IPTVOrgLogoDirectory = .bundled
+        measureLogoColour: @escaping @Sendable (URL) async -> Bool? = { await LiveTVLogoColourMeasurer.isMonochrome(at: $0) }
     ) {
         self.measureLogoColour = measureLogoColour
-        self.stationResolver = stationResolver
-        self.iptvOrgLogos = iptvOrgLogos
         self.colourState = ColourState(store: store)
         self.measureGuideIcon = measureGuideIcon
         self.store = store
@@ -329,8 +322,8 @@ public actor LiveTVChannelLogoService {
 
     private var colourMeasurements = 0
 
-    /// The one answer to "what logo does Live TV draw for this channel": the user's override, else TMDB, Wikidata/Commons, a crisp
-    /// XMLTV icon, then an identified station's crisp iptv-org logo, else `nil` (the channel's name is drawn as text). The playlist
+    /// The one answer to "what logo does Live TV draw for this channel": the user's override, else TMDB, Wikidata/Commons, then a crisp
+    /// XMLTV guide icon (the user's extra guides), else `nil` (the channel's name is drawn as text). Plozz bundles no logos. The playlist
     /// provider's own logo is never drawn. A Plozz channel keeps its own artwork.
     public nonisolated func displayedLogoURL(for channel: LiveTVPrototypeChannel) -> URL? {
         displayedLogo(for: channel)?.url
@@ -360,9 +353,7 @@ public actor LiveTVChannelLogoService {
         if let icon = channel.guideLogoURL, guideIconState.isDrawable(icon) {
             return LiveTVLogoCandidate(source: .xmltv, url: icon, size: nil)
         }
-        guard let station = stationResolver(channel), let record = iptvOrgLogos.logo(for: station),
-              let size = record.size, LiveTVLogoQuality.isCrisp(size, for: .hero), let url = record.url, !iptvOrgLogos.isRejected(url) else { return nil }
-        return LiveTVLogoCandidate(source: .iptvOrg, url: url, size: size)
+        return nil
     }
 
     /// How many of `channels` draw a logo from each source, and how many draw their name. Own artwork of Plozz channels is not counted.
@@ -377,7 +368,6 @@ public actor LiveTVChannelLogoService {
             case .tmdb?: counts.tmdb += 1
             case .wikidata?: counts.wikidata += 1
             case .xmltv?: counts.xmltv += 1
-            case .iptvOrg?: counts.iptvOrg += 1
             case .curated?, nil: counts.text += 1
             }
         }

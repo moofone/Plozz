@@ -1,4 +1,4 @@
-#if os(tvOS)
+#if os(tvOS) || os(iOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -61,6 +61,12 @@ struct PrototypeGuideGlassRowModel: Equatable {
     let calendar: Calendar
     /// 2 with Guide density Dense: a title that does not fit takes a second line before it is cut.
     var titleLines = 1
+    /// Touch only: the control last tapped. It draws the focused look, as tvOS draws focus (see `refreshFocusLook`).
+    var touchSelection: LiveTVGuideFocusTarget?
+    /// The row height the plate sizes its name and logo by, when it is less than `rowHeight`: a tablet's rows grow to fill
+    /// the guide (`PrototypeLayout.touchRowHeight(filling:)`) but its channel column does not, so the plate keeps the
+    /// unfilled row's content (Dynamic Type still scales it) and the name still fits the column.
+    var plateContentHeight: CGFloat?
 
     var section: LiveTVGuideSection { row.section }
     var stationWidth: CGFloat { PrototypeLayout.stationWidth(for: width) }
@@ -120,6 +126,7 @@ struct PrototypeGuideGlassRowModel: Equatable {
             && dimsUnmatched == other.dimsUnmatched && channelMatches == other.channelMatches && plate == other.plate && animatesBars == other.animatesBars
             && isRightToLeft == other.isRightToLeft && locale == other.locale && timeZone == other.timeZone
             && calendar == other.calendar && titleLines == other.titleLines
+            && plateContentHeight == other.plateContentHeight
     }
 }
 
@@ -151,6 +158,10 @@ struct PrototypeGuideGlassRowActions {
     var onProgramHold: ((LiveTVPrototypeProgram?, CGRect) -> Void)?
     /// Select on a later programme (G7). Nil keeps Select opening its details.
     var onProgramRemind: ((LiveTVPrototypeProgram) -> Void)?
+    /// "Add to Multiview" (iPhone, iPad), when the host offers it for this channel (not while choosing channels).
+    var addToMultiview: (() -> Void)?
+    /// "Channel Details" (iPhone, iPad): the channel's info sheet, when the host offers it.
+    var channelDetails: (() -> Void)?
     /// For a plate whose channel isn't synced: the SwiftUI plate content draws it, with this model in its environment.
     var logoModel: LiveTVPrototypeModel?
 }
@@ -160,6 +171,10 @@ protocol PrototypeGuideGlassRowDelegate: AnyObject {
     func glassRow(_ row: PrototypeGuideGlassRow, focusChanged target: LiveTVGuideFocusTarget, isFocused: Bool)
     /// While the list moves its own focus card for Up/Down, the focused control keeps its resting look under it.
     var glassRowDefersFocusLook: Bool { get }
+    #if os(iOS)
+    /// A tap selected `target`: reported at once, as touch moves nothing that a re-render could interrupt.
+    func glassRow(_ row: PrototypeGuideGlassRow, touched target: LiveTVGuideFocusTarget)
+    #endif
 }
 
 /// A focusable control of a glass row.
@@ -210,7 +225,9 @@ final class PrototypeGuideGlassRow {
         let rowChanged = model.row != self.model?.row
         let redraws = !model.drawsSame(as: self.model)
         guard model != self.model else { return }
+        let selectionChanged = model.touchSelection != self.model?.touchSelection
         self.model = model
+        defer { if selectionChanged, !redraws { refreshTouchSelection() } }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -517,6 +534,47 @@ final class PrototypeGuideGlassRow {
         }
     }
 
+    /// Whether `target` is the touch selection, which draws the focused look.
+    func isTouchSelected(_ target: LiveTVGuideFocusTarget?) -> Bool {
+        guard let target, let selection = model?.touchSelection else { return false }
+        return selection == target
+    }
+
+    private func refreshTouchSelection() {
+        plate.refreshFocusLook()
+        wholeRow?.refreshFocusLook()
+        for cell in shown.values { cell.refreshFocusLook() }
+    }
+
+    #if os(iOS)
+    /// A tap: the touch guide's Select. It selects the control, which the hero shows. Then it does what Select does on
+    /// tvOS: picking channels (Multiview) tunes; a programme that starts later is remembered (or opens its details where
+    /// there are no reminders); an ended programme does nothing more. Anything else (the programme airing now, a gap, the
+    /// plate) previews the channel, or tunes it where the host has no preview (the player's guide).
+    func touchActivate(_ target: LiveTVGuideFocusTarget) {
+        guard let model else { return }
+        delegate?.glassRow(self, touched: target)
+        if model.selectionAction != nil {
+            activate(target)
+            return
+        }
+        if case .program(_, let programID, _) = target,
+           let program = model.programs.first(where: { $0.id == programID }) {
+            switch LiveTVGuideCellSelection.action(for: program, now: model.now, picksChannel: false) {
+            case .details: activate(target)
+            case .nothing: break
+            case .tune: previewOrTune()
+            }
+            return
+        }
+        previewOrTune()
+    }
+
+    private func previewOrTune() {
+        if let preview = actions.selectForPreview { preview() } else { actions.tune() }
+    }
+    #endif
+
     /// The standard guide menu for `target` (only attached when the presentation owner doesn't replace it).
     func menu(for target: LiveTVGuideFocusTarget) -> [UIMenuElement] {
         guard let model else { return [] }
@@ -525,12 +583,22 @@ final class PrototypeGuideGlassRow {
             UIAction(title: model.text(title), image: UIImage(systemName: image)) { _ in handler() }
         }
         let isSelection = model.selectionAction != nil
-        func channelActions(libraryItem: LibraryChannelItem?) -> [UIMenuElement] {
-            var items: [UIMenuElement] = [
-                item(model.selectionAction ?? "Play channel", isSelection ? "rectangle.split.2x2" : "play.fill", actions.tune),
-                item(model.favorite ? "Remove from Favorites" : "Add to Favorites",
-                     model.favorite ? "star.slash" : "star", actions.toggleFavorite)
-            ]
+        let idleSlot = model.channel.eventSlot?.isIdle == true
+        func channelActions(libraryItem: LibraryChannelItem?, offersWatch: Bool = true) -> [UIMenuElement] {
+            var items: [UIMenuElement] = []
+            // An ended programme and an idle event slot have nothing to watch (`LiveTVGlassContextEntry.entries`).
+            if isSelection || offersWatch {
+                items.append(item(model.selectionAction ?? "Play channel",
+                                  isSelection ? "rectangle.split.2x2" : "play.fill", actions.tune))
+            }
+            if !isSelection, let addToMultiview = actions.addToMultiview {
+                items.append(item("Add to Multiview", "square.grid.2x2", addToMultiview))
+            }
+            items.append(item(model.favorite ? "Remove from Favorites" : "Add to Favorites",
+                              model.favorite ? "star.slash" : "star", actions.toggleFavorite))
+            if !isSelection, let channelDetails = actions.channelDetails {
+                items.append(item("Channel Details", "info.circle", channelDetails))
+            }
             if !isSelection, let libraryItem, let open = actions.openLibraryItem {
                 let action = UIAction(
                     title: model.text(libraryItem.navigationTitle),
@@ -552,18 +620,28 @@ final class PrototypeGuideGlassRow {
         switch target {
         case .program(_, let programID, _):
             guard let program = model.programs.first(where: { $0.id == programID }) else { return [] }
-            return [item("Program details", "info.circle") { actions.details(program) }]
-                + channelActions(libraryItem: model.channel.source == .plozz ? program.libraryItem : nil)
+            var leading = [item("Program details", "info.circle") { actions.details(program) }]
+            // G7: a programme that starts later can be remembered, or its reminder removed.
+            if !isSelection, let remind = actions.onProgramRemind,
+               LiveTVProgramPhase(program: program, now: model.now) == .upcoming {
+                let isSet = model.reminders.contains(program.id)
+                leading.append(item(isSet ? "Remove Reminder" : "Remind Me", isSet ? "bell.slash" : "bell") { remind(program) })
+            }
+            let ended = LiveTVProgramPhase(program: program, now: model.now) == .ended
+            return leading
+                + channelActions(libraryItem: model.channel.source == .plozz ? program.libraryItem : nil,
+                                 offersWatch: !ended && !idleSlot)
                 + [search, sources, item("Guide time", "calendar", actions.guideTime), top,
                    item("Now", "clock", actions.goToNow)]
         case .channelContent:
-            return channelActions(libraryItem: model.currentLibraryItem) + [search, sources, top]
+            return channelActions(libraryItem: model.currentLibraryItem, offersWatch: !idleSlot) + [search, sources, top]
         case .channel:
             if isSelection { return channelActions(libraryItem: nil) }
             var trailing: [UIMenuElement] = [search, sources]
             if !model.programs.isEmpty { trailing.append(item("Guide time", "calendar", actions.guideTime)) }
             trailing.append(top)
-            return channelActions(libraryItem: model.currentLibraryItem)
+            trailing.append(item("Now", "clock", actions.goToNow))
+            return channelActions(libraryItem: model.currentLibraryItem, offersWatch: !idleSlot)
                 + [UIMenu(options: .displayInline, children: trailing)]
         }
     }
@@ -692,10 +770,20 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         addSubview(inkClip)
         isAccessibilityElement = true
         hold.install(on: self)
+        #if os(iOS)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        #endif
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    #if os(iOS)
+    @objc private func tapped() {
+        guard let target, let row else { return }
+        row.touchActivate(target)
+    }
+    #endif
 
     private var tone: PrototypeGuideTone {
         if case .program(let program, _, _, _) = content, let model { return PrototypeGuideTone(program: program, now: model.now) }
@@ -834,7 +922,7 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
 
     func refreshFocusLook() {
         guard let model else { return }
-        let lit = hasFocus && row?.defersFocusLook != true
+        let lit = (hasFocus || row?.isTouchSelected(target) == true) && row?.defersFocusLook != true
         let litChanged = lit != self.lit
         self.lit = lit
         let tone = self.tone
@@ -973,6 +1061,9 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
     }
 
     override func layoutSubviews() {
+        #if DEBUG
+        let frameSpanStart = LiveTVFrameSpans.begin(); defer { LiveTVFrameSpans.end("glassCell.layout", frameSpanStart) }
+        #endif
         super.layoutSubviews()
         guard let model else { return }
         CATransaction.begin()
@@ -1143,7 +1234,12 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
 
     override func accessibilityActivate() -> Bool {
         guard let target, let row else { return false }
+        #if os(iOS)
+        // VoiceOver's double-tap is the touch guide's tap: select and preview, as a finger does.
+        row.touchActivate(target)
+        #else
         row.activate(target)
+        #endif
         return true
     }
 
@@ -1194,87 +1290,6 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         let items = row.menu(for: target)
         guard !items.isEmpty else { return nil }
         return UIContextMenuConfiguration(actionProvider: { _ in UIMenu(children: items) })
-    }
-}
-
-// MARK: - Playing bars
-
-/// Three bars before the playing channel's current title (mockup `.eq`). They move with a Core Animation loop that runs in
-/// the render server, so they cost the main thread nothing; static at the mockup's resting scales under Reduce Motion.
-final class PrototypeGuideGlassEqBars: UIView {
-    private let bars = (0..<3).map { _ in CALayer() }
-    private var fontSize: CGFloat = 0
-    private var animates = false
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        isAccessibilityElement = false
-        for bar in bars {
-            bar.anchorPoint = CGPoint(x: 0.5, y: 1)
-            layer.addSublayer(bar)
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func tintColorDidChange() {
-        super.tintColorDidChange()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for bar in bars { bar.backgroundColor = tintColor.cgColor }
-        CATransaction.commit()
-    }
-
-    func configure(fontSize: CGFloat, animates: Bool) {
-        guard fontSize != self.fontSize || animates != self.animates || bars[0].animation(forKey: "eq") == nil && animates else { return }
-        self.fontSize = fontSize
-        self.animates = animates
-        stop()
-        for (index, bar) in bars.enumerated() {
-            if animates {
-                let samples = 24
-                let animation = CAKeyframeAnimation(keyPath: "transform.scale.y")
-                animation.values = (0...samples).map { step in
-                    PrototypeGuideEqMetrics.scale(
-                        bar: index, at: PrototypeGuideEqMetrics.period * Double(step) / Double(samples))
-                }
-                animation.duration = PrototypeGuideEqMetrics.period
-                animation.repeatCount = .infinity
-                animation.calculationMode = .linear
-                animation.isRemovedOnCompletion = false
-                bar.add(animation, forKey: "eq")
-            } else {
-                bar.transform = CATransform3DMakeScale(1, PrototypeGuideEqMetrics.restingScales[index], 1)
-            }
-        }
-        setNeedsLayout()
-    }
-
-    func stop() {
-        for bar in bars {
-            bar.removeAnimation(forKey: "eq")
-            bar.transform = CATransform3DIdentity
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let width = fontSize * PrototypeGuideEqMetrics.barWidth
-        let gap = fontSize * PrototypeGuideEqMetrics.barGap
-        let height = bounds.height
-        for (index, bar) in bars.enumerated() {
-            let transform = bar.transform
-            bar.transform = CATransform3DIdentity
-            bar.bounds = CGRect(x: 0, y: 0, width: width, height: height)
-            bar.position = CGPoint(x: CGFloat(index) * (width + gap) + width / 2, y: height)
-            bar.cornerRadius = fontSize * PrototypeGuideEqMetrics.cornerRadius
-            bar.transform = transform
-        }
-        CATransaction.commit()
     }
 }
 
@@ -1332,6 +1347,9 @@ final class PrototypeGuideGlassReminder: UIView {
     }
 
     override func layoutSubviews() {
+        #if DEBUG
+        let frameSpanStart = LiveTVFrameSpans.begin(); defer { LiveTVFrameSpans.end("reminder.layout", frameSpanStart) }
+        #endif
         super.layoutSubviews()
         let bellSize = bell.image?.size ?? .zero
         let horizontal = fontSize * (showsLabel ? 0.5 : 0.3)
@@ -1389,7 +1407,10 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private var scale: CGFloat { (model?.rowHeight ?? PrototypeLayout.rowHeight) / 82 }
+    private var scale: CGFloat {
+        guard let model else { return PrototypeLayout.rowHeight / 82 }
+        return min(model.rowHeight, model.plateContentHeight ?? model.rowHeight) / 82
+    }
 
     func apply(_ model: PrototypeGuideGlassRowModel, actions: PrototypeGuideGlassRowActions, redraws: Bool) {
         let previous = self.model
@@ -1442,8 +1463,12 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         case .selection?: row.actions.tune()
         case .select?: row.actions.onChannelSelect?()
         case .preview?:
+            #if os(iOS)
+            row.touchActivate(target)
+            #else
             row.focusChanged(target, isFocused: true)
             row.actions.selectForPreview?()
+            #endif
         case .menu?, nil: break
         }
     }
@@ -1457,6 +1482,9 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         switch plate.mark {
         case .unsynced:
             // Not a synced channel: the SwiftUI plate draws it (loader, placeholder screening). Rare in a synced lineup.
+            #if DEBUG
+            let frameSpanStart = LiveTVFrameSpans.begin(); defer { LiveTVFrameSpans.end(fallback == nil ? "plate.fallbackNew" : "plate.fallback", frameSpanStart) }
+            #endif
             let root = AnyView(PrototypeGuidePlateContent(
                 channel: model.channel, size: CGSize(width: model.stationWidth, height: model.rowHeight)
             ).environment(logoModel))
@@ -1475,11 +1503,11 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
             return
         case .logo(let identity, let regionLabel):
             fallback?.view.isHidden = true
-            let drawn = logo.apply(.init(
+            let drawn = frameSpan("plate.logo") { logo.apply(.init(
                 name: model.channel.name, identity: identity, size: logoCellSize(model),
                 qualityBadge: plate.qualityBadge, regionLabel: plate.qualityBadge == nil ? regionLabel : nil,
-                isLightTheme: plate.isLightTheme))
-            if drawn { logo.isHidden = false } else { drawName(model) }
+                isLightTheme: plate.isLightTheme)) }
+            if drawn { logo.isHidden = false } else { frameSpan("plate.name") { drawName(model) } }
         case .glyph(let symbol):
             fallback?.view.isHidden = true
             let view = glyph ?? {
@@ -1524,10 +1552,14 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
 
     private func logoCellSize(_ model: PrototypeGuideGlassRowModel) -> CGSize {
         CGSize(width: PrototypeGuidePlateContent.logoReferenceWidth(zoneWidth: zoneWidth, scale: scale),
-               height: PrototypeGuidePlateContent.logoCellHeight(rowHeight: model.rowHeight))
+               height: PrototypeGuidePlateContent.logoCellHeight(
+                rowHeight: min(model.rowHeight, model.plateContentHeight ?? model.rowHeight)))
     }
 
     override func layoutSubviews() {
+        #if DEBUG
+        let frameSpanStart = LiveTVFrameSpans.begin(); defer { LiveTVFrameSpans.end("plate.layout", frameSpanStart) }
+        #endif
         super.layoutSubviews()
         guard let model else { return }
         CATransaction.begin()
@@ -1599,7 +1631,7 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
     }
 
     func refreshFocusLook() {
-        let lit = hasFocusLook && row?.defersFocusLook != true
+        let lit = (hasFocusLook || row?.isTouchSelected(target) == true) && row?.defersFocusLook != true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         backgroundColor = lit ? UIColor.white.withAlphaComponent(PrototypePlayingGlass.focusedPlateFillOpacity) : .clear

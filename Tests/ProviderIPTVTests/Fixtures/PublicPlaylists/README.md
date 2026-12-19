@@ -31,6 +31,6 @@ the documented SHA-256 of guide ID, display name and stream URL separated by
 U+001F. Review fixture/oracle changes together; never regenerate expected values
 from the implementation under test.
 
-These five datasets do not represent XtremeQ or the Xtream JSON protocol. The
+These five datasets do not represent commercial providers or the Xtream JSON protocol. The
 synthetic syntax, cancellation, limit and malformed-input regressions complement
 this corpus; passing these snapshots cannot guarantee all future providers.

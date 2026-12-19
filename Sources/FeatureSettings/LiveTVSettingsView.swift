@@ -107,20 +107,16 @@ private struct LiveTVBrowsingSettingsSections: View {
             }
         }
         #else
-        SettingsSectionGroup("Guide & browsing") {
-            SettingsMenuRow(
-                title: "Live TV opens to",
-                value: Text(settings.startsWithCategories ? LocalizedStringResource("Categories") : "Guide")
-            ) {
-                Picker("Live TV opens to", selection: $settings.startsWithCategories) {
-                    Text("Categories").tag(true)
-                    Text("Guide").tag(false)
-                }
-            }
-            .accessibilityIdentifier("live-tv-start-view")
-            .settingsSearchAnchor("live-start")
-            channelOrder
+        // iPhone and iPad follow the Apple TV's sections: Live TV opens to its guide (or Channel List), filtered by a Smart Guide or
+        // a provider group as chosen here.
+        SettingsSectionGroup("Smart Guides") {
             channelFilterStyle
+        }
+        .sectionDescription(Text("Build guides for exactly what you want."))
+        SettingsSectionGroup("Guide") {
+            guideDisplay
+            channelOrder
+            guideDensity
             SettingsPageLink {
                 GroupedSettingsPage(title: "Guide preferences") {
                     LiveTVGuidePreferences(settings: $settings)
@@ -195,7 +191,7 @@ private extension LiveTVBrowsingSettingsSections {
         .settingsSearchAnchor("channel-filter-style")
     }
 
-    /// Apple TV only: the programme guide or the channel list. A lineup with no guide data shows the channel list either way.
+    /// The programme guide or the channel list. A lineup with no guide data shows the channel list either way.
     var guideDisplay: some View {
         SettingsMenuRow(
             title: "Show channels as",
@@ -210,7 +206,7 @@ private extension LiveTVBrowsingSettingsSections {
         .settingsSearchAnchor("guide-display")
     }
 
-    /// Apple TV only: the glass guide's programme cells.
+    /// The glass guide's programme cells: Dense titles are smaller and take up to two lines.
     var guideDensity: some View {
         SettingsMenuRow(
             title: "Guide density",

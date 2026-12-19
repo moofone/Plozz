@@ -28,6 +28,7 @@ import ProviderShare
 import SeerService
 import SimklService
 import WetrakrService
+import MDBListService
 import PublicMetaDBService
 import RatingsService
 import TraktService
@@ -270,6 +271,15 @@ final class PlozziOSAppModel {
         else { return }
         if notice.profilePINOnly { router.unlockProfile(account) }
         else { router.reauthenticationAccount = account }
+    }
+
+    var ratingDiscovery: RatingDiscovery {
+        RatingDiscovery(
+            scope: navigationLibrariesScopeKey,
+            accounts: isActiveProfileAuthorized && !isOfflineMode ? accountsProviders.homeAccounts : [],
+            disabledLibraries: settings.homeVisibility.visibility.disabledKeys,
+            online: isOfflineMode ? [] : RatingsServiceConfig.resolved().availableRatingSources
+        )
     }
 
     var navigationLibrariesScopeKey: String {
@@ -605,6 +615,7 @@ final class PlozziOSAppModel {
     let traktService: TraktService
     let simklService: SimklService
     let wetrakrService: WetrakrService
+    let mdbListService: MDBListService
     let publicMetaDBService: PublicMetaDBService
     let ratingsProvider: any ExternalRatingsProviding
     let anilistService: AniListService
@@ -695,6 +706,7 @@ final class PlozziOSAppModel {
             enqueueWatchMutation: { [unowned self] mutation in
                 self.applyWatchMutation(mutation, confirmsUserAction: true)
             },
+            trackerHistoryEdit: { [unowned self] in self.mdbListService.historyEdit(item: $0, watched: $1, at: $2) },
             universalWatchlistEnabled: { [unowned self] in
                 self.runtimeFeatureFlags.isEnabled(.universalWatchlist)
             },
@@ -893,7 +905,8 @@ final class PlozziOSAppModel {
             )
         }
         let registry = ManagedProviderRegistry.make(
-            siloCredentials: accountStore as? any RotatingCredentialStoring, durableStore: durableLocalStateStore
+            siloCredentials: accountStore as? any RotatingCredentialStoring, durableStore: durableLocalStateStore,
+            cellularOnlyPath: offlineMode.cellularOnlyPath
         )
         mediaShareRuntime.registerProvider(
             into: registry,
@@ -968,6 +981,7 @@ final class PlozziOSAppModel {
         self.traktService = traktService
         self.simklService = simklService
         self.wetrakrService = wetrakrService
+        self.mdbListService = MDBListServiceFactory.make(namespace: trackerNamespace)
         self.publicMetaDBService = PublicMetaDBService(namespace: trackerNamespace)
         self.ratingsProvider = RatingsServiceFactory.make()
         self.anilistService = anilistService
@@ -1167,6 +1181,32 @@ final class PlozziOSAppModel {
                 guard let self, let destination = self.wetrakrService.watchlistDestination else { return }
                 await self.trackerWatchlistConnectionChanged(destination: destination)
             }
+        }
+        self.mdbListService.trackingViewerScope = { [weak self] in self?.accountsProviders.watchMutationServerScope }
+        self.mdbListService.permitsTracking = { [weak self] in
+            guard let self else { return false }
+            return self.trackersAreScopedToActiveProfile && self.allowsHomeContentAccess
+                && !self.profiles.activeProfile.isKids && self.profiles.activeNamespace == self.mdbListService.namespace
+        }
+        self.mdbListService.onConnectionChanged = { [weak self] in
+            Task { await self?.trackerWatchlistRegistrationChanged() }
+        }
+        self.mdbListService.makeHistoryExport = { [weak self] in
+            guard let self, let store = self.durableLocalStateStore else { throw TrackerHistorySyncError.unavailable }
+            let source = self.accountsProviders.makeTrackerHistoryExportSource(
+                reconciler: self.watchReconciler,
+                isPlexIdentityResolved: { [weak self] in self?.plexHomeUsers.hasResolvedWatchMutationIdentity(forAccountID: $0) ?? false },
+                isAuthorized: { [weak self] in
+                    guard let self else { return false }
+                    return !self.isOfflineMode && self.mdbListService.permitsTracking()
+                }
+            )
+            return try self.mdbListService.makeHistoryExportSession(source: source, store: store)
+        }
+        self.mdbListService.resolveTrackingEpisode = { [weak self] series, season, episode in
+            try await self?.publicMetaDBService.resolveEpisodeIdentity?(
+                .init(tmdbID: series, mediaType: .tv, season: season, episode: episode)
+            )
         }
         self.publicMetaDBService.resolveEpisodeIdentity = { [weak self] content in
             guard let self else { throw CancellationError() }
@@ -2380,6 +2420,8 @@ final class PlozziOSAppModel {
         guard generation == trackerProfileGeneration else { return }
         await wetrakrService.setActiveProfile(namespace: namespace)
         guard generation == trackerProfileGeneration else { return }
+        await mdbListService.setActiveProfile(namespace: namespace)
+        guard generation == trackerProfileGeneration else { return }
         await publicMetaDBService.refreshStatus()
         guard generation == trackerProfileGeneration else { return }
         await anilistService.setActiveProfile(namespace: namespace)
@@ -2418,6 +2460,14 @@ final class PlozziOSAppModel {
         }
     }
 
+    func makeMDBListHistoryImport() -> TrackerHistoryImportSession {
+        makeTrackerHistoryImport(mdbListService)
+    }
+
+    func makeMDBListHistoryTransfer() -> TrackerHistoryImportSession {
+        makeTrackerHistoryImport(mdbListService, purpose: .transfer)
+    }
+
     func makeWetrakrHistoryImport() -> TrackerHistoryImportSession {
         makeTrackerHistoryImport(wetrakrService)
     }
@@ -2442,9 +2492,11 @@ final class PlozziOSAppModel {
         makeTrackerHistoryImport(malService)
     }
 
-    private func makeTrackerHistoryImport(_ tracker: any TrackerHistoryReading) -> TrackerHistoryImportSession {
+    private func makeTrackerHistoryImport(
+        _ tracker: any TrackerHistoryReading, purpose: TrackerHistoryImportSession.Purpose = .enrollment
+    ) -> TrackerHistoryImportSession {
         return accountsProviders.makeTrackerHistoryImportSession(
-            tracker: tracker, reconciler: watchReconciler, syncStore: durableLocalStateStore,
+            tracker: tracker, purpose: purpose, reconciler: watchReconciler, syncStore: durableLocalStateStore,
             index: { [identityIndex] in identityIndex.identitySnapshotStore.current },
             isPlexIdentityResolved: { [weak self] in self?.plexHomeUsers.hasResolvedWatchMutationIdentity(forAccountID: $0) ?? false },
             isAuthorized: { [weak self] in
@@ -2483,7 +2535,7 @@ final class PlozziOSAppModel {
     }
 
     private var historySyncReaders: [any TrackerHistorySyncReading] {
-        [publicMetaDBService, traktService, wetrakrService, simklService, anilistService, malService]
+        [publicMetaDBService, traktService, wetrakrService, mdbListService, simklService, anilistService, malService]
     }
 
     /// Kept by the presentation across teardown/episode handoff, never rebuilt
@@ -2499,6 +2551,7 @@ final class PlozziOSAppModel {
         let downloads: PlozziOSDownloadsModel
         let scrobbler: PlozziOSTrackerScrobbler
         let trackerConnectionID: String?
+        let mdbListAdmission: String?
     }
 
     func makePlaybackSession() -> PlaybackSession {
@@ -2517,10 +2570,12 @@ final class PlozziOSAppModel {
                 simkl: SimklServiceFactory.make(namespace: namespace).scrobbler,
                 wetrakr: wetrakrService.playbackScrobbler(),
                 anilist: AniListServiceFactory.make(namespace: namespace).scrobbler,
-                mal: MALServiceFactory.make(namespace: namespace).scrobbler
+                mal: MALServiceFactory.make(namespace: namespace).scrobbler,
+                mdbList: mdbListService.playbackScrobbler()
             ),
             trackerConnectionID: publicMetaDBService.profileNamespace == namespace
-                ? publicMetaDBService.playbackConnectionID : nil
+                ? publicMetaDBService.playbackConnectionID : nil,
+            mdbListAdmission: mdbListService.historyActivationID
         )
     }
 
@@ -2547,6 +2602,9 @@ final class PlozziOSAppModel {
               )?.bindingServerScope(accountsProviders.watchMutationServerScope) else { return }
         mutation.id = result.id
         mutation.capturedAt = result.reportedAt
+        if mutation.played == true {
+            mutation.trackerEdit = mdbListService.historyEdit(item: result.item, watched: true, at: result.reportedAt)
+        }
         let identity = externalPlaybackContext().identity
         guard try await result.enqueue(mutation, using: watchReconciler),
               externalPlaybackContext().identity == identity else { return }
@@ -2565,12 +2623,11 @@ final class PlozziOSAppModel {
     }
 
     func reportTrackerPlayback(_ sample: TrackerPlaybackSample, session: PlaybackSession) {
-        guard let connectionID = session.trackerConnectionID else { return }
+        guard session.trackerConnectionID != nil || session.mdbListAdmission != nil else { return }
         Task {
-            if await session.reconciler.enqueueTrackerPlayback(TrackerPlaybackDelivery(
-                sample: sample, trackerID: "publicmetadb",
-                connectionID: connectionID, serverScope: session.serverScope
-            )) { await session.reconciler.drain() }
+            await session.reconciler.reportPlaybackSample(sample, serverScope: session.serverScope,
+                                                           publicMetaDB: session.trackerConnectionID,
+                                                           mdbList: session.mdbListAdmission)
         }
     }
 
@@ -2845,9 +2902,14 @@ final class PlozziOSAppModel {
                     idempotencyKey: key, expectedAccountIdentity: identity
                 )
             },
-            applyTrackerPlayback: { [publicMetaDBService] delivery in
-                try await publicMetaDBService.reportPlayback(delivery)
+            applyTrackerPlayback: { [publicMetaDBService, mdbListService] delivery in
+                switch delivery.trackerID {
+                case "publicmetadb": try await publicMetaDBService.reportPlayback(delivery)
+                case "mdblist": try await mdbListService.reportPlayback(delivery)
+                default: throw TrackerPlaybackDeliveryError.unsupportedIdentity
+                }
             },
+            applyTrackerEdit: { [mdbListService] in try await mdbListService.applyHistoryEdit($0) },
             allAccountIDs: { [weak self] in
                 await MainActor.run {
                     guard let self, self.profiles.activeProfileID == profileID else { return [] }

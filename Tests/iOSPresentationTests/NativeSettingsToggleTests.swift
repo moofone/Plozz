@@ -153,6 +153,48 @@ final class NativeSettingsToggleTests: XCTestCase {
         }
     }
 
+    func testSettingsGroupPadsWrappedTextWithoutChangingCompactOrSelfInsetRows() throws {
+        func height(_ view: some View, width: CGFloat, size: DynamicTypeSize) -> CGFloat {
+            UIHostingController(rootView: view.environment(\.dynamicTypeSize, size))
+                .sizeThatFits(in: CGSize(width: width, height: 1_000)).height
+        }
+        let message = Text(verbatim: "Couldn’t reach the service. Check your internet connection and try again.")
+            .plozzForeground(.secondary)
+        for (width, size) in [(CGFloat(350), DynamicTypeSize.large), (CGFloat(700), .accessibility2)] {
+            let text = height(message, width: width - 32, size: size)
+            let wrapped = height(SettingsSectionGroup { message }, width: width, size: size)
+            XCTAssertEqual(wrapped - text, 24, accuracy: 1)
+            let action = SettingsSectionGroup {
+                Button {} label: { message }.settingsActionRow()
+            }
+            XCTAssertEqual(height(action, width: width, size: size) - text, 32, accuracy: 1)
+            let source = HomeEditorRowLabel(
+                title: Text(verbatim: "Movies"), subtitle: Text(verbatim: "Server"), subtitleProvider: .plex
+            )
+            let choice = SettingsSectionGroup {
+                Button {} label: { source }.settingsActionRow()
+            }
+            let contentHeight = height(source, width: width - 32, size: size)
+            XCTAssertEqual(height(choice, width: width, size: size) - contentHeight, 32, accuracy: 1)
+            for label in [
+                HomeEditorRowLabel(title: Text(verbatim: "Movies")),
+                HomeEditorRowLabel(title: Text(verbatim: "Movies"), accessory: nil, selectionNumber: 1)
+            ] {
+                let row = SettingsSectionGroup {
+                    Button {} label: { label }.settingsActionRow()
+                }
+                let labelHeight = height(label, width: width - 32, size: size)
+                XCTAssertEqual(height(row, width: width, size: size) - labelHeight, 20, accuracy: 1)
+            }
+            let custom = height(SettingsSectionGroup {
+                message.settingsRowInsets(horizontal: 16, vertical: 16)
+            }, width: width, size: size)
+            XCTAssertEqual(custom - text, 32, accuracy: 1)
+        }
+        let compact = SettingsSectionGroup { Text(verbatim: "Connected") }
+        XCTAssertEqual(height(compact, width: 350, size: .large), 52, accuracy: 1)
+    }
+
     func testDescribedControlsKeepPlainRowClearanceAndOneTrailingDivider() async throws {
         final class Frames {
             var plain = CGRect.zero
@@ -183,7 +225,7 @@ final class NativeSettingsToggleTests: XCTestCase {
                             SettingsDescribedControl {
                                 Toggle("Prefer lossless audio", isOn: .constant(true))
                             } description: {
-                                Text("Turn off for surround sound over regular HDMI ARC, which requires compressed audio.")
+                                Text("Only applies when audio needs conversion. Turn off for surround sound over regular HDMI ARC.")
                                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.description = $0 }
                             }
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.described = $0 }
@@ -443,6 +485,59 @@ final class NativeSettingsToggleTests: XCTestCase {
                 attachment.lifetime = .keepAlways
                 add(attachment)
             }
+        }
+    }
+
+    func testCinemaPreviewsEnablePlozzOnShareOnlyPhoneAndTabletProfiles() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let suite = "CinemaPreviewsMobile-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let share = Account(
+            server: MediaServer(
+                id: "share", name: "Videos", baseURL: URL(string: "smb://example.invalid")!, provider: .mediaShare
+            ),
+            userID: "viewer", userName: "Viewer", deviceID: "test"
+        )
+        let support = try XCTUnwrap(CinemaPreviewSettingsSupport(
+            isKids: false, accounts: [share], libraries: .idle, disabledLibraryKeys: []
+        ))
+        for width: CGFloat in [390, 834] {
+            let store = PlaybackSettingsStore(defaults: defaults, namespace: "viewer-\(Int(width))")
+            let model = PlaybackSettingsModel(store: store)
+            window.frame = CGRect(x: 0, y: 0, width: width, height: 844)
+            window.rootViewController = UIHostingController(rootView:
+                CinemaPreviewSettingsPage(model: model)
+                    .environment(\.cinemaPreviewSupport, support)
+                    .environment(\.themePalette, .dark)
+            )
+            window.makeKeyAndVisible()
+            try await settle(window)
+            let initialControls = switches(in: window)
+            XCTAssertEqual(initialControls.count, 1)
+            let toggle = try XCTUnwrap(initialControls.first)
+            toggle.setOn(true, animated: false)
+            toggle.sendActions(for: .valueChanged)
+            try await settle(window)
+            XCTAssertEqual(store.load().cinemaPreviews, .init(isEnabled: true, source: .plozz))
+            let controls = switches(in: window).sorted {
+                $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
+            }
+            XCTAssertEqual(controls.count, 3)
+            let hideTrailers = try XCTUnwrap(controls.last)
+            hideTrailers.setOn(false, animated: false)
+            hideTrailers.sendActions(for: .valueChanged)
+            try await settle(window)
+            XCTAssertTrue(store.load().cinemaPreviews.hideWatchedMovies)
+            XCTAssertFalse(store.load().cinemaPreviews.hideWatchedTrailers)
         }
     }
 
@@ -1923,7 +2018,7 @@ final class NativeSettingsToggleTests: XCTestCase {
             let ratings = try captureText(window, name: "hero-ratings-mobile-\(Int(width))")
             XCTAssertTrue(ratings.contains("Show ratings"), ratings)
             XCTAssertTrue(ratings.contains("Show Common Sense age"), ratings)
-            XCTAssertTrue(ratings.contains("Maximum ratings shown"), ratings)
+            XCTAssertTrue(ratings.contains("Rating sources"), ratings)
             XCTAssertFalse(ratings.contains("Shows fewer when fewer ratings are available"), ratings)
             let showRatings = try XCTUnwrap(listedSwitches(in: window).min {
                 $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
@@ -1943,18 +2038,18 @@ final class NativeSettingsToggleTests: XCTestCase {
             .environment(\.locale, Locale(identifier: "en_US"))
             .environment(\.colorScheme, .dark))
             try await settle(window)
-            XCTAssertEqual(listedSwitches(in: window).count, 2)
+            XCTAssertEqual(switches(in: window).count, 2)
             let trailers = try captureText(window, name: "hero-trailers-mobile-\(Int(width))")
-            XCTAssertTrue(trailers.contains("Home autoplay"), trailers)
+            XCTAssertTrue(trailers.contains("Autoplay in Home hero"), trailers)
             XCTAssertTrue(trailers.contains("Start muted"), trailers)
-            let playTrailer = try XCTUnwrap(listedSwitches(in: window).min {
+            let playTrailer = try XCTUnwrap(switches(in: window).min {
                 $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
             })
             playTrailer.setOn(false, animated: false)
             playTrailer.sendActions(for: .valueChanged)
             try await settle(window)
             XCTAssertFalse(background.settings.homeTrailerEnabled)
-            XCTAssertEqual(listedSwitches(in: window).count, 1)
+            XCTAssertEqual(switches(in: window).count, 1)
         }
     }
 

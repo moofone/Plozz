@@ -60,6 +60,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
     case liveTVGuide, liveTVVisibility, profileAppearance, profileSettings, accountLibraries, seerr
     case releaseNotes, publicMetaDB
     case trakt, simkl, wetrakr, anilist, myanimelist, lastfm
+    case mdbList = "mdblist"
 
     public var trackerAccount: (rowID: String, name: String)? {
         switch self {
@@ -67,6 +68,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .trakt: ("trakt", "Trakt")
         case .simkl: ("simkl", "Simkl")
         case .wetrakr: ("wetrakr", "WeTrakr")
+        case .mdbList: ("mdblist", "MDBList")
         case .anilist: ("anilist", "AniList")
         case .myanimelist: ("mal", "MyAnimeList")
         case .lastfm: ("lastfm", "Last.fm")
@@ -75,13 +77,27 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
     }
 
     public var path: [SettingsSearchLabel] {
-        if self == .seerr { return [.verbatim("Seerr")] }
-        if let trackerAccount { return SettingsSearchPage.trackers.path + [.verbatim(trackerAccount.name)] }
-        return localizedPath.map(SettingsSearchLabel.localized)
+        #if os(tvOS)
+        path(on: .television)
+        #else
+        path(on: .mobile)
+        #endif
     }
 
-    private var localizedPath: [LocalizedStringResource] {
-        switch self {
+    fileprivate func path(on platform: SettingsSearchEntry.Platform) -> [SettingsSearchLabel] {
+        if self == .seerr { return [.verbatim("Seerr")] }
+        if let trackerAccount { return SettingsSearchPage.trackers.path + [.verbatim(trackerAccount.name)] }
+        return localizedPath(on: platform).map(SettingsSearchLabel.localized)
+    }
+
+    private func localizedPath(on platform: SettingsSearchEntry.Platform) -> [LocalizedStringResource] {
+        var home: [LocalizedStringResource] {
+            platform == .television ? ["Customize Home"] : ["Edit Home"]
+        }
+        var rows: [LocalizedStringResource] {
+            home
+        }
+        return switch self {
         case .playback: ["Playback"]
         case .playerTabs: ["Playback", "Player", "Player tabs"]
         case .subtitles: ["Subtitles"]
@@ -90,23 +106,23 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .cards: ["Appearance", "Cards"]
         case .artwork: ["Appearance", "Artwork"]
         case .circadian: ["Appearance", "Circadian Mode"]
-        case .allScreens: ["Screens & Navigation", "All screens"]
-        case .navigation: ["Screens & Navigation", "App navigation"]
-        case .searchScreen: ["Screens & Navigation", "Search"]
-        case .home: ["Screens & Navigation", "Home"]
-        case .hero: ["Screens & Navigation", "Home", "Hero"]
-        case .heroContent: ["Screens & Navigation", "Home", "Hero", "Hero content sources"]
-        case .heroRatings: ["Screens & Navigation", "Home", "Hero", "Ratings"]
-        case .heroTrailers: ["Screens & Navigation", "Movie & show details", "Trailers & music"]
-        case .heroDiscovery: ["Screens & Navigation", "Home", "Hero", "Discovery providers"]
-        case .heroLibraries: ["Screens & Navigation", "Home", "Hero", "Random libraries"]
-        case .heroCollections: ["Screens & Navigation", "Home", "Hero", "Collections"]
-        case .homeRows: ["Screens & Navigation", "Home", "Rows"]
-        case .homeRowStyle: ["Screens & Navigation", "Home", "Row style"]
-        case .homeFiltering: ["Screens & Navigation", "Home", "Filtering"]
-        case .homeLabels: ["Screens & Navigation", "Home", "Card labels"]
-        case .continueWatching: ["Screens & Navigation", "Home", "Rows", "Continue Watching"]
-        case .libraries: ["Screens & Navigation", "Libraries"]
+        case .allScreens: platform == .television ? ["Screens & Navigation", "All screens"] : ["Ratings & spoilers"]
+        case .navigation: platform == .television ? ["Screens & Navigation", "App navigation"] : ["App navigation"]
+        case .searchScreen: platform == .television ? ["Screens & Navigation", "Search"] : ["App navigation"]
+        case .home: home
+        case .hero: home + ["Hero"]
+        case .heroContent: home + ["Hero", "Hero content sources"]
+        case .heroRatings: home + ["Hero", "Ratings"]
+        case .heroTrailers: ["Trailers & theme music"]
+        case .heroDiscovery: home + ["Hero", "Discovery providers"]
+        case .heroLibraries: home + ["Hero", "Random libraries"]
+        case .heroCollections: home + ["Hero", "Collections"]
+        case .homeRows: rows
+        case .homeRowStyle: home + ["Row style"]
+        case .homeFiltering: home + (platform == .television ? ["Filtering"] : ["Home options"])
+        case .homeLabels: home + (platform == .television ? ["Card labels"] : ["Home options", "Card labels"])
+        case .continueWatching: rows + ["Continue Watching"]
+        case .libraries: platform == .television ? ["Screens & Navigation", "Libraries"] : ["Sources", "Edit library"]
         case .cardLabels: ["Appearance", "Cards", "Customize labels"]
         case .externalPlayer: ["Playback", "External player"]
         case .skipMarkers: ["Playback", "Intros, credits & more"]
@@ -123,14 +139,14 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .playbackAdvanced: ["Playback", "Advanced"]
         case .streamingAdvanced: ["Playback", "Streaming quality", "Advanced"]
         case .metadataDiagnostics: ["Metadata Providers", "Diagnostics"]
-        case .detailRatingSources: ["Screens & Navigation", "Movie & show details", "Rating sources & order"]
+        case .detailRatingSources: SettingsSearchPage.detail.localizedPath(on: platform) + ["Rating sources"]
         case .liveTVGuide: ["Live TV", "Guide preferences"]
         case .liveTVVisibility: ["Live TV", "Channel visibility"]
         case .profileAppearance: ["Profiles", "Appearance"]
         case .profileSettings: ["Profiles", "Manage profile"]
         case .accountLibraries: ["Sources"]
-        case .seerr, .publicMetaDB, .trakt, .simkl, .wetrakr, .anilist, .myanimelist, .lastfm: []
-        case .detail: ["Screens & Navigation", "Movie & show details"]
+        case .seerr, .publicMetaDB, .trakt, .simkl, .wetrakr, .mdbList, .anilist, .myanimelist, .lastfm: []
+        case .detail: platform == .television ? ["Screens & Navigation", "Movie & show details"] : ["Movie & show details"]
         case .liveTV: ["Live TV"]
         case .language: ["Language"]
         case .releaseNotes: ["Release Notes"]
@@ -141,9 +157,10 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         switch self {
         case .playback, .playerTabs, .externalPlayer, .skipMarkers, .playbackAdvanced, .streamingAdvanced: "play.rectangle"
         case .subtitles, .subtitleStyle, .liveSubtitleStyle: "captions.bubble"
+        case .heroTrailers: "film.stack"
         case .theme, .cards, .artwork, .circadian, .cardLabels: "paintpalette"
         case .allScreens, .navigation, .home, .hero, .detail, .heroContent, .heroRatings,
-             .heroTrailers, .heroDiscovery, .heroLibraries, .heroCollections, .homeRows, .homeRowStyle,
+             .heroDiscovery, .heroLibraries, .heroCollections, .homeRows, .homeRowStyle,
              .homeFiltering, .homeLabels, .continueWatching, .libraries, .musicPlayer, .topShelf, .detailRatingSources,
              .accountLibraries:
             "rectangle.3.group"
@@ -155,7 +172,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .sync: "icloud"
         case .metadata, .metadataDiagnostics: "sparkles.rectangle.stack"
         case .diagnostics: "ladybug"
-        case .trackers, .publicMetaDB, .trakt, .simkl, .wetrakr, .anilist, .myanimelist, .lastfm: "link"
+        case .trackers, .publicMetaDB, .trakt, .simkl, .wetrakr, .mdbList, .anilist, .myanimelist, .lastfm: "link"
         case .seerr: "sparkles.tv"
         case .releaseNotes: "doc.text"
         }
@@ -163,7 +180,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
 
     public var requiresAdultProfile: Bool {
         switch self {
-        case .downloads, .profiles, .sync, .metadata, .metadataDiagnostics, .topShelf, .seerr, .searchScreen: true
+        case .downloads, .profiles, .sync, .metadata, .metadataDiagnostics, .topShelf, .seerr, .searchScreen, .mdbList: true
         default: false
         }
     }
@@ -260,14 +277,22 @@ public struct SettingsSearchEntry: Identifiable, Hashable, Sendable {
         if platform != .television {
             if page == .theme { return [.localized("Appearance")] }
             if page == .musicPlayer { return [.localized("Appearance"), .localized("Music player")] }
+            if id == "home-row-order" || id == "home-row-preset" || id == "home-filtering" {
+                return SettingsSearchPage.homeFiltering.path(on: platform)
+            }
         }
-        return destinationPage(on: platform).path + (subtitlePage == .appearance ? [] : [.localized(subtitlePage.title)])
+        return destinationPage(on: platform).path(on: platform)
+            + (subtitlePage == .appearance ? [] : [.localized(subtitlePage.title)])
             + (skipKind.map { [.localized($0.settingsTitle)] } ?? [])
             + (qualityNetwork.map { [.localized($0.title)] } ?? [])
     }
 
     public func destinationPage(on platform: Platform) -> SettingsSearchPage {
-        page
+        if platform != .television {
+            if id == "library-tab-layout" { return .navigation }
+            if id == "home-labels" { return .homeLabels }
+        }
+        return page
     }
 
     public var cardCaptionView: CardCaptionView? {
@@ -462,6 +487,9 @@ public enum SettingsSearchCatalog {
               keywords: "remember sound track language episodes commentary mix surround stereo"),
         .init("lossless-audio", page: .playback, title: "Prefer lossless audio",
               keywords: "sound surround compressed HDMI ARC receiver audio compatibility"),
+        .init("hdmi-audio-passthrough", page: .playback, title: "HDMI audio passthrough",
+              keywords: "experimental pass through bitstream receiver lossless AC-3 E-AC-3 DTS DTS-HD TrueHD",
+              platform: .television),
         .init("identify-songs", page: .playback, title: "Identify songs",
               keywords: "shazam music song soundtrack what song is playing apple music"),
         .init("read-ahead", page: .playback, title: "Video buffer",
@@ -474,6 +502,8 @@ public enum SettingsSearchCatalog {
               keywords: "iptv channel pause rewind timeshift dvr temporary storage"),
         .init("skip-intros", page: .playback, title: "Skip intros, credits & more",
               keywords: "opening ending credits recap automatically skip intro markers"),
+        .init("cinema-previews", page: .heroTrailers, title: CinemaPreviewSettings.title,
+              keywords: "cinema trailers intros pre-roll pre-rolls server before movies episodes watched libraries order", requiresAdultProfile: true),
         .init("seek-without-pausing", page: .playback, title: "Seek without pausing",
               keywords: "scrub swipe accidentally jump timeline pause seeking"),
         .init("background-audio", page: .playback, title: "Background Audio",
@@ -548,24 +578,22 @@ public enum SettingsSearchCatalog {
         .init("hero-enabled", page: .hero, title: "Show hero",
               keywords: "home hero carousel spotlight banner featured showcase enable disable turn on off hide",
               preferredQueries: ["hero", "home banner", "spotlight"]),
-        .init("detail-background", page: .heroTrailers, title: "Detail background",
-              keywords: "movie show details hero trailer theme music behind artwork"),
+        .init("detail-background", page: .heroTrailers, title: "Autoplay on detail pages",
+              keywords: "movie show details hero trailer theme music behind artwork detail background"),
         .init("detail-size", page: .detail, title: "Logo & text size",
               keywords: "movie show details title logo synopsis description bigger larger smaller"),
         .init("detail-ratings", page: .detail, title: "Show ratings",
               keywords: "movie show ratings review scores reviews stars external"),
         .init("detail-age", page: .detail, title: "Show Common Sense age",
               keywords: "movie show family guidance recommended age children appropriate"),
-        .init("live-start", page: .liveTV, title: "Live TV opens to",
-              keywords: "start live channel guide categories default screen", platform: .mobile),
         .init("channel-order", page: .liveTV, title: "Channel order",
               keywords: "sort channels alphabetically name number order"),
         .init("channel-filter-style", page: .liveTV, title: "Filter channels by",
               keywords: "smart guides favourite favorite filters provider groups categories playlist group-title"),
         .init("guide-display", page: .liveTV, title: "Show channels as",
-              keywords: "channel list grid guide epg no guide layout view display", platform: .television),
+              keywords: "channel list grid guide epg no guide layout view display"),
         .init("guide-density", page: .liveTV, title: "Guide density",
-              keywords: "dense compact smaller text two lines programme program titles", platform: .television),
+              keywords: "dense compact smaller text two lines programme program titles"),
         .init("guide-preferences", page: .liveTV, title: "Guide preferences",
               keywords: "channel preview recently watched guide", platform: .mobile),
         .init("channel-visibility", page: .liveTV, title: "Channel visibility",
@@ -655,12 +683,12 @@ public enum SettingsSearchCatalog {
               keywords: "hero review scores stars ratings"),
         .init("hero-age", page: .heroRatings, title: "Show Common Sense age",
               keywords: "hero family guidance children recommended age"),
-        .init("hero-rating-count", page: .heroRatings, title: "Maximum ratings shown",
-              keywords: "hero review scores number limit"),
-        .init("trailer-sources", page: .heroTrailers, title: "Trailers",
+        .init("hero-rating-count", page: .heroRatings, title: "Rating sources",
+              keywords: "hero review scores providers IMDb TMDB anime"),
+        .init("trailer-sources", page: .heroTrailers, title: "Trailer sources",
               keywords: "trailers music youtube server only off disable manual button sources"),
-        .init("hero-trailers", page: .heroTrailers, title: "Home autoplay",
-              keywords: "hero background video preview motion autoplay"),
+        .init("hero-trailers", page: .heroTrailers, title: "Autoplay in Home hero",
+              keywords: "hero background video preview motion autoplay on home trailer"),
         .init("hero-trailers-muted", page: .heroTrailers, title: "Start muted",
               keywords: "hero trailer sound audio silent background"),
         .init("hero-content", page: .hero, title: "Hero content sources",
@@ -683,13 +711,18 @@ public enum SettingsSearchCatalog {
               keywords: "showcase row review scores stars ratings", platform: .television),
         .init("showcase-age", page: .homeRowStyle, title: "Show Common Sense age",
               keywords: "showcase row family guidance children recommended age", platform: .television),
-        .init("showcase-rating-count", page: .homeRowStyle, title: "Maximum ratings shown",
-              keywords: "showcase row review scores number limit", platform: .television),
+        .init("showcase-rating-count", page: .homeRowStyle, title: "Rating sources",
+              keywords: "showcase row review scores providers IMDb TMDB anime", platform: .television),
         .init("showcase-discovery-row", page: .homeRowStyle, title: "Discovery row",
               keywords: "showcase discover recommendations suggestions", platform: .television,
               requiresAdultProfile: true),
         .init("home-rows", page: .home, title: "Rows",
-              keywords: "home shelves hubs sections rearrange order hide show customization"),
+              keywords: "home shelves hubs sections rearrange order hide show customization",
+              preferredQueries: ["customize home", "edit home"]),
+        .init("home-row-add", page: .homeRows, title: "Add row",
+              keywords: "home shelves hubs sections collections create restore hidden rows"),
+        .init("home-row-order", page: .homeRows, title: "Shuffle rows",
+              keywords: "home daily random manual row order pin unpin pinned rows", preferredQueries: ["row order"]),
         .init("home-labels", page: .home, title: "Card labels",
               keywords: "home cards captions titles names posters thumbnails"),
         .init("home-filtering", page: .home, title: "Filtering",
@@ -698,7 +731,7 @@ public enum SettingsSearchCatalog {
               keywords: "hide watched recently added home rows"),
         .init("hero-hide-watched", page: .homeFiltering, title: "Hero & discovery",
               keywords: "hide watched completed finished hero discovery"),
-        .init("home-row-preset", page: .homeRows, title: "Preset",
+        .init("home-row-preset", page: .homeRows, title: "Row preset",
               keywords: "home rows shelves hubs sections reset standard customize"),
         .init("home-row-arrangement", page: .homeRows, title: "Home rows",
               keywords: "add remove reorder rearrange move hide show home shelves hubs sections collections"),

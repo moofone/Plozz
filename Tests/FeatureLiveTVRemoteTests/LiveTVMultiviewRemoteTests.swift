@@ -86,14 +86,13 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         let timeline = app.buttons["live-channel-timeline"]
         assertNativeFocus(timeline, in: app)
         XCUIRemote.shared.press(.up)
-        assertNativeFocus(app.buttons["live-channel-audio"], in: app)
-        XCUIRemote.shared.press(.right)
         assertNativeFocus(app.buttons["live-channel-subtitles"], in: app)
         XCUIRemote.shared.press(.down)
         assertNativeFocus(timeline, in: app)
         XCUIRemote.shared.press(.up)
-        assertNativeFocus(app.buttons["live-channel-audio"], in: app)
+        assertNativeFocus(app.buttons["live-channel-subtitles"], in: app)
         XCUIRemote.shared.press(.right)
+        assertNativeFocus(app.buttons["live-channel-audio"], in: app)
         XCUIRemote.shared.press(.right)
         let more = app.buttons["live-channel-playback"]
         assertNativeFocus(more, in: app)
@@ -125,7 +124,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
                                nativeSidebar ? "--multiview-native-sidebar" : "--inline-live-tv"]
         app.launch()
         defer { app.terminate() }
-        startProductionChannel(in: app)
+        startProductionChannel(in: app, revealControls: false)
         let timeline = app.buttons["live-channel-timeline"]
         let video = app.buttons["live-channel-reveal-surface"]
         for button: XCUIRemote.Button in [.select, .left, .right, .up, .down] {
@@ -2166,10 +2165,20 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
     }
 
     @MainActor
-    private func startProductionChannel(in app: XCUIApplication) {
+    private func startProductionChannel(in app: XCUIApplication, revealControls: Bool = true) {
         select(app.buttons["live-tv-channel-channels-1"], in: app)
         selectMenuItem("Play channel", in: app)
         XCTAssertTrue(app.staticTexts["multiview-fixture-player-1"].waitForExistence(timeout: 10))
+        if revealControls { revealChannelControls(in: app) }
+    }
+
+    @MainActor
+    private func revealChannelControls(in app: XCUIApplication) {
+        let surface = app.buttons["live-channel-reveal-surface"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 3))
+        assertNativeFocus(surface, in: app)
+        XCTAssertFalse(app.buttons["live-channel-timeline"].exists)
+        XCUIRemote.shared.press(.select)
     }
 
     @MainActor
@@ -2407,6 +2416,7 @@ final class LiveTVMultiviewRemoteTests: XCTestCase {
         if reduceGlass { app.launchArguments.append("--reduce-panel-glass") }
         app.launch()
         XCTAssertTrue(app.staticTexts["multiview-fixture-player-1"].waitForExistence(timeout: 10))
+        revealChannelControls(in: app)
         XCTAssertTrue(app.buttons["live-channel-playback"].waitForExistence(timeout: 10))
         return app
     }

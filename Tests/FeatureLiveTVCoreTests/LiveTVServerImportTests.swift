@@ -584,8 +584,7 @@ final class LiveTVServerImportTests: XCTestCase {
             directory: .init(fileURL: directory.appendingPathComponent("networks.json"), fetch: { _ in Data() }),
             wikidata: .init(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (Data(), 500) }),
             accessProvider: { .disabled },
-            measureGuideIcon: { _ in .raster(width: 900, height: 300) },
-            stationResolver: { _ in nil }
+            measureGuideIcon: { _ in .raster(width: 900, height: 300) }
         )
         _ = await logoService.guideIconSizes(for: [guideLogo])
 

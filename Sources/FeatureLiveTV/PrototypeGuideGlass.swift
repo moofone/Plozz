@@ -38,7 +38,21 @@ enum PrototypeGuideTone: Equatable {
 /// Pure geometry for a guide cell and its ruler, shared by the views and tests.
 enum PrototypeGuideCellMetrics {
     /// A cell narrower than this shows no title.
+    #if os(tvOS)
     static let minimumTitleWidth: CGFloat = 110
+    #else
+    /// Touch: room for a few letters and the ellipsis at the guide's 16 pt type.
+    static let minimumTitleWidth: CGFloat = 40
+    /// Touch: the title's inset from each side of its cell.
+    static let titleInset: CGFloat = 12
+    /// The narrowest cell the touch guide draws: room for its title. A shorter programme is absorbed by a neighbour, as on tvOS,
+    /// except that one of ten minutes or more never is (a phone's hour leaves those too narrow for a title).
+    static func minimumCellWidth(timelineWidth: CGFloat, viewportSeconds: TimeInterval) -> CGFloat {
+        let titled = minimumTitleWidth + titleInset * 2 + PrototypeLayout.cellGap
+        guard viewportSeconds > 0 else { return titled }
+        return max(PrototypeLayout.rowRadius * 2, min(titled, timelineWidth * 600 / viewportSeconds))
+    }
+    #endif
     static func showsTitle(cellWidth: CGFloat) -> Bool {
         cellWidth >= minimumTitleWidth
     }
@@ -189,7 +203,6 @@ extension EnvironmentValues {
     @Entry var prototypeGuideAnimationsPaused = false
 }
 
-#if os(tvOS)
 /// Programme cell, drawn as Plozz's player chrome draws over video (mockup `.screen.pz`): a flat white fill (11%, finished or empty 6%) at
 /// rest; focus is a solid white card with black ink and a black 10% played track, switched on instantly (no lift, no glow, no scale).
 /// The title colour comes from `PrototypeGuideCellTitle`.
@@ -200,12 +213,14 @@ struct PrototypeGuideCellStyle: ButtonStyle {
     let elapsedWidth: CGFloat
     /// The programme began before the window: the leading side is flat.
     var clipsLeading = false
+    /// Touch: the tapped cell (the one the hero describes) wears the white card focus wears on tvOS.
+    var selected = false
     var focusChanged: ((Bool) -> Void)?
 
     func makeBody(configuration: Configuration) -> some View {
         PrototypeGuideCellBody(
             configuration: configuration, tone: tone, cellWidth: cellWidth,
-            elapsedWidth: elapsedWidth, clipsLeading: clipsLeading, focusChanged: focusChanged)
+            elapsedWidth: elapsedWidth, clipsLeading: clipsLeading, selected: selected, focusChanged: focusChanged)
     }
 }
 
@@ -215,35 +230,70 @@ private struct PrototypeGuideCellBody: View {
     let cellWidth: CGFloat
     let elapsedWidth: CGFloat
     let clipsLeading: Bool
+    let selected: Bool
     let focusChanged: ((Bool) -> Void)?
     @Environment(\.isFocused) private var focused
     @Environment(\.prototypeGuideFocusGate) private var gate
 
     var body: some View {
         // Only the focused cell reads the gate, so closing it re-renders that one cell.
-        let lit = focused && gate?.isDeferred != true
+        let lit = selected || (focused && gate?.isDeferred != true)
         let shape = UnevenRoundedRectangle(
             cornerRadii: PrototypeGuideCellMetrics.cornerRadii(
-                radius: PrototypeLayout.programRadius, clipsLeading: clipsLeading),
+                radius: PrototypeLayout.programRadius, clipsLeading: clipsLeading && Self.flattensContinuedPrograms),
             style: .continuous)
         configuration.label
             .background {
                 ZStack {
                     shape.fill(lit ? Color.white : Color.white.opacity(tone.fillOpacity))
-                    if lit, tone == .onNow {
+                    if tone == .onNow, lit || Self.restingTrackOpacity > 0 {
                         Rectangle()
-                            .fill(.black.opacity(PrototypePlayingGlass.focusedTrackOpacity))
+                            .fill(lit ? Color.black.opacity(PrototypePlayingGlass.focusedTrackOpacity)
+                                : Color.white.opacity(Self.restingTrackOpacity))
                             .frame(width: PrototypeGuideCellMetrics.elapsedFillWidth(elapsed: elapsedWidth, cellWidth: cellWidth))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .clipShape(shape)
                     }
+                    #if os(iOS)
+                    // The touch guide's cells are these SwiftUI cells (tvOS draws its own in `PrototypeGuideGlassRows`): a resting
+                    // cell's 1 pt glass edge, as there.
+                    if !lit { shape.strokeBorder(.white.opacity(PrototypePlayingGlass.cellRimOpacity), lineWidth: 1) }
+                    #endif
                 }
             }
             .environment(\.prototypeGuideFocusLit, lit)
             .zIndex(focused ? 1 : 0)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .transaction { $0.animation = nil }
-            .onChange(of: focused, initial: true) { _, value in focusChanged?(value) }
+            .onChange(of: focused, initial: true) { _, value in
+                #if os(iOS)
+                // Touch has no focus to lose: a tapped selection stands until another tap replaces it (as `PrototypeButtonStyle`).
+                if value { focusChanged?(value) }
+                #else
+                focusChanged?(value)
+                #endif
+            }
+    }
+
+    /// tvOS flattens the leading side of a programme that began before the guide's window, its edge meeting the window's. The
+    /// touch guide's window starts a few minutes before now, so that would square off nearly every programme on now: its cards
+    /// keep all four corners.
+    static var flattensContinuedPrograms: Bool {
+        #if os(iOS)
+        false
+        #else
+        true
+        #endif
+    }
+
+    /// The aired part of a resting programme on now. tvOS draws its resting cells in UIKit and keeps the SwiftUI cell's track for
+    /// focus; touch shows the wash too, as the UIKit cell does.
+    private static var restingTrackOpacity: Double {
+        #if os(iOS)
+        PrototypePlayingGlass.restingTrackOpacity
+        #else
+        0
+        #endif
     }
 }
 
@@ -272,7 +322,14 @@ private struct PrototypeGuidePlateBody: View {
             .environment(\.prototypeGuideFocusLit, lit)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .transaction { $0.animation = nil }
-            .onChange(of: focused, initial: true) { _, value in focusChanged?(value) }
+            .onChange(of: focused, initial: true) { _, value in
+                #if os(iOS)
+                // Touch has no focus to lose: a tapped selection stands until another tap replaces it (as `PrototypeButtonStyle`).
+                if value { focusChanged?(value) }
+                #else
+                focusChanged?(value)
+                #endif
+            }
     }
 }
 
@@ -288,7 +345,25 @@ struct PrototypeGuideCellTitle: View {
     @Environment(\.isFocused) private var isFocused
     @Environment(\.prototypeGuideFocusLit) private var focusLit
     private var focused: Bool { focusLit ?? isFocused }
-    @ScaledMetric(relativeTo: .subheadline) private var fontSize = PrototypeLayout.guideFontSize
+    @ScaledMetric(relativeTo: .subheadline) private var baseFontSize = PrototypeLayout.guideFontSize
+    @Environment(\.liveTVGuideDensity) private var density
+
+    /// Touch reads Settings → Guide density as the tvOS rows do (Dense: a smaller title on up to two lines); tvOS's SwiftUI cell
+    /// keeps its one size.
+    private var fontSize: CGFloat {
+        #if os(iOS)
+        density.cellFontSize(baseFontSize)
+        #else
+        baseFontSize
+        #endif
+    }
+    private var titleLines: Int {
+        #if os(iOS)
+        density.titleLines
+        #else
+        1
+        #endif
+    }
 
     struct Reminder: Equatable {
         var isSet: Bool
@@ -315,7 +390,7 @@ struct PrototypeGuideCellTitle: View {
                 Color.clear
             }
         }
-        #if DEBUG
+        #if DEBUG && os(tvOS)
         .observesGuideProgramme(program)
         #endif
         .accessibilityElement(children: .ignore)
@@ -337,13 +412,13 @@ struct PrototypeGuideCellTitle: View {
         HStack(spacing: fontSize * PrototypeGuideEqMetrics.titleGap) {
             if PrototypeGuideEqMetrics.isShown(
                 channelIsPlaying: channelIsPlaying, phase: LiveTVProgramPhase(program: program, now: now)) {
-                PrototypeGuideEqBars(fontSize: fontSize)
-                    .foregroundStyle(ink)
+                PrototypeGuideEqBars(fontSize: fontSize, ink: ink)
             }
             Text(program.title)
                 .font(.system(size: fontSize, weight: focused ? .semibold : .medium))
                 .foregroundStyle(ink)
-                .lineLimit(1)
+                .lineLimit(truncates ? titleLines : 1)
+                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: !truncates, vertical: false)
             if program.isContinuousLoop {
                 Text(verbatim: LiveTVPrototypeProgram.loopTag)
@@ -412,38 +487,125 @@ struct PrototypeGuideReminderCapsule: View {
     }
 }
 
-/// Three bars that dance while the channel plays (static under Reduce Motion).
+/// The playing bars in a SwiftUI cell: the rows' Core Animation bars (`PrototypeGuideGlassEqBars`), so a playing channel's guide
+/// does not re-render SwiftUI every frame as a `TimelineView` would. Static at the resting scales under Reduce Motion and while the
+/// guide's animations are paused.
 struct PrototypeGuideEqBars: View {
     let fontSize: CGFloat
+    /// The cell's title colour.
+    let ink: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.prototypeGuideAnimationsPaused) private var animationsPaused
 
     var body: some View {
-        Group {
-            if reduceMotion {
-                bars { PrototypeGuideEqMetrics.restingScales[$0] }
-            } else {
-                TimelineView(.animation(paused: animationsPaused)) { context in
-                    bars { PrototypeGuideEqMetrics.scale(bar: $0, at: context.date.timeIntervalSinceReferenceDate) }
-                }
-            }
-        }
-        .frame(height: fontSize * PrototypeGuideEqMetrics.height)
-        .accessibilityHidden(true)
+        Bars(fontSize: fontSize, ink: UIColor(ink), animates: !reduceMotion && !animationsPaused)
+            .frame(width: PrototypeGuideEqMetrics.width(fontSize: fontSize), height: fontSize * PrototypeGuideEqMetrics.height)
+            .accessibilityHidden(true)
     }
 
-    private func bars(scale: @escaping (Int) -> CGFloat) -> some View {
-        HStack(alignment: .bottom, spacing: fontSize * PrototypeGuideEqMetrics.barGap) {
-            ForEach(0..<3, id: \.self) { bar in
-                RoundedRectangle(cornerRadius: fontSize * PrototypeGuideEqMetrics.cornerRadius)
-                    .frame(width: fontSize * PrototypeGuideEqMetrics.barWidth)
-                    .frame(height: fontSize * PrototypeGuideEqMetrics.height * scale(bar))
-            }
+    private struct Bars: UIViewRepresentable {
+        let fontSize: CGFloat
+        let ink: UIColor
+        let animates: Bool
+
+        func makeUIView(context: Context) -> PrototypeGuideGlassEqBars { PrototypeGuideGlassEqBars() }
+
+        func updateUIView(_ view: PrototypeGuideGlassEqBars, context: Context) {
+            if view.tintColor != ink { view.tintColor = ink }
+            view.configure(fontSize: fontSize, animates: animates)
         }
-        .frame(height: fontSize * PrototypeGuideEqMetrics.height, alignment: .bottom)
     }
 }
 
+// MARK: - Playing bars
+
+/// Three bars before the playing channel's current title (mockup `.eq`). They move with a Core Animation loop that runs in
+/// the render server, so they cost the main thread nothing; static at the mockup's resting scales under Reduce Motion.
+final class PrototypeGuideGlassEqBars: UIView {
+    private let bars = (0..<3).map { _ in CALayer() }
+    private var fontSize: CGFloat = 0
+    private var animates = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        for bar in bars {
+            bar.anchorPoint = CGPoint(x: 0.5, y: 1)
+            layer.addSublayer(bar)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for bar in bars { bar.backgroundColor = tintColor.cgColor }
+        CATransaction.commit()
+    }
+
+    func configure(fontSize: CGFloat, animates: Bool) {
+        guard fontSize != self.fontSize || animates != self.animates || bars[0].animation(forKey: "eq") == nil && animates else { return }
+        self.fontSize = fontSize
+        self.animates = animates
+        stop()
+        for (index, bar) in bars.enumerated() {
+            if animates {
+                let samples = 24
+                let animation = CAKeyframeAnimation(keyPath: "transform.scale.y")
+                animation.values = (0...samples).map { step in
+                    PrototypeGuideEqMetrics.scale(
+                        bar: index, at: PrototypeGuideEqMetrics.period * Double(step) / Double(samples))
+                }
+                animation.duration = PrototypeGuideEqMetrics.period
+                animation.repeatCount = .infinity
+                animation.calculationMode = .linear
+                animation.isRemovedOnCompletion = false
+                bar.add(animation, forKey: "eq")
+            } else {
+                bar.transform = CATransform3DMakeScale(1, PrototypeGuideEqMetrics.restingScales[index], 1)
+            }
+        }
+        setNeedsLayout()
+    }
+
+    /// A layer leaving the window can lose its loop (a lazy stack recycling the cell): start it again on the way back.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, animates, bars[0].animation(forKey: "eq") == nil else { return }
+        configure(fontSize: fontSize, animates: true)
+    }
+
+    func stop() {
+        for bar in bars {
+            bar.removeAnimation(forKey: "eq")
+            bar.transform = CATransform3DIdentity
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let width = fontSize * PrototypeGuideEqMetrics.barWidth
+        let gap = fontSize * PrototypeGuideEqMetrics.barGap
+        let height = bounds.height
+        for (index, bar) in bars.enumerated() {
+            let transform = bar.transform
+            bar.transform = CATransform3DIdentity
+            bar.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            bar.position = CGPoint(x: CGFloat(index) * (width + gap) + width / 2, y: height)
+            bar.cornerRadius = fontSize * PrototypeGuideEqMetrics.cornerRadius
+            bar.transform = transform
+        }
+        CATransaction.commit()
+    }
+}
+
+#if os(tvOS) || os(iOS)
 /// The channel's name with the 4K word hung outside the text's top-right corner, as in the mockup: the text is at most `maxWidth`
 /// wide and keeps its own size, so the word never covers a glyph. The first subview is the text, the optional second the badge.
 struct PrototypeNameWithBadge: Layout {
