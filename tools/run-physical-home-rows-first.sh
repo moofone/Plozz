@@ -2,6 +2,7 @@
 # Existing-Home driver. Build/install only the unbound XCTest runner, never Plozz.
 # Parent confirms the current process; no app relaunch or setting changes.
 set -euo pipefail
+unset PLOZZ_LOCAL_OBJECT_AUDIO
 cd "$(dirname "$0")/.."
 
 DEVICE="${PLOZZ_HOME_DEVICE_ID:-${PLOZZ_HOME_ROWS_FIRST:-}}"

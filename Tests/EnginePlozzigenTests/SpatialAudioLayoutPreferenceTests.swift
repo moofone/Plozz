@@ -7,8 +7,15 @@ import XCTest
 @MainActor
 final class SpatialAudioLayoutPreferenceTests: XCTestCase {
     func testOptionalEngineComponentsAreExcluded() {
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        XCTAssertTrue(AetherEngine.OptionalComponent.trueHDObjectAudio.isBuiltIn,
+                      "Expected TrueHDObjectAudio trait to be built in when PLOZZ_LOCAL_OBJECT_AUDIO=1")
+        XCTAssertTrue(AetherEngine.OptionalComponent.dtsxObjectAudio.isBuiltIn,
+                      "Expected DTSXObjectAudio trait to be built in when PLOZZ_LOCAL_OBJECT_AUDIO=1")
+        #else
         XCTAssertFalse(AetherEngine.OptionalComponent.trueHDObjectAudio.isBuiltIn)
         XCTAssertFalse(AetherEngine.OptionalComponent.dtsxObjectAudio.isBuiltIn)
+        #endif
         XCTAssertFalse(AetherEngine.OptionalComponent.dualLayerDolbyVision.isBuiltIn)
         XCTAssertFalse(AetherEngine.OptionalComponent.dolbyVisionStillReshaping.isBuiltIn)
     }
@@ -25,7 +32,16 @@ final class SpatialAudioLayoutPreferenceTests: XCTestCase {
         let store = SpatialAudioLayoutStore(defaults: defaults)
         let engine = try PlozzigenVideoEngine()
         defer { engine.stop() }
+        defaults.removeObject(forKey: SpatialAudioLayoutStore.storageKey)
         let earlier = engine.onDemandLoadOptions(for: request)
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        XCTAssertEqual(earlier.objectAudioRendering, .render(.l714))
+        for layout in SpatialAudioLayout.allCases {
+            store.save(layout)
+            let expected = try XCTUnwrap(SpatialSpeakerLayout(rawValue: layout.rawValue))
+            XCTAssertEqual(engine.onDemandLoadOptions(for: request).objectAudioRendering, .render(expected))
+        }
+        #else
         for layout in SpatialAudioLayout.allCases {
             store.save(layout)
             for provider: ProviderKind in [.jellyfin, .emby, .plex, .silo, .mediaShare] {
@@ -40,9 +56,16 @@ final class SpatialAudioLayoutPreferenceTests: XCTestCase {
             }
         }
         XCTAssertEqual(earlier.objectAudioRendering, .off)
+        #endif
     }
 
     func testEveryOutputPolicyKeepsHeightConversionOffAndPreservesOrdinaryBridge() {
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        let defaults = UserDefaults.standard
+        let previousLayout = defaults.object(forKey: SpatialAudioLayoutStore.storageKey)
+        defaults.removeObject(forKey: SpatialAudioLayoutStore.storageKey)
+        defer { defaults.set(previousLayout, forKey: SpatialAudioLayoutStore.storageKey) }
+        #endif
         for lossless in [false, true] {
             for policy in [
                 LiveChannelOutputPolicy(isAudible: true),
@@ -53,15 +76,32 @@ final class SpatialAudioLayoutPreferenceTests: XCTestCase {
                 let options = PlozzigenVideoEngine.onDemandLoadOptions(
                     losslessAudioEnabled: lossless, outputPolicy: policy
                 )
+                #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+                let expected: ObjectAudioRendering = (policy.isAudible && !policy.sharesAudioSession)
+                    ? .render(.l714)
+                    : .off
+                XCTAssertEqual(options.objectAudioRendering, expected)
+                #else
                 XCTAssertEqual(options.objectAudioRendering, .off)
+                #endif
                 XCTAssertEqual(options.audioBridgeMode, lossless ? .lossless : .surroundCompat)
             }
         }
     }
 
     func testHeightConversionStaysOffForOnDemandAndLiveStreams() {
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        let defaults = UserDefaults.standard
+        let previousLayout = defaults.object(forKey: SpatialAudioLayoutStore.storageKey)
+        defaults.removeObject(forKey: SpatialAudioLayoutStore.storageKey)
+        defer { defaults.set(previousLayout, forKey: SpatialAudioLayoutStore.storageKey) }
+        #endif
         let onDemand = PlozzigenVideoEngine.onDemandLoadOptions()
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        XCTAssertEqual(onDemand.objectAudioRendering, .render(.l714))
+        #else
         XCTAssertEqual(onDemand.objectAudioRendering, .off)
+        #endif
         XCTAssertFalse(onDemand.preferDualLayerDolbyVision)
         for suffix in ["ts", "m3u8"] {
             let options = PlozzigenVideoEngine.liveLoadOptions(

@@ -1473,7 +1473,22 @@ public final class PlozzigenVideoEngine: VideoEngine, LiveChannelEngine {
         options.generatesBackgroundScrubPreviews = false
         // The fork supports wider A/V offsets than upstream's progressive VOD path was tested with.
         options.progressiveSegmentDelivery = false
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && !DEBUG
+        #error("PLOZZ_LOCAL_OBJECT_AUDIO is local Debug-only and must never ship in Release builds.")
+        #endif
+        #if PLOZZ_LOCAL_OBJECT_AUDIO && DEBUG
+        if outputPolicy.isAudible && !outputPolicy.sharesAudioSession {
+            let hasStoredLayout = UserDefaults.standard.object(forKey: SpatialAudioLayoutStore.storageKey) != nil
+            let targetLayout: SpatialSpeakerLayout = hasStoredLayout
+                ? (SpatialSpeakerLayout(rawValue: SpatialAudioLayoutStore().load().rawValue) ?? .l714)
+                : .l714
+            options.objectAudioRendering = .render(targetLayout)
+        } else {
+            options.objectAudioRendering = .off
+        }
+        #else
         options.objectAudioRendering = .off
+        #endif
         options.readsContainerAttachmentsAtOpen = true
         options.preferDualLayerDolbyVision = false
         let convertsFEL = dolbyVisionFELConversion && AppReleaseChannel.current.isBeta

@@ -11,10 +11,20 @@ configure_plozz_package_resolution() {
 
   local cloned_source_packages="$1"
   local package_cache="${PLOZZ_PACKAGE_CACHE_PATH:-$HOME/Library/Caches/org.swift.swiftpm}"
-  PACKAGE_RESOLUTION_ARGS=(
-    -clonedSourcePackagesDirPath "$cloned_source_packages"
-    -packageCachePath "$package_cache"
-    -onlyUsePackageVersionsFromResolvedFile
-    -skipPackageUpdates
-  )
+  if [[ "${PLOZZ_LOCAL_OBJECT_AUDIO:-0}" == "1" ]]; then
+    # Local-only Debug opt-in enables AetherEngine's TrueHDObjectAudio trait,
+    # which pulls LibTrueHD (intentionally absent from the tracked Package.resolved).
+    # Keep checkouts isolated in a separate workspace suffix so default builds stay clean.
+    PACKAGE_RESOLUTION_ARGS=(
+      -clonedSourcePackagesDirPath "${cloned_source_packages}-object-audio"
+      -packageCachePath "$package_cache"
+    )
+  else
+    PACKAGE_RESOLUTION_ARGS=(
+      -clonedSourcePackagesDirPath "$cloned_source_packages"
+      -packageCachePath "$package_cache"
+      -onlyUsePackageVersionsFromResolvedFile
+      -skipPackageUpdates
+    )
+  fi
 }
