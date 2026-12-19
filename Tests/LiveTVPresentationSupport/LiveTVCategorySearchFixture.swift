@@ -116,6 +116,7 @@ private struct CategoryPreviewPlayer: View {
             previewTrailingReflectionWidth: playback.previewTrailingReflectionWidth,
             isActive: playback.isPlaybackActive, onReturnToGuide: playback.returnToGuide,
             onPlaybackStarted: playback.playbackStarted, reportingID: playback.reportingID,
+            onPresentedFrameChange: playback.presentedFrameChanged,
             countsAsWatching: playback.countsAsWatching, program: playback.program
         )
         .background {
@@ -290,7 +291,12 @@ private struct CategorySearchLoader: LiveTVSourceLoading {
             """)
         }
         if ProcessInfo.processInfo.arguments.contains("--guide-travel") {
-            let entries = (1...240).map { index in
+            // `--guide-travel-rows N`: a larger lineup, so the touch probe's scrolls meet rows not drawn before.
+            let arguments = ProcessInfo.processInfo.arguments
+            let rows = arguments.firstIndex(of: "--guide-travel-rows").flatMap {
+                arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil
+            } ?? 240
+            let entries = (1...max(240, rows)).map { index in
                 """
                 #EXTINF:-1 tvg-id="travel-\(index)" group-title="Channels",Channel \(String(format: "%03d", index))
                 https://fixture.invalid/travel-\(index).m3u8

@@ -349,8 +349,8 @@ extension LiveTVPrototypeImportModel {
         channelID: String, from: Date, to: Date, validatedAt: Date? = nil
     ) -> [LiveTVImportPhase?] {
         guard let reference = serverChannelReferences[channelID] else { return [nil] }
-        let windows = serverGuideWindows.filter {
-            $0.sourceID == reference.sourceID && $0.channelIDs.contains(channelID) && $0.from < to && $0.to > from
+        let windows = serverGuideWindows(covering: channelID).filter {
+            $0.sourceID == reference.sourceID && $0.from < to && $0.to > from
         }
         let boundaries = Set([from, to] + windows.flatMap { [max(from, $0.from), min(to, $0.to)] }).sorted()
         return zip(boundaries, boundaries.dropFirst()).map { start, end in

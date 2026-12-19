@@ -1,9 +1,7 @@
-#if os(tvOS)
 import CoreModels
-import CoreUI
-import SwiftUI
+import Foundation
 
-/// What the right channel panel shows. Counts, times and "left" text arrive preformatted.
+/// What the channel panel (tvOS) and the channel info sheet (iOS) show. Counts, times and "left" text arrive preformatted.
 struct LiveTVGlassChannelPanelContent: Equatable {
     struct Now: Equatable {
         var title: String
@@ -57,6 +55,10 @@ struct LiveTVGlassChannelPanelContent: Equatable {
     var canWatch = true
     var upcoming: [LiveTVGlassUpcomingProgram]
 }
+
+#if os(tvOS)
+import CoreUI
+import SwiftUI
 
 /// The right channel panel: header, Now, actions, Upcoming.
 struct LiveTVGlassChannelPanel: View {

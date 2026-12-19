@@ -110,7 +110,31 @@ public final class LiveTVPrototypeImportModel {
     /// `serverSources`, which changes with every guide window (counts, refresh times, guide phase), so the guide, its hero
     /// and the screens that show the catalog phase don't re-render each time listings arrive.
     public private(set) var serverSourceSummaries: [String: LiveTVServerSourceSummary] = [:]
-    public internal(set) var serverGuideWindows: [LiveTVServerGuideWindowStatus] = []
+    public internal(set) var serverGuideWindows: [LiveTVServerGuideWindowStatus] = [] {
+        didSet {
+            // A phase or refresh change keeps every window where it was; only adding, removing or reordering moves them.
+            if serverGuideWindowIndex != nil, !oldValue.map(\.id).elementsEqual(serverGuideWindows.map(\.id)) {
+                serverGuideWindowIndex = nil
+            }
+        }
+    }
+    /// Each channel's positions in `serverGuideWindows` (ascending), built on the first lookup after the windows change. A guide
+    /// row asks for its coverage on every render and while it scrolls; scanning up to 128 windows of up to 2,000 channel IDs for
+    /// each row cost whole frames.
+    @ObservationIgnored private var serverGuideWindowIndex: [String: [Int]]?
+
+    /// The guide windows that request `channelID`, oldest first (`serverGuideWindows` order).
+    func serverGuideWindows(covering channelID: String) -> [LiveTVServerGuideWindowStatus] {
+        let windows = serverGuideWindows
+        if serverGuideWindowIndex == nil {
+            var index: [String: [Int]] = [:]
+            for (position, window) in windows.enumerated() {
+                for id in window.channelIDs { index[id, default: []].append(position) }
+            }
+            serverGuideWindowIndex = index
+        }
+        return (serverGuideWindowIndex?[channelID] ?? []).map { windows[$0] }
+    }
     public var playlistURL: URL? { configuration.playlists.first?.playlistURL }
     public private(set) var guideSources: [LiveTVGuideSourceStatus]
     public private(set) var enabledSourceIDs: Set<String>
@@ -555,9 +579,8 @@ public final class LiveTVPrototypeImportModel {
             if status.phase == .loading { return .loading }
             if status.hasFailure || status.guideFailure == .permissionDenied { return .failed }
             if status.availability?.supportsGuide == false { return .disabled }
-            guard let window = serverGuideWindows.last(where: {
-                $0.sourceID == reference.sourceID && $0.channelIDs.contains(channel.id)
-            }) else { return .unrequested }
+            guard let window = serverGuideWindows(covering: channel.id).last(where: { $0.sourceID == reference.sourceID })
+            else { return .unrequested }
             return serverGuideState(channelID: channel.id, from: window.from, to: window.to)
         }
         let owner = playlistSourceIDByChannel[channel.id]
@@ -938,6 +961,10 @@ public final class LiveTVPrototypeImportModel {
     }
 
     func publishPlaylists(into model: LiveTVPrototypeModel) throws {
+        try frameSpan("import.publishPlaylists") { try publishPlaylistsNow(into: model) }
+    }
+
+    private func publishPlaylistsNow(into model: LiveTVPrototypeModel) throws {
         publishedModel = model
         let playlists = playlistSources.filter(\.source.isEnabled).compactMap { status in
             cachedPlaylists[status.id].map { (status.id, $0) }
@@ -2016,6 +2043,16 @@ public final class LiveTVGuideMotionGate {
                 longestStop: Duration = LiveTVGuideMotionGate.longestStop) {
         self.longestWait = longestWait
         self.longestStop = longestStop
+    }
+
+    /// Scrollers that report on their own (the touch guide's list and the timeline row being dragged); the guide moves
+    /// while any of them does.
+    private var movingSources: Set<String> = []
+
+    /// For a guide with several independent scrollers: one stopping must not release held work while another still moves.
+    public func setMoving(_ moving: Bool, source: String) {
+        if moving { movingSources.insert(source) } else { movingSources.remove(source) }
+        isMoving = !movingSources.isEmpty
     }
 
     public var isMoving = false {

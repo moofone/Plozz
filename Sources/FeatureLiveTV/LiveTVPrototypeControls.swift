@@ -218,73 +218,27 @@ struct PrototypeBrowseSourceMenu: View {
 #if os(iOS)
 import UIKit
 
+/// The touch guide's navigation bar, as the tvOS guide has it: Search and a More menu (Multiviews, the source, TV Sources,
+/// Settings). The Smart Guide button is the hero's (Smart Guides filter by category, language and country), and the guide's
+/// corner names the Smart Guide in effect.
 struct PrototypeTouchBrowseToolbar: ToolbarContent {
     @Bindable var model: LiveTVPrototypeModel
     let configuration: LiveTVSourcesConfiguration
     let isSearching: Bool
-    let showsDirectory: Bool
     let hasSidebar: Bool
     let isDisabled: Bool
-    let showGuide: () -> Void
-    let showCategories: () -> Void
     let selectSource: (String?) -> Void
     let addSource: () -> Void
-    let selectCategory: (String?) -> Void
-    let filters: () -> Void
     let search: () -> Void
     let sources: () -> Void
     var multiviews: (() -> Void)?
     let cancelSelection: (() -> Void)?
     let settings: (() -> Void)?
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: cancelSelection == nil ? .topBarLeading : .cancellationAction) {
-            if let cancelSelection {
+        if let cancelSelection {
+            ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", systemImage: "xmark", action: cancelSelection)
-            } else if !hasSidebar && !showsDirectory && !isSearching {
-                Button("Categories", systemImage: "chevron.backward", action: showCategories)
-                    .labelStyle(.iconOnly)
-                    .accessibilityIdentifier("live-tv-categories")
-                    .disabled(isDisabled)
-            }
-        }
-        ToolbarItemGroup(placement: .topBarLeading) {
-            if (showsDirectory || hasSidebar) && !isSearching {
-                PrototypeBrowseSourceMenu(
-                    configuration: configuration, selectedSourceID: model.configuredSourceID,
-                    includesLibraryChannels: model.includesLibraryChannels,
-                    selectSource: selectSource, addSource: addSource
-                )
-                .disabled(isDisabled)
-            }
-        }
-        if #available(iOS 26.0, *), !hasSidebar && !showsDirectory && !isSearching {
-            ToolbarSpacer(.fixed, placement: .topBarLeading)
-        }
-        ToolbarItem(placement: .topBarLeading) {
-            if !hasSidebar && !showsDirectory && !isSearching {
-                Menu {
-                    Picker("Category", selection: Binding(get: { model.category }, set: selectCategory)) {
-                        Text("All channels").tag(String?.none)
-                        ForEach(model.browsingCategories) { category in
-                            Text(verbatim: category.name).tag(Optional(category.name))
-                        }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    HStack(spacing: 6) {
-                        categoryLabel.lineLimit(1).truncationMode(.tail)
-                        Image(systemName: "chevron.down").font(.caption)
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: sizeClass == .compact ? 160 : 320)
-                }
-                .menuOrder(.fixed)
-                .accessibilityLabel("Category")
-                .accessibilityValue(categoryLabel)
-                .accessibilityIdentifier("live-tv-category")
-                .disabled(isDisabled)
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -293,17 +247,16 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
                     .labelStyle(.iconOnly)
                     .disabled(isDisabled)
                 Menu {
-                    if showsDirectory {
-                        Button("Guide", systemImage: "list.bullet.rectangle", action: showGuide)
-                            .accessibilityIdentifier("live-tv-open-guide")
-                    }
-                    Button("Filters", systemImage: "line.3.horizontal.decrease", action: filters)
-                        .accessibilityIdentifier("live-tv-filters")
-                    if !hasSidebar && !showsDirectory, let multiviews {
+                    if !hasSidebar, let multiviews {
                         Button("Multiviews", systemImage: "rectangle.split.2x2", action: multiviews)
                             .accessibilityIdentifier("live-tv-multiview-favorites")
+                        Divider()
                     }
-                    Divider()
+                    PrototypeBrowseSourceMenu(
+                        configuration: configuration, selectedSourceID: model.configuredSourceID,
+                        includesLibraryChannels: model.includesLibraryChannels,
+                        selectSource: selectSource, addSource: addSource
+                    )
                     Button("TV Sources", systemImage: "antenna.radiowaves.left.and.right", action: sources)
                         .accessibilityIdentifier("live-tv-sources")
                     if let settings {
@@ -320,11 +273,6 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
                 .disabled(isDisabled)
             }
         }
-    }
-
-    private var categoryLabel: Text {
-        if let category = model.category { Text(verbatim: category) }
-        else { Text("All channels") }
     }
 }
 
@@ -455,6 +403,8 @@ struct PrototypeSheetContent: View {
     var sourceManagement: ((PrototypeSheet) -> AnyView)? = nil
     var openLibraryItem: ((LibraryChannelItem) -> Void)?
     var canMutate: () -> Bool = { true }
+    /// Remind Me on a later programme's details (the view owns reminders and their setup sheet).
+    var remind: ((LiveTVPrototypeProgram) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.themePalette) private var palette
 
@@ -488,6 +438,9 @@ struct PrototypeSheetContent: View {
                     LiveTVChannelSettingsPage(model: model, channelID: id, isAvailable: canMutate)
                 case .changeLogo(let channel):
                     LiveTVChangeLogoView(model: model, channel: channel)
+                case .smartGuides, .smartGuideEditor, .myChannelsLineup, .channelInfo, .reminderSetup:
+                    // Presented by `LiveTVPrototypeView` itself, which owns what these sheets change.
+                    EmptyView()
                 case .filters:
                     PrototypeFilterForm(model: model, imports: imports, canMutate: canMutate)
                         #if os(iOS)
@@ -519,7 +472,9 @@ struct PrototypeSheetContent: View {
                             isFavorite: model.favoriteIDs.contains(program.channelID),
                             toggleFavorite: { model.toggleFavoriteWithFeedback(program.channelID) },
                             watchTitle: channelActionTitle ?? "Watch channel",
-                            openLibraryItem: channel.source == .plozz ? openLibraryItem : nil
+                            openLibraryItem: channel.source == .plozz ? openLibraryItem : nil,
+                            isReminded: model.reminders.contains(channelID: program.channelID, programID: program.id),
+                            remind: remind.map { remind in { remind(program) } }
                         ) {
                             guard imports.isProgramSearchResultAvailable(program, catalog: model) else { return }
                             tune(program.channelID)

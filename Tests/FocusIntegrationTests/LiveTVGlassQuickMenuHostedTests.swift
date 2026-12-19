@@ -1,3 +1,4 @@
+#if os(tvOS) // The glass quick menu and focus resets are tvOS-only.
 @testable import CoreUI
 import Observation
 import SwiftUI
@@ -193,3 +194,4 @@ private struct QuickMenuFixture: View {
         }
     }
 }
+#endif

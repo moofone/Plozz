@@ -458,6 +458,14 @@ struct PresentationHostApp: App {
                 PlexHomeSettingsOnboardingFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--iptv-organization-fixture") {
                 IPTVOrganizationFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--guide-travel") {
+                LiveTVCategorySearchFixture()
+                    .task {
+                        // The probe is Debug-only (it ships in no Release build).
+                        #if DEBUG
+                        await GuideTravelProbe().run()
+                        #endif
+                    }
             } else if ProcessInfo.processInfo.arguments.contains("--category-search-fixture") {
                 LiveTVCategorySearchFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--sync-erasure-fixture") {

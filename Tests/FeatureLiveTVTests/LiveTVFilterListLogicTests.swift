@@ -155,4 +155,23 @@ final class LiveTVFilterListLogicTests: XCTestCase {
         XCTAssertEqual(LiveTVFilterList.focusEntryID(afterDeleting: "a", filterIDs: ["a"]), "all")
         XCTAssertEqual(LiveTVFilterList.focusEntryID(afterDeleting: "gone", filterIDs: ids), "all")
     }
+
+    /// iOS Edit Smart Guides: a drag becomes neighbour swaps the model applies one at a time, ending in the dragged order.
+    func testDragBecomesNeighbourSwapsThatReachTheDraggedOrder() {
+        let order = ["a", "b", "c", "d"]
+        func apply(_ steps: [LiveTVFilterMove.Step]) -> [String] {
+            steps.reduce(order) { LiveTVFilterMove.order(after: $1.direction, filterID: $1.filterID, in: $0) }
+        }
+        // "d" dropped before "b" (offset 1): a d b c.
+        XCTAssertEqual(apply(LiveTVFilterMove.steps(from: [3], to: 1, order: order)), ["a", "d", "b", "c"])
+        // "a" dropped at the end (offset 4): b c d a.
+        XCTAssertEqual(apply(LiveTVFilterMove.steps(from: [0], to: 4, order: order)), ["b", "c", "d", "a"])
+        // Dropped where it was: nothing to do.
+        XCTAssertEqual(LiveTVFilterMove.steps(from: [2], to: 2, order: order), [])
+        XCTAssertEqual(LiveTVFilterMove.steps(from: [2], to: 3, order: order), [])
+        // Two rows together keep their order.
+        XCTAssertEqual(apply(LiveTVFilterMove.steps(from: [2, 3], to: 0, order: order)), ["c", "d", "a", "b"])
+        // A stale offset is ignored.
+        XCTAssertEqual(LiveTVFilterMove.steps(from: [9], to: 0, order: order), [])
+    }
 }

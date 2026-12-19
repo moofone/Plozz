@@ -10,7 +10,7 @@ enum PrototypeLayout {
     /// The most guide rows the tvOS list shows at once, with or without a picture playing under it (so starting playback never
     /// changes it): the glass behind them then ends under the last one, above the screen's bottom edge.
     static let guideVisibleRows = 9
-    #if os(tvOS)
+    #if os(tvOS) || os(iOS)
     /// The row list's lead-in above its first row. Never more than the gap between rows: a list resting on a row edge starts
     /// this far above the row, and the row before it ends one row gap above that row, so a longer lead-in would let a sliver
     /// of the previous row show under the ruler (7.5 pt gaps at 4K against an 8 pt lead-in).
@@ -39,11 +39,11 @@ enum PrototypeLayout {
     #endif
     static let rowInset = PlozzTheme.Spacing.medium
     static let logoRadius = PlozzTheme.Metrics.Radius.content
-    /// Compact TV and phone rows use smaller corners; tablet rows retain
-    /// their concentric logo-plate inset.
+    /// Compact TV and phone rows use smaller corners; a tablet's a step larger, still small enough that a short programme stays a
+    /// card rather than a pill.
     static var rowRadius: CGFloat {
         #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .phone ? 14 : logoRadius + rowInset
+        UIDevice.current.userInterfaceIdiom == .phone ? 14 : 18
         #elseif os(tvOS)
         LiveTVGlassLayout.active.cellRadius
         #else
@@ -102,10 +102,15 @@ enum PrototypeLayout {
     static let stationColumnWidth = stationSize * 1.75 + rowInset * 2
     static let guideStationArtworkInset = stationArtworkInset
     static let guideStationHorizontalArtworkInset: CGFloat? = nil
+    /// The UIKit glass plate's leading inset and logo trailing inset (the tvOS layout's, at the touch scale).
+    static var plateLeadingInset: CGFloat { LiveTVGlassLayout.active.plateLeadingInset }
+    static var plateLogoTrailingInset: CGFloat { LiveTVGlassLayout.active.plateLogoTrailingInset }
     /// Programme text inset inside a cell.
     static let cellInset = rowInset
     /// Sizes the ruler-time width estimate; the touch guide draws its times in the caption style.
     static let rulerFontSize: CGFloat = 12
+    /// The tvOS ruler's label inset, for the shared glass heading's geometry.
+    static let rulerLabelInset: CGFloat = 6
     #endif
     static var guideShape: UnevenRoundedRectangle {
         #if os(tvOS)
@@ -152,6 +157,14 @@ enum PrototypeLayout {
     #endif
     static let compactStationWidth: CGFloat = 88
     static let compactRowHeight: CGFloat = 64
+    #if os(iOS)
+    /// A tablet's logo column and row: a step up from a phone's, well under the TV's, which reads from across a room. The row is
+    /// about the TV's row-to-text ratio (3.5 times the 16 pt title), so a tablet shows as many rows for its text as the TV does.
+    static let regularStationWidth: CGFloat = 120
+    static let regularRowHeight: CGFloat = 56
+    /// The narrowest a half hour may be on touch (9 pt a minute): a ten-minute programme still shows its title.
+    static let minimumHalfHourWidth: CGFloat = 270
+    #endif
 
     static func isCompact(_ width: CGFloat) -> Bool { width < compactWidth }
 
@@ -168,12 +181,42 @@ enum PrototypeLayout {
     }
 
     static func stationWidth(for width: CGFloat) -> CGFloat {
+        #if os(iOS)
+        usesCompactRows(width) ? compactStationWidth : regularStationWidth
+        #else
         usesCompactRows(width) ? compactStationWidth : stationColumnWidth
+        #endif
+    }
+
+    /// The row height at the default text size; `rowHeight(for:scaledHeight:)` scales it with Dynamic Type.
+    static func baseRowHeight(for width: CGFloat) -> CGFloat {
+        #if os(iOS)
+        usesCompactRows(width) ? compactRowHeight : regularRowHeight
+        #else
+        usesCompactRows(width) ? compactRowHeight : rowHeight
+        #endif
     }
 
     static func rowHeight(for width: CGFloat, scaledHeight: CGFloat) -> CGFloat {
-        usesCompactRows(width) ? scaledHeight * compactRowHeight / rowHeight : scaledHeight
+        scaledHeight * baseRowHeight(for: width) / rowHeight
     }
+
+    #if os(iOS)
+    /// The most rows a tablet's guide shows at once: the TV guide's (nine on its glass sheet). The screens are about the same
+    /// resolution, so more rows would only crowd the tablet's.
+    static let touchMaxVisibleRows = 9
+
+    /// On a tablet, the row height (on a whole display pixel of `scale`, rounded down) at which `touchMaxVisibleRows` whole rows
+    /// fill a list offered `room` points (`PrototypeGuideCollectionLayout.wholeRowsHeight`): taller rows than
+    /// `regularRowHeight` when the room is tall. Zero on a phone, or before the room is known.
+    static func touchRowHeight(filling room: CGFloat, width: CGFloat, scale: CGFloat) -> CGFloat {
+        guard !usesCompactRows(width), room.isFinite, room > 0 else { return 0 }
+        let lead = min(smallGap, rowGap)
+        let height = (room - lead + rowGap) / CGFloat(touchMaxVisibleRows) - rowGap
+        guard height > 0 else { return 0 }
+        return scale > 0 ? (height * scale).rounded(.down) / scale : height.rounded(.down)
+    }
+    #endif
 
     /// `value` on a whole display pixel (the nearest), so a scaled row height keeps every row edge, and the list's end, on a
     /// pixel: a list holding whole rows then shows no sub-pixel sliver of the next. `scale` is the screen's `displayScale`.
@@ -181,7 +224,7 @@ enum PrototypeLayout {
         scale > 0 && value.isFinite ? (value * scale).rounded() / scale : value
     }
 
-    #if os(tvOS)
+    #if os(tvOS) || os(iOS)
     static func guideSectionLabelHeight(fontSize: CGFloat) -> CGFloat {
         max(sectionLabelHeight, ceil(UIFont.systemFont(ofSize: fontSize, weight: .medium).lineHeight))
     }
@@ -191,13 +234,18 @@ enum PrototypeLayout {
         max(1, width - stationWidth(for: width) - columnGap)
     }
 
-    /// How much programme time the visible timeline spans: two half-hour slots
-    /// on a phone, four elsewhere.
+    /// How much programme time the visible timeline spans. tvOS: its layout's window. Touch: whole half hours, as many as fit at
+    /// `minimumHalfHourWidth` or wider, from one hour to two, so a short programme stays readable on any screen (an hour on
+    /// a phone or a portrait iPad, an hour and a half on a landscape iPad).
     static func viewportSeconds(for width: CGFloat) -> TimeInterval {
-        if isCompact(width) { return 3_600 }
         #if os(tvOS)
+        if isCompact(width) { return 3_600 }
         return LiveTVGlassLayout.active.windowSeconds
+        #elseif os(iOS)
+        let halfHours = (timelineWidth(for: width) / minimumHalfHourWidth).rounded(.down)
+        return TimeInterval(min(4, max(2, halfHours))) * 1_800
         #else
+        if isCompact(width) { return 3_600 }
         return 7_200
         #endif
     }
@@ -771,6 +819,15 @@ enum PrototypeSheet: Identifiable {
     case diagnostics(PlaybackDiagnosticReport)
     case renameChannel(String)
     case changeLogo(LiveTVPrototypeChannel)
+    /// iPhone and iPad: the Smart Guide picker, opened on its list or straight on the editor (a saved one's ID, or nil for new) or
+    /// Set Up My Channels.
+    case smartGuides
+    case smartGuideEditor(String?)
+    case myChannelsLineup
+    /// iPhone and iPad: the channel info sheet (the tvOS right channel panel).
+    case channelInfo(String)
+    /// iPhone and iPad: "Turn On Reminders", the session's first Remind Me.
+    case reminderSetup(LiveTVPrototypeProgram)
 
     var id: String {
         switch self {
@@ -786,16 +843,31 @@ enum PrototypeSheet: Identifiable {
         case .diagnostics: "diagnostics"
         case .renameChannel(let id): "rename-channel-\(id)"
         case .changeLogo(let channel): "change-logo-\(channel.id)"
+        case .smartGuides: "smart-guides"
+        case .smartGuideEditor(let id): "smart-guide-editor-\(id ?? "new")"
+        case .myChannelsLineup: "my-channels-lineup"
+        case .channelInfo(let id): "channel-info-\(id)"
+        case .reminderSetup(let program): "reminder-setup-\(program.id)"
         }
     }
 }
 
 
 extension EnvironmentValues {
+    /// Opens a channel's info sheet (iPhone and iPad); `nil` where the host offers none.
+    @Entry var showGuideChannelDetails: ((LiveTVPrototypeChannel) -> Void)?
+    /// A channel menu's Add to Multiview (iPhone and iPad), as on the tvOS menu; `nil` where the host offers none.
+    @Entry var addGuideChannelToMultiview: (() -> Void)?
     /// Settings > Live TV > Guide > Guide density, for the glass guide's programme cells.
     @Entry var liveTVGuideDensity: LiveTVGuideDensity = .dense
     /// The time row labels its first half-hour too: true on the search page, where the Smart Guide's name is not drawn there.
     @Entry var liveTVRulerShowsLeadingTime = false
+    /// The touch guide's corner on its time row names the Smart Guide in effect (the tvOS heading caption); `nil` keeps the
+    /// channel section's name (search).
+    @Entry var liveTVGuideHeadingTitle: String?
+    /// The touch guide's timeline rows report a drag to the same gate the tvOS list feeds, so listings publish only once the
+    /// guide is still.
+    @Entry var liveTVGuideMotion: LiveTVGuideMotionGate?
 }
 
 extension LiveTVGuideDensity {

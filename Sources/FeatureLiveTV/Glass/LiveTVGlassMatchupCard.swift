@@ -1,7 +1,4 @@
-#if os(tvOS)
-import CoreUI
-import FeatureLiveTVCore
-import SwiftUI
+import Foundation
 
 /// What the matchup card at the top of the right channel panel shows for a two-team event.
 struct LiveTVGlassMatchup: Equatable {
@@ -18,6 +15,11 @@ struct LiveTVGlassMatchup: Equatable {
     /// "6:30 PM" when the event has not started.
     var startText: String?
 }
+
+#if os(tvOS)
+import CoreUI
+import FeatureLiveTVCore
+import SwiftUI
 
 /// Design 3's matchup card: two halves tinted per team with the crest, name and AWAY/HOME label, and a centre pill with the league
 /// badge and LIVE or the start time.

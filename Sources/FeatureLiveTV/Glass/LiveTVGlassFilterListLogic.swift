@@ -202,4 +202,30 @@ enum LiveTVFilterMove {
         moved.swapAt(index, direction == .up ? index - 1 : index + 1)
         return moved
     }
+
+    /// One swap with a neighbour.
+    struct Step: Equatable {
+        let filterID: String
+        let direction: LiveTVFavoriteFilterState.Direction
+    }
+
+    /// A touch list's drag (`onMove`: rows at `source` dropped before `destination`) as the swaps the model makes one at a time. Each
+    /// moved row walks to its place, so the result is the order `Array.move(fromOffsets:toOffset:)` gives.
+    static func steps(from source: IndexSet, to destination: Int, order: [String]) -> [Step] {
+        var current = order
+        let valid = source.filter { order.indices.contains($0) }
+        var target = order.enumerated().filter { !valid.contains($0.offset) }.map(\.element)
+        let insertAt = min(max(0, destination - valid.filter { $0 < destination }.count), target.count)
+        target.insert(contentsOf: valid.sorted().map { order[$0] }, at: insertAt)
+        var steps: [Step] = []
+        for (index, id) in target.enumerated() {
+            guard var position = current.firstIndex(of: id) else { continue }
+            while position > index {
+                steps.append(Step(filterID: id, direction: .up))
+                current.swapAt(position, position - 1)
+                position -= 1
+            }
+        }
+        return steps
+    }
 }
