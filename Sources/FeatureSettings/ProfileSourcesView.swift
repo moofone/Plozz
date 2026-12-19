@@ -402,13 +402,14 @@ public struct ProfileSourceDetail<LiveControls: View>: View {
                 } label: { Label("Live stream format", systemImage: "bolt.horizontal") }
             }
             .menuStyle(.button)
+            .settingsSearchAnchor("source-live-stream-format")
             #else
             SettingsControlMenu("Live stream format", value: Text(verbatim: selected.label), icon: "bolt.horizontal") {
                 options
             }
+            .settingsSearchAnchor("source-live-stream-format")
             #endif
         }
-        .settingsSearchAnchor("source-live-stream-format")
         .accessibilityLabel(Text("Live stream format"))
         .accessibilityValue(Text(verbatim: selected.label))
         .accessibilityIdentifier("source-live-stream-format")

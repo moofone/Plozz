@@ -271,26 +271,26 @@
     "PlozziOSSettingsLanguagePicker": {
       "kind": "input",
       "reason": "Reusable preference input; coverage belongs to each configured call site. Its internal control contract is checked separately.",
-      "controls": {
-        "Sources/AppShelliOS/PlozziOSSettingsView.swift|PlozziOSSettingsLanguagePicker|body|Menu|if dynamicTypeSize.isAccessibilitySize { VStack(alignment: .leading, spacing: 8) { Label(\"Language\", systemImage: \"globe\") currentLanguage } } else { LabeledContent { currentLanguage } label: { Label(\"Language\", systemImage: \"globe\") } }": 1,
-        "Sources/AppShelliOS/PlozziOSSettingsView.swift|PlozziOSSettingsLanguagePicker|body|Picker|\"Language\"": 1
-      }
+      "controls": [
+        "Sources/AppShelliOS/PlozziOSSettingsView.swift|PlozziOSSettingsLanguagePicker|body|Picker|\"Language\"",
+        "Sources/AppShelliOS/PlozziOSSettingsView.swift|PlozziOSSettingsLanguagePicker|body|SettingsControlMenu|\"Language\""
+      ]
     },
     "CardCaptionPicker": {
       "kind": "input",
       "reason": "Reusable preference input; coverage belongs to each configured call site. Its internal control contract is checked separately.",
-      "controls": {
-        "Sources/FeatureSettings/CardAppearanceControls.swift|CardCaptionPicker|compactPicker|SettingsControlMenu|SettingsMenuLabel(\"Labels\", value: settings.selectedPreset?.displayName ?? \"Custom\")": 1,
-        "Sources/FeatureSettings/CardAppearanceControls.swift|CardCaptionPicker|compactPicker|Picker|EmptyView()": 1
-      }
+      "controls": [
+        "Sources/FeatureSettings/CardAppearanceControls.swift|CardCaptionPicker|compactPicker|Picker|EmptyView()",
+        "Sources/FeatureSettings/CardAppearanceControls.swift|CardCaptionPicker|compactPicker|SettingsControlMenu|\"Labels\""
+      ]
     },
     "CompactWatchIndicatorPicker": {
       "kind": "input",
       "reason": "Reusable preference input; coverage belongs to each configured call site. Its internal control contract is checked separately.",
-      "controls": {
-        "Sources/FeatureSettings/CompactWatchIndicatorPicker.swift|CompactWatchIndicatorPicker|compactPicker|SettingsControlMenu|SettingsMenuLabel(\"Watch indicators\", value: selection.displayName)": 1,
-        "Sources/FeatureSettings/CompactWatchIndicatorPicker.swift|CompactWatchIndicatorPicker|compactPicker|Picker|EmptyView()": 1
-      }
+      "controls": [
+        "Sources/FeatureSettings/CompactWatchIndicatorPicker.swift|CompactWatchIndicatorPicker|compactPicker|Picker|EmptyView()",
+        "Sources/FeatureSettings/CompactWatchIndicatorPicker.swift|CompactWatchIndicatorPicker|compactPicker|SettingsControlMenu|\"Watch indicators\""
+      ]
     },
     "ContentRatingToggle": {
       "kind": "input",
@@ -365,11 +365,11 @@
     "StreamingQualityPicker": {
       "kind": "input",
       "reason": "Reusable preference input; coverage belongs to each configured call site. Its internal control contract is checked separately.",
-      "controls": {
-        "Sources/AppShelliOS/PlozziOSStreamingQuality.swift|StreamingQualityPicker|body|Menu|SettingsMenuLabel(title, value: selection.title)": 1,
-        "Sources/AppShelliOS/PlozziOSStreamingQuality.swift|StreamingQualityPicker|body|Picker|Text(title)": 1,
-        "Sources/AppShelliOS/PlozziOSStreamingQuality.swift|StreamingQualityPicker|body|Button|\"Custom…\"": 1
-      }
+      "controls": [
+        "Sources/AppShelliOS/PlozziOSStreamingQuality.swift|StreamingQualityPicker|body|Button|\"Custom…\"",
+        "Sources/AppShelliOS/PlozziOSStreamingQuality.swift|StreamingQualityPicker|body|Picker|Text(title)",
+        "Sources/AppShelliOS/PlozziOSStreamingQuality.swift|StreamingQualityPicker|body|SettingsControlMenu|title"
+      ]
     },
     "ContinueWatchingNextUpControl": {
       "kind": "input",
@@ -381,17 +381,17 @@
     "SettingsControlMenu": {
       "kind": "input",
       "reason": "Native menu trigger with shared mobile hit geometry; configured call sites and their picker contents remain independently inventoried.",
-      "controls": {
-        "Sources/CoreUI/SettingsSectionSurface.swift|SettingsControlMenu|body|Menu|label .frame(maxWidth: .infinity, alignment: .leading) .settingsControlTarget()": 1
-      }
+      "controls": [
+        "Sources/CoreUI/SettingsSectionSurface.swift|SettingsControlMenu|body|Menu|SettingsMenuValue(value) .padding(.trailing, margin) .settingsControlTarget() .accessibilityHidden(true)"
+      ]
     },
     "SettingsMenuRow": {
       "kind": "input",
       "reason": "Reusable preference input; coverage belongs to each configured call site. Its internal control contract is checked separately.",
-      "controls": {
-        "Sources/FeatureSettings/SettingsMenuRow.swift|SettingsMenuRow|body|Menu|SettingsSectionLabel( title: Text(title), icon: icon, assetIcon: nil, value: value, subtitle: subtitle.map(Text.init), accessorySymbol: \"chevron.up.chevron.down\" )": 1,
-        "Sources/FeatureSettings/SettingsMenuRow.swift|SettingsMenuRow|body|Menu|VStack(alignment: .leading, spacing: 4) { LabeledContent { HStack { if let icon { Image(systemName: icon) } SettingsMenuValue(value) } } label: { Text(title) } if let subtitle { Text(subtitle) .font(SettingsRowMetrics.descriptionFont) .plozzForeground(.secondary) .fixedSize(horizontal: false, vertical: true) } } .frame(minHeight: minimumContentHeight)": 1
-      }
+      "controls": [
+        "Sources/FeatureSettings/SettingsMenuRow.swift|SettingsMenuRow|body|Menu|SettingsSectionLabel( title: Text(title), icon: icon, assetIcon: nil, value: value, subtitle: subtitle.map(Text.init), accessorySymbol: \"chevron.up.chevron.down\", isExperimental: isExperimental )",
+        "Sources/FeatureSettings/SettingsMenuRow.swift|SettingsMenuRow|body|SettingsControlMenu|title"
+      ]
     },
     "SettingsOptionList": {
       "kind": "input",
@@ -432,10 +432,10 @@
     "ViewCustomizationMenu": {
       "kind": "input",
       "reason": "Reusable preference input; coverage belongs to each configured call site. Its internal control contract is checked separately.",
-      "controls": {
-        "Sources/FeatureSettings/ViewCustomizationControls.swift|ViewCustomizationMenu|body|SettingsControlMenu|ViewCustomizationMenuLabel(id: id, title: title) { SettingsMenuValue(Text(value)) }": 1,
-        "Sources/FeatureSettings/ViewCustomizationControls.swift|ViewCustomizationMenu|body|Picker|EmptyView()": 1
-      }
+      "controls": [
+        "Sources/FeatureSettings/ViewCustomizationControls.swift|ViewCustomizationMenu|body|Picker|EmptyView()",
+        "Sources/FeatureSettings/ViewCustomizationControls.swift|ViewCustomizationMenu|body|SettingsControlMenu|title"
+      ]
     },
     "SettingsSearchResults": {
       "kind": "presentation",
@@ -826,15 +826,15 @@
     "LibraryChannelRecipeFields": {
       "kind": "presentation",
       "reason": "Custom-channel creation/editing draft, not app/profile preferences.",
-      "controls": {
-        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|TextField|\"Channel name\"": 1,
-        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Menu|SettingsMenuLabel(\"Icon\", value: iconTitle)": 1,
-        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Picker|\"Icon\"": 1,
-        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Menu|SettingsMenuLabel(\"Order\", value: recipe.ordering.title)": 1,
-        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Picker|\"Order\"": 1,
-        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Toggle|\"Movies\"": 1,
-        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Toggle|\"Episodes\"": 1
-      }
+      "controls": [
+        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Picker|\"Icon\"",
+        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Picker|\"Order\"",
+        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|TextField|\"Channel name\"",
+        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Toggle|\"Episodes\"",
+        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|body|Toggle|\"Movies\"",
+        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|channelMenu|Menu|SettingsMenuLabel(title, value: value)",
+        "Sources/FeatureLiveTV/LibraryChannelEditorView.swift|LibraryChannelRecipeFields|channelMenu|SettingsControlMenu|title"
+      ]
     },
     "LibraryChannelRuleFields": {
       "kind": "presentation",
@@ -3496,13 +3496,6 @@
       "reason": "Explicit navigation, confirmation, reset, connection or diagnostic action; not a preference input.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVBrowsingSettingsSections|body|Picker|\"Live TV opens to\"": {
-      "count": 1,
-      "reason": "Offers Categories and Guide inside the indexed mobile startup-view menu.",
-      "covered_by": [
-        "live-start"
-      ]
-    },
     "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVHiddenChannelsListContent|body|Button|\"Retry\"": {
       "count": 1,
       "reason": "Explicit navigation, confirmation, reset, connection or diagnostic action; not a preference input.",
@@ -3860,76 +3853,6 @@
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Button|HStack { SeerConnectionLabel(connection: connection) Spacer() if seer.profileConnections.selected?.id == connection.id { Image(systemName: \"checkmark\").accessibilityLabel(Text(\"Selected\")) } Image(systemName: \"chevron.right\").accessibilityHidden(true) }": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Button|\"Try again\"": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Button|\"Edit connection\"": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Button|\"Add account\"": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|SettingsMenuRow|\"Default account\"": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Picker|\"Default account\"": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|SettingsMenuRow|\"Movie audio\"": {
-      "count": 1,
-      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|Picker|\"Movie audio\"": {
-      "count": 1,
-      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|SettingsMenuRow|\"Movie video\"": {
-      "count": 1,
-      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|Picker|\"Movie video\"": {
-      "count": 1,
-      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|tvVideoDefaultPicker|SettingsMenuRow|\"TV video\"": {
-      "count": 1,
-      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|tvVideoDefaultPicker|Picker|\"TV video\"": {
-      "count": 1,
-      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Toggle|\"Use last account\"": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|body|Toggle|\"Ask each time\"": {
-      "count": 1,
-      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
-      "covered_by": []
-    },
     "Sources/FeatureSettings/SeerSignInForm.swift|SeerPlexSignInView|body|Button|<dynamic>": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
@@ -4197,11 +4120,6 @@
       "reason": "Navigation to an existing editor; its controls are independently discovered.",
       "covered_by": []
     },
-    "Sources/FeatureSettings/ThemeMusicVolumeControl.swift|ThemeMusicVolumeControl|body|Button|if ownsPreview { Label(\"Stop preview\", systemImage: \"stop.fill\") } else { Label(\"Play preview\", systemImage: \"play.fill\") }": {
-      "count": 1,
-      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
-      "covered_by": []
-    },
     "Sources/FeatureSettings/VideoUpscalingControl.swift|VideoUpscalingControl|body|SettingsMenuRow|\"Video upscaling\"": {
       "count": 1,
       "reason": "Reviewed setting; behavior is covered by its owning component tests.",
@@ -4290,11 +4208,6 @@
     "Sources/AppShelliOS/PlozziOSTrackerSettingsView.swift|PlozziOSTrackerSettingsView|body|Button|SettingsDisclosureLabel { Text(verbatim: account.name) }": {
       "count": 1,
       "reason": "Opens one named tracker account. Search routes to that account directly.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/TrackerHistorySyncSettingsView.swift|TrackerHistorySyncNavigationRow|body|SettingsPageLink|SettingsDisclosureLabel { TrackerTwoWaySyncLabel() }": {
-      "count": 1,
-      "reason": "Ongoing sync is a destination for one connected tracker with eligible shares or an existing grant. Global search has no account selection.",
       "covered_by": []
     },
     "Sources/FeatureSettings/TrackerHistorySyncSettingsView.swift|TrackerTwoWaySyncRows|body|Button|\"Remove previous permission\"": {
@@ -4683,13 +4596,6 @@
         "subtitle-language"
       ]
     },
-    "Sources/AppShelliOS/PlozziOSSettingsView.swift|SubtitleLanguagePicker|body|Menu|SettingsMenuLabel(\"Subtitle language\", value: currentLanguage)": {
-      "count": 1,
-      "reason": "Renders the mobile language menu whose call site owns the subtitle-language anchor.",
-      "covered_by": [
-        "subtitle-language"
-      ]
-    },
     "Sources/AppShelliOS/PlozziOSSettingsView.swift|SubtitleLanguagePicker|body|Picker|\"Subtitle language\"": {
       "count": 1,
       "reason": "Supplies device-default and common language choices inside the indexed menu.",
@@ -4871,11 +4777,6 @@
         "live-guide-update"
       ]
     },
-    "Sources/FeatureSettings/NavigationLibrariesDetailView.swift|NavigationLibrariesDetailView|content|Button|Label { Text(Self.resetTitle) } icon: { Image(systemName: \"arrow.uturn.backward\") } #if !os(iOS) .frame(maxWidth: .infinity) #endif": {
-      "count": 1,
-      "reason": "Restores the default library navigation layout through an explicit reset action.",
-      "covered_by": []
-    },
     "Sources/FeatureSettings/PlexLinkedUserDetailView.swift|PlexLinkedUserDetailView|ownerRow|Button|if let admin { // Same shared row as the managed users, flagged as the owner. PlexHomeUserRow( user: admin, account: account, showsOwnerBadge: true, accessory: isOwnerSelected(admin) ? .selected : .none ) } else { HStack(spacing: 16) { ZStack { Circle().fill(ProviderIcon.tint(.plex).opacity(0.18)) Image(systemName: \"person.crop.circle.fill\") .font(.title2) .foregroundStyle(ProviderIcon.tint(.plex)) } .frame(width: 52, height: 52) .overlay(Circle().strokeBorder(ProviderIcon.tint(.plex).opacity(0.45), lineWidth: 1.5)) VStack(alignment: .leading, spacing: 2) { HStack(spacing: 6) { Text(\"Account owner\").font(.headline) Text(\"Account owner\") .font(.caption2.weight(.semibold)) .padding(.horizontal, 6) .padding(.vertical, 2) .background(Capsule().fill(ProviderIcon.tint(.plex).opacity(0.18))) .foregroundStyle(ProviderIcon.tint(.plex)) } } Spacer() if isOwnerSelected(admin) { Image(systemName: \"checkmark.circle.fill\") .font(.title3) .settingsRowGreenIndicator() } } .padding(.vertical, 12) .padding(.horizontal, 14) .contentShape(Rectangle()) }": {
       "count": 1,
       "reason": "Selects this account's owner within the indexed Plex Home chooser; search does not make the selection.",
@@ -4890,164 +4791,199 @@
         "watcher-plex-user"
       ]
     },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeSettings|body|Button|managerSummary(manager)": {
-      "count": 1,
-      "reason": "Contextual configuration editor for installed media managers on the active profile’s Seerr page.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|TextField|\"Server address\"": {
-      "count": 1,
-      "reason": "Connection credential entered in the profile-scoped manager editor.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|SecureField|\"API key\"": {
-      "count": 1,
-      "reason": "Connection secret entered in the profile-scoped manager editor.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|Button|\"Save\"": {
-      "count": 1,
-      "reason": "Commits only the currently open manager editor.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/ArrUpgradeSettings.swift|ArrUpgradeEditor|body|Button|\"Remove Connection\"": {
-      "count": 1,
-      "reason": "Removes only the currently open manager credentials.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Mode\"": {
-      "count": 1,
-      "reason": "Per-profile better-version playback prompt mode under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Better Version Checks\"": {
-      "count": 1,
-      "reason": "Choices within the better-version playback prompt mode menu under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Search Wait Limit\"": {
-      "count": 1,
-      "reason": "Per-profile background search timeout for better-version playback checks under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Search Wait Limit\"": {
-      "count": 1,
-      "reason": "Choices within the better-version search wait limit menu under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Prompt Countdown\"": {
-      "count": 1,
-      "reason": "Per-profile auto-dismiss countdown for automatic better-version prompts under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Prompt Countdown\"": {
-      "count": 1,
-      "reason": "Choices within the better-version prompt countdown menu under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|SettingsMenuRow|\"Options Per Source\"": {
-      "count": 1,
-      "reason": "Per-profile cap on better-version options surfaced per source under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionSettingsSection|body|Picker|\"Options Per Source\"": {
-      "count": 1,
-      "reason": "Choices within the better-version options per source menu under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|SettingsMenuRow|\"Resolution\"": {
-      "count": 1,
-      "reason": "Per-profile movie and TV target resolution menus for better-version comparison under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Picker|\"Resolution\"": {
-      "count": 1,
-      "reason": "Choices within the movie and TV target resolution menus under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|SettingsMenuRow|\"Audio\"": {
-      "count": 1,
-      "reason": "Per-profile movie and TV target audio format menus for better-version comparison under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Picker|\"Audio\"": {
-      "count": 1,
-      "reason": "Choices within the movie and TV target audio format menus under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Toggle|\"Prefer HDR\"": {
-      "count": 1,
-      "reason": "Per-profile movie and TV HDR preference for better-version comparison under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/BetterVersionSettingsSection.swift|BetterVersionQualityTargetGroup|body|Toggle|\"Avoid ISO disc images\"": {
-      "count": 1,
-      "reason": "Per-profile movie and TV ISO disc-image exclusion for better-version comparison under Playback → Versions.",
-      "covered_by": [
-        "version-selection"
-      ]
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|SettingsMenuRow|\"Movie audio\"": {
-      "count": 1,
-      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|audioDefaultRow|Picker|\"Movie audio\"": {
-      "count": 1,
-      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|SettingsMenuRow|\"Movie video\"": {
-      "count": 1,
-      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|videoDefaultPicker|Picker|\"Movie video\"": {
-      "count": 1,
-      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|tvVideoDefaultPicker|SettingsMenuRow|\"TV video\"": {
-      "count": 1,
-      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
-      "covered_by": []
-    },
-    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|tvVideoDefaultPicker|Picker|\"TV video\"": {
-      "count": 1,
-      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
-      "covered_by": []
-    },
     "Sources/FeatureSettings/ServerUserDetailView.swift|ServerUserDetailView|usersPanel|Button|HStack(spacing: 16) { AccountAvatar( name: account.userName, imageURL: account.displayPhotoURL, size: 52 ) Text(verbatim: account.userName) .font(.callout.weight(.medium)) Spacer(minLength: 12) if account.id == selectedAccountID(in: group) { SettingsSelectionIndicator() } } .padding(.vertical, 12) .padding(.horizontal, 12) .contentShape(Rectangle())": {
       "count": 1,
       "reason": "Selects a signed-in user for the current server within the indexed Watching as chooser.",
       "covered_by": [
         "watcher-server-user"
+      ]
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|connections|Button|HStack { SeerConnectionLabel(connection: connection) Spacer() if seer.profileConnections.selected?.id == connection.id { Image(systemName: \"checkmark\").accessibilityLabel(Text(\"Selected\")) } Image(systemName: \"chevron.right\").accessibilityHidden(true) }": {
+      "count": 1,
+      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|connections|Button|\"Try again\"": {
+      "count": 1,
+      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|connections|Button|\"Edit connection\"": {
+      "count": 1,
+      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerConnectionsContent|connections|Button|\"Add account\"": {
+      "count": 1,
+      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|audioDefaultRow|SettingsMenuRow|\"Movie audio\"": {
+      "count": 1,
+      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|audioDefaultRow|Picker|\"Movie audio\"": {
+      "count": 1,
+      "reason": "Per-profile default audio for Seerr movie requests; behavior covered by SeerRequestAudioTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|videoDefaultPicker|SettingsMenuRow|\"Movie video\"": {
+      "count": 1,
+      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|videoDefaultPicker|Picker|\"Movie video\"": {
+      "count": 1,
+      "reason": "Per-profile default movie resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|tvVideoDefaultPicker|SettingsMenuRow|\"TV video\"": {
+      "count": 1,
+      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|tvVideoDefaultPicker|Picker|\"TV video\"": {
+      "count": 1,
+      "reason": "Per-profile default TV resolution for Seerr requests; behavior covered by SeerRequestVideoTests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|body|SettingsMenuRow|\"Account\"": {
+      "count": 1,
+      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|body|Picker|\"Account\"": {
+      "count": 1,
+      "reason": "Reviewed setting; behavior is covered by its owning component tests.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|body|Button|\"Try again\"": {
+      "count": 1,
+      "reason": "Retries loading the Seerr request settings; an action, not a preference.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|menu|SettingsMenuRow|title": {
+      "count": 1,
+      "reason": "Shared row for the per-profile Seerr request-default menus; each caller is a reviewed request default.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerRequestSettings|menu|Picker|Text(title)": {
+      "count": 1,
+      "reason": "Choices inside the shared Seerr request-default menu row.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/SeerConnectionsView.swift|SeerChoicePopover|choices|Button|Text(verbatim: option.label) .fixedSize(horizontal: false, vertical: true) .padding(.horizontal, 22) .frame(maxWidth: .infinity, minHeight: 32) .overlay(alignment: .trailing) { if selected == option.id { ProgressView().controlSize(.small).accessibilityHidden(true) } }": {
+      "count": 1,
+      "reason": "Option buttons inside the tvOS Seerr choice popover; the presenting request-default row owns the preference.",
+      "covered_by": []
+    },
+    "Sources/AppShelliOS/PlozziOSSettingsView.swift|SubtitleLanguagePicker|body|SettingsControlMenu|\"Subtitle language\"": {
+      "count": 1,
+      "reason": "Renders the mobile language menu whose call site owns the subtitle-language anchor.",
+      "covered_by": [
+        "subtitle-language"
+      ]
+    },
+    "Sources/FeatureSettings/NavigationLibrariesDetailView.swift|NavigationLibrariesDetailView|content|Button|Label { Text(Self.resetTitle) } icon: { Image(systemName: \"arrow.uturn.backward\") } .frame(maxWidth: .infinity)": {
+      "count": 1,
+      "reason": "Restores the default library navigation layout through an explicit reset action.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ThemeMusicVolumeControl.swift|ThemeMusicVolumeControl|preview|Button|if ownsPreview { Label(\"Stop preview\", systemImage: \"stop.fill\") } else { Label(\"Play preview\", systemImage: \"play.fill\") }": {
+      "count": 1,
+      "reason": "Reviewed navigation, connection, credential, confirmation, recovery or content-management action; not a preference value.",
+      "covered_by": []
+    },
+    "Sources/FeatureSettings/ThemeMusicVolumeControl.swift|ThemeMusicVolumeControl|body|Slider|<dynamic>": {
+      "count": 1,
+      "reason": "The theme music volume slider; its container carries the theme-music-volume anchor.",
+      "covered_by": [
+        "theme-music-volume"
+      ]
+    },
+    "Sources/FeatureSettings/IntegrationsDetailView.swift|TrackerOnlyWatchHistoryControl|body|Button|\"Retry loading tracker history\"": {
+      "count": 1,
+      "reason": "Retries loading tracker history inside the tracker-only watch history setting; an action, not a preference.",
+      "covered_by": [
+        "tracker-only-watch-history"
+      ]
+    },
+    "Sources/FeatureSettings/LiveTVSettingsView.swift|LiveTVBrowsingSettingsSections|guideDisplay|Picker|\"Show channels as\"": {
+      "count": 1,
+      "reason": "Choices inside the Show channels as row, which carries the guide-display anchor.",
+      "covered_by": [
+        "guide-display"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|Toggle|<dynamic>": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|SettingsMenuRow|\"Source\"": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|Picker|\"Source\"": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|SettingsMenuRow|\"Play before\"": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|Picker|\"Play before\"": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|SettingsMenuRow|title": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|Picker|Text(title)": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|Toggle|\"Hide watched movies\"": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|Toggle|\"Hide watched trailers\"": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
+      ]
+    },
+    "Sources/FeatureSettings/CinemaPreviewSettingsControl.swift|CinemaPreviewSettingsControl|controls|SettingsPageLink|TrailerSettingsDisclosure( title: CinemaPreviewLibrariesPage.title, detail: \"Choose which libraries Plozz uses and in what order.\" )": {
+      "count": 1,
+      "reason": "Cinema preview option; the Hero & Trailers call site wraps the whole control in the cinema-previews anchor.",
+      "covered_by": [
+        "cinema-previews"
       ]
     }
   }
