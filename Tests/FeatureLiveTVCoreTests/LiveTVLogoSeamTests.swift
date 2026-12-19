@@ -86,7 +86,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
 
         let counts = service.logoSeamCounts(for: channels)
         XCTAssertEqual(counts, LiveTVLogoSeamCounts(override: 1, tmdb: 2, wikidata: 1, xmltv: 0, text: 1, tmdbAccess: true))
-        XCTAssertEqual(counts.line, "LIVE_TV event=logoSeam tmdbAccess=true override=1 tmdb=2 wikidata=1 xmltv=0 iptvOrg=0 text=1")
+        XCTAssertEqual(counts.line, "LIVE_TV event=logoSeam tmdbAccess=true override=1 tmdb=2 wikidata=1 xmltv=0 text=1")
 
         access.current = .disabled
         XCTAssertEqual(service.logoSeamCounts(for: channels),
@@ -112,7 +112,7 @@ final class LiveTVLogoSeamTests: XCTestCase {
         for code in ["CA", "US", "GB"] {
             let lineup = rows[code] ?? []
             let counts = service.logoSeamCounts(for: lineup)
-            XCTAssertGreaterThan(counts.iptvOrg, 0, code)
+            XCTAssertEqual(counts.text, lineup.count, "\(code): no bundled logos, so a cold store with no TMDB key draws names")
             report.append("\(code) linear=\(lineup.count) cold store, no TMDB key: " + counts.line)
             for row in lineup {
                 let source = service.displayedLogoURL(for: row, tmdbEnabled: false)?.absoluteString ?? "missing"
@@ -135,55 +135,8 @@ final class LiveTVLogoSeamTests: XCTestCase {
             let row = LiveTVPrototypeChannel(id: name, number: 1, name: "CA EN: " + name, category: "CA| GENERAL EN",
                 symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: id.isEmpty ? nil : id)
             XCTAssertEqual(IPTVOrgStationDirectory.shared.logoStationID(for: row)?.channelID, expected, name)
-            XCTAssertNotNil(service.displayedLogoURL(for: row), name)
+            XCTAssertNil(service.displayedLogoURL(for: row), "no bundled logos: identity alone draws the name, \(name)")
         }
-    }
-
-    func testLogoPriorityFallsThroughToIPTVOrgOnlyForIdentifiedStations() {
-        let access = Access(.directToken("test"))
-        let identified = channel("identified", "Example")
-        let unverified = channel("unverified", "Example")
-        let station = IPTVOrgStationID("Example.us")!
-        let record = IPTVOrgLogoRecord(channelID: station.channelID, qid: "Q1", tmdbNetworkID: nil,
-                                       commonsFile: nil, logoURL: URL(string: "https://logos.example/logo.png")!,
-                                       width: 900, height: 300)
-        let logos = IPTVOrgLogoDirectory(records: [record])
-        let tmp = FileManager.default.temporaryDirectory
-        let store = LiveTVChannelLogoStore(fileURL: tmp.appendingPathComponent("seam-\(UUID().uuidString).json"))
-        let service = LiveTVChannelLogoService(
-            store: store,
-            directory: .init(fileURL: tmp.appendingPathComponent("n-\(UUID().uuidString).json"), fetch: { _ in Data() }),
-            wikidata: .init(fileURL: tmp.appendingPathComponent("w-\(UUID().uuidString).json"), fetch: { _ in (Data(), 500) }),
-            accessProvider: { access.current },
-            stationResolver: { $0.id == identified.id ? station : nil }, iptvOrgLogos: logos)
-        let identity = LiveTVChannelLogoIdentity(channel: identified)
-
-        XCTAssertEqual(service.displayedLogo(for: identified, tmdbEnabled: false)?.source, .iptvOrg)
-        XCTAssertNil(service.displayedLogo(for: unverified, tmdbEnabled: false), "unidentified rows may not use iptv-org logos")
-
-        store.recordWikidataMatches([identity: .logo(qid: "Q1", file: "Example.svg")])
-        XCTAssertEqual(service.displayedLogo(for: identified, tmdbEnabled: false)?.source, .wikidata)
-        store.recordWikidataMatches([identity: .none(directoryDate: Date())])
-        store.recordNetwork(TMDbNetworkLogo(networkID: 174, name: "Example", originCountry: "US", filePath: "/example.png"))
-        store.recordMatches([identity: .network(id: 174, filePath: "/example.png")])
-        XCTAssertEqual(service.displayedLogo(for: identified, tmdbEnabled: true)?.source, .tmdb)
-        XCTAssertEqual(service.displayedLogo(for: identified, tmdbEnabled: false)?.source, .iptvOrg)
-
-        XCTAssertTrue(store.setOverride(.url(URL(string: "https://override.example/logo.png")!), for: identity.key))
-        XCTAssertEqual(service.displayedLogo(for: identified, tmdbEnabled: false)?.source, .override)
-    }
-
-    func testRejectedOrSoftIPTVOrgLogoFallsThroughToText() {
-        let station = IPTVOrgStationID("Example.us")!
-        let identified = channel("identified", "Example")
-        let soft = IPTVOrgLogoRecord(channelID: station.channelID, qid: nil, tmdbNetworkID: nil, commonsFile: nil,
-                                     logoURL: URL(string: "https://logos.example/soft.png")!, width: 100, height: 30)
-        let service = LiveTVChannelLogoService(
-            store: LiveTVChannelLogoStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("seam-\(UUID().uuidString).json")),
-            directory: .init(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("n-\(UUID().uuidString).json"), fetch: { _ in Data() }),
-            wikidata: .init(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("w-\(UUID().uuidString).json"), fetch: { _ in (Data(), 500) }),
-            accessProvider: { .disabled }, stationResolver: { _ in station }, iptvOrgLogos: .init(records: [soft]))
-        XCTAssertNil(service.displayedLogo(for: identified, tmdbEnabled: false))
     }
 
     func testAPlateThatDrewTheNameRedrawsWhenItsLogoArrives() async throws {
