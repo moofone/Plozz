@@ -82,23 +82,8 @@ public final class SeerService {
     /// contexts with nothing to migrate (tests/previews).
     @ObservationIgnored private let legacyCredentialStore: SeerCredentialStoring?
     @ObservationIgnored private let http: HTTPClient
-    @ObservationIgnored private let upgradeStore: (any SecureStoring)?
-    private var upgradeConfigurationRevision = 0
-    private var upgradeAddresses: [ArrManager: String] = [:]
-    @ObservationIgnored private var upgradeInFlight: Set<UpgradeFlightKey> = []
-    @ObservationIgnored private var recentUpgradeSearches: [UpgradeFlightKey: ContinuousClock.Instant] = [:]
     private var requestQualityCatalogs: [String: MediaRequestQualityCatalog] = [:]
 
-    private struct UpgradeFlightKey: Hashable {
-        let server: SeerServerIdentity
-        let manager: ArrManager
-        let externalID: Int
-        /// nil for a single movie/episode; a series search is keyed per scope.
-        var seriesScope: SeriesUpgradeScope? = nil
-    }
-
-    /// Shell authorization for both editing a manager credential and using it.
-    @ObservationIgnored public var allowsUpgradeManagement: () -> Bool = { true }
     @ObservationIgnored let discoveryStatusCoordinator: SeerDiscoveryStatusCoordinator
     /// Invalidates in-flight lifecycle work without changing the revision of the
     /// last successfully adopted connection.
@@ -124,13 +109,11 @@ public final class SeerService {
         connectionStore: SeerConnectionStoring,
         legacyCredentialStore: SeerCredentialStoring? = nil,
         http: HTTPClient = SeerAuthentication.makeHTTPClient(),
-        discoveryStatusResponseBudget: Duration = .seconds(5),
-        upgradeStore: (any SecureStoring)? = nil
+        discoveryStatusResponseBudget: Duration = .seconds(5)
     ) {
         self.connectionStore = connectionStore
         self.legacyCredentialStore = legacyCredentialStore
         self.http = http
-        self.upgradeStore = upgradeStore
         let config = Self.loadConfig(from: connectionStore)
         self.storedConfig = config
         self.discoveryStatusCoordinator = SeerDiscoveryStatusCoordinator(
@@ -300,205 +283,6 @@ public final class SeerService {
 
     // MARK: - Lifecycle
 
-    // MARK: - Existing-file upgrade searches
-
-    public var upgradeSettingsProfileID: String? {
-        guard upgradeStore != nil, let profile = profileSource?(),
-              profile.id == activeProfileID, !profile.isKids,
-              allowsUpgradeManagement(), !refusesAdminRequests() else { return nil }
-        return profile.id
-    }
-
-    public func upgradeAddress(for manager: ArrManager) -> String? {
-        guard upgradeSettingsProfileID != nil else { return nil }
-        return upgradeAddresses[manager]
-    }
-
-    public func saveUpgradeConnection(
-        _ manager: ArrManager, address: String, apiKey: String, expectedProfileID: String
-    ) throws {
-        guard upgradeSettingsProfileID == expectedProfileID, let upgradeStore else {
-            throw ArrUpgradeFailure.unauthorized
-        }
-        let credential = try ArrUpgradeCredential(address: address, apiKey: apiKey)
-        do {
-            let json = try JSONEncoder().encode(credential)
-            try upgradeStore.setString(String(decoding: json, as: UTF8.self), for: Self.upgradeKey(manager, expectedProfileID))
-            upgradeAddresses[manager] = credential.baseURL.absoluteString
-            upgradeConfigurationRevision &+= 1
-        } catch { throw ArrUpgradeFailure.storageFailed }
-    }
-
-    public func removeUpgradeConnection(_ manager: ArrManager, expectedProfileID: String) throws {
-        guard upgradeSettingsProfileID == expectedProfileID, let upgradeStore else {
-            throw ArrUpgradeFailure.unauthorized
-        }
-        do {
-            try upgradeStore.removeValue(for: Self.upgradeKey(manager, expectedProfileID))
-            upgradeAddresses[manager] = nil
-            upgradeConfigurationRevision &+= 1
-        } catch { throw ArrUpgradeFailure.storageFailed }
-    }
-
-    private static func upgradeKey(_ manager: ArrManager, _ profileID: String) -> String {
-        "arr.upgrade.\(manager.rawValue).\(profileID)"
-    }
-
-    private func upgradeCredential(for manager: ArrManager, profileID: String) throws -> ArrUpgradeCredential? {
-        do {
-            guard let json = try upgradeStore?.readString(for: Self.upgradeKey(manager, profileID)) else { return nil }
-            let saved = try JSONDecoder().decode(ArrUpgradeCredential.self, from: Data(json.utf8))
-            return try ArrUpgradeCredential(address: saved.baseURL.absoluteString, apiKey: saved.apiKey)
-        } catch { throw ArrUpgradeFailure.storageFailed }
-    }
-
-    public func upgradeSearchProfile(for item: MediaItem) -> String? {
-        guard let manager = ArrManager(ownedItem: item), upgradeAddress(for: manager) != nil else { return nil }
-        return upgradeSettingsProfileID
-    }
-
-    /// Whole-series upgrade search is offered whenever Sonarr is configured for
-    /// this profile. There is no single file to assess, so no quality check runs.
-    public func upgradeSearchProfile(forSeries item: MediaItem) -> String? {
-        guard let manager = ArrManager(ownedSeries: item), upgradeAddress(for: manager) != nil else { return nil }
-        return upgradeSettingsProfileID
-    }
-
-    /// Uses only already known request preferences; rendering an owned title
-    /// must not query either service. An unknown Best Available stays unknown.
-    public func upgradeQualityTarget(
-        for item: MediaItem,
-        preferredTarget: BetterVersionQualityTarget? = nil
-    ) -> MediaUpgradeQualityTarget? {
-        guard upgradeSearchProfile(for: item) != nil else { return nil }
-        let isMovie = item.kind == .movie
-        let video: MediaRequestVideo = {
-            if let preferredTarget, preferredTarget.video != .bestAvailable {
-                return preferredTarget.video
-            }
-            return requestVideo(for: item)
-        }()
-        let audio: MediaRequestAudio = {
-            guard isMovie else { return .bestAvailable }
-            if let preferredTarget, preferredTarget.audio != .bestAvailable {
-                return preferredTarget.audio
-            }
-            return requestAudio(for: item)
-        }()
-        return .init(
-            video: video,
-            audio: audio,
-            catalog: requestQualityCatalogs[isMovie ? "movie" : "tv"],
-            excludeDiscImages: preferredTarget?.excludeDiscImages ?? false
-        )
-    }
-
-    public func searchForUpgrade(
-        of item: MediaItem, expectedProfileID: String,
-        sourceIsAuthorized: @MainActor () -> Bool,
-        onStarted: @MainActor () -> Void = {},
-        resolveSeries: @MainActor (String) async throws -> MediaItem
-    ) async throws {
-        try Task.checkCancellation()
-        guard upgradeSettingsProfileID == expectedProfileID, sourceIsAuthorized() else {
-            throw ArrUpgradeFailure.unauthorized
-        }
-        guard let manager = ArrManager(ownedItem: item) else { throw ArrUpgradeFailure.noExactMatch }
-        let externalID = ArrManager.positiveID(item.providerID(manager == .radarr ? .tmdb : .tvdb))
-        guard let externalID else { throw ArrUpgradeFailure.noExactMatch }
-        try await runUpgradeSearch(
-            manager: manager, externalID: externalID, seriesScope: nil, expectedProfileID: expectedProfileID,
-            sourceIsAuthorized: sourceIsAuthorized, onStarted: onStarted
-        ) {
-            switch manager {
-            case .radarr:
-                return .movie(tmdbID: externalID)
-            case .sonarr:
-                guard let seriesID = item.seriesID, let season = item.seasonNumber, let number = item.episodeNumber
-                else { throw ArrUpgradeFailure.noExactMatch }
-                let series = try await resolveSeries(seriesID)
-                guard series.kind == .series, series.id == seriesID,
-                      let tvdbID = ArrManager.positiveID(series.providerID(.tvdb))
-                else { throw ArrUpgradeFailure.noExactMatch }
-                return .episode(seriesTVDBID: tvdbID, episodeTVDBID: externalID, season: season, number: number)
-            }
-        }
-    }
-
-    /// Searches all seasons, or one season, of an owned series through Sonarr.
-    /// Shares the profile, authorization and duplicate guards with item searches,
-    /// keyed per series and scope.
-    public func searchForUpgrade(
-        ofSeries series: MediaItem, scope: SeriesUpgradeScope, expectedProfileID: String,
-        sourceIsAuthorized: @MainActor () -> Bool,
-        onStarted: @MainActor () -> Void = {}
-    ) async throws {
-        try Task.checkCancellation()
-        guard upgradeSettingsProfileID == expectedProfileID, sourceIsAuthorized() else {
-            throw ArrUpgradeFailure.unauthorized
-        }
-        guard let manager = ArrManager(ownedSeries: series),
-              let tvdbID = ArrManager.positiveID(series.providerID(.tvdb))
-        else { throw ArrUpgradeFailure.noExactMatch }
-        try await runUpgradeSearch(
-            manager: manager, externalID: tvdbID, seriesScope: scope, expectedProfileID: expectedProfileID,
-            sourceIsAuthorized: sourceIsAuthorized, onStarted: onStarted
-        ) { .series(tvdbID: tvdbID, scope: scope) }
-    }
-
-    private func runUpgradeSearch(
-        manager: ArrManager, externalID: Int, seriesScope: SeriesUpgradeScope?,
-        expectedProfileID: String,
-        sourceIsAuthorized: @MainActor () -> Bool,
-        onStarted: @MainActor () -> Void,
-        makeTarget: @MainActor () async throws -> ArrUpgradeSearch.Target
-    ) async throws {
-        guard let credential = try upgradeCredential(for: manager, profileID: expectedProfileID) else {
-            throw ArrUpgradeFailure.notConfigured
-        }
-        let generation = requestAuthorizationGeneration
-        let configRevision = upgradeConfigurationRevision
-        guard let server = SeerServerIdentity(baseURL: credential.baseURL) else {
-            throw ArrUpgradeFailure.invalidConfiguration
-        }
-        // Shared across profiles pointing at the same manager. Neither switching
-        // surfaces nor an immediate retry after an uncertain POST can double it.
-        let flightKey = UpgradeFlightKey(
-            server: server, manager: manager, externalID: externalID, seriesScope: seriesScope
-        )
-        let now = ContinuousClock.now
-        recentUpgradeSearches = recentUpgradeSearches.filter { $0.value > now }
-        if recentUpgradeSearches[flightKey] != nil { throw ArrUpgradeFailure.recentlySubmitted }
-        guard upgradeInFlight.insert(flightKey).inserted else { throw ArrUpgradeFailure.alreadySearching }
-        defer { upgradeInFlight.remove(flightKey) }
-        onStarted()
-        func authorize() throws {
-            guard upgradeSettingsProfileID == expectedProfileID, sourceIsAuthorized(),
-                  requestAuthorizationGeneration == generation,
-                  upgradeConfigurationRevision == configRevision
-            else { throw ArrUpgradeFailure.cancelled }
-        }
-        do {
-            try authorize()
-            let target = try await makeTarget()
-            try await ArrUpgradeSearch(credential: credential, http: http).submit(target, authorize: authorize)
-            recentUpgradeSearches[flightKey] = ContinuousClock.now + .seconds(60)
-            try authorize()
-        } catch let error as ArrUpgradeFailure {
-            if error == .commandUnconfirmed {
-                recentUpgradeSearches[flightKey] = ContinuousClock.now + .seconds(60)
-            }
-            try authorize()
-            throw error
-        } catch is CancellationError {
-            throw ArrUpgradeFailure.cancelled
-        } catch AppError.cancelled {
-            throw ArrUpgradeFailure.cancelled
-        } catch {
-            throw ArrUpgradeFailure.unavailable
-        }
-    }
-
     /// Re-scope credentials before probing the active profile's connection.
     public func setActiveProfile(namespace: String?) async {
         synchronizeProfile()
@@ -536,12 +320,6 @@ public final class SeerService {
         setupDiscovery.reset()
         _ = beginConnectionIntent()
         activeProfileID = profile.id
-        upgradeAddresses = [:]
-        if !profile.isKids, upgradeStore != nil {
-            for manager in ArrManager.allCases {
-                upgradeAddresses[manager] = (try? upgradeCredential(for: manager, profileID: profile.id))?.baseURL.absoluteString
-            }
-        }
         do {
             profileConnections = try accountConnectionStore.load(profileID: profile.id)
             replaceConfig(with: profileConnections.selected?.config ?? .init())
@@ -1322,10 +1100,7 @@ public final class SeerService {
 
     /// Saves the active Plozz profile's default movie request resolution. It never
     /// changes the connection itself.
-    public func setRequestVideoDefault(_ video: MediaRequestVideo, upgradeProfileID: String? = nil) throws {
-        if let upgradeProfileID, upgradeSettingsProfileID != upgradeProfileID {
-            throw ArrUpgradeFailure.unauthorized
-        }
+    public func setRequestVideoDefault(_ video: MediaRequestVideo) throws {
         synchronizeProfile()
         guard let activeProfileID else { throw AppError.unauthorized }
         var state = profileConnections
@@ -1335,10 +1110,7 @@ public final class SeerService {
     }
 
     /// Saves the active Plozz profile's default TV request resolution separately from movies.
-    public func setRequestTVVideoDefault(_ video: MediaRequestVideo, upgradeProfileID: String? = nil) throws {
-        if let upgradeProfileID, upgradeSettingsProfileID != upgradeProfileID {
-            throw ArrUpgradeFailure.unauthorized
-        }
+    public func setRequestTVVideoDefault(_ video: MediaRequestVideo) throws {
         synchronizeProfile()
         guard let activeProfileID else { throw AppError.unauthorized }
         var state = profileConnections
@@ -1369,132 +1141,6 @@ public final class SeerService {
             mediaType: mediaType, config: config, revision: connectionRevision
         ), let server = destinations.first else { return nil }
         return server.qualityCatalog
-    }
-
-    /// Queries Seerr asynchronously during playback to see whether a better-quality request
-    /// option can be offered for `item` (resolving by TMDB ID or falling back to a title+year
-    /// search for IPTV / unmapped copies). Strictly fenced to the active profile and connection.
-    public func lookupBetterVersionOption(
-        for item: MediaItem,
-        target: BetterVersionQualityTarget,
-        replacesExisting: Bool
-    ) async -> BetterVersionRequestInput? {
-        synchronizeProfile()
-        let activeConfig = config
-        let activeRevision = connectionRevision
-        let generation = requestAuthorizationGeneration
-        guard Self.hasUsableEndpoint(activeConfig),
-              profileConnections.selected?.requiresRelink != true,
-              !refusesAdminRequests(),
-              !item.isExtra, !item.isTrailer, !item.isYouTubeTrailer, !item.isPersonalVideo
-        else { return nil }
-
-        let mediaType: String
-        switch item.kind {
-        case .movie: mediaType = "movie"
-        case .episode, .series, .season: mediaType = "tv"
-        default: return nil
-        }
-
-        let client = SeerClient(config: activeConfig, http: http)
-        var resolvedTMDBID: Int? = {
-            if mediaType == "movie" {
-                return SeerMapper.tmdbID(for: item)
-            }
-            if let seriesRaw = item.providerIDs["SeriesTmdb"] ?? item.providerIDs["seriesTmdb"],
-               let id = Int(seriesRaw), id > 0 {
-                return id
-            }
-            return item.kind == .series ? SeerMapper.tmdbID(for: item) : nil
-        }()
-
-        // Fall back to Seerr title search when the playing item (e.g. an IPTV movie) carries no TMDB ID.
-        if resolvedTMDBID == nil {
-            let queryTitle: String = {
-                if mediaType == "tv", let parent = item.parentTitle, !parent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return parent
-                }
-                return item.title
-            }()
-            let trimmed = queryTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty,
-               let page = try? await client.search(query: trimmed, page: 1) {
-                guard !Task.isCancelled,
-                      isCurrentRequestConfiguration(activeRevision, generation: generation),
-                      !refusesAdminRequests()
-                else { return nil }
-                let normalizedTarget = MediaItemIdentity.normalizedTitle(trimmed)
-                let matching = page.results.filter { result in
-                    guard result.mediaType == mediaType else { return false }
-                    let candidateTitle = result.title ?? result.name ?? ""
-                    guard MediaItemIdentity.normalizedTitle(candidateTitle) == normalizedTarget else { return false }
-                    if let expectedYear = item.productionYear {
-                        let dateStr = result.releaseDate ?? result.firstAirDate ?? ""
-                        if let year = Int(dateStr.prefix(4)), abs(year - expectedYear) > 1 {
-                            return false
-                        }
-                    }
-                    return true
-                }
-                if matching.count == 1 {
-                    resolvedTMDBID = matching[0].id
-                }
-            }
-        }
-
-        guard let tmdbID = resolvedTMDBID, tmdbID > 0 else { return nil }
-        guard !Task.isCancelled,
-              isCurrentRequestConfiguration(activeRevision, generation: generation),
-              !refusesAdminRequests()
-        else { return nil }
-
-        let availability: MediaAvailabilityStatus
-        if let details = try? await client.mediaDetails(mediaType: mediaType, tmdbID: tmdbID) {
-            guard !Task.isCancelled,
-                  isCurrentRequestConfiguration(activeRevision, generation: generation),
-                  !refusesAdminRequests()
-            else { return nil }
-            availability = SeerMapper.requestAvailability(from: details).status
-        } else {
-            availability = .unknown
-        }
-
-        let serverName = profileConnections.selected?.name
-        return BetterVersionRequestInput(
-            channel: .seer(
-                tmdbID: tmdbID,
-                mediaType: mediaType,
-                serverName: serverName,
-                availability: availability
-            ),
-            video: target.video,
-            audio: mediaType == "movie" ? target.audio : .bestAvailable,
-            replacesExisting: replacesExisting
-        )
-    }
-
-    /// Submits a Seerr request for a better-version candidate using explicit video/audio targets.
-    @discardableResult
-    public func requestBetterVersion(
-        tmdbID: Int,
-        mediaType: String,
-        title: String,  // l10n:content — media title for request metadata
-        seasonNumber: Int?,
-        video: MediaRequestVideo,
-        audio: MediaRequestAudio
-    ) async -> SeerRequestOutcome {
-        let syntheticItem = MediaItem(
-            id: "seer-\(mediaType)-\(tmdbID)",
-            title: title,
-            kind: mediaType == "movie" ? .movie : .series,
-            providerIDs: ["Tmdb": String(tmdbID)]
-        )
-        selectRequestVideo(video, for: syntheticItem)
-        if mediaType == "movie" {
-            selectRequestAudio(audio, for: syntheticItem)
-        }
-        let seasons: [Int]? = mediaType == "tv" ? (seasonNumber.map { [$0] }) : nil
-        return await request(syntheticItem, seasons: seasons)
     }
 
     /// The audio formats the default Radarr server has a profile for at the
@@ -2476,13 +2122,12 @@ public enum SeerServiceFactory {
     public static func make(
         http: HTTPClient = SeerAuthentication.makeHTTPClient(),
         connectionStore: SeerConnectionStoring? = nil,
-        legacyCredentialStore: SeerCredentialStoring? = nil,
-        upgradeStore: (any SecureStoring)? = nil
+        legacyCredentialStore: SeerCredentialStoring? = nil
     ) -> SeerService {
         SeerService(
             connectionStore: connectionStore ?? InMemorySeerConnectionStore(),
             legacyCredentialStore: legacyCredentialStore ?? defaultLegacyCredentialStore(),
-            http: http, upgradeStore: upgradeStore
+            http: http
         )
     }
 

@@ -27,6 +27,10 @@ struct SeriesDetailView: View {
     let onRefreshRequests: (() -> Void)?
     let isRequestingSeasons: Bool
     let onRequestSeasons: (([Int]) -> Void)?
+    /// The IPTV "Request in Seerr" button for the episode fronted in the hero
+    /// (see ``IPTVSeerrRequestState``); `nil` hides it.
+    let iptvSeerr: ((MediaItem) -> IPTVSeerrRequestState.Presentation?)?
+    let onIPTVSeerrRequest: (() -> Void)?
     /// Switches this page to another server's copy of the show when the user picks
     /// a different server in the hero's "…" menu. The switch happens IN PLACE
     /// (the view model re-points to the other server and reloads its seasons/
@@ -178,6 +182,8 @@ struct SeriesDetailView: View {
         onRefreshRequests: (() -> Void)? = nil,
         isRequestingSeasons: Bool = false,
         onRequestSeasons: (([Int]) -> Void)? = nil,
+        iptvSeerr: ((MediaItem) -> IPTVSeerrRequestState.Presentation?)? = nil,
+        onIPTVSeerrRequest: (() -> Void)? = nil,
         onSelectServer: ((MediaSourceRef) -> Void)? = nil,
         onSelectRelated: @escaping (MediaItem) -> Void = { _ in },
         onSelectTag: ((String, MediaItem) -> Void)? = nil,
@@ -200,6 +206,8 @@ struct SeriesDetailView: View {
         self.onRefreshRequests = onRefreshRequests
         self.isRequestingSeasons = isRequestingSeasons
         self.onRequestSeasons = onRequestSeasons
+        self.iptvSeerr = iptvSeerr
+        self.onIPTVSeerrRequest = onIPTVSeerrRequest
         self.onSelectServer = onSelectServer
         self.onSelectRelated = onSelectRelated
         self.onSelectTag = onSelectTag
@@ -428,9 +436,6 @@ struct SeriesDetailView: View {
                             playbackPreparation.handoff(item)
                             onPlay(item)
                         } },
-                        upgradeItem: playTarget.flatMap { target in
-                            viewModel.hasNoPlaybackStreams(for: target) ? nil : target
-                        },
                         onPlayDisc: playTarget == nil ? nil : { behavior in
                             guard let target = playTarget else {
                                 PlozzLog.playback.error("The disc playback target is no longer available.")
@@ -515,7 +520,9 @@ struct SeriesDetailView: View {
                             guard !ignoresSystemFocusMoves,
                                   browserHoldsFocus else { return }
                             revealBrowser(using: proxy)
-                        }
+                        },
+                        iptvSeerr: heroItem.kind == .episode ? iptvSeerr?(heroItem) : nil,
+                        onIPTVSeerrRequest: onIPTVSeerrRequest
                     )
                     // Skips the hero's body when none of its inputs changed. The
                     // page's focus flags (season bar engaged, rail reset token,

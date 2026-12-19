@@ -672,14 +672,6 @@ struct PlaybackDetailView: View {
         ]
     }
 
-    private var betterVersionsRow: SettingsSplitRow {
-        SettingsSplitRow(id: "better-versions", title: "Better Version Checks") {
-            VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-                BetterVersionSettingsSection(model: playback)
-            }
-        }.groupedContent()
-    }
-
     private var rows: [SettingsSplitRow] {
         #if os(tvOS)
         if inWorkspace {
@@ -690,7 +682,6 @@ struct PlaybackDetailView: View {
         return subtitleRows
             + audioRows
             + versionSelectionRows
-            + [betterVersionsRow]
             + [zoomRow]
             + pictureRows
             + bufferRows
@@ -759,7 +750,6 @@ struct PlaybackDetailView: View {
                         SettingsControlGroup {
                             ForEach(versionSelectionRows) { $0.detailWithInlineDescription }
                         }
-                        BetterVersionSettingsSection(model: playback)
                     }
                 }.groupedContent()]
             case .resuming:

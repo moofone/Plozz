@@ -85,29 +85,6 @@ public struct MediaVersion: Codable, Hashable, Identifiable, Sendable {
         container?.lowercased() == "strmlnk"
     }
 
-    /// Whether this version represents an optical disc image (`.iso` / Blu-ray / DVD folder).
-    public var isDiscImage: Bool {
-        if discMenuAvailability != nil { return true }
-        if sourceMetadata?.isDiscImage == true { return true }
-        return Self.isDiscImageMetadata(container: container, fileName: fileName, name: name)
-    }
-
-    static func isDiscImageMetadata(container: String?, fileName: String?, name: String?) -> Bool {
-        if let container = container?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           ["iso", "bluray", "bdmv", "dvd"].contains(container) {
-            return true
-        }
-        if let fileName = fileName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           fileName.hasSuffix(".iso") || fileName.hasSuffix(".img") || fileName.contains("bdmv") {
-            return true
-        }
-        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           name.hasSuffix(".iso") {
-            return true
-        }
-        return false
-    }
-
     /// When this version is backed by a **different** provider item than the one
     /// containing it (the same-account-duplicate case: two separate Jellyfin
     /// movie items for the same film), the backing item's id. Playback must

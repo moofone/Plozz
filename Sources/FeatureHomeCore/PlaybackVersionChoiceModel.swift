@@ -99,8 +99,6 @@ public final class PlaybackVersionChoiceModel {
         preferences: any VersionPreferenceStoring,
         offlineResolver: (any OfflinePlaybackResolving)? = nil,
         sourceResolver: (@Sendable (MediaItem) async -> CrossServerSourceResolution)? = nil,
-        deferCrossSourceDiscovery: Bool = false,
-        cachedSources: [MediaSourceRef] = [],
         capabilities: MediaCapabilities = .detected(),
         isCurrent: @escaping () -> Bool = { true }
     ) async throws -> MediaItem {
@@ -144,16 +142,7 @@ public final class PlaybackVersionChoiceModel {
             }
             if item.seriesID == nil { item.seriesID = resolved.seriesID }
             var discoveryTook = "none"
-            if deferCrossSourceDiscovery {
-                discoveryTook = "deferred"
-                let rejected = item.rejectedSourceIDs
-                item.sources.removeAll { rejected.contains($0.id) }
-                var known = Set(item.sources.map(\.id))
-                for source in cachedSources
-                where !rejected.contains(source.id) && known.insert(source.id).inserted {
-                    item.sources.append(source)
-                }
-            } else if let sourceResolver {
+            if let sourceResolver {
                 var discoveryItem = resolved
                 discoveryItem.sourceAccountID = item.sourceAccountID
                 discoveryItem.sources = item.sources

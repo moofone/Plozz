@@ -1,11 +1,5 @@
 import Foundation
 
-/// Which part of a series an upgrade search covers.
-public enum SeriesUpgradeScope: Hashable, Sendable {
-    case allSeasons
-    case season(Int)
-}
-
 /// The seam between a context menu (CoreUI cards) and the app-level logic that
 /// resolves the owning provider, performs an action, and refreshes the UI.
 ///
@@ -20,19 +14,6 @@ public protocol MediaItemActionHandling: AnyObject {
 
     /// Lightweight presentation for a bookmark control, without preparing unrelated menu actions.
     func watchlistAction(for item: MediaItem, context: MediaItemActionContext) -> MediaItemAction?
-
-    /// Cheap, local-only eligibility for an upgrade action next to Play/Resume.
-    func canRequestBetterVersion(for item: MediaItem) -> Bool
-
-    /// Cheap, local-only eligibility for a whole-series upgrade search. A series
-    /// has no single file, so this never depends on a quality assessment.
-    func canRequestBetterSeriesVersion(for item: MediaItem) -> Bool
-
-    /// Season numbers the owning library actually has for `series`.
-    func betterVersionSeasons(for series: MediaItem) async -> [Int]
-
-    /// Submits an upgrade search for all of `series` or one of its seasons.
-    func requestBetterVersion(for series: MediaItem, scope: SeriesUpgradeScope)
 
     /// Performs `action` on `item`. Implementations mutate server state and then
     /// broadcast `Notification.Name.mediaItemDidMutate` so visible screens can
@@ -92,11 +73,6 @@ public extension MediaItemActionHandling {
     func watchlistAction(for item: MediaItem, context: MediaItemActionContext) -> MediaItemAction? {
         actions(for: item, context: context).first { $0 == .addToWatchlist || $0 == .removeFromWatchlist }
     }
-
-    func canRequestBetterVersion(for item: MediaItem) -> Bool { false }
-    func canRequestBetterSeriesVersion(for item: MediaItem) -> Bool { false }
-    func betterVersionSeasons(for series: MediaItem) async -> [Int] { [] }
-    func requestBetterVersion(for series: MediaItem, scope: SeriesUpgradeScope) {}
 
     func invalidateAccountCaches() {}
     func isWatchlisted(_ item: MediaItem) -> Bool { false }
@@ -572,25 +548,5 @@ public struct MediaItemMutation: Sendable, Equatable {
             refreshContinueWatching: refreshContinueWatching,
             refreshEpisodeCounts: refreshEpisodeCounts
         )
-    }
-}
-
-/// One row of the series-page "Request Better Version" chooser.
-public enum SeriesUpgradeChoice: Hashable, Sendable {
-    /// The episode Play would start (offered only when it is itself eligible).
-    case episode(MediaItem)
-    case scope(SeriesUpgradeScope)
-
-    /// Episode first (when eligible), then All Seasons, then each season.
-    public static func choices(
-        episode: MediaItem?, seasons: [Int], seriesEligible: Bool
-    ) -> [SeriesUpgradeChoice] {
-        var result: [SeriesUpgradeChoice] = []
-        if let episode { result.append(.episode(episode)) }
-        if seriesEligible {
-            result.append(.scope(.allSeasons))
-            result.append(contentsOf: seasons.map { .scope(.season($0)) })
-        }
-        return result
     }
 }
