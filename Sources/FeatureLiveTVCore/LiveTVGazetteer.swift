@@ -69,7 +69,9 @@ enum LiveTVGazetteer {
         "peterborough", "yellowknife", "whitehorse", "iqaluit", "brandon", "prince george", "kamloops",
         "nanaimo", "trois rivieres", "saguenay", "gatineau", "sault ste marie", "north bay", "timmins",
         "oshawa", "guelph", "cambridge", "brantford", "niagara", "st catharines", "grande prairie",
-        "fort mcmurray", "lloydminster", "swift current", "prince albert", "moose jaw", "kenora"
+        "fort mcmurray", "lloydminster", "swift current", "prince albert", "moose jaw", "kenora",
+        "riviere du loup", "abitibi", "carleton sur mer", "rimouski", "sydney", "okanagan",
+        "saint john's", "saint johns", "burlington"
     ]
 
     static let usStates: Set<String> = [
@@ -115,7 +117,8 @@ enum LiveTVGazetteer {
         "bangor", "portland maine", "manchester", "south bend", "fort wayne", "terre haute", "quad cities",
         "davenport", "rockford", "duluth", "marquette", "wausau", "la crosse", "bismarck", "minot",
         "rapid city", "billings", "missoula", "great falls", "butte", "bozeman", "helena", "casper",
-        "cheyenne", "twin falls", "idaho falls", "pocatello", "anchorage", "fairbanks", "juneau"
+        "cheyenne", "twin falls", "idaho falls", "pocatello", "anchorage", "fairbanks", "juneau",
+        "chico", "redding", "eureka"
     ]
 
     /// Words that name a feed rather than a place.
@@ -129,7 +132,7 @@ enum LiveTVGazetteer {
     /// Words a provider misspells inside a brand name, whose spelling is not in doubt. A longer word one edit from exactly one of these
     /// is corrected (`LiveTVTMDbLogoMatcher.correctingSpelling`). Evidence: "CRIME + INVERSTIGATION" in the export.
     static let brandVocabulary: Set<String> = [
-        "investigation", "television", "discovery", "network", "channel", "entertainment", "documentary", "programming"
+        "investigation", "television", "discovery", "network", "channel", "entertainment", "documentary", "programming", "global"
     ]
 
     static let misspellings: Set<String> = ["calary", "calagry", "atlentic", "winnepeg", "vancover", "edmonten"]

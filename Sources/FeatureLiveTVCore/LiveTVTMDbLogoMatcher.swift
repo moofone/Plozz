@@ -84,6 +84,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         normalized("CTV"): ["CTV", "CTV Television Network"],
         normalized("CBC"): ["CBC Television", "CBC"],
         normalized("GLOBAL"): ["Global TV", "Global Television Network"],
+        normalized("GLLOBL"): ["Global TV", "Global Television Network"],
         normalized("GLOBAL NEWS"): ["Global News"],
         normalized("CW"): ["The CW"],
         normalized("ABC"): ["American Broadcasting Company"],
@@ -246,6 +247,10 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
             return LiveTVCuratedBrand(key: "vix", tmdbNetworkID: nil, wikidataQID: "Q111560476",
                                       acceptsDescriptors: true, country: "US")
         }
+        if descriptors, isFuboPPVSports(primary, query: query) {
+            return LiveTVCuratedBrand(key: "fuboppvsports", tmdbNetworkID: nil, wikidataQID: "Q28408034",
+                                      acceptsDescriptors: true, country: country(for: query))
+        }
         guard !LiveTVChannelKind.isEventForLogos(name: query.name, groups: query.groups) else { return nil }
         let alternate = alternateKey(query.name)
         let country = country(for: query)
@@ -266,7 +271,11 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
             // A numbered family member can be a different channel. Let the country
             // directory try its own identity before the descriptor fallback.
             guard let family = familyCuratedEntry(alternate, entry: entry) else { return nil }
-            if family.acceptsDescriptors, alternate.contains(where: \.isNumber) { return nil }
+            if family.acceptsDescriptors,
+               alternate.contains(where: \.isNumber)
+               || alternate.lowercased().split(separator: " ").contains(where: { numberWords.contains(String($0)) }) {
+                return nil
+            }
             return family
         }
         let words = splitGlued(alternate.split(separator: " ").map(String.init))
@@ -282,6 +291,20 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     }
 
     private static let guardedSingleWordDescriptorKeys: Set<String> = ["super", "movie", "court"]
+
+    /// Recognizes `FUBO PPV SPORTS` slots (`CA: FUBO PPV SPORTS ᵁᴴᴰ ³⁸⁴⁰ᴾ`, `CA: FUBO PPV SPORTS 1..10`)
+    /// before the generic `PPV` event filter drops them.
+    private static func isFuboPPVSports(_ primary: String, query: LiveTVTMDbChannelQuery) -> Bool {
+        guard LiveTVChannelKind.showLoopTitle(name: query.name, groups: query.groups) == nil,
+              let channelCountry = country(for: query), channelCountry == "CA" || channelCountry == "US" else { return false }
+        let words = primary.lowercased().split(separator: " ")
+        guard words.count >= 3, words[0] == "fubo", words[1] == "ppv", words[2] == "sports" else { return false }
+        if words.count == 3 { return true }
+        guard words.count == 4 else { return false }
+        let tail = words[3]
+        if tail.allSatisfy({ $0.isASCII && $0.isNumber }), let slot = Int(tail), (1...999).contains(slot) { return true }
+        return tail == "3840p" || tail == "2160p"
+    }
 
     private static func familyCuratedEntry(_ text: String, entry lookup: (String) -> LiveTVCuratedBrand?) -> LiveTVCuratedBrand? {
         let words = splitGlued(text.split(separator: " ").map(String.init))
@@ -424,7 +447,9 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     /// True when every word is a number, a number word, a place or feed word (up to three words long) or a variant word.
     /// A bare call sign counts only when `allowBareCallSigns` (a four-letter K/W word reads as a place's station).
     static func isVariantTail(_ tokens: [String], allowBareCallSigns: Bool) -> Bool {
-        let folded = tokens.map { token -> String in
+        let folded = tokens.flatMap { token in
+            token.split(whereSeparator: { $0.isWhitespace || $0 == "-" })
+        }.map { token -> String in
             token.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
                 .replacingOccurrences(of: "'", with: "")
                 .trimmingCharacters(in: .punctuationCharacters.union(.symbols).union(.whitespaces))
@@ -628,6 +653,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     /// The channel's country: a `CA|`/`US|` group first, then a `CA EN:` name prefix,
     /// then the declared country. `nil` when none of them is a country code.
     public static func country(for query: LiveTVTMDbChannelQuery) -> String? {
+        if LiveTVMarketAffiliate(query.name) != nil { return "US" }
         let nameCountry = prefixCountry(query.name)
         for group in query.groups {
             let trimmed = group.trimmingCharacters(in: .whitespacesAndNewlines)

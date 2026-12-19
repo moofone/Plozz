@@ -133,7 +133,7 @@ public enum LiveTVCuratedBrands {
         row("ABC NEWS LIVE", qid: "Q2819007", descriptors: true),       // Wikidata Q2819007 "ABC News Live", P154 (PD)
         row("MARQUEE SPORTS NETWORK", qid: "Q65121496", descriptors: true), // Wikidata Q65121496 "Marquee Sports Network", P154 (PD)
         row("COOKING CHANNEL", qid: "Q2711805"),                        // Wikidata Q2711805 "Cooking Channel", P154 (PD)
-        row("NAT GEO WILD", qid: "Q138709", descriptors: true),         // Wikidata Q138709 "Nat Geo Wild", P154 (PD)
+        row("NAT GEO WILD", tmdb: 1043, qid: "Q138709", descriptors: true), // TMDB 1043 + Wikidata Q138709 "Nat Geo Wild", P154 (PD)
         row("DISCOVERY SCIENCE", qid: "Q3602222", descriptors: true),   // Wikidata Q3602222 "Discovery Science", P154 (PD)
         row("SCIENCE CHANNEL", qid: "Q845056"),                         // Wikidata Q845056 "Science Channel", P154 (PD)
         row("DISCOVERY TURBO", qid: "Q5281982"),                        // Wikidata Q5281982 "Discovery Turbo", P154 (PD)
@@ -153,7 +153,7 @@ public enum LiveTVCuratedBrands {
         row("PARAMOUNT+", qid: "Q27903045", descriptors: true),         // Wikidata Q27903045 "Paramount+", P154 (PD)
         row("TENNIS CHANNEL", qid: "Q2747964", descriptors: true),      // Wikidata Q2747964 "Tennis Channel", P154 (PD)
         row("VIAPLAY", qid: "Q18246842", descriptors: true),            // Wikidata Q18246842 "Viaplay", P154 (PD)
-        row("BLOOMBERG", qid: "Q13975", descriptors: true),             // Wikidata Q13975 "Bloomberg Television", P154 (PD)
+        row("BLOOMBERG", tmdb: 666, qid: "Q13975", descriptors: true),  // TMDB 666 + Wikidata Q13975 "Bloomberg Television", P154 (PD)
         row("E!", qid: "Q830215"),                                      // Wikidata Q830215 "E!", P154 (PD); avoids Q3045680 Bravo logo in FR
         // GB verified Wikidata brand families
         row("SKY SPORTS", qid: "Q1340204", descriptors: true, country: "GB"), // Wikidata Q1340204 "Sky Sports", GB, P154 (PD)
@@ -174,6 +174,109 @@ public enum LiveTVCuratedBrands {
         row("RMC SPORT", qid: "Q28494638", descriptors: true, country: "FR"), // Wikidata Q28494638 "RMC Sport", FR, P154 (CC BY-SA 4.0)
         row("RMC ACCESS SPORT", qid: "Q28494638", descriptors: true, country: "FR"), // same
         row("L'EQUIPE", qid: "Q1662140", descriptors: true, country: "FR"), // Wikidata Q1662140 "L'Équipe", FR, P154 (CC BY-SA 4.0)
-        row("CSTAR", qid: "Q1952735", descriptors: true, country: "FR") // Wikidata Q1952735 "CStar", FR, P154 (PD)
+        row("CSTAR", qid: "Q1952735", descriptors: true, country: "FR"), // Wikidata Q1952735 "CStar", FR, P154 (PD)
+        // Canadian domestic (verified 2026-12-17 against TMDB confirmed.json and Wikidata P154 + Commons PD/CC-BY-SA)
+        row("APTN", qid: "Q2821715", country: "CA"),
+        row("BNN", qid: "Q1017576", country: "CA"),
+        row("BUSINESS NEWS NETWORK", qid: "Q1017576", country: "CA"),
+        row("CHCH", qid: "Q2407543", country: "CA"),
+        row("TVO", qid: "Q3512565", country: "CA"),
+        row("MUCH MUSIC", qid: "Q1857828", country: "CA"),
+        row("PRISE 2", qid: "Q3403783", country: "CA"),
+        row("DOCUMENTARY", qid: "Q3005427", country: "CA"),
+        row("TEMOIN", qid: "Q4170565", country: "CA"),
+        row("VRAK TV", qid: "Q641859", country: "CA"),
+        row("CTV WILD", qid: "Q4764866", country: "CA"),
+        row("FAMILY JUNIOR", tmdb: 1847, qid: "Q5282459", country: "CA"),
+        row("CANAL INVESTIGATION", tmdb: 3294, country: "CA"),
+        row("CITY", tmdb: 92, country: "CA"),                           // collapsedKey("CITY TV") == "city" covers both CITY and CITY TV
+        row("NOOVOO", tmdb: 4161, descriptors: true, country: "CA"),
+        row("TMN", tmdb: 1344, descriptors: true, country: "CA"),
+        row("SPORTSN ET", tmdb: 1019, descriptors: true, country: "CA"),
+        row("BBC CANADA", qid: "Q795538", country: "CA"),
+        row("BBC FIRST", qid: "Q5629647", country: "CA"),
+        row("BOOK TV", qid: "Q2910440", country: "CA"),
+        row("SALT LIGHT", qid: "Q3546722", country: "CA"),
+        row("JOYTV", qid: "Q5011244", country: "CA"),
+        row("YES", tmdb: 2707, qid: "Q3003819", country: "CA"),
+        row("CF JC", qid: "Q5010656", country: "CA"),
+        row("THE FIGHT NETWORK", qid: "Q3071623", country: "CA"),
+        row("WFN", qid: "Q28453102", country: "CA"),
+        row("ASSEMBLEE NATIONALE", qid: "Q1492249", country: "CA"),
+        row("LE CANAL DE L ASSEMBLEE", qid: "Q1492249", country: "CA"),
+        row("PLANETE+ CANADA", qid: "Q531982", country: "CA"),
+        row("TIVI 5", qid: "Q28197230", country: "CA"),
+        row("TV ROGERS", qid: "Q374767", descriptors: true, country: "CA"),
+        row("VU!", qid: "Q7943267", descriptors: true, country: "CA"),
+        row("PRIME ASIA", qid: "Q55137543", country: "CA"),
+        row("CBN", qid: "Q5153700", country: "CA"),
+        row("WOWTV", qid: "Q7954110", country: "CA"),
+        row("UNIVISION CANADA", qid: "Q3512228", country: "CA"),
+        row("ZOOM CANADA", qid: "Q4654775", country: "CA"),
+        // ATN & Multicultural (CA, verified 2026-12-17)
+        row("ATN AASTHA", qid: "Q4662749", country: "CA"),
+        row("ATN ABP NEWS", qid: "Q3630156", country: "CA"),
+        row("ATN ARY NEWS", qid: "Q4653979", country: "CA"),
+        row("ATN BANGLA", qid: "Q3350728", country: "CA"),
+        row("ATN COLORS", qid: "Q3595312", descriptors: true, country: "CA"),
+        row("ATN RISHTEY", qid: "Q7336083", country: "CA"),
+        row("ATN DD INDIA", qid: "Q5204743", country: "CA"),
+        row("ATN DD NEWS", qid: "Q349806", country: "CA"),
+        row("ATN IBC TAMIL", qid: "Q12978896", country: "CA"),
+        row("ATN MTV INDIA", qid: "Q756445", country: "CA"),
+        row("ATN NEWS 18", qid: "Q19891764", country: "CA"),
+        row("ATN", qid: "Q2819549", descriptors: true, country: "CA"),
+        row("ARY DIGITAL", qid: "Q717759", country: "CA"),
+        row("ARY QTV", qid: "Q4653987", country: "CA"),
+        row("B4U CANADA", qid: "Q4834437", country: "CA"),
+        row("BENFICA TV", qid: "Q4887579", country: "CA"),
+        row("CCTV4-CHINA CENTRAL TV", qid: "Q923179", country: "CA"),
+        row("CCTV ENTERTAINMENT", qid: "Q207936", country: "CA"),
+        row("CINELATINO", qid: "Q3206411", country: "CA"),
+        row("MEDIASET ITALIA CANADA", qid: "Q368151", country: "CA"),
+        row("MEDIASET TGCOM 24", qid: "Q3875645", country: "CA"),
+        row("MEGA COSMOS", qid: "Q6715335", country: "CA"),
+        row("NDTV 24X7 CANADA", qid: "Q3403060", country: "CA"),
+        row("RAI NEWS 24", qid: "Q125875", country: "CA"),
+        row("SONY AATH", qid: "Q7562421", country: "CA"),
+        row("THE AFRICA CHANNEL", qid: "Q7712777", country: "CA"),
+        row("TVI INTERNATIONAL", qid: "Q3512549", country: "CA"),
+        row("ZEE TAMIL", qid: "Q3532106", country: "CA"),
+        row("TRACE TOCA", qid: "Q17640134"),
+        row("TRACE", qid: "Q2838009", descriptors: true, country: "CA"),
+        // Cross-border US / International (CA, verified 2026-12-17)
+        row("A&E", tmdb: 129, country: "CA"),
+        row("HLN", tmdb: 181, country: "CA"),
+        row("MTV 2", tmdb: 17, qid: "Q3241928", country: "CA"),
+        row("CNN INTERNATIONAL", tmdb: 373, qid: "Q1282786"),
+        row("CNN NEWS", tmdb: 59, country: "CA"),
+        row("CRIME & INVESTIGATION", tmdb: 2392, country: "CA"),
+        row("CMT CANADA", tmdb: 377, country: "CA"),
+        row("DISCOVERY CANADA", tmdb: 64, country: "CA"),
+        row("TLC CANADA", tmdb: 84, country: "CA"),
+        row("NAT GEO", tmdb: 43, country: "CA"),
+        row("NICK", tmdb: 13, country: "CA"),
+        row("E! ENTERTAINMENT", tmdb: 76, qid: "Q830215"),
+        row("BOOMERANG", tmdb: 523, country: "CA"),
+        row("DAYSTAR", tmdb: 659, qid: "Q827000", country: "CA"),
+        row("DIY", tmdb: 625, qid: "Q1982556", country: "CA"),
+        row("FYI", tmdb: 1080, country: "CA"),
+        row("H2", tmdb: 849, country: "CA"),
+        row("GSN", tmdb: 63, qid: "Q3243012", country: "CA"),
+        row("GAME SHOW NETWORK", tmdb: 63, qid: "Q3243012", country: "CA"),
+        row("THE WEATHER CHANNEL", tmdb: 306, qid: "Q2043935", country: "CA"),
+        row("CW", tmdb: 71, country: "CA"),
+        row("KTLA", tmdb: 134, qid: "Q1140873", country: "CA"),
+        row("WGN", qid: "Q426594", country: "CA"),
+        row("WSBK", qid: "Q3564793", country: "CA"),
+        row("NASA", qid: "Q1818552", country: "CA"),
+        row("RUSSIA TODAY", qid: "Q22868", country: "CA"),
+        row("PRESS TV", qid: "Q912429", country: "CA"),
+        row("KTO", qid: "Q539409", country: "CA"),
+        row("CGTN FRANCAIS", tmdb: 6360),
+        row("DISNEY JUNIOR FRANCE", tmdb: 281),
+        row("SPIKE TV / PARAMOUNT", tmdb: 2076),
+        row("FASHION TELEVISION CHANNEL", qid: "Q1330225", country: "CA"),
+        row("FTV CANADA", qid: "Q1330225", country: "CA")
     ]
 }
