@@ -1306,10 +1306,16 @@ public final class LiveTVPrototypeModel {
             return icons.filter { known[$0.key] == nil }.map(\.url).filter { seen.insert($0).inserted }
         }.value
         guard !pending.isEmpty else { return }
-        drawnGuideIconCount = service.drawableGuideIconCount
+        let drawableBefore = service.drawableGuideIconCount
+        drawnGuideIconCount = drawableBefore
         _ = await service.guideIconSizes(for: pending) { [weak self] in
             await self?.noteGuideIconsDrawable(using: service, generation: generation)
         }
+        // The guide's rows draw station marks committed from what each channel drew when they were built, before these icons
+        // were measured: tell them once, as for newly resolved logos, so they are rebuilt with the drawable icons.
+        guard service.drawableGuideIconCount != drawableBefore else { return }
+        service.store.noteDrawableArtworkChanged()
+        NotificationCenter.default.post(name: LiveTVChannelLogoStore.didResolveArtworkChoices, object: service.store)
     }
 
     /// Redraws once a batch of guide icons became drawable, while the rest of a large lineup is still measuring.

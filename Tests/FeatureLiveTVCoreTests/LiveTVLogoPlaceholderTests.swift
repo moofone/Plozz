@@ -57,6 +57,24 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
         XCTAssertNil(model.placeholderScreeningKey(for: lineup()[0]))
     }
 
+    /// The guide's rows draw station marks rebuilt only when the artwork revision moves and `didResolveArtworkChoices` is posted;
+    /// guide icons that became drawable must do both, or every row keeps drawing its name.
+    func testGuideIconsThatBecomeDrawableTellTheGuideRowsOnce() async throws {
+        let service = makeService { _ in .raster(width: 1_000, height: 400) }
+        let before = service.store.artworkChoicesRevision
+        let notified = expectation(forNotification: LiveTVChannelLogoStore.didResolveArtworkChoices, object: service.store)
+        let solo = channel("solo", "CA EN: UNIQUE", guide: "https://cdn.example/unique.png")
+        let model = try await resolvedModel([solo], service: service)
+        await fulfillment(of: [notified], timeout: 5)
+        XCTAssertEqual(model.effectiveLogoURL(for: solo)?.absoluteString, "https://cdn.example/unique.png")
+        XCTAssertGreaterThan(service.store.artworkChoicesRevision, before, "the station marks re-read what each row draws")
+
+        // Nothing newly drawable (a relaunch's second pass over the same icons): no revision change.
+        let settled = service.store.artworkChoicesRevision
+        _ = try await resolvedModel([solo], service: service)
+        XCTAssertEqual(service.store.artworkChoicesRevision, settled)
+    }
+
     func testAChannelWithOnlyAProviderLogoDrawsItsName() async throws {
         let only = channel("p", "CA EN: UNIQUE", provider: "https://cdn.example/provider.png")
         let model = try await resolvedModel([only])

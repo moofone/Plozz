@@ -656,6 +656,13 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         }
     }
 
+    /// Advances ``artworkChoicesRevision`` when what Live TV draws changed without a stored choice changing: guide (XMLTV) icons
+    /// that became drawable once measured. Nothing is stamped or synced; consumers of the revision (the guide's station marks)
+    /// re-read what each channel draws.
+    public func noteDrawableArtworkChanged() {
+        lock.withLock { choicesRevision &+= 1 }
+    }
+
     public func recordIconSizes(_ sizes: [URL: LiveTVLogoSize?]) {
         guard !sizes.isEmpty else { return }
         lock.withLock {
