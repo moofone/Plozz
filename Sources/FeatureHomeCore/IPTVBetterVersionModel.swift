@@ -128,25 +128,23 @@ public final class IPTVBetterVersionModel {
         let item = item, subject = seerrSubject, lookup = lookupAvailability
         let probe = stream == .scanning ? probeStream : nil
         let deadline = deadline
+        // The probe runs in its own task so the deadline can publish `.unknown` at once and
+        // cancel just the probe, without waiting for it to wind down or for Seerr to answer.
+        let probeTask = probe.map { probe in Task { await probe(item) } }
         await withTaskGroup(of: Outcome.self) { group in
             group.addTask { .seerr(await lookup(subject)) }
-            if let probe {
-                // Own child: the deadline cancels the probe immediately, whatever Seerr is doing.
+            if let probeTask {
                 group.addTask {
-                    await withTaskGroup(of: Outcome.self) { race in
-                        race.addTask { .stream(await probe(item)) }
-                        race.addTask {
-                            do { try await Task.sleep(for: deadline) } catch { return .idle }
-                            return .deadline
-                        }
-                        let first = await race.next() ?? .idle
-                        race.cancelAll()
-                        return first
-                    }
+                    .stream(await withTaskCancellationHandler { await probeTask.value } onCancel: { probeTask.cancel() })
+                }
+                group.addTask {
+                    do { try await Task.sleep(for: deadline) } catch { return .idle }
+                    return .deadline
                 }
             }
             for await outcome in group {
                 apply(outcome)
+                if case .deadline = outcome { probeTask?.cancel() }
                 if isRevoked || (stream != .scanning && seerr != .checking) { group.cancelAll() }
             }
         }

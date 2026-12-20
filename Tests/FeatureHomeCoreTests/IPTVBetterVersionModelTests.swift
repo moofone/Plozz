@@ -174,12 +174,29 @@ final class IPTVBetterVersionModelTests: XCTestCase {
         let f = fakes(recorder: recorder, probeGate: Gate(), seerrGate: Gate())
         let model = makeModel(item: movie(), probe: f.probe, lookup: f.lookup, deadline: .milliseconds(50))
         model.start()
-        await waitUntil("probe cancelled by the deadline") { recorder.hasCancelled("probe") }
-        XCTAssertEqual(model.stream, .unknown)
+        await waitUntil("deadline published and probe cancelled") {
+            model.stream == .unknown && recorder.hasCancelled("probe")
+        }
         XCTAssertEqual(model.seerr, .checking)
         XCTAssertFalse(recorder.hasCancelled("seerr"), "Seerr lookup continues independently")
         model.cancel()
         await waitUntil("Seerr cancelled on dismiss") { recorder.hasCancelled("seerr") }
+    }
+
+    func testDeadlinePublishesUnknownEvenWhileTheProbeIgnoresCancellation() async {
+        let release = Gate()
+        let stubbornProbe: IPTVBetterVersionModel.StreamProbe = { _ in
+            // Ignores cancellation, like an engine read that only stops at its own bound.
+            await Task.detached { await release.wait() }.value
+            return nil
+        }
+        let f = fakes(recorder: Recorder(), seerrGate: Gate())
+        let model = makeModel(item: movie(), probe: stubbornProbe, lookup: f.lookup, deadline: .milliseconds(50))
+        model.start()
+        await waitUntil("deadline published without waiting for the probe") { model.stream == .unknown }
+        XCTAssertEqual(model.seerr, .checking)
+        release.open()
+        model.cancel()
     }
 
     func testRequestIsDisabledWhileSeerrIsChecking() async {
