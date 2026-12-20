@@ -106,7 +106,7 @@ public actor LiveTVChannelLogoService {
     private let measureGuideIcon: @Sendable (URL) async -> LiveTVLogoSize?
     /// Measured guide icons, kept for the session; `nil` records an icon that could not be measured.
     private var guideIconSizes: [URL: LiveTVLogoSize?] = [:]
-    /// What the display seam may draw of the guide's XMLTV icons: measured crisp, and not rejected as a placeholder.
+    /// What the display seam may draw of the guide's XMLTV icons: measured sharp in the guide row, and not rejected as a placeholder.
     private nonisolated let guideIconState: GuideIconState
 
     private final class GuideIconState: @unchecked Sendable {
@@ -118,7 +118,7 @@ public actor LiveTVChannelLogoService {
         private let store: LiveTVChannelLogoStore
         init(store: LiveTVChannelLogoStore) { self.store = store }
         func record(_ sizes: [URL: LiveTVLogoSize]) {
-            lock.withLock { for (url, size) in sizes where LiveTVLogoQuality.isCrisp(size, for: .hero) { crisp.insert(url) } }
+            lock.withLock { for (url, size) in sizes where Self.isSharp(size) { crisp.insert(url) } }
         }
         func reject(_ urls: Set<URL>) { lock.withLock { rejected = urls } }
         func isDrawable(_ url: URL) -> Bool {
@@ -126,8 +126,11 @@ public actor LiveTVChannelLogoService {
             if isRejected { return false }
             if known { return true }
             guard case let size?? = store.iconSize(for: url) else { return false }
-            return LiveTVLogoQuality.isCrisp(size, for: .hero)
+            return Self.isSharp(size)
         }
+        /// A guide icon is drawn when it is sharp in the guide row it is chosen for (``LiveTVLogoTarget/guide``): a channel with only
+        /// its guide's icon shows that rather than its name, though the larger channel panel may draw it slightly soft.
+        static func isSharp(_ size: LiveTVLogoSize) -> Bool { LiveTVLogoQuality.isCrisp(size, for: .guide) }
         var count: Int { lock.withLock { crisp.count } }
     }
 

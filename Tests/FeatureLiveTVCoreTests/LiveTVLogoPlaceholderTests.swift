@@ -111,6 +111,21 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
         XCTAssertTrue(measured.urls.isEmpty, "nothing was measured")
     }
 
+    /// A guide icon sharp in the guide row (328 x 104 px) is drawn though it is smaller than the channel panel's box: the channel shows
+    /// its guide's logo rather than its name. One below the row's size is not.
+    func testAGuideIconSharpInTheRowIsDrawnThoughSmallerThanThePanel() {
+        let service = makeService { _ in nil }
+        service.store.recordIconSizes([
+            URL(string: "https://guide.example/row-wide.png")!: .raster(width: 366, height: 125),
+            URL(string: "https://guide.example/row-tall.png")!: .raster(width: 300, height: 226),
+            URL(string: "https://guide.example/under.png")!: .raster(width: 220, height: 73)
+        ])
+        for (id, name) in [("w", "row-wide"), ("t", "row-tall")] {
+            XCTAssertEqual(service.displayedLogoURL(for: channel(id, "CA EN: \(name)", guide: "https://guide.example/\(name).png"))?.lastPathComponent, "\(name).png")
+        }
+        XCTAssertNil(service.displayedLogoURL(for: channel("u", "CA EN: UNDER", guide: "https://guide.example/under.png")))
+    }
+
     func testACrispGuideIconIsDrawnAndASoftOrUnmeasurableOneIsNot() async throws {
         let crisp = channel("a", "CA EN: ALPHA", guide: "https://guide.example/crisp.png")
         let vector = channel("v", "CA EN: VECTOR", guide: "https://guide.example/v.svg")
