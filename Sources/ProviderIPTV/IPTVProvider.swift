@@ -21,6 +21,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     private let artworkSources: @Sendable () -> ArtworkSourceSettings
     /// Finds TMDB ids for movies and series the panel lists without one; nil leaves them unmatched.
     private let titleMatcher: (any CatalogTitleMatching)?
+    /// Reads a VOD item's stream quality on demand (see ``probeStreamQuality(for:)``); nil disables it.
+    private let streamDetailsProber: (any AuthenticatedHTTPStreamDetailsProbing)?
     /// Lineup changes committed but not yet returned in a report (a later step threw), and the last lineup reported.
     private let lineupReceipt = Mutex(LineupReceipt())
 
@@ -34,7 +36,8 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         cacheDirectory: URL? = nil, configuration: URLSessionConfiguration? = nil,
         guideLoader: IPTVGuideLoader? = nil, guideIndex: (any IPTVGuideIndexLoading)? = nil,
         artworkSources: @escaping @Sendable () -> ArtworkSourceSettings = { ArtworkSourceSettingsStore().load() },
-        titleMatcher: (any CatalogTitleMatching)? = nil
+        titleMatcher: (any CatalogTitleMatching)? = nil,
+        streamDetailsProber: (@Sendable (any AuthenticatedHTTPResourceResolving) -> any AuthenticatedHTTPStreamDetailsProbing)? = nil
     ) throws {
         guard context.session.server.provider == .iptv, let local = context.localMediaContext,
               local.accountID == context.accountID else { throw ProviderResolutionError.localMediaContextRequired(.iptv) }
@@ -52,7 +55,9 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 ? .init(accountID: local.accountID, profileID: local.profileID) : nil
         )
         watch = LocalMediaWatchStore(localMediaContext: local, durableStore: durableStore)
-        playback = IPTVPlaybackSessions(client: client, configuration: configuration)
+        let sessions = IPTVPlaybackSessions(client: client, configuration: configuration)
+        playback = sessions
+        self.streamDetailsProber = streamDetailsProber.map { $0(IPTVSessionResolver(sessions: sessions)) }
         LiveTVSourceDiagnostics.shared.record(
             .providerCreated,
             identities: [.account: context.accountID, .catalog: credential.identity.uuidString],
@@ -1132,6 +1137,30 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             }
             return projectingWatchHistory(item)
         }
+    }
+}
+
+/// Resolves a locator registered with this provider's own playback sessions.
+private struct IPTVSessionResolver: AuthenticatedHTTPResourceResolving {
+    let sessions: IPTVPlaybackSessions
+    func resolve(_ locator: AuthenticatedHTTPPlaybackLocator) async throws -> URL {
+        try await sessions.resolve(locator)
+    }
+}
+
+extension IPTVProvider: StreamQualityProbing {
+    /// One header probe of a VOD movie/episode's playback URL, through the same
+    /// session/proxy path Play uses, closed again as soon as the probe returns.
+    /// Called only after an explicit user action (panels often allow 1-2 connections).
+    public func probeStreamQuality(for item: MediaItem) async -> ProbedStreamFacts? {
+        guard let streamDetailsProber, item.kind == .movie || item.kind == .episode,
+              !Task.isCancelled,
+              let record = try? await client.record(item.id, details: true), !record.isLive,
+              let locator = try? await open(item.id, record: record), let sessionID = locator.playSessionID
+        else { return nil }
+        let facts = await streamDetailsProber.probeStreamDetails(locator: locator)
+        await playback.close(sessionID)
+        return facts
     }
 }
 

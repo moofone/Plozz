@@ -312,17 +312,38 @@ arrives during a navigation push, only the toolbar insertion waits for native
 entry to finish. Returning to the same page does not replay the entrance.
 Reduce Motion skips it.
 
-### IPTV "Request in Seerr" button
+### IPTV "Request a better version" button
 
 On tvOS, an IPTV movie or episode (active source kind `.iptv`) shows a round
 Seerr-mark hero button right after Play while Seerr is connected. Play still
-streams the IPTV copy; the button asks Seerr for a proper one. Gating and status
-mapping live in `IPTVSeerrRequestState`. A movie uses its own TMDB id; an
-episode uses its parent series' (fetched from the provider, since an IPTV
-episode's own id names the episode) and follows its season's status.
-Requestable shows the mark and opens the normal request flow (episodes open the
-season chooser); requested shows a clock badge; downloading shows a progress
-ring. Available, unknown-TMDB and failed lookups hide it.
+streams the IPTV copy. Gating and status mapping live in `IPTVSeerrRequestState`.
+A movie uses its own TMDB id; an episode uses its parent series' (fetched from the
+provider, since an IPTV episode's own id names the episode) and follows its
+season's status. Requestable shows the mark; requested shows a clock badge;
+downloading shows a progress ring. Available, unknown-TMDB and failed lookups hide it.
+The label is "Request a better version" in every state.
+
+Pressing the requestable button opens a "Request a better version" sheet
+(`IPTVBetterVersionSheet`, state in `IPTVBetterVersionModel`) instead of requesting.
+Nothing is read before the sheet opens: IPTV panels often allow one or two
+connections. On appear the model runs two lookups concurrently in one task group it
+owns, cancelled on dismissal, an item/source change, or a profile-policy flip:
+
+- **Stream quality.** Item facts that already state a resolution (the Xtream
+  `get_vod_info` streams) are used as they are. Otherwise ONE header probe of the
+  item's playback URL runs through `StreamQualityProbing` (`IPTVProvider` opens its
+  usual playback session, `PlozzigenAuthenticatedHTTPStreamProber.probeStreamDetails`
+  reads the headers, the session closes). A 6 s deadline reads as unknown.
+- **Seerr.** The page's `requestAvailability` lookup, so the sheet shows
+  available, requested or downloading correctly; those hide Request.
+
+`IPTVBetterVersionTarget` mirrors the Radarr/Sonarr profiles: a movie targets 4K with
+lossless/object audio (TrueHD, DTS-HD MA, DTS:X, Atmos), an episode 1080p with 5.1 or
+more channels. Cropped widescreen counts by width. Missing facts are unknown, never
+guessed. Below the target, Request is the default focus; at or above it Close is, and
+Request stays available. Request runs the existing flow after the sheet dismisses
+(a movie's `requestTapped`; an episode's season chooser for its series), re-checking
+the profile policy first. Only Seerr is called; Radarr and Sonarr never are.
 
 ## Inventory failures
 

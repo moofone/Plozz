@@ -1,7 +1,7 @@
 import CoreModels
 import Foundation
 
-/// Gating and status mapping for the round "Request in Seerr" hero button shown
+/// Gating and status mapping for the round "Request a better version" hero button shown
 /// on an IPTV movie or episode.
 ///
 /// IPTV VOD is often low quality; the button asks Seerr to get a proper copy

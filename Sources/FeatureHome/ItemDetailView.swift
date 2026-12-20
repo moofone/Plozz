@@ -55,7 +55,7 @@ public struct ItemDetailView: View {
     /// Whether Seerr is currently connected — gates the discovery Request pill.
     private let seerConnected: Bool
     /// The active profile's live discovery policy. Gates only the IPTV hero's
-    /// "Request in Seerr" button (and its lookup); evaluated at each use so a profile
+    /// "Request a better version" button (and its lookup); evaluated at each use so a profile
     /// change during an async lookup is seen.
     private let allowsIPTVSeerr: @MainActor () -> Bool
     /// One-tap Seerr request for a not-in-library discovery title. Returns a
@@ -136,6 +136,11 @@ public struct ItemDetailView: View {
     /// The parent series of an IPTV episode page, whose TMDB id Seerr needs.
     @State private var iptvParentSeries: MediaItem?
     @State private var showingIPTVSeasonChooser = false
+    /// The open "Request a better version" sheet's model; `nil` when closed.
+    @State private var betterVersionModel: IPTVBetterVersionModel?
+    /// Runs once the sheet has finished dismissing, so the request's own dialogs
+    /// (admin confirmation, season chooser, failure alert) don't race the dismissal.
+    @State private var afterBetterVersionSheet: (() -> Void)?
     /// One-time acknowledgement of the "requests as unrestricted admin" explainer.
     /// Device-wide (shared with any other request surface via this key): once the
     /// user has confirmed an admin request once, we don't nag on every subsequent
@@ -251,7 +256,7 @@ public struct ItemDetailView: View {
                         requestTapped(detail.item, seasons: seasons)
                     },
                     iptvSeerr: { iptvSeerrPresentation(for: $0) },
-                    onIPTVSeerrRequest: { iptvSeerrRequestTapped() },
+                    onIPTVSeerrRequest: { iptvSeerrRequestTapped($0) },
                     onSelectServer: { source in
                         // Switch to the chosen server's copy of this show IN PLACE
                         // (reload its seasons/episodes) rather than pushing a new
@@ -451,6 +456,17 @@ public struct ItemDetailView: View {
         } message: {
             Text("This profile isn’t linked to a Seerr user, so the request is made as the unrestricted admin. Link a user in Settings to track requests per person.")
         }
+        #if os(tvOS)
+        .sheet(isPresented: betterVersionSheetPresented, onDismiss: {
+            let action = afterBetterVersionSheet
+            afterBetterVersionSheet = nil
+            action?()
+        }) {
+            betterVersionSheetContent()
+        }
+        // A different title, source or profile policy ends the sheet's lookups with it.
+        .onChange(of: iptvParentSeriesKey) { closeBetterVersionSheet() }
+        #endif
         .confirmationDialog("Request Seasons", isPresented: $showingIPTVSeasonChooser, titleVisibility: .visible) {
             if let availability = seasonRequestAvailability, let subject = iptvRequestSubject {
                 SeasonRequestMenuContent(
@@ -634,7 +650,7 @@ public struct ItemDetailView: View {
 
     /// The title whose Seerr coverage this page tracks: a library series with a
     /// TMDB id, or the IPTV movie / IPTV episode's series behind the hero's
-    /// "Request in Seerr" button.
+    /// "Request a better version" button.
     private var seasonRequestSubject: MediaItem? {
         guard seerConnected, let item = viewModel.state.value?.item else { return nil }
         if item.kind == .series, item.providerIDs["Tmdb"] != nil { return item }
@@ -683,9 +699,21 @@ public struct ItemDetailView: View {
         )
     }
 
+    /// Opens the "Request a better version" sheet for `item` (the movie, or the episode
+    /// fronted by the hero). Nothing is read until the sheet appears.
+    private func iptvSeerrRequestTapped(_ item: MediaItem) {
+        guard let subject = iptvRequestSubject, let requestAvailabilityRefresh else { return }
+        betterVersionModel = IPTVBetterVersionModel(
+            item: item, seerrSubject: subject,
+            lookupAvailability: requestAvailabilityRefresh,
+            probeStream: viewModel.streamQualityProber,
+            isAllowed: allowsIPTVSeerr
+        )
+    }
+
     /// A movie goes through the ordinary request flow; an episode opens the season
     /// chooser for its series.
-    private func iptvSeerrRequestTapped() {
+    private func performIPTVSeerrRequest() {
         guard let subject = iptvRequestSubject else { return }
         if subject.kind == .movie {
             requestTapped(subject)
@@ -693,6 +721,40 @@ public struct ItemDetailView: View {
             showingIPTVSeasonChooser = true
         }
     }
+
+    private func closeBetterVersionSheet() {
+        betterVersionModel?.cancel()
+        betterVersionModel = nil
+    }
+
+    #if os(tvOS)
+    private var betterVersionSheetPresented: Binding<Bool> {
+        Binding(
+            get: { betterVersionModel != nil },
+            set: { if !$0 { closeBetterVersionSheet() } }
+        )
+    }
+
+    @ViewBuilder
+    private func betterVersionSheetContent() -> some View {
+        if let model = betterVersionModel {
+            IPTVBetterVersionSheet(
+                model: model,
+                onRequest: {
+                    model.submitRequest {
+                        afterBetterVersionSheet = {
+                            // The policy may have flipped while the sheet was dismissing.
+                            guard allowsIPTVSeerr() else { return }
+                            performIPTVSeerrRequest()
+                        }
+                        closeBetterVersionSheet()
+                    }
+                },
+                onClose: { closeBetterVersionSheet() }
+            )
+        }
+    }
+    #endif
 
     private var seasonRequestScopeKey: String {
         guard let item = seasonRequestSubject else { return "disabled" }
@@ -994,7 +1056,7 @@ public struct ItemDetailView: View {
                             ? { seasonRequestRetryToken &+= 1 }
                             : nil,
                         iptvSeerr: usesExternalDetail ? nil : iptvSeerrPresentation(for: detail.item),
-                        onIPTVSeerrRequest: { iptvSeerrRequestTapped() }
+                        onIPTVSeerrRequest: { iptvSeerrRequestTapped($0) }
                     )
                     .environment(\.plozzArtworkSourceReady, viewModel.artworkSourceIsReady)
                     .id(Self.topAnchorID)

@@ -612,6 +612,13 @@ public final class ItemDetailViewModel {
         return series
     }
 
+    /// The active provider's on-demand stream-quality read, or `nil` when it has none.
+    /// Call only after an explicit user action; it opens one connection to the stream.
+    public var streamQualityProber: (@Sendable (MediaItem) async -> ProbedStreamFacts?)? {
+        guard let prober = activeProvider as? any StreamQualityProbing else { return nil }
+        return { await prober.probeStreamQuality(for: $0) }
+    }
+
     /// Numbered seasons owned across every currently-known server copy of this
     /// series. Seerr may be connected to only one library server; reconciling all
     /// Plozz sources prevents offering a season that is already playable elsewhere.
