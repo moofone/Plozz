@@ -19,7 +19,7 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
     private let flag = "https://cdn.example/flags/ca.png"
 
     private func lineup() -> [LiveTVPrototypeChannel] {
-        (1...5).map { channel("f\($0)", "CA EN: STATION \($0) HD", guide: flag) }
+        ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO"].enumerated().map { channel("f\($0.offset + 1)", "CA EN: \($0.element) HD", guide: flag) }
             + [
                 channel("cbc1", "CA EN: CBC CALGARY HD", guide: "https://cdn.example/cbc.png"),
                 channel("cbc2", "CA EN: CBC EDMONTON HD", guide: "https://cdn.example/cbc.png"),
@@ -154,6 +154,36 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
         let two = [channel("a", "ALPHA", guide: "https://x/y.png"), channel("b", "BETA", guide: "https://x/y.png")]
         XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: two).isEmpty)
         XCTAssertEqual(LiveTVLogoPlaceholders.placeholders(in: two + [channel("c", "GAMMA", guide: "https://x/y.png")]).count, 1)
+    }
+
+    /// One brand's other spellings sharing its real logo are one family, not unrelated brands: the logo is kept.
+    func testARealLogoSharedByOneBrandsOtherSpellingsIsKept() {
+        let groups: [[String]] = [
+            ["TV: DISNEY JUNIOR", "US: DISNEY JR WEST HD", "CA: DISNEY JUNIOR FRANCE", "UK: DISNEY JR"],
+            ["AT&T: WILLOW SPORTS", "US: WILLOW CRICKET HD", "CA EN: WILLOW CRICKET CANADA HD"],
+            ["AT&T: AMERICAN HEROES CHANNEL", "US: AMERICA HEROES HD", "CA: AHC"],
+            ["CA: ICI MONTREAL", "CA FR: ICI TELE ESTRIE HD", "CA FR: ICI TELE MAURICIE HD", "CA FR: ICI VANCOUVER"],
+            ["AT&T: FOX (WNYW)", "AT&T: FOX 10 LOCAL PHOENIX", "AT&T: FOX 13 LOCAL SEATTLE", "AT&T: FOX 2 LOCAL DETROIT"],
+            ["TV: CARTOON NETWORK", "PRIME: CARTOON NETWORK", "AT&T: CARTOON NETWORK", "CA EN| CARTOON NETWORK HD"],
+            ["AT&T: THE BOB ROSS CHANNEL", "TV: BOB ROSS CHANNEL"],
+            ["AF: TRACE NAIJA", "MUSIC: TRACE NAIJA", "UGA: TRACE NAIJA"]
+        ]
+        for names in groups {
+            let channels = names.enumerated().map { channel("c\($0.offset)", $0.element, guide: "https://x/shared.png") }
+            XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: channels).isEmpty, names[0])
+        }
+    }
+
+    /// Spellings of one brand do not hide a placeholder: three unrelated brands still make one, whatever else shares it.
+    func testUnrelatedBrandsStillMakeAPlaceholderAmongOneBrandsSpellings() {
+        let names = ["DISNEY JUNIOR", "DISNEY JR", "CNN", "ESPN"]
+        let channels = names.enumerated().map { channel("c\($0.offset)", $0.element, guide: "https://x/flag.png") }
+        XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: Array(channels.prefix(3))).isEmpty, "two families")
+        XCTAssertEqual(LiveTVLogoPlaceholders.placeholders(in: channels).count, 1)
+        for names in [["NEWS ALPHA", "NEWS BRAVO", "NEWS CHARLIE"], ["ABC", "ABCX", "XYZ"]] {
+            let others = names.enumerated().map { channel("s\($0.offset)", $0.element, guide: "https://x/s.png") }
+            XCTAssertEqual(LiveTVLogoPlaceholders.placeholders(in: others).count, 1, "generic words and three-letter stems relate nothing: \(names)")
+        }
     }
 
     func testSourcesAreCountedSeparately() {
