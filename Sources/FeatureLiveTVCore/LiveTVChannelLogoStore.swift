@@ -1,3 +1,4 @@
+import CoreModels
 import Foundation
 import MetadataKit
 
@@ -385,10 +386,9 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
     /// A file beside the store's, for small derived data that is final for a key (see ``LiveTVChannelLogoService/storedRegionalLogoCounts(inputKey:)``).
     func sidecarURL(named name: String) -> URL { fileURL.deletingLastPathComponent().appendingPathComponent(name) }
 
-    /// `Application Support/Plozz/LiveTVLogos/channel-logos.json`.
+    /// `Plozz/LiveTVLogos/channel-logos.json` under ``PlozzLocalStorage`` (Application Support; Caches on tvOS).
     public static func defaultFileURL() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        let base = PlozzLocalStorage.baseDirectory()
         return base.appendingPathComponent("Plozz", isDirectory: true)
             .appendingPathComponent("LiveTVLogos", isDirectory: true)
             .appendingPathComponent("channel-logos.json")
