@@ -48,6 +48,24 @@ final class LiveTVChannelLogoSeamTests: XCTestCase {
         XCTAssertNil(service.displayedLogoURL(for: crisp), "a placeholder icon is never drawn")
     }
 
+    func testGuideIconsBecomeDrawableBatchByBatchNotOnlyAfterTheWholeLineup() async throws {
+        let service = service { url in url.lastPathComponent.hasPrefix("broken") ? nil : .raster(width: 900, height: 300) }
+        let batch = LiveTVChannelLogoService.guideIconBatchSize
+        var urls = try (0..<(batch * 2 + 3)).map { try XCTUnwrap(URL(string: "https://guide.example/\($0).png")) }
+        urls.insert(try XCTUnwrap(URL(string: "https://guide.example/broken.png")), at: 1)
+        let reports = LockedCounts()
+        let sizes = await service.guideIconSizes(for: urls) { reports.append(service.drawableGuideIconCount) }
+        XCTAssertEqual(sizes.count, urls.count - 1)
+        XCTAssertEqual(reports.values, [batch - 1, batch * 2 - 1, batch * 2 + 3], "each measured batch is drawable as it finishes")
+        // A relaunch knows every size: all of them are drawable in the first report, with nothing downloaded again.
+        let relaunched = LiveTVChannelLogoService(
+            store: service.store, directory: service.directory, wikidata: service.wikidata, accessProvider: { .disabled },
+            measureGuideIcon: { _ in XCTFail("measured again"); return nil })
+        let again = LockedCounts()
+        _ = await relaunched.guideIconSizes(for: urls) { again.append(relaunched.drawableGuideIconCount) }
+        XCTAssertEqual(again.values, [batch * 2 + 3])
+    }
+
     func testEventSlotsAndSectionMarkersShareOneClassifier() {
         XCTAssertTrue(LiveTVChannelKind.isEvent(name: "US: UFC 300 PPV EVENT 4", groups: []))
         XCTAssertTrue(LiveTVEventSlotClassifier.isEventSlot(name: "US: UFC 300 PPV EVENT 4", groups: []))
@@ -55,6 +73,13 @@ final class LiveTVChannelLogoSeamTests: XCTestCase {
         XCTAssertNotNil(LiveTVEventSlotClassifier.classify(name: "US: ESPN", groups: ["US|PPV"]))
         XCTAssertFalse(LiveTVChannelKind.isEvent(name: "CA EN: CBC CALGARY HD", groups: ["CA EN"]))
     }
+}
+
+private final class LockedCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Int] = []
+    func append(_ value: Int) { lock.withLock { stored.append(value) } }
+    var values: [Int] { lock.withLock { stored } }
 }
 
 final class LiveTVChannelMeasuredQualityTests: XCTestCase {
