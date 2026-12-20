@@ -107,17 +107,27 @@ public actor LiveTVChannelLogoService {
     /// Measured guide icons, kept for the session; `nil` records an icon that could not be measured.
     private var guideIconSizes: [URL: LiveTVLogoSize?] = [:]
     /// What the display seam may draw of the guide's XMLTV icons: measured crisp, and not rejected as a placeholder.
-    private nonisolated let guideIconState = GuideIconState()
+    private nonisolated let guideIconState: GuideIconState
 
     private final class GuideIconState: @unchecked Sendable {
         private let lock = NSLock()
         private var crisp = Set<URL>()
         private var rejected = Set<URL>()
+        /// Sizes measured in an earlier session: an icon known to be crisp is drawable before anything measures this session, so the
+        /// sync-time artwork writer, which runs before Live TV is opened, draws it too.
+        private let store: LiveTVChannelLogoStore
+        init(store: LiveTVChannelLogoStore) { self.store = store }
         func record(_ sizes: [URL: LiveTVLogoSize]) {
             lock.withLock { for (url, size) in sizes where LiveTVLogoQuality.isCrisp(size, for: .hero) { crisp.insert(url) } }
         }
         func reject(_ urls: Set<URL>) { lock.withLock { rejected = urls } }
-        func isDrawable(_ url: URL) -> Bool { lock.withLock { crisp.contains(url) && !rejected.contains(url) } }
+        func isDrawable(_ url: URL) -> Bool {
+            let (known, isRejected) = lock.withLock { (crisp.contains(url), rejected.contains(url)) }
+            if isRejected { return false }
+            if known { return true }
+            guard case let size?? = store.iconSize(for: url) else { return false }
+            return LiveTVLogoQuality.isCrisp(size, for: .hero)
+        }
         var count: Int { lock.withLock { crisp.count } }
     }
 
@@ -153,6 +163,7 @@ public actor LiveTVChannelLogoService {
         self.measureLogoColour = measureLogoColour
         self.colourState = ColourState(store: store)
         self.measureGuideIcon = measureGuideIcon
+        self.guideIconState = GuideIconState(store: store)
         self.store = store
         self.directory = directory
         self.wikidata = wikidata

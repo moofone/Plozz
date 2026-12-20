@@ -91,6 +91,26 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
         XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: crowd).isEmpty, "provider logos take no part in placeholder screening")
     }
 
+    /// Sizes measured in an earlier session make an icon drawable at once, before anything measures: the sync-time writer plans the
+    /// guide's station marks at launch, before Live TV is opened. A soft or unmeasurable stored size, or a placeholder, still is not.
+    func testAGuideIconMeasuredInAnEarlierSessionIsDrawableBeforeAnythingMeasures() {
+        let measured = MeasuredURLs()
+        let service = makeService { url in measured.add(url); return .raster(width: 1_000, height: 400) }
+        service.store.recordIconSizes([
+            URL(string: "https://guide.example/crisp.png")!: .raster(width: 1_418, height: 1_536),
+            URL(string: "https://guide.example/soft.png")!: .raster(width: 150, height: 50),
+            URL(string: "https://guide.example/broken.png")!: nil
+        ])
+        let crisp = channel("a", "CA EN: ALPHA", guide: "https://guide.example/crisp.png")
+        XCTAssertEqual(service.displayedLogoURL(for: crisp)?.absoluteString, "https://guide.example/crisp.png")
+        XCTAssertNil(service.displayedLogoURL(for: channel("b", "CA EN: BETA", guide: "https://guide.example/soft.png")))
+        XCTAssertNil(service.displayedLogoURL(for: channel("c", "CA EN: GAMMA", guide: "https://guide.example/broken.png")))
+        XCTAssertNil(service.displayedLogoURL(for: channel("d", "CA EN: DELTA", guide: "https://guide.example/never.png")))
+        service.rejectGuideIcons([URL(string: "https://guide.example/crisp.png")!])
+        XCTAssertNil(service.displayedLogoURL(for: crisp), "a placeholder is never drawn")
+        XCTAssertTrue(measured.urls.isEmpty, "nothing was measured")
+    }
+
     func testACrispGuideIconIsDrawnAndASoftOrUnmeasurableOneIsNot() async throws {
         let crisp = channel("a", "CA EN: ALPHA", guide: "https://guide.example/crisp.png")
         let vector = channel("v", "CA EN: VECTOR", guide: "https://guide.example/v.svg")
