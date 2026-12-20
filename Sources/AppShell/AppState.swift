@@ -1733,7 +1733,10 @@ public final class AppState {
         siloCredentials: (any RotatingCredentialStoring)?
     ) -> ProviderRegistry {
         let registry = ProviderRegistry()
-        ManagedProviderRegistry.registerIPTV(into: registry, durableStore: durableLocalStateStore)
+        ManagedProviderRegistry.registerIPTV(
+            into: registry, durableStore: durableLocalStateStore,
+            streamDetailsProber: { PlozzigenAuthenticatedHTTPStreamProber(resolver: $0) }
+        )
         registry.register(.silo) { context in
             guard let siloCredentials else { throw AppError.unauthorized }
             return try SiloProvider(context: context, credentials: siloCredentials)

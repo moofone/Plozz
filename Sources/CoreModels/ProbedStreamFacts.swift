@@ -290,3 +290,17 @@ public extension AuthenticatedHTTPStreamProbing {
 public protocol SupplementalStreamFactsProviding: Sendable {
     func supplementalStreamFacts(for item: MediaItem) async -> ProbedStreamFacts?
 }
+
+/// Reads a managed provider's stream headers for resolution, range and audio
+/// facts (not just the Atmos/HDR10+ confirmations of ``AuthenticatedHTTPStreamProbing``).
+/// Implemented by the engine layer; one bounded header read, never a playback session.
+public protocol AuthenticatedHTTPStreamDetailsProbing: Sendable {
+    func probeStreamDetails(locator: AuthenticatedHTTPPlaybackLocator) async -> ProbedStreamFacts?
+}
+
+/// Optional provider capability: read one item's real stream quality on demand
+/// (a single bounded header probe of its playback URL). Callers invoke it only
+/// after an explicit user action — providers may allow one or two connections.
+public protocol StreamQualityProbing: Sendable {
+    func probeStreamQuality(for item: MediaItem) async -> ProbedStreamFacts?
+}

@@ -27,10 +27,10 @@ struct SeriesDetailView: View {
     let onRefreshRequests: (() -> Void)?
     let isRequestingSeasons: Bool
     let onRequestSeasons: (([Int]) -> Void)?
-    /// The IPTV "Request in Seerr" button for the episode fronted in the hero
+    /// The IPTV "Request a better version" button for the episode fronted in the hero
     /// (see ``IPTVSeerrRequestState``); `nil` hides it.
     let iptvSeerr: ((MediaItem) -> IPTVSeerrRequestState.Presentation?)?
-    let onIPTVSeerrRequest: (() -> Void)?
+    let onIPTVSeerrRequest: ((MediaItem) -> Void)?
     /// Switches this page to another server's copy of the show when the user picks
     /// a different server in the hero's "…" menu. The switch happens IN PLACE
     /// (the view model re-points to the other server and reloads its seasons/
@@ -183,7 +183,7 @@ struct SeriesDetailView: View {
         isRequestingSeasons: Bool = false,
         onRequestSeasons: (([Int]) -> Void)? = nil,
         iptvSeerr: ((MediaItem) -> IPTVSeerrRequestState.Presentation?)? = nil,
-        onIPTVSeerrRequest: (() -> Void)? = nil,
+        onIPTVSeerrRequest: ((MediaItem) -> Void)? = nil,
         onSelectServer: ((MediaSourceRef) -> Void)? = nil,
         onSelectRelated: @escaping (MediaItem) -> Void = { _ in },
         onSelectTag: ((String, MediaItem) -> Void)? = nil,
@@ -522,7 +522,10 @@ struct SeriesDetailView: View {
                             revealBrowser(using: proxy)
                         },
                         iptvSeerr: heroItem.kind == .episode ? iptvSeerr?(heroItem) : nil,
-                        onIPTVSeerrRequest: onIPTVSeerrRequest
+                        // The hero's own item is the series here; the request is for the fronted episode.
+                        onIPTVSeerrRequest: onIPTVSeerrRequest == nil ? nil : { _ in
+                            onIPTVSeerrRequest?(heroItem)
+                        }
                     )
                     // Skips the hero's body when none of its inputs changed. The
                     // page's focus flags (season bar engaged, rail reset token,

@@ -267,11 +267,12 @@ struct DetailHeroView: View, Equatable {
     var isRequestingSeasons: Bool = false
     var onRequestSeasons: (([Int]) -> Void)? = nil
     var onRetrySeasonRequestAvailability: (() -> Void)? = nil
-    /// The round "Request in Seerr" button shown right after Play on an IPTV movie
+    /// The round "Request a better version" button shown right after Play on an IPTV movie
     /// or episode (see ``IPTVSeerrRequestState``). `nil` hides it.
     var iptvSeerr: IPTVSeerrRequestState.Presentation? = nil
-    /// Invoked when the actionable (``IPTVSeerrRequestState/Presentation/request``) button is pressed.
-    var onIPTVSeerrRequest: (() -> Void)? = nil
+    /// Invoked with the hero's item when the actionable (``IPTVSeerrRequestState/Presentation/request``)
+    /// button is pressed; the page opens the "Request a better version" sheet for it.
+    var onIPTVSeerrRequest: ((MediaItem) -> Void)? = nil
 
     /// Local focus state of the Play button, so the inline resume progress bar
     /// can flip its colours to stay visible against the button's focused (white)
@@ -1878,14 +1879,14 @@ struct DetailHeroView: View, Equatable {
         let cta = presentation.heroCTA
         let downloadingProgress: Double? = if case let .downloading(progress) = presentation { progress } else { nil }
         let label: Text = if presentation.isActionable {
-            Text("Request in Seerr")
+            Text("Request a better version")
         } else if let downloadingProgress {
             Text("Downloading \(Int((downloadingProgress * 100).rounded())) percent")
         } else {
             Text(cta.requestStatusTitle)
         }
         Button {
-            if presentation.isActionable { onIPTVSeerrRequest?() }
+            if presentation.isActionable { onIPTVSeerrRequest?(item) }
         } label: {
             ZStack {
                 if let progress = downloadingProgress {
@@ -1913,7 +1914,7 @@ struct DetailHeroView: View, Equatable {
         .focused($heroActionRowFocus, equals: .iptvSeerr)
         .accessibilityIdentifier("detail-hero-iptv-seerr")
         .accessibilityLabel(label)
-        .accessibilityHint(presentation.isActionable ? Text("Asks Seerr to get a higher quality copy") : Text(verbatim: ""))
+        .accessibilityHint(presentation.isActionable ? Text("Compares this stream with your target quality and offers to request a better copy") : Text(verbatim: ""))
     }
 
     /// Visible Watchlist toggle, shown when the resolving provider conforms to

@@ -95,12 +95,16 @@ public enum ManagedProviderRegistry {
         }
     }
 
-    public static func registerIPTV(into registry: ProviderRegistry, durableStore: DurableLocalStateStore?) {
+    public static func registerIPTV(
+        into registry: ProviderRegistry, durableStore: DurableLocalStateStore?,
+        streamDetailsProber: (@Sendable (any AuthenticatedHTTPResourceResolving) -> any AuthenticatedHTTPStreamDetailsProbing)? = nil
+    ) {
         registry.register(.iptv) { context in
             try IPTVProvider(
                 context: context, durableStore: durableStore,
                 guideIndex: IPTVAccountGuideIndex(context: context),
-                titleMatcher: CurrentTMDbTitleMatcher()
+                titleMatcher: CurrentTMDbTitleMatcher(),
+                streamDetailsProber: streamDetailsProber
             )
         }
     }
