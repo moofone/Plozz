@@ -54,10 +54,11 @@ public enum LiveTVSyncArtworkPlanner {
         let enabled = logoService.isTMDbEnabled
         var drafts: [(id: String, sourceID: String, url: URL?, candidate: LiveTVSyncArtworkCandidate?, region: String?, glyph: String?)] = []
         var regionalCounts: [URL: Int] = [:]
+        var splitter = IPTVChannelName.BatchSplitter()
         for source in sources where source.accountID == accountID && source.isEnabled {
             for (index, channel) in channels.enumerated() {
                 if index.isMultiple(of: 500), Task.isCancelled { return [] }
-                let prototype = displayChannel(channel, index: index, source: source, kind: kind)
+                let prototype = displayChannel(channel, index: index, source: source, kind: kind, splitter: &splitter)
                 guard !prototype.isSectionMarker else { continue }
                 let url = logoService.displayedLogoURL(for: prototype, tmdbEnabled: enabled)
                 let candidate = url.map {
@@ -79,13 +80,19 @@ public enum LiveTVSyncArtworkPlanner {
     }
 
     /// The row display builds for a provider channel of `source`, so the plan reads the same logo authority display does.
+    /// An IPTV name is cleaned as the guide catalog cleans it (`IPTVChannelName.split`): logo matches are stored under that name, and a
+    /// tag the split drops, such as the `(R)` of "CA EN: CTV2 LONDON HD(R)", would otherwise give the plan another name and no logo.
     private static func displayChannel(
-        _ channel: ServerLiveTVChannel, index: Int, source: LiveTVServerSource, kind: LiveTVPrototypeSource
+        _ channel: ServerLiveTVChannel, index: Int, source: LiveTVServerSource, kind: LiveTVPrototypeSource,
+        splitter: inout IPTVChannelName.BatchSplitter
     ) -> LiveTVPrototypeChannel {
-        LiveTVPrototypeChannel(
+        let category = channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV")
+        let name = kind == .iptv
+            ? splitter.split(channel.name, groups: channel.groups.isEmpty ? [category] : channel.groups).name : channel.name
+        return LiveTVPrototypeChannel(
             id: LiveTVServerCatalog.channelID(source: source, nativeID: channel.id),
             number: Int(channel.number ?? "") ?? index + 1,
-            name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
+            name: name, category: category,
             symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: kind,
             tagline: "", guideID: channel.guideID, guideName: channel.guideName,
             configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups,
@@ -117,11 +124,12 @@ public enum LiveTVSyncArtworkPlanner {
         let ownSources = sources.filter { $0.accountID == accountID && $0.isEnabled }
         var seen = Set<LiveTVSyncArtworkCandidate>()
         var result: [LiveTVSyncArtworkCandidate] = []
+        var splitter = IPTVChannelName.BatchSplitter()
         for source in ownSources {
             for (index, channel) in channels.enumerated() {
                 if let only = onlyChannelIDs, !only.contains(channel.id) { continue }
                 if index.isMultiple(of: 500), Task.isCancelled { return result }
-                let prototype = displayChannel(channel, index: index, source: source, kind: kind)
+                let prototype = displayChannel(channel, index: index, source: source, kind: kind, splitter: &splitter)
                 guard !prototype.isSectionMarker,
                       let url = logoService.displayedLogoURL(for: prototype, tmdbEnabled: enabled) else { continue }
                 let candidate = LiveTVSyncArtworkCandidate(
