@@ -674,21 +674,80 @@ enum ChannelLogoExtraction {
                 pixels = whitened
             }
         }
+        var readable = readableShare(pixels, silhouette: dark, theme: theme)
+        var silhouette = dark
+        // Last resort before a quality icon becomes the channel's name.
+        if analysis.isQuality, readable < minimumReadableInkShare {
+            let rescued = contrastRescued(analysis.pixels, filled: filled, theme: theme)
+            let rescuedReadable = readableShare(rescued, silhouette: false, theme: theme)
+            if rescuedReadable >= minimumReadableInkShare, let image = makeImage(rescued) {
+                cgImage = image
+                pixels = rescued
+                readable = rescuedReadable
+                silhouette = false
+            }
+        }
         var result = cgImage
         if let trim = trimRect(pixels),
            let cropped = cgImage.cropping(to: CGRect(x: trim.x, y: trim.y, width: trim.width, height: trim.height)) {
             result = cropped
         }
-        let readable = readableShare(pixels, silhouette: dark, theme: theme)
         return Prepared(
             image: UIImage(cgImage: result),
             aspect: Double(result.width) / Double(result.height),
-            isDark: dark,
+            isDark: silhouette,
             isLowQuality: max(result.width, result.height) < lowQualityLongSide,
             readableShare: readable,
             needsTextFallback: !analysis.isQuality || readable < minimumReadableInkShare,
             inkFill: inkFill(pixels)
         )
+    }
+
+    /// The last resort before a quality icon is drawn as the channel's name: ink that misses ``minimumInkContrast`` against the theme's
+    /// row is redrawn in the theme's ink (white on dark, ``lightThemeInk`` on light), and so is each filled shape (a tile or disc with
+    /// a lighter letter), whose letter is knocked out so it keeps showing as the row through the shape. Ink that already reads keeps its
+    /// colour. A black tile wordmark or a mid-blue wordmark beside a colour mark reads this way, as their own reversed artwork does.
+    static func contrastRescued(_ pixels: ChannelLogoPixels, filled: [Bool]?, theme: Theme) -> ChannelLogoPixels {
+        let width = pixels.width, height = pixels.height
+        let row = theme == .dark ? darkRowRGB : lightRowRGB
+        let rowL = relativeLuminance(row.0, row.1, row.2)
+        let ink: (UInt8, UInt8, UInt8) = theme == .dark ? (255, 255, 255) : lightThemeInk
+        var knockedOut = [Bool](repeating: false, count: width * height)
+        if let filled {
+            // Each filled shape's bounding box: what is not the shape inside it is the letter.
+            var visited = [Bool](repeating: false, count: filled.count)
+            var stack: [Int] = []
+            for start in 0..<filled.count where filled[start] && !visited[start] {
+                var minX = width, maxX = 0, minY = height, maxY = 0
+                stack.append(start)
+                visited[start] = true
+                while let i = stack.popLast() {
+                    let x = i % width, y = i / width
+                    minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+                    for n in [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, y > 0 ? i - width : -1, y < height - 1 ? i + width : -1]
+                    where n >= 0 && filled[n] && !visited[n] {
+                        visited[n] = true
+                        stack.append(n)
+                    }
+                }
+                for y in minY...maxY { for x in minX...maxX where !filled[y * width + x] { knockedOut[y * width + x] = true } }
+            }
+        }
+        var bytes = pixels.bytes
+        for i in 0..<(width * height) {
+            let b = i * 4
+            guard bytes[b + 3] > 0 else { continue }
+            if knockedOut[i] {
+                bytes[b] = 0; bytes[b + 1] = 0; bytes[b + 2] = 0; bytes[b + 3] = 0
+                continue
+            }
+            let l = relativeLuminance(Double(bytes[b]), Double(bytes[b + 1]), Double(bytes[b + 2]))
+            let ratio = (max(l, rowL) + 0.05) / (min(l, rowL) + 0.05)
+            if filled?[i] == true || ratio < minimumInkContrast {
+                bytes[b] = ink.0; bytes[b + 1] = ink.1; bytes[b + 2] = ink.2
+            }
+        }
+        return ChannelLogoPixels(width: width, height: height, bytes: bytes) ?? pixels
     }
 
     static let maximumPixelSize = 1_024
