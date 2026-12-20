@@ -103,7 +103,7 @@ public struct IPTVBetterVersionTarget: Equatable, Sendable {
         }
     }
 
-    private static func label(_ range: SourceDynamicRange) -> String {
+    private static func label(_ range: SourceDynamicRange) -> String {  // l10n:content — dynamic-range format names (SDR, HDR10, Dolby Vision), never translated
         switch range {
         case .sdr: "SDR"
         case .hlg: "HLG"
@@ -133,7 +133,7 @@ public struct IPTVBetterVersionTarget: Equatable, Sendable {
         case 2: "2.0"
         case 6: "5.1"
         case 8: "7.1"
-        default: "\(channels) ch"
+        default: "\(channels)ch"
         }
     }
 }
