@@ -968,7 +968,7 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
             matched ? tone.fillOpacity + PrototypeSearchGuideMark.extraFillOpacity
                 : receded ? PrototypeSearchGuideMark.recededFillOpacity : tone.fillOpacity)
         #if os(iOS)
-        let glass = !lit && !UIAccessibility.isReduceTransparencyEnabled
+        let glass = !lit && (!receded || model.plate.isLightTheme) && !UIAccessibility.isReduceTransparencyEnabled
         if backdrop.isHidden == glass { backdrop.isHidden = !glass }
         backgroundColor = glass ? .clear : fill
         if glass {

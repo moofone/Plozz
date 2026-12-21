@@ -41,6 +41,33 @@ final class LiveTVSearchControlsTests: XCTestCase {
         XCTAssertEqual(Set([PrototypeSearchScope.all, .channels, .programs]).count, 3)
     }
 
+    func testHide247RemovesLoopChannelsFromActiveSearchGuide() {
+        let linear = LiveTVPrototypeChannel(
+            id: "linear", number: 1, name: "Comedy HD", category: "Comedy", symbol: "tv", accent: 0, source: .iptv, tagline: "",
+            configuredSourceID: "s")
+        let loop = LiveTVPrototypeChannel(
+            id: "loop", number: 2, name: "24/7: Seinfeld", category: "24/7", symbol: "tv", accent: 0, source: .iptv, tagline: "",
+            configuredSourceID: "s", loopTitle: "Seinfeld")
+        let model = LiveTVPrototypeModel(now: now, channels: [linear, loop])
+        let interval = LiveTVSearchWindow.standard.interval(at: now)
+        let airing = LiveTVPrototypeProgram(
+            id: "p1", channelID: "linear", title: "Seinfeld", subtitle: "",
+            start: now.addingTimeInterval(-60), end: now.addingTimeInterval(1_740))
+
+        model.query = "seinfeld"
+        var guide = LiveTVSearchGuide(programs: [airing], query: "seinfeld", window: .standard, interval: interval, now: now)
+        guide.includesNamedChannels = true
+        guide.namedChannelIDs = model.visibleChannels.map(\.id)
+        model.setSearchGuide(guide)
+
+        XCTAssertEqual(model.guideRowIDs.map(\.channelID), ["linear", "loop"])
+        XCTAssertEqual(model.searchGuideAiringCount, 2)
+
+        model.searchIncludesLoopChannels = false
+        XCTAssertEqual(model.guideRowIDs.map(\.channelID), ["linear"])
+        XCTAssertEqual(model.searchGuideAiringCount, 1)
+    }
+
     private struct NoLoader: LiveTVSourceLoading {
         func loadPlaylist(from url: URL) async throws -> LiveTVPlaylistImport { throw LiveTVSourceImportError.downloadFailed }
         func loadGuide(from url: URL, channels: [LiveTVPrototypeChannel], now: Date) async throws -> LiveTVGuideImport {

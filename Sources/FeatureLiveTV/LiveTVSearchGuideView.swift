@@ -106,10 +106,12 @@ struct PrototypeSearchGuideHeader: View {
             }
             #else
             if showsWindow {
-                windowMenu
+                PrototypeSearchWindowMenu(window: $window)
             }
             #endif
-            summary
+            PrototypeSearchGuideSummary(
+                guide: guide, airingCount: airingCount, subject: subject, window: window, now: now
+            )
                 #if os(tvOS)
                 .font(.system(size: 21))
                 .lineLimit(1)
@@ -124,13 +126,17 @@ struct PrototypeSearchGuideHeader: View {
                 .accessibilityIdentifier("live-tv-search-guide-summary")
         }
     }
+}
 
-    #if os(iOS)
-    /// The time the search covers, as the system menu of choices (a time said in the words that is not one of them is offered too).
-    private var windowMenu: some View {
+#if os(iOS)
+/// The time the search covers, as the system menu of choices (a time said in the words that is not one of them is offered too).
+struct PrototypeSearchWindowMenu: View {
+    @Binding var window: LiveTVSearchWindow
+
+    var body: some View {
         let choices = LiveTVSearchWindow.choices.contains(window)
             ? LiveTVSearchWindow.choices : LiveTVSearchWindow.choices + [window]
-        return Menu {
+        Menu {
             Picker(selection: $window) {
                 ForEach(choices, id: \.self) { Text($0.title).tag($0) }
             } label: {
@@ -149,10 +155,18 @@ struct PrototypeSearchGuideHeader: View {
         .fixedSize()
         .accessibilityIdentifier("live-tv-search-window")
     }
-    #endif
+}
+#endif
 
-    @ViewBuilder
-    private var summary: some View {
+/// What the open search found in `window` ("12 channels air “news” until 8:23 PM"), or nothing until there are words.
+struct PrototypeSearchGuideSummary: View {
+    let guide: LiveTVSearchGuide?
+    var airingCount: Int? = nil
+    let subject: String
+    let window: LiveTVSearchWindow
+    let now: Date
+
+    var body: some View {
         let span = window.interval(at: now)
         if subject.isEmpty {
             EmptyView()

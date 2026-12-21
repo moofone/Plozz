@@ -642,6 +642,7 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             collectionView.isDirectionalLockEnabled = true
             collectionView.alwaysBounceVertical = false
             collectionView.decelerationRate = .normal
+            collectionView.keyboardDismissMode = .onDrag
             #endif
             scroller.scrollView = collectionView
             focusCard.isHidden = true

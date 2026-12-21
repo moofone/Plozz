@@ -390,6 +390,7 @@ public struct LiveTVBrowseCategory: Identifiable, Equatable, Sendable {
 private final class LiveTVSearchGuideState {
     var guide: LiveTVSearchGuide?
     var searchesMyChannels = false
+    var includesLoopChannels = true
 }
 
 @Observable
@@ -2916,10 +2917,13 @@ public final class LiveTVPrototypeModel {
     private let searchGuideState = LiveTVSearchGuideState()
 
     /// Whether the open search lists 24/7 channels (one show all day, `LiveTVPrototypeChannel.loopTitle`): the search's 24/7 menu.
-    /// Not observed: changing it rebuilds the search's rows, which redraws the menu that reads it.
-    @ObservationIgnored public var searchIncludesLoopChannels = true {
-        didSet {
-            guard searchIncludesLoopChannels != oldValue, searchGuide != nil else { return }
+    /// Tracked on `searchGuideState` so toggling it updates the menu even before a query is typed, and rebuilds any open search guide.
+    public var searchIncludesLoopChannels: Bool {
+        get { searchGuideState.includesLoopChannels }
+        set {
+            guard newValue != searchGuideState.includesLoopChannels else { return }
+            searchGuideState.includesLoopChannels = newValue
+            guard searchGuide != nil else { return }
             refreshGuideChannels()
         }
     }

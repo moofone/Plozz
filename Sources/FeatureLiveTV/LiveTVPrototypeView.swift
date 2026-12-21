@@ -134,10 +134,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     #if os(iOS)
     @State private var searchRetainsToolbar = false
     #endif
-    #if os(tvOS)
     @State private var searchScope: PrototypeSearchScope = .all
     /// The time the search guide covers, when the viewer chose one; otherwise the time the words say, or the standard window.
     @State private var searchWindowChoice: LiveTVSearchWindow?
+    #if os(tvOS)
     @State private var searchOpenedFromQuickMenu = false
     #endif
     @State private var searchFocusRequest = 0
@@ -578,9 +578,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                                              leadingReflectionWidth: leadingReflectionWidth,
                                              trailingReflectionWidth: trailingReflectionWidth,
                                              isPreviewVisible: !expanded && layout.heroHeight > 0))
-                    #if os(tvOS)
                     .environment(\.liveTVShowsActivityInHeader, !expanded && !multiview.isEnabled && !isSearching)
-                    #endif
                     .environment(\.playbackReflectionColorScheme, palette.isLight ? .light : .dark)
                     .environment(\.themePalette, ThemePalette.dark)
                     .environment(\.colorScheme, .dark)
@@ -2239,6 +2237,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                 if isSearching {
                     #if os(tvOS)
                     searchScopePicker
+                    #else
+                    mobileSearchHeader
                     #endif
                     searchResults(closeSearch: closeSearch, layout: layout)
                 } else if showsChannelList {
@@ -2392,7 +2392,17 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             focusRestored: {
                 preview.completeGuideFocusRestore($0, focusedChannelID: selectedChannelID)
             },
-            tune: { tune($0.channelID, origin: $0) },
+            tune: { row in
+                #if os(iOS)
+                if multiviewSelection == nil {
+                    let wasSearching = isSearching
+                    leaveSearchForChannel(row.channelID)
+                    tune(row.channelID, origin: wasSearching ? model.guideRow(for: row.channelID) : row)
+                    return
+                }
+                #endif
+                tune(row.channelID, origin: row)
+            },
             details: { sheet = .program($0) }, openControls: openSearch,
             openSources: { sheet = .sources }, openGuideTime: { sheet = .guideTime },
             openToolbar: usesNativeFullscreen && !isSearching && multiviewSelection == nil
@@ -2532,8 +2542,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
     private var previewChannelSelection: ((LiveTVGuideRowID) -> Void)? {
         #if os(iOS)
         { row in
+            let wasSearching = isSearching
             leaveSearchForChannel(row.channelID)
-            tune(row.channelID, origin: row, expandsPlayer: false)
+            tune(row.channelID, origin: wasSearching ? model.guideRow(for: row.channelID) : row, expandsPlayer: false)
         }
         #else
         nil
@@ -2608,6 +2619,78 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             if scope == .channels { model.setSearchGuide(nil) }
         }
     }
+    #endif
+
+    #if os(iOS)
+    /// Scope (All, Channels, Programs), 24/7 loop filter, time window and summary above the iOS search guide, matching tvOS.
+    private var mobileSearchHeader: some View {
+        let hasWords = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
+            Picker(selection: $searchScope) {
+                Text("All").tag(PrototypeSearchScope.all)
+                Text("Channels").tag(PrototypeSearchScope.channels)
+                Text("Programs").tag(PrototypeSearchScope.programs)
+            } label: {
+                Text("Search in")
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("live-tv-search-scope")
+            .onChange(of: searchScope) { _, scope in
+                focusedProgram = nil
+                playback.focus(nil)
+                if scope == .channels { model.setSearchGuide(nil) }
+            }
+            if searchScope != .channels {
+                HStack(spacing: PrototypeLayout.smallGap) {
+                    Menu {
+                        Picker(selection: Binding(
+                            get: { model.searchIncludesLoopChannels },
+                            set: { model.searchIncludesLoopChannels = $0 }
+                        )) {
+                            Text("Include 24/7").tag(true)
+                            Text("Hide 24/7").tag(false)
+                        } label: {
+                            Text("Include 24/7") // An inline picker shows no label; this reuses an existing key.
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Text(model.searchIncludesLoopChannels ? "Include 24/7" : "Hide 24/7")
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .fixedSize()
+                    .accessibilityIdentifier("live-tv-search-loops")
+
+                    PrototypeSearchWindowMenu(window: searchWindow)
+                    Spacer(minLength: 0)
+                }
+                let subject = LiveTVSearchPhrase.subject(of: model.query)
+                if !subject.isEmpty {
+                    PrototypeSearchGuideSummary(
+                        guide: model.searchGuide,
+                        airingCount: model.searchGuideAiringCount,
+                        subject: subject,
+                        window: searchWindow.wrappedValue,
+                        now: model.now
+                    )
+                    .font(.subheadline)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(palette.secondaryText)
+                    .accessibilityIdentifier("live-tv-search-guide-summary")
+                }
+            } else if hasWords {
+                PrototypeSearchSummary(channelCount: model.visibleChannels.count, category: model.category)
+            }
+        }
+        .padding(.top, PrototypeLayout.smallGap)
+        .onChange(of: LiveTVSearchPhrase(model.query).window) { _, _ in
+            // Saying a time in the words ("… tonight") overrides the one picked before.
+            searchWindowChoice = nil
+        }
+    }
+    #endif
 
     /// The time the search guide covers: the viewer's choice, else the time the words say ("smurfs now"), else now and
     /// the next three hours.
@@ -2630,7 +2713,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             searchWindowChoice = nil
         }
     }
-    #endif
 
     #if os(tvOS)
     /// The channel list (`LiveTVGlassChannelList`): the channels the guide would show, Select watching one.
@@ -2646,25 +2728,6 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
 
     @ViewBuilder
     private func searchResults(closeSearch: @escaping () -> Void, layout: PrototypePreviewLayout) -> some View {
-        #if os(iOS)
-        if isInitialCatalogLoading || model.channels.isEmpty {
-            guideBrowser(closeSearch: closeSearch)
-        } else {
-            PrototypeMobileSearchResults(
-                model: model, imports: imports,
-                selectCategory: { category in
-                    guard model.matchingCategories.contains(category) else { return }
-                    showCategory(category)
-                },
-                watch: { channel in
-                    guard model.programmeSearchChannelIDs.contains(channel.id) else { return }
-                    leaveSearchForChannel(channel.id)
-                    tune(channel.id, expandsPlayer: false)
-                },
-                details: { sheet = .program($0) }
-            )
-        }
-        #else
         if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // Nothing to answer yet: no guide until there are words.
             Color.clear
@@ -2672,6 +2735,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             // All and Programs: the guide of channels airing a match; All adds the channels whose name matches. The channel
             // list searches the same way, so a match looks the same whichever way the guide is shown.
             searchGuide(includesNamedChannels: searchScope == .all, closeSearch: closeSearch)
+                #if os(iOS)
+                .padding(.horizontal, -max(0, layout.guideSideBleed))
+                #endif
         } else {
             VStack(alignment: .leading, spacing: PrototypeLayout.smallGap) {
                 if !model.matchingCategories.isEmpty {
@@ -2682,9 +2748,11 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
                     }
                 }
                 guideBrowser(closeSearch: closeSearch)
+                    #if os(iOS)
+                    .padding(.horizontal, -max(0, layout.guideSideBleed))
+                    #endif
             }
         }
-        #endif
     }
 
     private var hidesAppNavigation: Bool {
@@ -4286,9 +4354,9 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             searchFocusRequest &+= 1
             return
         }
-        #if os(tvOS)
         searchScope = .all
         searchWindowChoice = nil
+        #if os(tvOS)
         searchOpenedFromQuickMenu = fromQuickMenu
         // Exclude both native and custom shell navigation before UIKit presents
         // its keyboard and claims focus.
@@ -4337,19 +4405,13 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             return
         }
         model.query = ""
+        model.searchesMyChannels = false
         if let bookmark = searchOrigin {
-            #if os(tvOS)
             if bookmark.favoriteFilterID == nil {
                 model.category = bookmark.category.flatMap { category in
                     model.browsingCategories.contains(where: { $0.name == category }) ? category : nil
                 }
             }
-            #endif
-            #if os(iOS)
-            model.category = bookmark.category.flatMap { category in
-                model.browsingCategories.contains(where: { $0.name == category }) ? category : nil
-            }
-            #endif
             guideOffset = bookmark.guideOffset
             timeAnchor = bookmark.timeAnchor
             timelineOffset = bookmark.timelineOffset
@@ -4392,6 +4454,7 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
         playback.cancelWatch()
         model.setSearchGuide(nil)
         model.query = ""
+        model.searchesMyChannels = false
         // A provider group or Events and a Smart Guide are separate ways to narrow the guide.
         if !keepsFavoriteFilter { model.selectFavoriteFilter(nil) }
         model.category = category
