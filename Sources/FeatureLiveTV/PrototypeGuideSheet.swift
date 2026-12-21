@@ -55,6 +55,8 @@ enum PrototypePlayingGlass {
     /// Touch, Black theme: the resting cell's clear glass is tinted black this much, and its white tone fill scaled by this.
     static let pureBlackCellGlassTintOpacity = 0.35
     static let pureBlackCellFillScale = 0.5
+    /// Touch, Black theme: the resting cell's 1 pt edge, half of `cellRimOpacity` (the clear glass lights its own edge).
+    static let pureBlackCellRimOpacity = 0.04
     /// A resting cell's 1 pt glass edge; the focused white card has none.
     static let cellRimOpacity = 0.08
     static let focusedPlateFillOpacity = 0.2

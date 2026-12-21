@@ -986,7 +986,12 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         // A resting cell's glass edge; the white card has none, nor does a search guide's cell.
         let rimWidth: CGFloat = lit || model.dimsUnmatched ? 0 : 1
         if layer.borderWidth != rimWidth { layer.borderWidth = rimWidth }
-        let rim = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
+        #if os(iOS)
+        let rimOpacity = model.pureBlackTheme ? PrototypePlayingGlass.pureBlackCellRimOpacity : PrototypePlayingGlass.cellRimOpacity
+        #else
+        let rimOpacity = PrototypePlayingGlass.cellRimOpacity
+        #endif
+        let rim = UIColor.white.withAlphaComponent(rimOpacity).cgColor
         if layer.borderColor != rim { layer.borderColor = rim }
         // What has aired of the programme on now: black 10% on the focus card, a white wash at rest (the old UIKit guide's).
         if tone == .onNow && (lit || !receded) {
