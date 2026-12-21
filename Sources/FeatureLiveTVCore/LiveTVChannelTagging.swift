@@ -142,13 +142,16 @@ struct LiveTVChannelTagging {
 
         // Country-scoped regional parsing: each country with a dedicated table (`FR`, `GB`, `DE`, `AT`, `ES`, `NL`, `MX`,
         // `BR`, `AU`, `PL`) runs strictly against its own table; CA/US/untagged channels use the North American table.
+        var namesPlace = false
         if let tableCountry = resolvedCountries.first(where: { LiveTVPlaceNames.countryTables[$0] != nil }) {
             for place in LiveTVChannelRegion.places(for: channel, country: tableCountry) {
+                namesPlace = true
                 if let slot = Self.regionSlot[place] { add([slot]) }
             }
         } else if resolvedCountries.isEmpty || resolvedCountries.contains(where: { $0 == "CA" || $0 == "US" }) {
             let country = resolvedCountries.first { $0 == "CA" || $0 == "US" }
             for place in LiveTVChannelRegion.places(for: channel, country: country) {
+                namesPlace = true
                 if let slot = Self.regionSlot[place] { add([slot]) }
             }
         }
@@ -232,6 +235,23 @@ struct LiveTVChannelTagging {
         }
         if channel.eventSlot != nil || sportsFound || stamps[Self.sports] == stamp { add(Self.sports(of: channel)) }
         if sportsFound { add([Self.sports]) }
+
+        // A network's local station is a general station, though providers file it under News and add "NEWS" to its name
+        // (`CA| NEWS EN` / `CBC WINDSOR NEWS HD`). Its news service and news feeds keep News.
+        if namesPlace, stamps[Self.news] == stamp, Self.isLocalNetworkStation(nameTokens),
+           let index = result.lastIndex(of: Self.news) {
+            result.remove(at: index)
+            stamps[Self.news] = -1
+        }
+    }
+
+    /// Networks whose city-named channels are local stations rather than news channels.
+    private static let localStationNetworks: Set<String> = ["CBC", "CTV", "CTV2"]
+    /// Words that name a network's news service or a news feed (`CTV NEWS CHANNEL`, `CBC NEWS NETWORK`, `CTV NEWS LIVE EVENTS`).
+    private static let newsServiceWords: Set<String> = ["CHANNEL", "NETWORK", "NET", "NEWSNET", "LIVE", "EVENT", "EVENTS", "24/7"]
+
+    private static func isLocalNetworkStation(_ tokens: [String]) -> Bool {
+        tokens.contains { localStationNetworks.contains($0) } && !tokens.contains { newsServiceWords.contains($0) }
     }
 
     // MARK: Country, language
