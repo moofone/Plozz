@@ -1753,6 +1753,11 @@ final class LiveChannelBackPolicyTests: XCTestCase {
         XCTAssertEqual(
             LiveChannelBackPolicy.resolve(controlsVisible: true, hasInteractiveControls: false, phase: .playing), .leave)
     }
+
+    func testGuidePreviewNeverMountsInteractiveTransportControls() {
+        XCTAssertFalse(LiveChannelDisplayPolicy.hasInteractiveControls(isExpanded: false))
+        XCTAssertTrue(LiveChannelDisplayPolicy.hasInteractiveControls(isExpanded: true))
+    }
 }
 
 final class LiveChannelPlaybackFocusPolicyTests: XCTestCase {

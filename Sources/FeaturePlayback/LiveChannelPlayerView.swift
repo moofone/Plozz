@@ -215,7 +215,9 @@ public struct LiveChannelPlayerView: View {
         LiveChannelDisplayPolicy.matchesDisplay(isExpanded: isExpanded, isMultiview: isMultiview)
     }
 
-    private var hasInlineControls: Bool {
+    /// Whether the guide preview can expand to full screen on device rotation.
+    /// The preview fills the screen behind the Liquid Glass guide, so it never renders inline transport controls over video.
+    private var canExpandPreview: Bool {
         #if os(iOS)
         !isExpanded && !isMultiview && onExpandPreview != nil
         #else
@@ -223,7 +225,9 @@ public struct LiveChannelPlayerView: View {
         #endif
     }
 
-    private var hasInteractiveControls: Bool { isExpanded || hasInlineControls }
+    private var hasInteractiveControls: Bool {
+        LiveChannelDisplayPolicy.hasInteractiveControls(isExpanded: isExpanded)
+    }
 
     #if os(iOS)
     private var rotationTarget: LiveChannelRotationTarget? {
@@ -232,7 +236,7 @@ public struct LiveChannelPlayerView: View {
               model.interruption == nil, model.networkBlock == nil, !model.continuesExternally,
               let reportingID, let onExpandPreview, let onReturnToGuide else { return nil }
         return LiveChannelRotationTarget(
-            id: reportingID, canExpand: hasInlineControls && isPreviewVisible,
+            id: reportingID, canExpand: canExpandPreview && isPreviewVisible,
             expand: onExpandPreview, returnToGuide: onReturnToGuide
         )
     }
@@ -433,9 +437,9 @@ public struct LiveChannelPlayerView: View {
 
     private var playerSurface: some View {
         let corner = isCornerPreview && !isExpanded && !isMultiview
-        let ignoredEdges: Edge.Set = hasInlineControls || isMultiview || corner ? [] : .all
+        let ignoredEdges: Edge.Set = isMultiview || corner ? [] : .all
         return ZStack {
-            (hasInlineControls || isMultiview ? Color.clear : Color.black)
+            (canExpandPreview || isMultiview ? Color.clear : Color.black)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.all, edges: ignoredEdges)
 
@@ -447,7 +451,7 @@ public struct LiveChannelPlayerView: View {
                 // Fit only the corner presentation; keep the user's zoom for expansion.
                 let surfaceZoom = corner ? PlayerVideoZoom(mode: .fit) : model.videoZoom.settings
                 let showsRadio = sourceMatches && model.isPlayingAudioOnly && isActive && isAuthorized
-                let showsReflection = hasInlineControls && !reduceTransparency && isActive
+                let showsReflection = canExpandPreview && !reduceTransparency && isActive
                     && scenePhase == .active && !model.continuesExternally
                 #if os(tvOS)
                 let showsAudioGlow = videoCardFocus?.audible == true && sourceMatches && model.hasStartedPlayback
@@ -465,7 +469,7 @@ public struct LiveChannelPlayerView: View {
                         topReflectionHeight: showsReflection ? previewTopReflectionHeight : 0,
                         leadingReflectionWidth: showsReflection ? previewLeadingReflectionWidth : 0,
                         trailingReflectionWidth: showsReflection ? previewTrailingReflectionWidth : 0,
-                        previewCornerRadius: hasInlineControls ? PlozzTheme.Metrics.Radius.content : 0,
+                        previewCornerRadius: 0,
                         reflectionIsActive: sourceMatches && model.hasPresentedFrame
                             && model.interruption == nil && model.networkBlock == nil,
                         ambientMode: isExpanded && !isMultiview && !isCornerPreview && sourceMatches
@@ -509,17 +513,7 @@ public struct LiveChannelPlayerView: View {
                 .ignoresSafeArea(.all, edges: ignoredEdges)
 
                 #if os(iOS)
-                if hasInlineControls {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if controlsVisible { dismissControls() }
-                            else { revealControls() }
-                        }
-                        .accessibilityRepresentation {
-                            if !controlsVisible { Button("Show controls", action: revealControls) }
-                        }
-                } else if isExpanded {
+                if isExpanded {
                     mobileGestureSurface(model: model)
                 }
                 #endif
@@ -563,7 +557,7 @@ public struct LiveChannelPlayerView: View {
                     #endif
 
                     if controlsVisible || touchGestures.skip != nil,
-                       hasInlineControls || !sourceMatches || model.interruption == nil {
+                       !sourceMatches || model.interruption == nil {
                         LiveChannelOverlay(
                             sonos: sonos.session,
                             title: title,
@@ -605,17 +599,17 @@ public struct LiveChannelPlayerView: View {
                             onControlActivity: noteControlNavigation,
                             onDismissControls: dismissControls,
                             onBack: backFromControls,
-                            hasTouchGestureSurface: !hasInlineControls,
+                            hasTouchGestureSurface: true,
                             touchBackgroundTapRevision: touchBackgroundTapRevision,
                             touchTimelineOnly: !controlsVisible,
                             onTouchScrubbingChanged: {
                                 touchScrubbing = $0
                                 if $0 { touchGestures.cancel() }
                             },
-                            onExpandPreview: hasInlineControls ? onExpandPreview : nil,
+                            onExpandPreview: nil,
                             onCollapsePreview: isExpanded && !isMultiview && onExpandPreview != nil
                                 ? dismissPlayer : nil,
-                            previewStatus: sourceMatches ? model.interruption?.title : nil
+                            previewStatus: nil
                         )
                         .opacity(displayTransition.hidesControls ? 0 : 1)
                         .onAppear(perform: focusPlaybackControlIfNeeded)
@@ -842,7 +836,7 @@ public struct LiveChannelPlayerView: View {
 
     private var presentationObservedRoot: some View {
         ZStack {
-            (hasInlineControls || isMultiview ? Color.clear : Color.black)
+            (canExpandPreview || isMultiview ? Color.clear : Color.black)
             if !fullscreenOwnsSurface {
                 playerSurface
                     .transition(.identity)
@@ -888,7 +882,7 @@ public struct LiveChannelPlayerView: View {
             updateDisplayTransition()
         }
         .onChange(of: model?.isPlayingAudioOnly) { _, audioOnly in
-            if audioOnly == true { controlsVisible = true }
+            if audioOnly == true, hasInteractiveControls { controlsVisible = true }
         }
         .onChange(of: model?.sourceDynamicRange) { _, _ in
             updateLiveDisplayMode()
@@ -969,6 +963,7 @@ public struct LiveChannelPlayerView: View {
                 updateSource()
             }
             playbackStartPolicy.resetViewing()
+            controlsVisible = false
             guidePresented = false
             pendingGuideOpen = false
             focusedControl = nil
@@ -3556,4 +3551,8 @@ enum LiveChannelDisplayPolicy {
 
     /// No mode change, so nothing to hide behind a black fade.
     static var fadesDisplayChanges: Bool { false }
+
+    /// Only the full-screen player owns transport controls. In guide preview the video fills the background behind the
+    /// Liquid Glass guide (on both tvOS and iOS) and never mounts an inline transport overlay.
+    static func hasInteractiveControls(isExpanded: Bool) -> Bool { isExpanded }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import FeatureLiveTVCore
 
@@ -138,9 +139,52 @@ final class LiveTVSearchGuideTests: XCTestCase {
         XCTAssertTrue(model.searchGuideProgramIDs(on: "c").isEmpty)
     }
 
-    private func channel(_ id: String, _ number: Int, _ name: String) -> LiveTVPrototypeChannel {
+    @MainActor
+    func testLoopChannelToggleUpdatesSearchGuideAndObservationBeforeAndDuringSearch() {
+        let linear = channel("linear", 1, "Comedy HD")
+        let loop = channel("loop", 2, "24/7: Seinfeld", loopTitle: "Seinfeld")
+        let model = LiveTVPrototypeModel(now: now, channels: [linear, loop])
+
+        // Toggling Hide 24/7 before any query is typed must still trigger Observation so the search menu updates immediately.
+        var observedChange = false
+        withObservationTracking {
+            _ = model.searchIncludesLoopChannels
+        } onChange: {
+            observedChange = true
+        }
+        model.searchIncludesLoopChannels = false
+        XCTAssertTrue(observedChange, "Toggling 24/7 visibility before typing must notify observers.")
+
+        model.query = "seinfeld"
+        let interval = DateInterval(start: now, duration: 3 * 3_600)
+        var guide = LiveTVSearchGuide(
+            programs: [program("p1", channel: "linear", title: "Seinfeld", start: -60)],
+            query: "seinfeld", window: .standard, interval: interval, now: now)
+        guide.includesNamedChannels = true
+        guide.namedChannelIDs = model.visibleChannels.map(\.id)
+        model.setSearchGuide(guide)
+
+        XCTAssertEqual(model.guideRowIDs, [LiveTVGuideRowID(channelID: "linear", section: .airing)])
+        XCTAssertEqual(model.searchGuideAiringCount, 1)
+
+        // Turning Include 24/7 back on rebuilds the active search guide immediately.
+        model.searchIncludesLoopChannels = true
+        XCTAssertEqual(model.guideRowIDs, [
+            LiveTVGuideRowID(channelID: "linear", section: .airing),
+            LiveTVGuideRowID(channelID: "loop", section: .airing),
+        ])
+        XCTAssertEqual(model.searchGuideAiringCount, 2)
+        XCTAssertEqual(model.searchGuideProgramIDs(on: "loop"), [LiveTVPrototypeProgram.loopID(channelID: "loop")])
+
+        // Hiding 24/7 again removes the loop row and drops the airing count.
+        model.searchIncludesLoopChannels = false
+        XCTAssertEqual(model.guideRowIDs, [LiveTVGuideRowID(channelID: "linear", section: .airing)])
+        XCTAssertEqual(model.searchGuideAiringCount, 1)
+    }
+
+    private func channel(_ id: String, _ number: Int, _ name: String, loopTitle: String? = nil) -> LiveTVPrototypeChannel {
         .init(id: id, number: number, name: name, category: "Kids", symbol: "tv", accent: 0, source: .iptv, tagline: "",
-              configuredSourceID: "s")
+              configuredSourceID: "s", loopTitle: loopTitle)
     }
 
     private func program(
