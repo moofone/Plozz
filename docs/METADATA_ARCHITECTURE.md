@@ -102,7 +102,7 @@ Key properties:
 
 | Content | Hero | Poster | Thumbnail (episode) | Logo | Rating |
 |---|---|---|---|---|---|
-| **Anime** | AniList → Kitsu → TMDb proxy | AniList → Kitsu → TMDb proxy | TMDb proxy → TVmaze | TMDb proxy | **AniList** → OMDb |
+| **Anime** | TMDb proxy → AniList → Kitsu | TMDb proxy → AniList → Kitsu | TMDb proxy → TVmaze | TMDb proxy | **AniList** → OMDb |
 | **Movie** | TMDb proxy | TMDb proxy | — | TMDb proxy | OMDb (IMDb/RT/MC) |
 | **TV** | TMDb proxy → TVmaze | TMDb proxy → TVmaze | TMDb proxy → **TVmaze** | TMDb proxy | OMDb |
 | **Music** | Deezer (artist) | Deezer/MB+CAA (album) | — | — | — |
