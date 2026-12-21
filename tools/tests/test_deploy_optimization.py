@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DeploymentOptimizationTests(unittest.TestCase):
-    def run_wrapper(self, name, arguments):
+    def run_wrapper(self, name, arguments, info=None, expected_status=0):
         with tempfile.TemporaryDirectory(prefix="plozz-deploy-flags-") as directory:
             root = Path(directory)
             tools = root / "tools"
@@ -27,6 +27,7 @@ class DeploymentOptimizationTests(unittest.TestCase):
                 "CFBundleVersion": "1",
                 "TMDBBearerToken": "fixture",
                 "TVDBAPIKey": "fixture",
+                **(info or {}),
             }))
             project = root / "Plozz.xcodeproj"
             project.mkdir()
@@ -45,7 +46,7 @@ apple_build_lease_signal_exit() { exit "$1"; }
             (tools / "run-bounded.py").write_text(
                 'import subprocess,sys\nsys.exit(subprocess.call(sys.argv[sys.argv.index("--")+1:]))\n'
             )
-            for helper in ["generate-project.sh", "l10n-prune-stale-products.sh"]:
+            for helper in ["generate-project.sh", "l10n-prune-stale-products.sh", "prepare-frame-ass-engine.sh"]:
                 path = tools / helper
                 path.write_text("#!/bin/bash\nexit 0\n")
                 path.chmod(0o755)
@@ -83,8 +84,9 @@ else:
                 ["/bin/bash", str(tools / name), *arguments],
                 cwd=root, env=environment, text=True, capture_output=True, timeout=15
             )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            return [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual(result.returncode, expected_status, result.stdout + result.stderr)
+            self.last_output = result.stdout + result.stderr
+            return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def test_device_build_settings_and_compiles_are_optimized_by_default(self):
         for wrapper in ["deploy-tv.sh", "deploy-ios.sh"]:
@@ -111,6 +113,20 @@ else:
         for args in self.run_wrapper("deploy-tv.sh", ["--sim-build"]):
             self.assertIn("SWIFT_OPTIMIZATION_LEVEL=-Onone", args)
             self.assertIn("platform=tvOS Simulator,id=fixture-simulator", args)
+
+    def test_apple_tv_build_without_the_tmdb_key_fails(self):
+        self.run_wrapper("deploy-tv.sh", ["--build-only"], info={"TMDBBearerToken": ""}, expected_status=1)
+        self.assertIn("TMDBBearerToken and TMDBProxyBaseURL are empty", self.last_output)
+
+    def test_apple_tv_build_with_a_tmdb_proxy_passes(self):
+        self.run_wrapper("deploy-tv.sh", ["--build-only"], info={"TMDBBearerToken": "", "TMDBProxyBaseURL": "https://proxy.example"})
+
+    def test_keyless_apple_tv_build_blanks_the_tmdb_access(self):
+        commands = self.run_wrapper("deploy-tv.sh", ["--build-only", "--keyless"], info={"TMDBBearerToken": ""})
+        for args in commands:
+            self.assertIn("TMDB_BEARER_TOKEN=", args)
+            self.assertIn("TMDB_PROXY_BASE_URL=", args)
+        self.run_wrapper("deploy-tv.sh", ["--build-only", "--keyless"], expected_status=1)
 
 
 if __name__ == "__main__":

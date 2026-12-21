@@ -21,6 +21,8 @@
 #   tools/deploy-tv.sh --branded=main  # same, with an explicit slug, so any
 #                                      #   branch can update one existing app
 #                                      #   ("Plozz main") and keep its data
+#   tools/deploy-tv.sh --keyless       # build without the TMDb key, to exercise
+#                                      #   the no-key path
 #   PLOZZ_SHOW_FIRST_RUN_RESET=1 tools/deploy-tv.sh
 #                                      # show the Debug first-run reset row
 #
@@ -86,6 +88,10 @@ BRANDED_SLUG=""
 # `ar-XB` additionally mirrors the layout, which is the cheapest way to find
 # hard-coded .leading/.trailing assumptions before Arabic or Hebrew ships.
 PSEUDO=""
+# Plozz ships with the app's TMDb key (TMDB_BEARER_TOKEN, or a TMDB_PROXY_BASE_URL,
+# from the gitignored Config/Secrets.local.xcconfig). Without it the Apple TV build
+# silently loses TMDb artwork and Live TV channel logos; --keyless is the explicit opt-out.
+INCLUDE_METADATA_KEYS=1
 for arg in "$@"; do
   case "$arg" in
     --build-only) BUILD_ONLY=1 ;;
@@ -99,6 +105,7 @@ for arg in "$@"; do
     --branded=*)  BRANDED=1; BRANDED_SLUG="${arg#--branded=}" ;;
     --pseudo)     PSEUDO="en-XA" ;;
     --pseudo-rtl) PSEUDO="ar-XB" ;;
+    --keyless)    INCLUDE_METADATA_KEYS=0 ;;
     -h|--help)    grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown flag: $arg (try --help)"; exit 2 ;;
   esac
@@ -106,6 +113,9 @@ done
 
 if [[ "$SIM_BUILD" == "1" ]]; then OPTIMIZATION_LEVEL="-Onone"; fi
 BUILD_SETTING_OVERRIDES=("SWIFT_OPTIMIZATION_LEVEL=$OPTIMIZATION_LEVEL")
+if [[ "$INCLUDE_METADATA_KEYS" != "1" ]]; then
+  BUILD_SETTING_OVERRIDES+=("TMDB_BEARER_TOKEN=" "TMDB_PROXY_BASE_URL=")
+fi
 # Sign with another team, e.g. an Xcode personal team (pair with --branded: a free
 # team cannot provision the canonical app's iCloud/App Group entitlements).
 if [[ -n "${PLOZZ_DEVELOPMENT_TEAM:-}" ]]; then
@@ -258,11 +268,6 @@ set -o pipefail
 
 echo "✓ Build succeeded."
 
-if [[ "$BUILD_ONLY" == "1" || "$SIM_BUILD" == "1" ]]; then
-  echo "▸ --build-only / --sim-build: stopping before install."
-  exit 0
-fi
-
 # Build settings do not change during the build. Re-running xcodebuild here was
 # the exact silent hang observed after "Build Succeeded"; reuse the path already
 # resolved above. Fall back only if that first lookup returned nothing.
@@ -283,6 +288,26 @@ if [[ -z "${APP_PATH:-}" || ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+
+# Verify the build carries the app's TMDb access, as tools/deploy-ios.sh does. Without
+# it the failure is silent at runtime: TMDb artwork and channel logos never appear.
+TMDB_VALUE="$(/usr/libexec/PlistBuddy -c 'Print :TMDBBearerToken' "$APP_PATH/Info.plist" 2>/dev/null || true)"
+TMDB_PROXY_VALUE="$(/usr/libexec/PlistBuddy -c 'Print :TMDBProxyBaseURL' "$APP_PATH/Info.plist" 2>/dev/null || true)"
+if [[ "$INCLUDE_METADATA_KEYS" == "1" ]]; then
+  if [[ -z "$TMDB_VALUE" && -z "$TMDB_PROXY_VALUE" ]]; then
+    echo "✗ TMDBBearerToken and TMDBProxyBaseURL are empty — TMDb artwork and Live TV logos are off." >&2
+    echo "  Set TMDB_BEARER_TOKEN in Config/Secrets.local.xcconfig (linked from ~/.config/plozz/), or pass --keyless." >&2
+    exit 1
+  fi
+elif [[ -n "$TMDB_VALUE" || -n "$TMDB_PROXY_VALUE" ]]; then
+  echo "✗ Expected a --keyless build, but the TMDb access is populated." >&2
+  exit 1
+fi
+
+if [[ "$BUILD_ONLY" == "1" || "$SIM_BUILD" == "1" ]]; then
+  echo "▸ --build-only / --sim-build: stopping before install."
+  exit 0
+fi
 
 # --- Work around the Xcode swift-testing overlay duplicate-id install bug -----
 # Xcode can embed the swift-testing overlay frameworks in Debug, and two of them
