@@ -461,8 +461,9 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             if icons.count == channels.count { break }
             try Task.checkCancellation()
             do {
+                // Matched as this guide's listings are (`extraGuideProgrammes`), so a row's icon is the station whose listings it shows.
                 let found = try await guideIndex.cachedGuideIcons(
-                    url: url, channels: channels, trustsGuideIDs: false
+                    url: url, channels: channels, trustsGuideIDs: true
                 )
                 try Task.checkCancellation()
                 for (id, icon) in found where icons[id] == nil {

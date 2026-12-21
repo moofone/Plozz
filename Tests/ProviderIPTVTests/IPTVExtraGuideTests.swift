@@ -344,7 +344,7 @@ final class IPTVExtraGuideTests: XCTestCase {
 
         let calls = await index.iconCalls
         XCTAssertEqual(calls.map(\.url), [extra, second], "Only explicit extraGuideURLs are queried, never primary")
-        XCTAssertEqual(calls.map(\.trustsGuideIDs), [false, false])
+        XCTAssertEqual(calls.map(\.trustsGuideIDs), [true, true], "matched as the extra guide's listings are")
         XCTAssertEqual(calls.map(\.channelIDs), [channels.map(\.id), channels.map(\.id)])
         let restored = try await provider.cachedLiveTVCatalog()
         XCTAssertEqual(restored?.channels.map(\.guideLogoURL), channels.map(\.guideLogoURL))

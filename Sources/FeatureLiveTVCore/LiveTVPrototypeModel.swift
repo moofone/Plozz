@@ -904,6 +904,8 @@ public final class LiveTVPrototypeModel {
     @ObservationIgnored private let logoService: LiveTVChannelLogoService?
     @ObservationIgnored private var logoTask: Task<Void, Never>?
     @ObservationIgnored private var didEmitLogoSeamSummary = false
+    /// Drawable guide icons when the logos last redrew, so each measured batch redraws once.
+    @ObservationIgnored private var drawnGuideIconCount = 0
     /// Whether the lineup logos were last resolved for is a complete one (not cached rows, which only read stored results).
     @ObservationIgnored private var logoLineupIsComplete = false
     @ObservationIgnored private(set) var isResolvingLogos = false
@@ -1286,6 +1288,10 @@ public final class LiveTVPrototypeModel {
             }
             let iconURLs = Set(plan.guideIcons.map(\.url))
             logoService.noteCompleteLineup(channelIDsBySource: plan.channelIDsBySource, iconURLs: iconURLs)
+            // The user's guide icons need no lookup: measure them alongside the TMDB/Wikidata pass, which can take a long time
+            // for a large lineup, instead of after it. Before, no guide icon could draw until every channel had been looked up.
+            async let guideIconsMeasured: Void = { await self?.measureGuideIcons(
+                of: plan.guideIcons, using: logoService, generation: generation) }()
             if !plan.pending.isEmpty {
                 await logoService.resolve(plan.pending) { urls in
                     await self?.applyLogos(urls, generation: generation)
@@ -1298,7 +1304,7 @@ public final class LiveTVPrototypeModel {
                     NotificationCenter.default.post(name: LiveTVChannelLogoStore.didResolveArtworkChoices, object: logoService.store)
                 }
             }
-            await self?.measureGuideIcons(of: plan.guideIcons, using: logoService, generation: generation)
+            await guideIconsMeasured
             logoService.store.requestWrite()
             #if DEBUG
             if await self?.didEmitLogoSeamSummary == false {
@@ -1357,8 +1363,22 @@ public final class LiveTVPrototypeModel {
         }.value
         guard !pending.isEmpty else { return }
         let drawableBefore = service.drawableGuideIconCount
-        _ = await service.guideIconSizes(for: pending)
-        guard generation == logoGeneration, !Task.isCancelled, service.drawableGuideIconCount != drawableBefore else { return }
+        drawnGuideIconCount = drawableBefore
+        _ = await service.guideIconSizes(for: pending) { [weak self] in
+            await self?.noteGuideIconsDrawable(using: service, generation: generation)
+        }
+        // The guide's rows draw station marks committed from what each channel drew when they were built, before these icons
+        // were measured: tell them once, as for newly resolved logos, so they are rebuilt with the drawable icons.
+        guard service.drawableGuideIconCount != drawableBefore else { return }
+        service.store.noteDrawableArtworkChanged()
+        NotificationCenter.default.post(name: LiveTVChannelLogoStore.didResolveArtworkChoices, object: service.store)
+    }
+
+    /// Redraws once a batch of guide icons became drawable, while the rest of a large lineup is still measuring.
+    private func noteGuideIconsDrawable(using service: LiveTVChannelLogoService, generation: Int) {
+        let count = service.drawableGuideIconCount
+        guard generation == logoGeneration, !Task.isCancelled, count != drawnGuideIconCount else { return }
+        drawnGuideIconCount = count
         logoState.revision &+= 1
     }
 

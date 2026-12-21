@@ -1,4 +1,5 @@
 import CryptoKit
+import CoreModels
 import Foundation
 import ImageIO
 
@@ -44,10 +45,9 @@ public actor LiveTVLogoImageStore {
         self.now = now
     }
 
-    /// `Application Support/Plozz/LiveTVLogoImages`.
+    /// `Plozz/LiveTVLogoImages` under ``PlozzLocalStorage`` (Application Support; Caches on tvOS).
     public static func defaultDirectory() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        let base = PlozzLocalStorage.baseDirectory()
         return base.appendingPathComponent("Plozz", isDirectory: true)
             .appendingPathComponent("LiveTVLogoImages", isDirectory: true)
     }
