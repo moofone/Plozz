@@ -1,5 +1,8 @@
 import Foundation
 
+/// Already validated listings for this request, not a declaration of complete or empty coverage.
+public typealias ServerLiveTVGuidePreview = @Sendable ([ServerLiveTVProgramme]) async throws -> Void
+
 /// Optional capability of an authenticated media provider. Discovery never
 /// opens a tuner; playback is a separate, explicitly owned operation.
 public protocol ServerLiveTVProviding: Sendable {
@@ -8,6 +11,8 @@ public protocol ServerLiveTVProviding: Sendable {
     /// Read an already committed lineup without authentication, refresh, guide requests, or tuning.
     func cachedLiveTVCatalog() async throws -> ServerLiveTVCatalogSnapshot?
     func liveTVAvailability() async throws -> ServerLiveTVAvailability
+    /// Return the lineup when checking availability already required fetching it.
+    func discoverLiveTV(forceRefresh: Bool) async throws -> ServerLiveTVDiscovery
     /// Explicit source refreshes must not reuse an adapter's still-fresh channel catalog.
     func refreshLiveTVAvailability() async throws -> ServerLiveTVAvailability
     /// Complete already-started startup guide discovery after publishing saved channels.
@@ -21,6 +26,9 @@ public protocol ServerLiveTVProviding: Sendable {
         channelIDs: [String],
         from: Date,
         to: Date
+    ) async throws -> [ServerLiveTVProgramme]
+    func liveTVGuide(
+        channelIDs: [String], from: Date, to: Date, onPreview: ServerLiveTVGuidePreview?
     ) async throws -> [ServerLiveTVProgramme]
     /// Reads already-saved local guide listings for `channelIDs` in `[from, to)` without
     /// network requests or background refresh locks. Returns `nil` when no saved index exists.
@@ -52,6 +60,7 @@ public protocol ServerLiveTVProviding: Sendable {
     /// The same for the user-added extra guides, all in one list. Nil when the provider has none or none is saved.
     func liveTVExtraGuideSnapshotRecords(from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]?
     func openLiveTVChannel(id: String) async throws -> any LiveTVStreamLease
+    func openLiveTVReplay(id: String, start: Date, end: Date) async throws -> any LiveTVStreamLease
     /// Optional non-blocking warmup called when Live TV preloads or becomes active so providers
     /// can probe backup portals, pre-authenticate, and warm their pooled playback HTTP connection
     /// before the first tune. Must never open a media stream or consume a provider stream slot.
@@ -117,6 +126,17 @@ public struct LiveTVEPGProbeResult: Sendable, Equatable {
 }
 
 public extension ServerLiveTVProviding {
+    func discoverLiveTV(forceRefresh: Bool) async throws -> ServerLiveTVDiscovery {
+        let availability = try await forceRefresh ? refreshLiveTVAvailability() : liveTVAvailability()
+        return ServerLiveTVDiscovery(availability)
+    }
+
+    func liveTVGuide(
+        channelIDs: [String], from: Date, to: Date, onPreview: ServerLiveTVGuidePreview?
+    ) async throws -> [ServerLiveTVProgramme] {
+        try await liveTVGuide(channelIDs: channelIDs, from: from, to: to)
+    }
+
     var usesPerChannelLiveTVGuide: Bool { false }
     func cachedLiveTVCatalog() async throws -> ServerLiveTVCatalogSnapshot? { nil }
     func cachedLiveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme]? { nil }
@@ -143,6 +163,10 @@ public extension ServerLiveTVProviding {
     }
 
     func warmLiveTVConnection() async {}
+
+    func openLiveTVReplay(id: String, start: Date, end: Date) async throws -> any LiveTVStreamLease {
+        throw ServerLiveTVError.unsupportedPlaybackMode
+    }
 
     var supportsLiveTVChannelScanning: Bool { false }
     var maxConcurrentLiveTVChannelProbes: Int { 1 }
@@ -205,6 +229,22 @@ public struct ServerLiveTVCatalogSnapshot: Sendable {
     }
 }
 
+public struct ServerLiveTVDiscovery: Sendable {
+    public let availability: ServerLiveTVAvailability
+    /// Nil means the provider checked availability without reading the lineup.
+    public let channels: [ServerLiveTVChannel]?
+
+    public init(_ availability: ServerLiveTVAvailability, channels: [ServerLiveTVChannel]? = nil) {
+        self.availability = availability
+        self.channels = channels
+    }
+
+    public func lineup(from provider: any ServerLiveTVProviding) async throws -> [ServerLiveTVChannel] {
+        if let channels { return channels }
+        return try await provider.liveTVChannels()
+    }
+}
+
 public struct ServerLiveTVAvailability: Equatable, Sendable {
     public enum Status: String, Sendable {
         case available
@@ -243,6 +283,7 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
     public let isRadio: Bool
     public let groups: [String]
     public let currentProgramme: ServerLiveTVProgramme?
+    public let replayAvailability: LiveTVReplayAvailability?
     /// The provider's own guide identity (`epg_channel_id` / `tvg-id`), name and country, when it sends them.
     public let guideID: String?
     public let guideName: String?
@@ -258,6 +299,7 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
         isRadio: Bool = false,
         groups: [String] = [],
         currentProgramme: ServerLiveTVProgramme? = nil,
+        replayAvailability: LiveTVReplayAvailability? = nil,
         guideID: String? = nil,
         guideName: String? = nil,
         guideCountry: String? = nil,
@@ -274,6 +316,7 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
         self.isRadio = isRadio
         self.groups = groups
         self.currentProgramme = currentProgramme
+        self.replayAvailability = replayAvailability
     }
 }
 

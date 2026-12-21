@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreGraphics
 import FeatureLiveTVCore
 import Foundation
@@ -59,3 +60,4 @@ enum LiveTVGlassLineupText {
         ]
     }
 }
+#endif

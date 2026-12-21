@@ -1889,7 +1889,8 @@ actor IPTVClient: ApplicationStorageParticipant {
     }
 
     private func sanitizedArtwork(_ record: IPTVRecord) -> IPTVRecord {
-        guard record.item.posterURL != nil || record.item.seriesPosterURL != nil || record.item.backdropURL != nil else {
+        guard record.item.posterURL != nil || record.item.seriesPosterURL != nil ||
+              record.item.backdropURL != nil || record.item.fallbackArtworkURL != nil else {
             return record
         }
         let secrets = artworkSecrets + IPTVRedirectPolicy.protectedValues(
@@ -1904,6 +1905,7 @@ actor IPTVClient: ApplicationStorageParticipant {
         result.item.posterURL = publicURL(result.item.posterURL)
         result.item.seriesPosterURL = publicURL(result.item.seriesPosterURL)
         result.item.backdropURL = publicURL(result.item.backdropURL)
+        result.item.fallbackArtworkURL = publicURL(result.item.fallbackArtworkURL)
         return result
     }
 

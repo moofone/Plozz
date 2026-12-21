@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -825,3 +826,4 @@ extension PrototypePreviewLayout {
         max(0, contentFrame.maxX - (bounds.maxX - glassHeroScreenMaxXInset))
     }
 }
+#endif

@@ -1461,8 +1461,9 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         XCTAssertFalse(section("general", in: app).exists)
         XCTAssertEqual(section("customizeHome", in: app).label, "Customize Home")
         XCTAssertFalse(app.buttons["settings-page-theme"].exists)
-        let profileRows = ["playback", "subtitles", "trailersAndMusic", "liveTV", "myLibraries", "appearance",
-                           "customizeHome", "screensNavigation", "integrations", "language"].map { section($0, in: app) }
+        let profileRows = ["playback", "subtitles", "trailersAndMusic", "liveTV", "appearance",
+                           "customizeHome", "screensNavigation", "language", "myLibraries", "integrations", "seerr"]
+            .map { section($0, in: app) }
         XCTAssertTrue(profileRows.allSatisfy(\.exists), app.debugDescription)
         let positions = profileRows.map(\.frame.minY)
         XCTAssertEqual(positions, positions.sorted())
@@ -1471,8 +1472,8 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
         XCTAssertTrue(section("subtitles", in: app).isSelected, app.debugDescription)
 
         for (index, name) in [
-            "subtitles", "trailersAndMusic", "liveTV", "myLibraries", "appearance", "customizeHome", "screensNavigation", "integrations",
-            "servers", "profile", "parentalPIN", "seerr", "syncSetup", "metadata", "help"
+            "subtitles", "trailersAndMusic", "liveTV", "appearance", "customizeHome", "screensNavigation",
+            "myLibraries", "integrations", "seerr", "profile", "topShelf", "parentalPIN", "syncSetup", "metadata", "help"
         ].enumerated() {
             let target = section(name, in: app)
             XCTAssertTrue(target.exists, "Missing Settings section: \(name)")
@@ -2226,11 +2227,11 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
                     predicate: NSPredicate { _, _ in !app.buttons["1"].exists }, object: nil
                 )
                 XCTAssertEqual(XCTWaiter.wait(for: [unlocked], timeout: 5), .completed, app.debugDescription)
-                XCTAssertTrue(app.buttons["settings-category-back"].exists, "Unlock must stay in the category.")
+                XCTAssertTrue(app.buttons["sources-back"].waitForExistence(timeout: 5), "Unlock must stay in Sources.")
                 XCTAssertFalse(section("myLibraries", in: app).exists)
                 capture("kids-unlocked", in: app)
             } else {
-                XCTAssertTrue(app.buttons["settings-category-back"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["sources-back"].waitForExistence(timeout: 5))
             }
             XCTAssertFalse(section("metadata", in: app).exists)
             XCTAssertFalse(section("servers", in: app).exists)
@@ -3762,6 +3763,16 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
             try focus(declineDiagnostics, in: app)
             XCUIRemote.shared.press(.select)
         }
+        let skipSync = app.buttons["icloud-onboarding-decline"]
+        if skipSync.exists {
+            try focus(skipSync, in: app)
+            XCUIRemote.shared.press(.select)
+            // First-run setup enters the primary profile without the roster.
+            if profile != "Alex" {
+                XCTAssertTrue(skipSync.waitForNonExistence(timeout: 5))
+                app.launch()
+            }
+        }
         if app.buttons["Looks good"].waitForExistence(timeout: 2) {
             try focus(app.buttons["Looks good"], in: app)
             XCUIRemote.shared.press(.select)
@@ -3884,10 +3895,16 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
     private func enterAndReturn(_ route: String, in app: XCUIApplication, usingRight: Bool = false) throws {
         let selected = section(route, in: app)
         let other = section(route == "playback" ? "subtitles" : "playback", in: app)
+        let backID = switch route {
+        case "liveTV": "live-tv-settings-back"
+        case "myLibraries": "sources-back"
+        default: "settings-category-back"
+        }
+        let back = pageBack(backID, in: app)
         XCUIRemote.shared.press(usingRight ? .right : .select)
         let arrived = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
-                !selected.exists && !other.exists && app.buttons["settings-category-back"].exists
+                !selected.exists && !other.exists && back.exists
             },
             object: nil
         )
@@ -3900,7 +3917,7 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
             capture("appearance-options", in: app)
         }
         if usingRight {
-            try focus(app.buttons["settings-category-back"], in: app)
+            try focus(back, in: app)
             XCUIRemote.shared.press(.select)
         } else {
             XCUIRemote.shared.press(.menu)
@@ -3939,7 +3956,7 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
             scroll.isEnabled && scroll.buttons.allElementsBoundByIndex.contains {
                 $0.isEnabled && ($0.identifier.hasPrefix("settings-section-")
                     || ["settings-category-back", "settings-workspace-back",
-                        "live-tv-settings-back", "view-customization-back"].contains($0.identifier))
+                        "live-tv-settings-back", "sources-back", "view-customization-back"].contains($0.identifier))
             }
         }
         guard let scroll else {
@@ -3992,6 +4009,7 @@ final class SettingsWorkspaceRemoteTests: XCTestCase {
             let playback = section("playback", in: app)
             let fullWidthSettings = pageBack("settings-category-back", in: app).exists
                 || pageBack(in: app).exists || pageBack("live-tv-settings-back", in: app).exists
+                || pageBack("sources-back", in: app).exists
                 || app.navigationBars["Customize Home"].exists
             let sameDetail = fullWidthSettings
                 || (playback.exists && from.minX > playback.frame.maxX && to.minX > playback.frame.maxX)

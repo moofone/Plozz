@@ -204,6 +204,11 @@ public enum HomeContentPageLoader {
             return shelves
         }
 
+        /// A combined feed may have returned a usable subset while an owner was offline.
+        package func invalidateSnapshots(_ kinds: Set<HomeGlobalRow>) {
+            for kind in kinds { snapshots[kind] = nil }
+        }
+
         private func snapshot(_ kind: HomeGlobalRow) async throws -> [MediaItem] {
             if let items = snapshots[kind] { return items }
             let items = kind == .recentlyAdded && expandsRecentlyAdded
@@ -358,7 +363,7 @@ public enum HomeContentPageLoader {
                 accountID: account.account.id, startIndex: start, limit: limit, trackerExclusions: excluded,
                 traversal: trackerFeeds[account.account.id] ?? TrackerHistoryFeed(provider: provider, accountID: account.account.id)
             )
-        case .home, .mdbList:
+        case .home, .mdbList, .publicMDBList:
             throw AppError.invalidResponse
         }
         return try await admit(page, source: source, start: start, account: account, visibility: visibility)

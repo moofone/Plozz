@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -212,3 +213,4 @@ struct LiveTVChannelSettingsPage: View {
         else if !shown, !hidden, let row = model.channel(id: channelID) { failed = !model.hideChannel(row) }
     }
 }
+#endif

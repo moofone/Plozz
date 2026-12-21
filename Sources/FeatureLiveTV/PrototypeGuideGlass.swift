@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import CoreModels
 import FeatureLiveTVCore
@@ -794,4 +795,5 @@ private struct PrototypeGuideHold: ViewModifier {
             })
     }
 }
+#endif
 #endif

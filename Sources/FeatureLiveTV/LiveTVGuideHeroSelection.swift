@@ -1,3 +1,4 @@
+#if os(tvOS)
 import FeatureLiveTVCore
 import SwiftUI
 
@@ -48,3 +49,4 @@ struct LiveTVGuideHeroSlot<Content: View>: View {
         content()
     }
 }
+#endif

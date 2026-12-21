@@ -4,15 +4,25 @@ import Foundation
 
 extension LiveTVPrototypeImportModel {
     public func restoreCachedServerCatalogs(into model: LiveTVPrototypeModel) async {
-        await restoreCachedServerCatalogs(into: model, replacingPreviewOnly: false)
+        _ = await restoreCachedServerCatalogs(into: model, replacingPreviewOnly: false, replacing: nil)
     }
 
     func restoreCachedServerCatalogs(into model: LiveTVPrototypeModel, replacingPreviewOnly: Bool) async {
+        _ = await restoreCachedServerCatalogs(into: model, replacingPreviewOnly: replacingPreviewOnly, replacing: nil)
+    }
+
+    /// Accept an already fetched lineup through the same authorization and budget
+    /// checks as a local restore, without starting another discovery or guide load.
+    package func restoreCachedServerCatalogs(
+        into model: LiveTVPrototypeModel,
+        replacingPreviewOnly: Bool = false,
+        replacing replacement: (source: LiveTVServerSource, authorizationID: String, snapshot: ServerLiveTVCatalogSnapshot)?
+    ) async -> Bool {
         let request = serverRevision
         for source in configuration.servers where source.isEnabled {
+            if let replacement, replacement.source != source { continue }
             guard request == serverRevision, !Task.isCancelled,
-                  ensureCatalogAuthorization(into: model) else { return }
-            let sourceRevision = serverSourceRevisions[source.id, default: 0]
+                  ensureCatalogAuthorization(into: model) else { return false }
             guard let context = authorizedContext(for: source) else {
                 discardUnauthorizedSource(source.id, into: model)
                 continue
@@ -21,11 +31,22 @@ extension LiveTVPrototypeImportModel {
                 guard context.kind == .iptv, cachedServerCatalogs[source.id]?.isProvisional == true else { continue }
             }
             if serverSources.first(where: { $0.id == source.id })?.phase == .loading { continue }
-            if let cached = cachedServerCatalogs[source.id], !cached.isProvisional,
+            if let replacement {
+                guard replacement.authorizationID == context.authorizationID else { return false }
+                serverSourceRevisions[source.id, default: 0] &+= 1
+            }
+            let sourceRevision = serverSourceRevisions[source.id, default: 0]
+            if replacement == nil, let cached = cachedServerCatalogs[source.id], !cached.isProvisional,
                cached.authorizationID == context.authorizationID, cached.kind == context.kind,
                serverSources.first(where: { $0.id == source.id })?.phase == .loaded { continue }
             do {
-                guard let snapshot = try await context.provider.cachedLiveTVCatalog() else { continue }
+                let snapshot: ServerLiveTVCatalogSnapshot
+                if let replacement {
+                    snapshot = replacement.snapshot
+                } else {
+                    guard let saved = try await context.provider.cachedLiveTVCatalog() else { continue }
+                    snapshot = saved
+                }
                 try Task.checkCancellation()
                 // Runs beside the lineup mapping below, after the provider's lineup read it would otherwise hold up.
                 if snapshot.supportsGuide {
@@ -43,13 +64,17 @@ extension LiveTVPrototypeImportModel {
                     try await mapping.value
                 } onCancel: { mapping.cancel() }
                 try Task.checkCancellation()
+                let previous = cachedServerCatalogs[source.id]
+                var restored = mapped
+                if replacement != nil {
+                    await preparePublication(replacing: source.id, with: restored, into: model)
+                    try Task.checkCancellation()
+                }
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: sourceRevision, into: model
                 ) else { continue }
                 // Published directly, not through `preparePublication`: its full off-main build (the channel-tag index alone
                 // is about 4.5 s of a 56k-channel lineup) holds the saved lineup back well past the 2 s launch budget.
-                let previous = cachedServerCatalogs[source.id]
-                var restored = mapped
                 // The committed IPTV lineup can have no inline programmes. Do not let its
                 // pre-hydration save erase the airing listings needed by the next open.
                 if snapshot.supportsGuide, let previous, previous.isProvisional,
@@ -70,8 +95,10 @@ extension LiveTVPrototypeImportModel {
                     throw error
                 }
                 recordServerLineup(lineupRows, source: source, kind: context.kind)
+                if replacement != nil { removeServerGuideWindows(source.id) }
                 updateServerStatus(source.id) {
                     $0.phase = .loaded
+                    if replacement != nil { $0.guidePhase = .idle }
                     $0.failure = nil
                     $0.channelCount = lineupRows?.kept.count ?? snapshot.channels.count
                     $0.programCount = restored.programs.count
@@ -81,6 +108,7 @@ extension LiveTVPrototypeImportModel {
                     )
                     $0.guideFailure = restored.inlineGuideFailure
                 }
+                if replacement != nil { return true }
             } catch {
                 guard currentServerRequest(source, request: request, sourceRevision: sourceRevision),
                       !isCancellation(error) else { continue }
@@ -95,6 +123,7 @@ extension LiveTVPrototypeImportModel {
             }
         }
         captureServerGuideSnapshot(now: model.now)
+        return replacement == nil
     }
 
     /// The first saved-listings read after launch prepares the provider's lineup and each saved guide's matching
@@ -247,8 +276,8 @@ extension LiveTVPrototypeImportModel {
             defer { provisionalGuide?.cancel() }
             do {
                 let started = Date()
-                let availability = try await forceRefresh
-                    ? context.provider.refreshLiveTVAvailability() : context.provider.liveTVAvailability()
+                let discovery = try await context.provider.discoverLiveTV(forceRefresh: forceRefresh)
+                let availability = discovery.availability
                 let availabilityElapsed = HandoffDiagnostics.ms(started)
                 openTrace("server.availabilityDone")
                 try Task.checkCancellation()
@@ -299,7 +328,7 @@ extension LiveTVPrototypeImportModel {
                             "LIVE_TV event=lastSeenGuide rows=\(provisionalIDs.count) elapsed=\(HandoffDiagnostics.ms(started))")
                     }
                 }
-                let readChannels = try await context.provider.liveTVChannels()
+                let readChannels = try await discovery.lineup(from: context.provider)
                 let lineupElapsed = HandoffDiagnostics.ms(started)
                 openTrace("lineup.readDone")
                 try Task.checkCancellation()

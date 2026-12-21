@@ -269,6 +269,10 @@ public final class LiveTVPreferencesStore: LiveTVPreferencesStoring, @unchecked 
         self.cacheKey = CacheKey(defaultsID: ObjectIdentifier(defaults), key: scopedKey)
     }
 
+    package func matchesChange(_ notification: Notification) -> Bool {
+        notification.name == .plozzLiveTVPreferencesDidChange && notification.object as? String == key
+    }
+
     public func load() throws -> LiveTVPreferences {
         lock.lock()
         defer { lock.unlock() }

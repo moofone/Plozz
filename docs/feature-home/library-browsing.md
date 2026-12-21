@@ -14,15 +14,38 @@ grid as **View All**. It shows other movies and series with that tag in the
 current profile's enabled libraries, combining matching copies across servers.
 Back returns to the title. Offline, tags remain visible as text.
 
+`HomeBrowseKit` owns the shared `HomeRowBrowseModel`, including tag matching,
+source exclusion, paging and whole-result sorting. `FeatureHomeCore` supplies
+Home's discovery adapter for TV and mobile. Native Mac uses the current
+viewer’s authorized providers and the same query controls and wrapping layout.
+
 Matches use the whole tag name, ignoring case and surrounding whitespace.
 Jellyfin and Emby can filter on the server. Network shares use indexed NFO
 tags. Plex results depend on freeform tags supplied in library listings;
 genres and labels are not tags. Sparse catalogs may take longer to search.
 
+## Siri and Shortcuts
+
+Try “Search Plozz,” “Play a title in Plozz,” “Play a trailer in Plozz,” or
+“Watch live TV in Plozz.” Supply the title or channel name when prompted.
+You can also use a channel number, specify a source, or add and remove
+titles from your Watchlist. Unlock the profile in Plozz first.
+
+Control Playback, Seek and Set Volume apply to the current player. Seek
+takes seconds and requires a seekable stream. Volume changes the player,
+not the device, and requires a compatible playback route.
+
+On Mac and Apple TV, and in iPhone and iPad development and TestFlight builds,
+“Play music in Plozz” can start a song, album, artist or playlist. Shortcuts
+also offers shuffle, repeat, Play Next, Add to Queue and Now Playing.
+Show Queue opens the queue on Mac, iPhone and iPad. Apple TV can show
+lyrics when enabled. Siri availability and phrase recognition depend on
+the device, language and OS.
+
 ## Open a title with a link
 
 Have your shortcut or automation open a `plozz://` URL on the iPhone, iPad,
-or Apple TV running Plozz. Use the title ID your automation already knows:
+Apple TV or Mac running Plozz. Use the title ID your automation already knows:
 
 | URL | Result |
 | --- | --- |
@@ -123,7 +146,7 @@ below a share use `share:smb://host/share/Subfolder#user`. Host, share and login
 are lowercase; an empty login becomes `guest`. Keep subfolder case and include
 `:port` after the host only for non-default ports. Never include a password or
 access token. See the [reference encoder](../../Sources/CoreModels/MediaDeepLink.swift)
-and [share ID construction](../../Sources/AppRuntime/MediaShareAccountConfigurationService.swift).
+and [share ID construction](../../Sources/ShareRuntimeCore/MediaShareAccountConfigurationService.swift).
 
 ## Sort titles by name
 
@@ -215,13 +238,12 @@ On TV, browser entry keeps query controls and later cards out of focus until
 the first grid item actually receives native focus. This also covers delayed
 loads and nested Watchlist; empty and failed loads release the controls. Once
 entered, ordinary directional navigation and detail-return focus stay native.
-The shared row browser's sort and filter menus sit at the trailing end of the
-TV heading and in the top-right navigation toolbar on iPhone/iPad. Mobile uses
-a native inline navigation title rather than a second large content heading;
-long titles truncate to fit alongside Back and the menus. Watchlist
-and library grids use that same mobile toolbar placement, keeping supported
-query actions available while the content scrolls without adding a pinned
-content header.
+On iPhone and iPad, expanded rows use the same large, scrolling heading as
+pinned libraries. The grid and its loading placeholders use Home's artwork
+inset so the first poster aligns with the heading in both card styles.
+Back, Filter and Sort stay in the native toolbar, including
+the vertical rail on iPhone Duo. On TV, Filter and Sort sit at the trailing
+end of the heading.
 On iPhone and iPad, the expanded row keeps Home's ambient background (or the
 theme's solid color when gradients are off). Opening a row shows its already-loaded
 titles and cached posters immediately. A paged shelf still fetches from its original
@@ -282,9 +304,12 @@ are destination-local and do not change the Home row's settings or order.
 
 ### MDBList rows
 
-Pinned lists store the numeric list ID, display name and per-row availability
-choice in the profile's Home settings, not a pasted URL or credential. The
-editor, Home and See all share the same 20-entry cursor pages. Paging advances
+Public links work without connecting an MDBList account. Home saves the validated
+owner and slug for a public feed, the numeric ID for an account list, or both
+for a single public link resolved while connected. The profile's Home settings
+also store the display name and availability choice, never a pasted URL or
+credential. The editor, Home and See all share 20-entry pages, sliced from a
+public feed or loaded by cursor from the API. Paging advances
 by raw list position, not by the number of visible cards. The first occurrence
 of a movie or show wins across duplicate IDs; a movie and a show can share a
 TMDb number. The ordinary Home preview bounds the number of entries inspected.
@@ -302,8 +327,12 @@ library record of the right kind with a matching external ID and no conflicting
 IDs earns playback. Music-only libraries and live channels are not movie/show
 matches. An index hint alone cannot turn a discovery card into a playable item.
 
-The connected client caches catalog pages in memory for up to 24 hours, not
-playback rights. Refresh happens on use, not on a guaranteed background schedule.
+Home caches list contents, not playback rights, for up to 12 hours. It
+rechecks visible list rows automatically while Home is open or on return,
+not on a guaranteed background schedule. Source order follows MDBList;
+shuffling Home rows does not shuffle titles. There is no MDBList row cap.
+Home loads one network-backed custom row at a time, so more rows can mean
+a longer wait for later previews.
 Edit lists on mdblist.com. **Trackers → MDBList → Refresh lists** expires the
 cached pages and requests a Home reload. Editing or removing a Home row never
 changes the list on MDBList.

@@ -14,23 +14,24 @@
                 })
         }
 
-        func refreshHomeAtEpisodeRelease(
+        func refreshHomeAtContentBoundaries(
             _ model: HomeViewModel, visibility: HomeLibraryVisibility, isVisible: Bool
         ) -> some View {
             background {
                 if isVisible {
-                    HomeEpisodeReleaseObserver(model: model, visibility: visibility)
+                    HomeContentBoundaryObserver(model: model, visibility: visibility)
                         .id(ObjectIdentifier(model))
                 }
             }
         }
     }
 
-    private struct HomeEpisodeReleaseObserver: View {
+    private struct HomeContentBoundaryObserver: View {
         let model: HomeViewModel
         let visibility: HomeLibraryVisibility
         var body: some View {
             let boundary = model.nextEpisodeBoundary(for: visibility)
+            let listDeadline = model.nextMDBListRefresh
             Color.clear.frame(width: 0, height: 0)
                 .task(id: boundary) {
                     guard let boundary else { return }
@@ -39,6 +40,14 @@
                     } catch { return }
                     guard !Task.isCancelled else { return }
                     model.recheckEpisodeRelease(at: boundary, for: visibility)
+                }
+                .task(id: listDeadline) {
+                    guard let listDeadline else { return }
+                    do {
+                        try await Task.sleep(for: .seconds(max(0, listDeadline.timeIntervalSinceNow)))
+                    } catch { return }
+                    guard !Task.isCancelled else { return }
+                    model.refreshMDBListsIfDue(at: listDeadline)
                 }
         }
     }
@@ -231,6 +240,7 @@
                         calendarButton
                         UpcomingFilterMenu(model: model)
                     }
+                    .plozziOSPageActions()
                     trailingToolbar
                 }
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { availableSize = $0 }
@@ -837,23 +847,8 @@
 
     private extension UpcomingRelease {
         var compactCaption: CompactCardSubtitle {
-            let day = Date.FormatStyle.dateTime.month(.abbreviated).day()
-            let format = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year) ? day : day.year()
-            let dateFormat = datePrecision == .dateAndTime ? format.hour().minute() : format
-            let context: LocalizedStringResource
-            if kind == .digital {
-                context = "Digital"
-            } else if episodes.count > 1 {
-                context = "\(episodes.count) episodes"
-            } else if episodes.first?.episodeNumber == 1, let season = episodes.first?.seasonNumber, season > 1 {
-                context = "Season \(season)"
-            } else {
-                context = posterSubtitle ?? "New episode"
-            }
-            return CompactCardSubtitle(
-                short: Text(SeriesUpcoming.releaseDetail(context, date: date, format: dateFormat)),
-                minimum: Text(date, format: dateFormat)
-            )
+            let line = SeriesUpcoming.compactReleaseLine(for: self)
+            return CompactCardSubtitle(short: Text(line.short), minimum: Text(date, format: line.dateFormat))
         }
     }
 

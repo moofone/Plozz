@@ -1,3 +1,4 @@
+#if os(tvOS)
 #if os(tvOS) || os(iOS)
 import CoreModels
 import CoreUI
@@ -1754,4 +1755,5 @@ final class PrototypeGuideGlassPlate: UIButton, PrototypeGuideGlassControl {
         set {}
     }
 }
+#endif
 #endif

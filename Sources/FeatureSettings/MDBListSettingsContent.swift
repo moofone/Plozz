@@ -21,18 +21,15 @@ public struct MDBListSettingsContent: View {
     private let service: MDBListService
     private let namespace: String?
     private let history: MDBListHistoryActions?
-    private let connect: @MainActor () -> Void
     @Environment(\.mdbListService) private var activeService
 
     public init(
         service: MDBListService,
-        history: MDBListHistoryActions? = nil,
-        connect: (@MainActor () -> Void)? = nil
+        history: MDBListHistoryActions? = nil
     ) {
         self.service = service
         namespace = service.namespace
         self.history = history
-        self.connect = connect ?? { service.connect() }
     }
 
     public var body: some View {
@@ -41,37 +38,10 @@ public struct MDBListSettingsContent: View {
                 MDBListConnectedSettings(service: service, connection: connection, history: history)
                     .id(connection)
             }
-            MDBListAccountSettings(service: service, namespace: namespace, connect: connect)
+            MDBListAccountSettings(service: service, namespace: namespace)
                 .id(namespace)
         } else {
             ContentUnavailableView("Setting unavailable", systemImage: "link")
-        }
-    }
-}
-
-struct MDBListWatchlistSettings: View {
-    @Binding var isEnabled: Bool
-    @State private var confirming = false
-
-    var body: some View {
-        SettingsSectionGroup {
-            Toggle("Sync watchlist", isOn: Binding(
-                get: { isEnabled },
-                set: { enabled in
-                    if enabled { confirming = true }
-                    else { isEnabled = false }
-                }
-            ))
-            .settingsSearchAnchor("mdblist-watchlist")
-            .accessibilityIdentifier("mdblist.watchlist")
-        } footer: {
-            Text("Changes in Plozz and MDBList update both watchlists.")
-        }
-        .alert("Sync watchlist?", isPresented: $confirming) {
-            Button("Enable sync") { isEnabled = true }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("All titles you’ve added to your watchlist in Plozz will sync with MDBList.")
         }
     }
 }
@@ -81,26 +51,9 @@ private struct MDBListConnectedSettings: View {
     let connection: String
     let history: MDBListHistoryActions?
     @Environment(PlaybackSettingsModel.self) private var playback: PlaybackSettingsModel?
-    @State private var refresh = MDBListCatalogOperation()
 
     var body: some View {
-        MDBListWatchlistSettings(isEnabled: Binding(
-            get: { service.isWatchlistEnabled },
-            set: { enabled in
-                guard service.connectionID == connection, service.permitsTracking() else { return }
-                service.setWatchlistEnabled(enabled)
-            }
-        ))
-        SettingsSectionGroup {
-            Toggle("Track playback", isOn: Binding(
-                get: { service.isTrackingEnabled },
-                set: { if service.connectionID == connection { service.setTrackingEnabled($0) } }
-            ))
-            .settingsSearchAnchor("tracker-enabled-mdblist")
-            .accessibilityIdentifier("mdblist.enabled")
-        } footer: {
-            Text("Send progress and watched or unwatched changes to MDBList. Plozz marks movies and episodes watched at 90%. Turn this off if a server plugin already reports playback.")
-        }
+        MDBListConsentSettings(service: service, connection: connection)
         if service.isTrackingEnabled, let activation = service.historyActivationID {
             if let history {
                 TrackerHistorySyncLink(makeSession: history.makeEnrollment).id(activation)
@@ -136,23 +89,7 @@ private struct MDBListConnectedSettings: View {
                 }
             }
         }
-        SettingsSectionGroup {
-            Button("Refresh lists") {
-                refresh.run(service, connection: connection) { client in
-                    try await client.refreshLists()
-                } apply: { _ in
-                    NotificationCenter.default.post(name: .mdbListCatalogDidChange, object: nil)
-                }
-            }
-            .settingsActionRow()
-            .settingsSearchAnchor("mdblist-refresh")
-            .accessibilityIdentifier("mdblist.refresh")
-            .disabled(refresh.running)
-            MDBListCatalogStatus(operation: refresh)
-        } footer: {
-            Text("Home reuses list data for up to a day. Refresh to check for changes now.")
-        }
-        .onDisappear { refresh.cancel() }
+        MDBListRefreshSettings(service: service, connection: connection)
     }
 }
 
@@ -175,8 +112,6 @@ private struct MDBListTransferDestination<Content: View>: View {
 private struct MDBListAccountSettings: View {
     let service: MDBListService
     let namespace: String?
-    let connect: @MainActor () -> Void
-    @Environment(\.openURL) private var openURL
     @State private var confirmingReconnect = false
     @State private var confirmingDisconnect = false
     @State private var operation: Operation?
@@ -204,15 +139,25 @@ private struct MDBListAccountSettings: View {
                     onCancel: { service.cancelConnect() },
                     verificationURLComplete: service.verificationURLComplete?.absoluteString ?? url
                 )
-                #else
-                Text("Enter this code on MDBList:")
-                Text(verbatim: code)
-                    .font(.title2.monospaced().weight(.semibold))
-                    .textSelection(.enabled)
-                if let destination = service.verificationURLComplete ?? URL(string: url) {
-                    Button("Open MDBList") { openURL(destination) }
-                        .settingsActionRow()
+                #elseif os(iOS)
+                let destination = service.verificationURLComplete
+                VStack(spacing: 28) {
+                    MobileAccountLinkInstructions(
+                        buttonTitle: "Open MDBList", authorizationURL: destination,
+                        manualAddress: "mdblist.com/oauth/device/",
+                        browserFailure: "Couldn’t open the browser. Enter the code at mdblist.com/oauth/device/.",
+                        code: ServerConnectionCode(code: code, expiresAt: expiresAt, lifetime: service.codeLifetime)
+                    ) {
+                        service.namespace == namespace && service.permitsTracking()
+                            && service.verificationURLComplete == destination && expiresAt > Date()
+                    }
                 }
+                .id(expiresAt)
+                .labelStyle(.titleAndIcon)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+                .settingsIllustratedRow()
                 cancelButton
                 #endif
             case let .connected(username):
@@ -237,7 +182,7 @@ private struct MDBListAccountSettings: View {
         }
         .disabled(operation != nil)
         .confirmationDialog("Reconnect MDBList for this profile?", isPresented: $confirmingReconnect, titleVisibility: .visible) {
-            Button("Reconnect MDBList", role: .destructive, action: connect)
+            Button("Reconnect MDBList", role: .destructive) { service.connect() }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Reconnecting starts playback tracking and gives Plozz read and write access to your MDBList account, including lists, ratings, collection and watch history.")
@@ -261,17 +206,10 @@ private struct MDBListAccountSettings: View {
             confirmingReconnect = false
             confirmingDisconnect = false
         }
-        .onDisappear {
-            guard service.namespace == namespace else { return }
-            switch service.phase {
-            case .authorizing, .connecting: service.cancelConnect()
-            default: break
-            }
-        }
     }
 
     private var connectButton: some View {
-        Button("Connect MDBList", action: connect)
+        Button("Connect MDBList") { service.connect() }
             .settingsActionRow()
             .accessibilityIdentifier("mdblist.connect")
             .settingsSearchAnchor("mdblist-account", fallbackFor: Self.targets)

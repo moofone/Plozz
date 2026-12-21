@@ -1,3 +1,4 @@
+#if os(tvOS)
 import Foundation
 import FeatureLiveTVCore
 
@@ -98,3 +99,4 @@ struct LiveTVReminderToast: Equatable, Sendable {
     /// The same words as a plain string (for a probe or a log).
     var plainText: String { LiveTVDisplayText.resolve(text, locale: .current) }
 }
+#endif

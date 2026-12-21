@@ -133,6 +133,23 @@ public final class SeerService {
         return Self.hasUsableEndpoint(config)
     }
 
+    private var verifiedRequestPermissions: Int?
+
+    /// Display only. Never fetch permissions per poster; submission still rechecks the live user.
+    package func showsRequestMark(for item: MediaItem) -> Bool {
+        guard isConfigured, storageFailure == nil, let connection = profileConnections.selected,
+              !connection.requiresRelink, hasRequestIdentity(for: item) else { return false }
+        if case .failed = phase { return false }
+        if let session = config.session, session.expiresAt <= .now { return false }
+        if item.availability == .pending || item.availability == .processing { return true }
+        guard item.availability?.isRequestable != false else { return false }
+        if let bits = verifiedRequestPermissions ?? config.session?.permissions {
+            let rights = SeerRequestPermissions(bits, isTV: item.kind == .series)
+            return rights.standard || rights.fourK
+        }
+        return requestIdentity == .admin
+    }
+
     /// The saved server URL, for pre-filling the Settings field on re-entry.
     public var savedBaseURLString: String? {
         _ = connectionRevision
@@ -333,6 +350,17 @@ public final class SeerService {
         }
     }
 
+    /// End a window's authorization without deleting the profile's saved connections.
+    package func retireProfile() {
+        setupDiscovery.reset()
+        _ = beginConnectionIntent()
+        profileSource = nil
+        activeProfileID = nil
+        profileConnections = .init()
+        replaceConfig(with: .init())
+        phase = .unconfigured
+    }
+
     public var setupDiscoveryScope: SeerSetupDiscovery.Scope {
         let sources = setupSources()
         let preferred = profileConnections.setupServer?.canonicalURL ?? savedBaseURLString
@@ -456,11 +484,15 @@ public final class SeerService {
     }
 
     public func prepareRequestSettings() async {
+        await prepareRequestSettings(verifiedUser: nil)
+    }
+
+    private func prepareRequestSettings(verifiedUser: SeerUserDTO?) async {
         synchronizeProfile()
         guard !Task.isCancelled, !refusesAdminRequests(), !profileConnections.offersChoice,
               let connection = profileConnections.selected, !connection.requiresRelink else { return }
         do {
-            _ = try await requestOptions(for: connection.id)
+            _ = try await requestOptions(for: connection.id, verifiedUser: verifiedUser)
         } catch is CancellationError {
             return
         } catch {
@@ -469,6 +501,10 @@ public final class SeerService {
     }
 
     public func requestOptions(for connectionID: UUID) async throws -> RequestOptions {
+        try await requestOptions(for: connectionID, verifiedUser: nil)
+    }
+
+    private func requestOptions(for connectionID: UUID, verifiedUser: SeerUserDTO?) async throws -> RequestOptions {
         synchronizeProfile()
         try Task.checkCancellation()
         if let ready = preparedRequestOptions(for: connectionID) { return ready }
@@ -482,7 +518,8 @@ public final class SeerService {
                     if self.connectionRevision == revision { self.optionLoads[connectionID] = nil }
                 }
                 try Task.checkCancellation()
-                let result = try await self.fetchRequestOptions(for: connectionID)
+                guard self.connectionRevision == revision else { throw CancellationError() }
+                let result = try await self.fetchRequestOptions(for: connectionID, verifiedUser: verifiedUser)
                 guard self.connectionRevision == revision else { throw CancellationError() }
                 if !result.movies.failed, !result.tv.failed, !self.refusesAdminRequests() {
                     self.preparedOptions[connectionID] = (result, .now)
@@ -497,7 +534,7 @@ public final class SeerService {
         return result
     }
 
-    private func fetchRequestOptions(for connectionID: UUID) async throws -> RequestOptions {
+    private func fetchRequestOptions(for connectionID: UUID, verifiedUser: SeerUserDTO?) async throws -> RequestOptions {
         synchronizeProfile()
         let revision = connectionRevision
         guard let connection = profileConnections.connections.first(where: { $0.id == connectionID }),
@@ -506,7 +543,9 @@ public final class SeerService {
         let tvDefaults = profileConnections.requestDefaults(for: connection, isTV: true)
         let config = connection.config
         let client = SeerClient(config: config, http: http)
-        let me = try await client.currentUser()
+        let me: SeerUserDTO
+        if let verifiedUser, config == self.config { me = verifiedUser }
+        else { me = try await client.currentUser() }
         let verify: @MainActor @Sendable () throws -> Void = {
             self.synchronizeProfile()
             guard !Task.isCancelled, revision == self.connectionRevision else { throw CancellationError() }
@@ -515,6 +554,7 @@ public final class SeerService {
             else { throw AppError.unauthorized }
         }
         try verify()
+        if profileConnections.selected?.id == connectionID { verifiedRequestPermissions = me.permissions ?? 0 }
         @MainActor @Sendable func load(isTV: Bool) async throws -> SeerRequestChoices {
             try verify()
             let preferences = isTV ? tvDefaults : movieDefaults
@@ -676,6 +716,17 @@ public final class SeerService {
         )
     }
 
+    /// A single status check can also prepare the selected account's display
+    /// options. Submitting a request still rechecks live permissions.
+    public func refreshRequestSettings() async {
+        synchronizeProfile()
+        let revision = connectionRevision
+        let attempt = connectionAttemptGeneration
+        guard let user = await probe(configSnapshot: config, revision: revision, attempt: attempt),
+              !Task.isCancelled, connectionRevision == revision, connectionAttemptGeneration == attempt else { return }
+        await prepareRequestSettings(verifiedUser: user)
+    }
+
     /// Validates + saves the household connection ("Connect / Test"). Probes the
     /// server first and only persists when it responds; a bad URL/key surfaces as
     /// `.failed` and nothing is stored.
@@ -741,31 +792,37 @@ public final class SeerService {
         }
     }
 
-    private func probe(configSnapshot: SeerConfig, revision: UUID, attempt: UInt64) async {
+    @discardableResult
+    private func probe(configSnapshot: SeerConfig, revision: UUID, attempt: UInt64) async -> SeerUserDTO? {
         guard configSnapshot.isConfigured else {
             if connectionAttemptGeneration == attempt, connectionRevision == revision {
                 phase = .unconfigured
             }
-            return
+            return nil
         }
         guard Self.hasUsableEndpoint(configSnapshot) else {
             if connectionAttemptGeneration == attempt, connectionRevision == revision {
                 phase = .failed(Self.invalidAddressMessage)
             }
-            return
+            return nil
         }
         phase = .connecting
         do {
             let status = try await SeerClient(config: configSnapshot, http: http).status()
+            var verifiedUser: SeerUserDTO?
             if profileSource != nil || configSnapshot.session != nil {
                 let me = try await SeerClient(config: configSnapshot, http: http).currentUser()
                 guard me.id == (configSnapshot.session?.userID ?? configSnapshot.userId ?? 1) else { throw AppError.unauthorized }
+                verifiedUser = me
             }
-            guard connectionAttemptGeneration == attempt, connectionRevision == revision else { return }
+            guard connectionAttemptGeneration == attempt, connectionRevision == revision else { return nil }
+            verifiedRequestPermissions = verifiedUser?.permissions ?? 0
             phase = .connected(summary: Self.summary(from: status))
+            return verifiedUser
         } catch {
-            guard connectionAttemptGeneration == attempt, connectionRevision == revision else { return }
+            guard connectionAttemptGeneration == attempt, connectionRevision == revision else { return nil }
             phase = .failed(Self.message(for: error))
+            return nil
         }
     }
 
@@ -780,6 +837,7 @@ public final class SeerService {
         optionLoads.values.forEach { $0.cancel() }
         optionLoads.removeAll()
         preparedOptions.removeAll()
+        verifiedRequestPermissions = nil
         storedConfig = newConfig
         cachedRadarr = nil
         cachedSonarr = nil
@@ -1577,11 +1635,13 @@ public final class SeerService {
         _ item: MediaItem,
         seasons: [Int]? = nil,
         identity: SeerRequestIdentity = .admin,
-        options: SeerRequestOptions? = nil
+        options: SeerRequestOptions? = nil,
+        isCurrent: @MainActor () -> Bool = { true }
     ) async -> SeerRequestOutcome {
         // Snapshot first. Requests already in flight are intentionally allowed to
         // finish against this endpoint after a reconnect, but a mapping must
         // match this captured endpoint before any HTTP/default lookup occurs.
+        guard !Task.isCancelled, isCurrent() else { return .failure(.cancelled) }
         synchronizeProfile()
         let requestProfileID = activeProfileID
         let selectionGeneration = connectionAttemptGeneration
@@ -1651,7 +1711,7 @@ public final class SeerService {
         }
         func verify(_ user: SeerUserDTO) throws {
             synchronizeProfile()
-            guard !Task.isCancelled, !openedPicker || requestPickerID == pickerID,
+            guard !Task.isCancelled, isCurrent(), !openedPicker || requestPickerID == pickerID,
                   requestProfileID == activeProfileID, activeRevision == connectionRevision,
                   selectionGeneration == connectionAttemptGeneration else { throw CancellationError() }
             guard user.id == (activeConfig.session?.userID ?? activeConfig.userId ?? 1) else {
@@ -1732,6 +1792,7 @@ public final class SeerService {
                 let me = try await activeClient.currentUser()
                 verifiedPermissions = me.permissions
                 try verify(me)
+                if !isOtherDestination { verifiedRequestPermissions = me.permissions ?? 0 }
                 var otherMedia: SeerMediaInfo?
                 if isOtherDestination {
                     otherMedia = try await activeClient.mediaDetails(mediaType: mediaType, tmdbID: tmdbID).mediaInfo
@@ -1742,6 +1803,7 @@ public final class SeerService {
                     try verify(me)
                     let current = try await activeClient.currentUser()
                     try verify(current)
+                    if !isOtherDestination { verifiedRequestPermissions = current.permissions ?? 0 }
                     guard SeerRequestPermissions(current.permissions, isTV: isTV) == permissions else {
                         throw SeerRequestFailure.noPermission
                     }
@@ -1884,7 +1946,7 @@ public final class SeerService {
                 if refusesAdminRequests() { return .failure(.noPermission) }
             }
             try Task.checkCancellation()
-            guard !openedPicker || requestPickerID == pickerID else { throw CancellationError() }
+            guard isCurrent(), !openedPicker || requestPickerID == pickerID else { throw CancellationError() }
             closePicker()
             let body = SeerRequestBody(
                 mediaType: mediaType, mediaId: tmdbID,
@@ -1921,6 +1983,7 @@ public final class SeerService {
             }
             let result = try await activeClient.createRequest(body, actingUserID: actingUserID)
             synchronizeProfile()
+            guard isCurrent() else { return .failure(.cancelled) }
             if profileSource != nil,
                requestProfileID != activeProfileID || connectionRevision != activeRevision {
                 return .failure(.cancelled)

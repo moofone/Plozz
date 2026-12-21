@@ -278,15 +278,19 @@ struct LiveTVServerCatalog: Sendable {
             var hasher = prefix
             hasher.update(data: Data(channel.id.utf8))
             let id = "server-channel-" + Self.hex(hasher.finalize())
+            let label = channel.number?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let number = label.flatMap(Int.init) ?? index + 1
             return MappedRow(
                 channel: LiveTVPrototypeChannel(
                     id: id,
-                    number: Int(channel.number ?? "") ?? index + 1,
+                    number: number,
                     name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
                     symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
                     tagline: "", guideID: channel.guideID, guideName: channel.guideName,
                     configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups,
-                    guideLogoURL: channel.guideLogoURL
+                    guideLogoURL: channel.guideLogoURL,
+                    replayAvailability: context.kind == .iptv ? channel.replayAvailability : nil,
+                    providerNumber: label.flatMap { $0.isEmpty || $0 == String(number) ? nil : $0 }
                 ),
                 reference: LiveTVServerChannelReference(
                     sourceID: source.id, accountID: source.accountID,

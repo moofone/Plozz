@@ -1,3 +1,4 @@
+#if os(tvOS)
 #if os(tvOS) || os(iOS)
 import CoreUI
 import FeatureLiveTVCore
@@ -2918,4 +2919,5 @@ final class PrototypeGuideFocusCard: UIView {
         CATransaction.commit()
     }
 }
+#endif
 #endif

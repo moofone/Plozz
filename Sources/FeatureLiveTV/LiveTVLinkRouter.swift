@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreNetworking
 import FeatureLiveTVCore
 import Foundation
@@ -133,3 +134,4 @@ public struct LiveTVLinkOpenRouter: View {
             }
     }
 }
+#endif

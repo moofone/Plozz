@@ -593,9 +593,8 @@ struct PlozziOSPlayerView: View {
             guard scope == cinemaScope, app.isActiveProfileAuthorized else { dismiss(); return }
         }
         guard !Task.isCancelled, isPresented, isCurrentPlaybackSession else { return }
-        let created = makeViewModel(item: item, startPosition: request.startPosition)
-        viewModel = created
-        PlozziOSScreenshotSeed.freezeIfRequested(created)
+        viewModel = makeViewModel(item: item, startPosition: request.startPosition)
+        PlozziOSScreenshotSeed.freezeIfRequested(viewModel)
     }
 
     private func openExternalPlayer(

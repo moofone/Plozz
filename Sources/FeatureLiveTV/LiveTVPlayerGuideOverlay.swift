@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -82,3 +83,4 @@ struct LiveTVPlayerGuideOverlay: View {
         if channelID != playingChannelID { tune(channelID) }
     }
 }
+#endif

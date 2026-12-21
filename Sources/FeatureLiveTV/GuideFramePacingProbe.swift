@@ -1,3 +1,4 @@
+#if os(tvOS)
 #if DEBUG
 import FeatureLiveTVCore
 import Foundation
@@ -128,4 +129,5 @@ final class GuideFramePacingProbe: NSObject {
         worst = 0
     }
 }
+#endif
 #endif

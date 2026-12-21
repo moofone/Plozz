@@ -248,6 +248,7 @@ struct LiveTVShellDestination: View {
                     PlaybackSettingsStore(namespace: preferencesNamespace).load()
                 },
                 isAuthorized: playback.isAuthorized,
+                onStopPlayback: playback.stopPlayback,
                 onOpenLibraryItem: playback.openLibraryItem,
                 program: playback.program,
                 earlierPrograms: playback.earlierPrograms,

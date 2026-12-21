@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -1678,3 +1679,4 @@ private struct LiveTVPlaylistSourceRow: View {
         #endif
     }
 }
+#endif

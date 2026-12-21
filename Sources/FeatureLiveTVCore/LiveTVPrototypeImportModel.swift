@@ -195,6 +195,15 @@ public final class LiveTVPrototypeImportModel {
     public private(set) var guideDiscoveryFailures: [String: LiveTVSourceImportError] = [:]
     public private(set) var cacheFailure: LiveTVSourceImportError?
     public private(set) var catalogRevision = 0
+    public var channelNamePreviewSamples: [String] {
+        _ = catalogRevision
+        guard catalogIsAuthorized(), let model = publishedModel else { return [] }
+        let hidden = model.effectiveHiddenChannelIDs
+        let overrides = model.channelOverrides
+        return IPTVChannelName.previewSamples(from: sourceChannels.lazy.filter {
+            $0.source == .iptv && !hidden.contains($0.id) && overrides[$0.id]?.name == nil
+        }.map(\.name))
+    }
     public private(set) var mappingOverrides: [String: LiveTVGuideMappingOverride] = [:]
     public var supportsDurableCatalog: Bool { cache != nil }
     public var portableGuideMappings: [String: LiveTVPortableGuideMapping] {
@@ -1694,6 +1703,23 @@ public final class LiveTVPrototypeImportModel {
         }
         // A newer keystroke cancels the search; the detached scan stops with it.
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    public func playlistReplayInput(
+        channel: LiveTVPrototypeChannel, program: LiveTVPrototypeProgram, at now: Date
+    ) throws -> LiveChannelInput {
+        guard catalogIsAuthorized(), let current = publishedModel?.channel(id: channel.id),
+              let interval = current.replayInterval(for: program, at: now),
+              current.streamURL == channel.streamURL, current.httpHeaders == channel.httpHeaders,
+              let sourceID = playlistSourceIDByChannel[current.id],
+              current.configuredSourceID == channel.configuredSourceID,
+              current.configuredSourceID == sourceID || (current.configuredSourceID == nil && legacySourceID == sourceID),
+              configuration.playlists.contains(where: { $0.id == sourceID && $0.isEnabled }),
+              let liveURL = current.streamURL, let template = cachedPlaylists[sourceID]?.replayTemplates[current.id],
+              template.availability == current.replayAvailability,
+              let url = template.url(liveURL: liveURL, start: program.start, end: program.end, at: now)
+        else { throw LiveTVPlaybackPreparationError.archiveUnavailable }
+        return .archive(url: url, httpHeaders: current.httpHeaders, requestedDuration: interval.duration)
     }
 
     public func isProgramSearchResultAvailable(

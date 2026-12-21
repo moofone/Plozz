@@ -5,31 +5,6 @@ import CoreUI
 import FeatureProfiles
 import MDBListService
 
-public extension EnvironmentValues {
-    @Entry var mdbListService: MDBListService? = nil
-}
-
-package extension MDBListService {
-    var usesBrowserSignIn: Bool {
-        #if os(iOS)
-        supportsBrowserAuthorization && Bundle.main.bundleIdentifier == "com.thatcube.Plozz"
-        #else
-        false
-        #endif
-    }
-
-    func availableForPresentation(isAuthorized: Bool, profile: Profile, activeNamespace: String?) -> MDBListService? {
-        guard isAuthorized, !profile.isKids, namespace == activeNamespace,
-              supportsDeviceAuthorization || usesBrowserSignIn else { return nil }
-        return self
-    }
-
-    func homeModelKey(scope: String) -> String {
-        guard let validatedConnectionRevision else { return scope }
-        return "\(scope)#mdblist:\(validatedConnectionRevision)"
-    }
-}
-
 /// Shared providers for Settings sub-views.
 ///
 /// Bundled into a single value so each detail page can pull what it needs

@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import Foundation
 
@@ -440,4 +441,5 @@ private struct LiveTVGlassUpcomingLabel: View {
     .padding(40)
     .background(Color.black)
 }
+#endif
 #endif

@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -305,3 +306,4 @@ extension View {
             model: model, imports: imports, query: query, window: window, includesNamedChannels: includesNamedChannels))
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -175,3 +176,4 @@ private struct LiveTVLogoNetworkRow: View {
         [result.entry.name, logo?.originCountry].compactMap { $0 }.joined(separator: ", ")
     }
 }
+#endif

@@ -53,20 +53,19 @@ final class PlaybackVersionChoiceHostedTests: XCTestCase {
         let inventory = """
         {"MediaSources":[\(mediaBrowserSources.joined(separator: ","))]}
         """
+        let detailPath = switch kind {
+        case .plex: "/library/metadata/42"
+        case .jellyfin: "/Users/fixture/Items"
+        default: "/Users/fixture/Items/42"
+        }
+        let detailResponse = kind == .jellyfin ? #"{"Items":[\#(detail)],"TotalRecordCount":1}"# : detail
         let server = try IPTVTestHTTPServer { request in
-            guard let target = request.components(separatedBy: "\r\n").first?
-                .split(separator: " ").dropFirst().first,
-                let url = URLComponents(string: String(target)) else { return .init(status: 400) }
-            switch url.path {
-            case "/Users/fixture/Items" where kind == .jellyfin:
-                guard url.queryItems?.first(where: { $0.name == "Ids" })?.value == "42" else {
-                    return .init(status: 404)
-                }
-                // Jellyfin projects detail through the collection endpoint; model already-known sources.
-                let collection = "{\"Items\":[\(detail)]}"
-                return .init(data: Data(collection.utf8), headers: ["Content-Type": "application/json"])
-            case "/library/metadata/42" where kind == .plex, "/Users/fixture/Items/42" where kind == .emby:
-                return .init(data: Data(detail.utf8), headers: ["Content-Type": "application/json"])
+            let target = request.components(separatedBy: "\r\n").first?
+                .split(separator: " ").dropFirst().first?
+                .split(separator: "?").first.map(String.init)
+            switch target {
+            case detailPath:
+                return .init(data: Data(detailResponse.utf8), headers: ["Content-Type": "application/json"])
             case "/Items/42/PlaybackInfo" where kind != .plex:
                 return .init(data: Data(inventory.utf8), headers: ["Content-Type": "application/json"])
             default:

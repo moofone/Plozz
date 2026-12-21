@@ -42,15 +42,9 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
                             window,
                             name: "live-guide-\(Int(width))-\(typeSize)-embedded-\(embedded)-opaque-\(reducedTransparency)"
                         )
-                        // The largest type truncates the label where its column is narrow (a phone); a tablet's wider
-                        // plate column shows it whole.
-                        let observations = try text(image)
-                        let showsWhole = observations.contains {
-                            $0.candidate.string.range(of: "\\bChannels\\b", options: .regularExpression) != nil
-                        }
                         let header = try textFrame(
-                            typeSize == .xxxLarge && !showsWhole ? "Chan" : "Channels",
-                            observations: observations, size: image.size)
+                            typeSize == .xxxLarge ? "Chan" : "Channels", observations: text(image), size: image.size
+                        )
                         let pixels = try rgbaPixels(image)
                         let imageWidth = try XCTUnwrap(image.cgImage).width
                         let sampleX = Int((header.minX - 4) * image.scale)
@@ -536,6 +530,36 @@ final class MobileHomeAndMultiviewPresentationTests: XCTestCase {
 
     func testInlineEpisodeProtectionChangesTheRenderedStillAndCaption() async throws {
         try await checkEpisodeProtection(inHero: false)
+    }
+
+    func testEpisodeAndUpNextSkipACachedResizedStillInPlaceholderMode() async throws {
+        let size = CGSize(width: 160, height: 90)
+        let still = try await posterArtwork(size: size, striped: true)
+        let alias = try await posterArtwork(size: size, striped: true,
+                                            url: still.appending(queryItems: [.init(name: "maxWidth", value: "320")]))
+        let show = try await posterArtwork(size: size)
+        let item = MediaItem(id: UUID().uuidString, title: "Next", kind: .episode, posterURL: still,
+                             seriesPosterURL: show, fallbackArtworkURL: alias, allowsTitleBasedMetadataMatching: false)
+        let spoilers = SpoilerSettings(isEnabled: true, mode: .placeholder)
+        let policy = ArtworkPresentationPolicy(area: .episodes, settings: .init(preference: .library))
+        let next = UpNextInfo(item: item, showName: Text("Show"), metaLine: nil, thumbnailURLs: [],
+                              blurThumbnail: false, spoilerSettings: spoilers)
+        try await withWindow { window, host in
+            host.safeAreaRegions = []
+            window.frame.size = CGSize(width: 320, height: 90)
+            host.rootView = AnyView(HStack(spacing: 0) {
+                PlozziOSEpisodeStill(item: item, spoilers: spoilers) { Color.black }.frame(width: size.width)
+                next.thumbnail(policy: policy) { Color.black }.frame(width: size.width)
+            }.environment(\.plozzArtworkSettings, policy.settings))
+            window.layoutIfNeeded()
+            let image = snapshot(window, name: "Episode and Up Next - protected first frame")
+            let pixels = try rgbaPixels(image)
+            let width = try XCTUnwrap(image.cgImage).width
+            for x in [80, 240] {
+                let index = (Int(45 * image.scale) * width + Int(CGFloat(x) * image.scale)) * 4
+                XCTAssertGreaterThan(Int(pixels[index]) - Int(pixels[index + 1]), 100, "Expected the show artwork at x=\(x)")
+            }
+        }
     }
 
     func testUpcomingInlineEpisodeReleaseStaysReadableWithAndWithoutSpoilers() async throws {
@@ -1993,8 +2017,8 @@ private struct LiveGuideLayoutFixture: View {
             } else {
                 PrototypeBrowser(
                     model: model, imports: imports,
-                    selection: LiveTVGuideHeroSelection(),
-                    railActive: .constant(false), hasFocus: .constant(false),
+                    selectedID: .constant(nil), selectedRowID: .constant(nil),
+                    railActive: .constant(false), focusedProgram: .constant(nil), hasFocus: .constant(false),
                     topRequest: 0, nowRequest: 0, guideOffset: .constant(0), timeAnchor: .constant(Date()),
                     timelineOffset: .constant(0), restoreFocusRequest: 0, isPresented: true,
                     isRestoringFocus: false, restoresPlaybackFocus: false, watchOrigin: nil,

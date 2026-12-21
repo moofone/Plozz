@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import SwiftUI
 
@@ -40,4 +41,5 @@ struct LiveTVPreviewIntroductionView: View {
         .onExitCommand { choose(false) }
     }
 }
+#endif
 #endif

@@ -39,9 +39,8 @@ release_apple_build_lease() { :; }
 abandon_apple_build_lease() { :; }
 apple_build_lease_signal_exit() { exit "$1"; }
 """)
-            (tools / "lib/swift-package-storage.sh").write_text(
-                'configure_plozz_package_resolution() { PACKAGE_RESOLUTION_ARGS=(-skipPackageUpdates); }\n'
-            )
+            for helper in ["swift-package-storage.sh", "local-build.sh"]:
+                shutil.copyfile(ROOT / "tools/lib" / helper, tools / "lib" / helper)
             (tools / "run-bounded.py").write_text(
                 'import subprocess,sys\nsys.exit(subprocess.call(sys.argv[sys.argv.index("--")+1:]))\n'
             )
@@ -68,7 +67,7 @@ else:
                 path.chmod(0o755)
             log = root / "commands.jsonl"
             environment = {
-                **os.environ,
+                **{k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")},
                 "PATH": f"{binaries}:/usr/bin:/bin:/usr/sbin:/sbin",
                 "HOME": str(root),
                 "COMMAND_LOG": str(log),
@@ -78,6 +77,7 @@ else:
                 "PLOZZ_TV_ID": "fixture-tv",
                 "PLOZZ_IPHONE_CORE_ID": "fixture-phone",
                 "PLOZZ_IPAD_CORE_ID": "fixture-tablet",
+                "PLOZZ_HOST_BUILD_SLOTS_DIR": str(root / ".host-build-slots"),
             }
             result = subprocess.run(
                 ["/bin/bash", str(tools / name), *arguments],
@@ -111,6 +111,21 @@ else:
         for args in self.run_wrapper("deploy-tv.sh", ["--sim-build"]):
             self.assertIn("SWIFT_OPTIMIZATION_LEVEL=-Onone", args)
             self.assertIn("platform=tvOS Simulator,id=fixture-simulator", args)
+            derived = Path(args[args.index("-derivedDataPath") + 1])
+            self.assertEqual(derived.parts[-3:], (".build", "xcbuild", "tvos-debug"))
+            self.assertEqual(Path(args[args.index("-clonedSourcePackagesDirPath") + 1]), derived / "SourcePackages")
+
+    def test_device_builds_use_shared_caches_no_index_store_and_job_cap(self):
+        for wrapper in ["deploy-tv.sh", "deploy-ios.sh"]:
+            with self.subTest(wrapper=wrapper):
+                commands = self.run_wrapper(wrapper, ["--build-only"])
+                build_calls = [args for args in commands if "build" in args]
+                self.assertEqual(len(build_calls), 1)
+                args = build_calls[0]
+                self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", args)
+                self.assertIn("COMPILATION_CACHE_ENABLE_CACHING=YES", args)
+                self.assertTrue(any(arg.startswith("MODULE_CACHE_DIR=") for arg in args), args)
+                self.assertEqual(args[args.index("-jobs") + 1], "5")
 
 
 if __name__ == "__main__":

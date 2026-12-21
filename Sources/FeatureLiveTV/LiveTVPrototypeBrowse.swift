@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import CoreModels
 import FeatureLiveTVCore
@@ -2711,3 +2712,4 @@ private struct PrototypeGuideLoads: View {
             .task(id: current.library) { await loadLibrary(current.library) }
     }
 }
+#endif
