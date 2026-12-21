@@ -20,7 +20,8 @@ enum CurrentMetadataPriority {
 
     private static let artworkRules: [MetadataPriorityRule] = [
         artwork(.anime, .hero, [.tmdb, .anilist, .kitsu]),
-        artwork(.anime, .poster, [.anilist, .kitsu, .tmdb]),
+        // TMDb leads every artwork chain; an anime TMDb has no poster for falls back to AniList, then Kitsu.
+        artwork(.anime, .poster, [.tmdb, .anilist, .kitsu]),
         artwork(.anime, .thumbnail, [.tmdb]),
         artwork(.anime, .logo, [.tmdb, .wikidata, .wikipedia]),
 

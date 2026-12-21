@@ -21,7 +21,7 @@ final class MetadataDefaultOrderIdentityTests: XCTestCase {
         case (.backdropURL, .movie), (.homeHero, .movie), (.detailBackdrop, .movie), (.banner, .movie): return [.tmdb, .tvdb, .wikidata, .wikipedia]
         case (.backdropURL, .unknown), (.homeHero, .unknown), (.detailBackdrop, .unknown), (.banner, .unknown): return [.tmdb, .tvdb, .wikidata, .wikipedia]
         // artwork.poster (posterURL / seasonPoster)
-        case (.posterURL, .anime), (.seasonPoster, .anime): return [.anilist, .kitsu, .tmdb]
+        case (.posterURL, .anime), (.seasonPoster, .anime): return [.tmdb, .anilist, .kitsu]
         case (.posterURL, .tvShow), (.seasonPoster, .tvShow): return [.tmdb, .tvmaze, .tvdb, .wikidata, .wikipedia]
         case (.posterURL, .movie), (.seasonPoster, .movie): return [.tmdb, .tvdb, .wikidata, .wikipedia]
         case (.posterURL, .unknown), (.seasonPoster, .unknown): return [.tmdb, .tvdb, .wikidata, .wikipedia]
@@ -127,7 +127,7 @@ final class MetadataDefaultOrderIdentityTests: XCTestCase {
         )
         XCTAssertEqual(
             config.orderedSources(for: .posterURL, query: makeQuery(.anime)),
-            [.anilist, .kitsu, .tmdb, .tvdb, .tvmaze, .wikidata, .wikipedia, .omdb, .deezer, .musicbrainz]
+            [.tmdb, .anilist, .kitsu, .tvdb, .tvmaze, .wikidata, .wikipedia, .omdb, .deezer, .musicbrainz]
         )
     }
 }
