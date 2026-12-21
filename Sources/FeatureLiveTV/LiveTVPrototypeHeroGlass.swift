@@ -541,7 +541,7 @@ private struct PrototypeGlassSmartGuideCaption: View {
 /// The Smart Guide button (mockup `.btn.gb`). At rest the round glass icon button of Favourite and Info; "switched on" (a Smart Guide
 /// is in effect) it takes a lighter fill and a white ring. Focused it opens out to its right into a capsule: icon, the Smart Guide's
 /// name and a chevron, growing from its leading edge (no animation with Reduce Motion).
-private struct PrototypeGlassSmartGuideButton: View {
+struct PrototypeGlassSmartGuideButton: View {
     let title: String
     let isFiltered: Bool
     let glass: LiveTVGlassLayout
@@ -795,7 +795,7 @@ private struct PrototypeGuideMenuRowFocusHost<Content: View>: UIViewControllerRe
 
 #endif
 
-private struct PrototypeGlassHeadingFocusPreference: ViewModifier {
+struct PrototypeGlassHeadingFocusPreference: ViewModifier {
     let scope: Namespace.ID?
     let prefers: Bool
 
