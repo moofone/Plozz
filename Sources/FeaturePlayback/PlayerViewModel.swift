@@ -155,6 +155,19 @@ public final class PlayerViewModel {
         }
     }
 
+    /// Returns once bring-up ends: the first frame is up or the load failed. Bounded, so a
+    /// stuck bring-up still lets the caller go ahead.
+    public func waitForBringUp(timeout: Duration = .seconds(20)) async {
+        let deadline = ContinuousClock.now + timeout
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            switch phase {
+            case .failed: return
+            case .ready where !showBringUpSpinner: return
+            default: try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
     /// Mobile presentation keeps the screen awake while playback is requested,
     /// including startup and buffering when the engine is not advancing frames.
     /// Visibility and scene activity are separate gates owned by the view.
@@ -2497,8 +2510,10 @@ public final class PlayerViewModel {
         await preEngineCommitYield()
         guard !Task.isCancelled, !didStop, dynamicRangeLoadGeneration == rangeLoadGeneration else { return }
         if let onDemandVeil {
+            // Before the first frame the player is black, so there is no fade to wait for.
             await onDemandVeil.prepareOnDemandEntry(from: previousDisplayMode, to: effectiveDynamicRange,
-                                                    keptRange: keptRange, unchanged: inheritedPreservedDynamicRange != nil)
+                                                    keptRange: keptRange, unchanged: inheritedPreservedDynamicRange != nil,
+                                                    showsVideo: engine.hasPresentedVideoFrame)
         }
         guard !Task.isCancelled, !didStop, onDemandVeil?.isExiting != true,
               dynamicRangeLoadGeneration == rangeLoadGeneration else {

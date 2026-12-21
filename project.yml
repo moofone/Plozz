@@ -36,7 +36,7 @@ settings:
     PLOZZ_SENTRY_DSN: ""
     # CloudKit container for local builds signed with another team (e.g. iCloud.com.moofone.Plozz with
     # App/Resources/Plozz.personal.entitlements). Empty: the shipping iCloud.com.thatcube.Plozz.
-    PLOZZ_CLOUD_CONTAINER: ""
+    PLOZZ_CLOUD_CONTAINER: "iCloud.com.moofone.Plozz"
     # Release channel this binary was built for ("testflight" / "production").
     # Empty for local/device builds, which fall back to runtime detection.
     # tools/generate-project.sh bakes the PLOZZ_RELEASE_CHANNEL env var here; the

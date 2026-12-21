@@ -904,7 +904,7 @@ extension View {
                 betterVersionResumeStore: betterVersionResumeStore,
                 startBetterVersionDiscovery: { coordinator, item, viewModel, isModelCurrent, onSelectPlayable in
                     let expectedSignInGeneration = accountsProviders.activeSignInGeneration
-                    let dependencies = BetterVersionRuntimeFactory.makeDependencies(
+                    var dependencies = BetterVersionRuntimeFactory.makeDependencies(
                         item: item,
                         accounts: accountsProviders,
                         identitySources: identitySources,
@@ -949,6 +949,8 @@ extension View {
                         onSelectPlayable: onSelectPlayable,
                         onFeedback: onBetterVersionFeedback
                     )
+                    // Searches and item fetches wait until the picture is up.
+                    dependencies.awaitPlaybackStarted = { [weak viewModel] in await viewModel?.waitForBringUp() }
                     coordinator.start(
                         for: item,
                         preferences: playbackSettingsModel.settings.betterVersions,

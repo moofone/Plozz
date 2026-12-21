@@ -49,6 +49,8 @@ public final class BetterVersionDiscoveryCoordinator {
         public var currentPlaybackPosition: @MainActor @Sendable () -> (position: TimeInterval, duration: TimeInterval?)
         public var resumeStore: (any BetterVersionResumeStoring)?
         public var clock: Clock
+        /// Returns once the player shows its first frame, so discovery stays off the startup path.
+        public var awaitPlaybackStarted: @MainActor @Sendable () async -> Void = {}
 
         public init(
             sampleCurrentQuality: @escaping @MainActor @Sendable () -> PlaybackQualitySnapshot,
@@ -194,6 +196,7 @@ public final class BetterVersionDiscoveryCoordinator {
         let stabilizeMaxSeconds = min(deadlineSeconds, 4)
 
         discoveryTask = Task { @MainActor [weak self] in
+            await dependencies.awaitPlaybackStarted()
             guard let self,
                   self.sessionID == expectedSessionID,
                   self.searchID == expectedSearchID,

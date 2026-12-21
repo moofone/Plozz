@@ -284,8 +284,7 @@ let package = Package(
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
         // 7.77.0 + live fast join (`liveFastJoin`) and H.264 hardware decode: the plozz-7.77.0-live-perf pin from upstream #554.
         localASSEngine.map { .package(path: $0, traits: aetherEngineTraits) } ?? .package(
-            url: "https://github.com/moofone/AetherEngine",
-            revision: "43fa405abb72ca2e6097e407ca224c6548889b2e",
+            path: "/Users/greg/dev/git/wt/AetherEngine/vod-startup/AetherEngine",
             traits: aetherEngineTraits
         ),
         // NOTE: FFmpegBuild (FFmpeg n9.1 media libraries) and LibDovi (Dolby Vision

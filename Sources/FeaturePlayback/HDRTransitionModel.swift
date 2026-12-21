@@ -385,7 +385,7 @@ final class HDRTransitionModel {
     }
 
     func prepareOnDemandEntry(from previous: HDRDisplayMode, to range: EffectiveDynamicRange,
-                              keptRange: SourceDynamicRange?, unchanged: Bool) async {
+                              keptRange: SourceDynamicRange?, unchanged: Bool, showsVideo: Bool) async {
         guard !isExiting else { return }
         if range.isAwaitingEngineProbe {
             restartProbeTransition(replacing: keptRange.map(HDRDisplayMode.init) ?? previous,
@@ -403,6 +403,8 @@ final class HDRTransitionModel {
             usesFastFade = true
             veilOpacity = 1
         }
+        // Over a black player the fade hides nothing, so the switch can start now.
+        guard showsVideo else { return }
         await awaitVeilOpaque()
     }
 

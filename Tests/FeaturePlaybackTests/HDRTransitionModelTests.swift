@@ -581,7 +581,10 @@ final class HDRTransitionModelTests: XCTestCase {
         let sleeper = TaggedSleeper()
         let model = makeModel(sleeper)
         let pending = EffectiveDynamicRange.awaitingEngineProbe(hint: .hdr10)
-        let entry = Task { await model.prepareOnDemandEntry(from: .hdr10, to: pending, keptRange: .hdr10, unchanged: false) }
+        let entry = Task {
+            await model.prepareOnDemandEntry(from: .hdr10, to: pending, keptRange: .hdr10, unchanged: false,
+                                             showsVideo: true)
+        }
         await assertEventually { sleeper.pendingCount == 1 }
         XCTAssertTrue(model.isVeiled)
         XCTAssertEqual(model.fadeDuration, model.configuration.fastFade)
@@ -591,6 +594,43 @@ final class HDRTransitionModelTests: XCTestCase {
         XCTAssertFalse(model.isVeiled)
         model.reconcile(from: pending, to: .resolved(.dolbyVision, authority: .engineProbe))
         XCTAssertTrue(model.isVeiled, "A corrected dynamic range still requires protection")
+        model.cancelTransition()
+    }
+
+    func testFirstEntryOverBlackRaisesTheVeilWithoutWaitingForTheFade() async {
+        // Nothing but black is on screen yet, so the fade hides nothing and the
+        // engine can start the display switch at once.
+        let sleeper = TaggedSleeper()
+        let model = makeModel(sleeper)
+        let pending = EffectiveDynamicRange.awaitingEngineProbe(hint: .hdr10)
+        var entered = false
+        let entry = Task { @MainActor in
+            await model.prepareOnDemandEntry(from: .sdr, to: pending, keptRange: nil, unchanged: false,
+                                             showsVideo: false)
+            entered = true
+        }
+        await assertEventually { entered }
+        XCTAssertTrue(model.isVeiled, "The veil still covers the switch itself")
+        sleeper.release(matching: model.configuration.veilFade)
+        await entry.value
+        model.cancelTransition()
+    }
+
+    func testEntryOverAPresentedFrameStillWaitsForTheFade() async {
+        let sleeper = TaggedSleeper()
+        let model = makeModel(sleeper)
+        let pending = EffectiveDynamicRange.awaitingEngineProbe(hint: .hdr10)
+        var entered = false
+        let entry = Task { @MainActor in
+            await model.prepareOnDemandEntry(from: .sdr, to: pending, keptRange: nil, unchanged: false,
+                                             showsVideo: true)
+            entered = true
+        }
+        await assertEventually { sleeper.pendingCount == 2 }
+        XCTAssertFalse(entered)
+        sleeper.release(matching: model.configuration.veilFade)
+        await entry.value
+        XCTAssertTrue(entered)
         model.cancelTransition()
     }
 

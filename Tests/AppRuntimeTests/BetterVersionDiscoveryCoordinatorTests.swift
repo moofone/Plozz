@@ -82,6 +82,39 @@ final class BetterVersionDiscoveryCoordinatorTests: XCTestCase {
         XCTAssertFalse(model.wasDismissed)
     }
 
+    func testDiscoveryWaitsForPlaybackToStartBeforeQueryingServers() async throws {
+        // The title searches and item fetches must not compete with the playback
+        // start for the server or the link.
+        let clock = FakeClock(baseDate: Constants.baseDate)
+        let model = PlayerBetterVersionModel()
+        let item = makeMovie(id: "iptv-movie", accountID: Constants.iptvAccountID)
+        let started = AsyncGate()
+        let queried = QueryLog()
+        let preferences = BetterVersionPreferences(
+            promptMode: .automatic,
+            searchTimeoutSeconds: Constants.defaultSearchTimeoutSeconds,
+            promptCountdownSeconds: Constants.shortCountdownSeconds
+        )
+        let snapshot = makeStabilized1080pSnapshot(itemID: item.id, accountID: Constants.iptvAccountID)
+        var dependencies = makeDependencies(
+            clock: clock.makeClock(),
+            sampleCurrentQuality: { snapshot },
+            discoverPlayable: { _ in await queried.record("playable"); return [] },
+            discoverRequests: { _, _ in await queried.record("requests"); return [] }
+        )
+        dependencies.awaitPlaybackStarted = { await started.waitRespectingCancellation() }
+
+        coordinator.start(for: item, preferences: preferences, model: model, dependencies: dependencies)
+        for _ in 0..<200 { await Task.yield() }
+        let before = await queried.names
+        XCTAssertEqual(before, [], "Nothing is queried before playback starts")
+
+        await started.open()
+        await waitForModelCondition { model.phase == .ready }
+        let after = await queried.names
+        XCTAssertEqual(Set(after), ["playable", "requests"])
+    }
+
     func testGenerousTenSecondTimeoutRetainsCompletedResultsAndMarksTimedOut() async throws {
         let clock = FakeClock(baseDate: Constants.baseDate)
         let model = PlayerBetterVersionModel()
@@ -816,6 +849,11 @@ private actor FakeClock {
         }
         countObservers = remaining
     }
+}
+
+private actor QueryLog {
+    private(set) var names: [String] = []
+    func record(_ name: String) { names.append(name) }
 }
 
 private actor AsyncGate {

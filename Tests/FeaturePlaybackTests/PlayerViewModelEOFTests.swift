@@ -3280,10 +3280,11 @@ final class PlayerViewModelEOFTests: XCTestCase {
     }
 
     #if os(tvOS)
-    func testEngineLoadWaitsForOnDemandFadeWithAndWithoutMatching() async throws {
+    func testEngineLoadWaitsForOnDemandFadeOverAPresentedFrame() async throws {
         let request = try makeNetworkFileRequest(metadata: .init(video: .init(videoRangeType: "HDR10")))
         for match in [false, true] {
             let engine = SpyVideoEngine()
+            engine.hasPresentedVideoFrame = true
             let gate = PreCommitYieldGate()
             let model = PlayerViewModel(
                 provider: RecordingPlaybackProvider(request: request), itemID: request.item.id,
@@ -3304,6 +3305,56 @@ final class PlayerViewModelEOFTests: XCTestCase {
             await load.value
             XCTAssertEqual(engine.loadCount, 1)
             XCTAssertEqual(veil.isVeiled, match, "Only a matching switch needs the separate black hold")
+            veil.cancelTransition()
+            await model.stop()
+        }
+    }
+
+    func testWaitForBringUpReturnsOnceTheFirstFrameIsUp() async throws {
+        let request = try makeNetworkFileRequest()
+        let engine = SpyVideoEngine()
+        let model = PlayerViewModel(
+            provider: RecordingPlaybackProvider(request: request), itemID: request.item.id,
+            engineFactory: EngineFactory(makeNative: { _ in engine }, makePlozzigen: { engine })
+        )
+        var done = false
+        let waiter = Task { @MainActor in
+            await model.waitForBringUp(timeout: .seconds(30))
+            done = true
+        }
+        await model.load()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(done, "The first frame is not up yet")
+        engine.hasPresentedVideoFrame = true
+        let finished = await waitUntil(seconds: 2) { done }
+        XCTAssertTrue(finished)
+        waiter.cancel()
+        await model.stop()
+    }
+
+    func testFirstEngineLoadDoesNotWaitForTheFadeOverBlack() async throws {
+        // Before any frame the player is black, so the veil fade hides nothing
+        // and the display switch starts with the load.
+        let request = try makeNetworkFileRequest(metadata: .init(video: .init(videoRangeType: "HDR10")))
+        for match in [false, true] {
+            let engine = SpyVideoEngine()
+            let model = PlayerViewModel(
+                provider: RecordingPlaybackProvider(request: request), itemID: request.item.id,
+                engineFactory: EngineFactory(makeNative: { _ in SpyVideoEngine() }, makePlozzigen: { engine })
+            )
+            let config = HDRTransitionModel.Configuration()
+            let fade = match ? config.veilFade : config.fastFade
+            let veil = HDRTransitionModel(configuration: config, sleep: { duration in
+                // A fade long enough that waiting for it misses the 1 s window below.
+                try await Task.sleep(for: .seconds(duration == fade ? 3 : duration))
+            })
+            veil.isDynamicRangeFadeEnabled = match
+            model.onDemandVeil = veil
+            let load = Task { await model.load() }
+            let loaded = await waitUntil(seconds: 1) { engine.loadCount == 1 }
+            XCTAssertTrue(loaded, "The load must not wait for the fade (match=\(match))")
+            XCTAssertEqual(veil.isVeiled, match, "A matching switch still keeps black over the handshake")
+            await load.value
             veil.cancelTransition()
             await model.stop()
         }
@@ -3945,6 +3996,12 @@ final class PlayerViewModelEOFTests: XCTestCase {
             .resolved(.hdr10, authority: .engineProbe)
         )
         await viewModel.stop()
+    }
+
+    private func waitUntil(seconds: Double = 5, _ predicate: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !predicate(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        return predicate()
     }
 
     private func waitForGate(
