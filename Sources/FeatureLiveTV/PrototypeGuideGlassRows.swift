@@ -754,9 +754,15 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
     private let hold = PrototypeGuideGlassHold()
     private var menuInteraction: UIContextMenuInteraction?
     #if os(iOS)
-    /// Touch: a dark glass blur behind the resting cell, so its title reads over a picture playing under the guide. The tone's
-    /// white fill tints it; the focused white card and Reduce Transparency draw the plain fill instead.
-    private let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    /// Touch: the resting cell is a piece of the glass tvOS draws as one sheet behind the guide (`PrototypeGuideBacking`'s
+    /// `PlayerNativeGlassSurface`, regular Liquid Glass), with the same white tone fill on top, so it reads over a picture
+    /// playing under the guide with no sheet round it. The focused white card and Reduce Transparency draw the plain fill.
+    private let backdrop = UIVisualEffectView(effect: PrototypeGuideGlassCell.glassEffect())
+
+    private static func glassEffect() -> UIVisualEffect {
+        if #available(iOS 26.0, *) { return UIGlassEffect(style: .regular) }
+        return UIBlurEffect(style: .systemUltraThinMaterialDark)
+    }
     #endif
 
     override init(frame: CGRect) {
@@ -768,6 +774,11 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         #if os(iOS)
         backdrop.frame = bounds
         backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.clipsToBounds = true
+        // tvOS's glass is always the dark appearance; over a bright picture the adaptive iOS glass would turn light and grey.
+        backdrop.overrideUserInterfaceStyle = .dark
+        backdrop.layer.cornerCurve = .continuous
+        backdrop.layer.cornerRadius = PrototypeLayout.programRadius
         backdrop.isUserInteractionEnabled = false
         addSubview(backdrop)
         #endif
