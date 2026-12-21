@@ -753,6 +753,11 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
     private var inkLayout: (x: CGFloat, available: CGFloat, spacing: CGFloat, tagWidth: CGFloat, rtl: Bool)?
     private let hold = PrototypeGuideGlassHold()
     private var menuInteraction: UIContextMenuInteraction?
+    #if os(iOS)
+    /// Touch: a dark glass blur behind the resting cell, so its title reads over a picture playing under the guide. The tone's
+    /// white fill tints it; the focused white card and Reduce Transparency draw the plain fill instead.
+    private let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    #endif
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -760,6 +765,12 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         layer.cornerCurve = .continuous
         layer.cornerRadius = PrototypeLayout.programRadius
         layer.borderColor = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
+        #if os(iOS)
+        backdrop.frame = bounds
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.isUserInteractionEnabled = false
+        addSubview(backdrop)
+        #endif
         title.isUserInteractionEnabled = false
         title.numberOfLines = 1
         title.lineBreakMode = .byTruncatingTail
@@ -931,9 +942,17 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         let matched = isSearchMatch(model)
         // In a search guide the matches are a little brighter and everything else recedes; no edge marks either.
         let receded = model.dimsUnmatched && !matched
-        backgroundColor = lit ? .white : UIColor.white.withAlphaComponent(
+        let fill: UIColor = lit ? .white : UIColor.white.withAlphaComponent(
             matched ? tone.fillOpacity + PrototypeSearchGuideMark.extraFillOpacity
                 : receded ? PrototypeSearchGuideMark.recededFillOpacity : tone.fillOpacity)
+        #if os(iOS)
+        let glass = !lit && !UIAccessibility.isReduceTransparencyEnabled
+        if backdrop.isHidden == glass { backdrop.isHidden = !glass }
+        backgroundColor = glass ? .clear : fill
+        if glass, backdrop.contentView.backgroundColor != fill { backdrop.contentView.backgroundColor = fill }
+        #else
+        backgroundColor = fill
+        #endif
         // A resting cell's glass edge; the white card has none, nor does a search guide's cell.
         let rimWidth: CGFloat = lit || model.dimsUnmatched ? 0 : 1
         if layer.borderWidth != rimWidth { layer.borderWidth = rimWidth }

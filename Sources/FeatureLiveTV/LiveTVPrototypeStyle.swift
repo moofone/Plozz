@@ -156,7 +156,8 @@ enum PrototypeLayout {
     #endif
     #endif
     static let compactStationWidth: CGFloat = 88
-    static let compactRowHeight: CGFloat = 64
+    /// A phone's row (and a narrow window's): 57 pt at the default text size, scaled with Dynamic Type.
+    static let compactRowHeight: CGFloat = 57
     #if os(iOS)
     /// A tablet's logo column and row: a step up from a phone's, well under the TV's, which reads from across a room. The row is
     /// about the TV's row-to-text ratio (3.5 times the 16 pt title), so a tablet shows as many rows for its text as the TV does.
