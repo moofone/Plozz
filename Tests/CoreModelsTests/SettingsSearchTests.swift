@@ -195,8 +195,9 @@ final class SettingsSearchTests: XCTestCase {
         for id in ["guide-display", "guide-density", "channel-filter-style"] {
             XCTAssertTrue(phone.contains(id) && tablet.contains(id) && tv.contains(id), id)
         }
-        // Live TV opens to its guide everywhere, as on Apple TV: there is no category directory to start on.
-        XCTAssertNil(SettingsSearchCatalog.entry(id: "live-start"))
+        // Apple TV opens to its guide; only iPhone and iPad have a category directory to start on.
+        XCTAssertTrue(phone.contains("live-start") && tablet.contains("live-start"))
+        XCTAssertFalse(tv.contains("live-start"))
         for platform: SettingsSearchEntry.Platform in [.phone, .tablet, .television] {
             XCTAssertEqual(SettingsSearchCatalog.entry(id: "subtitle-remember")?.destinationPage(on: platform), .subtitles)
             XCTAssertEqual(SettingsSearchCatalog.entry(id: "cross-server-watch-sync")?.destinationPage(on: platform), .trackers)

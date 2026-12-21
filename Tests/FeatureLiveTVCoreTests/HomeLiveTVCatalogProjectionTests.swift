@@ -97,7 +97,8 @@ final class HomeLiveTVCatalogProjectionTests: XCTestCase {
             ).map(\.route.channelID)
         }
         XCTAssertEqual(spoken("channel 3123"), ["channel-3123"])
-        XCTAssertEqual(spoken("3123", source: "Playlist"), ["channel-3123"])
+        // A spoken number is the guide's own number, which counts from 1.
+        XCTAssertEqual(spoken("3123", source: "Playlist"), ["channel-3122"])
         XCTAssertTrue(spoken("3123", source: "Other").isEmpty)
         XCTAssertTrue(spoken("Channel").isEmpty)
         for _ in 0..<100 { XCTAssertEqual(snapshot(), result) }

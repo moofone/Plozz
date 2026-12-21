@@ -1792,12 +1792,16 @@ actor IPTVClient: ApplicationStorageParticipant {
         cachedGuide = nil
     }
 
-    func invalidateGuideCache() {
+    func discardGuideAnswers() {
         clearGuideCache()
-        guideRefreshes.removeAll()
         emptyGuideAnswers.removeAll()
-        extraGuideFailures.removeAll()
         batchGuideUnavailable = false
+    }
+
+    func invalidateGuideCache() {
+        discardGuideAnswers()
+        guideRefreshes.removeAll()
+        extraGuideFailures.removeAll()
         restoreGuideBackoffOnce()
         if let backoff = guideBackoff {
             guideBackoff = (.distantPast, backoff.failures, backoff.error)
