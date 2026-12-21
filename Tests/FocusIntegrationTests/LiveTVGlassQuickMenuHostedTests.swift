@@ -138,15 +138,6 @@ private struct QuickMenuFixture: View {
     @Environment(\.resetFocus) private var resetFocus
     @FocusState private var railFocused: Bool
 
-    private var inputs: PrototypeGlassHeroInputs {
-        PrototypeGlassHeroInputs(
-            headingTitle: "My Channels",
-            isHeadingOpen: model.presentation == .quickMenu,
-            openHeading: { model.apply(.toggleQuickMenu) },
-            focusScope: scope, prefersFocus: model.returnsFocusToHeading,
-            isPlaying: false, now: Date(), isFavorite: false, toggleFavorite: {}, multiview: nil, info: {})
-    }
-
     var body: some View {
         ZStack(alignment: .topLeading) {
             LinearGradient(colors: [.blue, .orange], startPoint: .leading, endPoint: .trailing)
@@ -160,8 +151,11 @@ private struct QuickMenuFixture: View {
                     if focused, model.resetCount > 0, model.presentation == .none { model.railTookFocus = true }
                 }
             VStack(alignment: .leading, spacing: 24) {
-                PrototypeGlassHeading(inputs: inputs)
+                // The heading pill: the hero row's Smart Guide button, with the row's focus preference.
+                PrototypeGlassSmartGuideButton(
+                    title: "My Channels", isFiltered: false, glass: .hd1080, action: { model.apply(.toggleQuickMenu) })
                     .opacity(model.presentation == .quickMenu ? 0 : 1)
+                    .modifier(PrototypeGlassHeadingFocusPreference(scope: scope, prefers: model.returnsFocusToHeading))
                 Button("Guide A") {}.accessibilityLabel("Guide A")
                 Button("Guide B") {}.accessibilityLabel("Guide B")
             }
