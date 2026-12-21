@@ -1152,6 +1152,7 @@ struct PrototypeBrowser: View {
         #if os(iOS)
         let unfilled = PrototypeLayout.rowHeight(for: width, scaledHeight: nativeRowHeight)
         if unfilled < rowModel.rowHeight { rowModel.plateContentHeight = unfilled }
+        rowModel.pureBlackTheme = palette.isPureBlack
         #endif
         var actions = PrototypeGuideGlassRowActions()
         actions.tune = { tune(row) }

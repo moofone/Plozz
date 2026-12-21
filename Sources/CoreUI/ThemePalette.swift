@@ -165,6 +165,9 @@ public struct ThemePalette: Equatable, Sendable {
     /// opaque backing that stops the drop shadow bleeding through the glass.
     public let isLight: Bool
 
+    /// The Black (near-black OLED) theme, as opposed to Dark or Light.
+    public var isPureBlack: Bool { self == .pureBlack }
+
     /// Standard dimming behind app-owned dialogs; system presentations own theirs.
     public var dialogBackdropOpacity: Double { isLight ? 0.4 : 0.85 }
 

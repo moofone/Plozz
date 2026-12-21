@@ -67,6 +67,8 @@ struct PrototypeGuideGlassRowModel: Equatable {
     /// the guide (`PrototypeLayout.touchRowHeight(filling:)`) but its channel column does not, so the plate keeps the
     /// unfilled row's content (Dynamic Type still scales it) and the name still fits the column.
     var plateContentHeight: CGFloat?
+    /// Touch: the app's theme is Black. The resting cells' glass is clearer and darker, with a fainter white fill.
+    var pureBlackTheme = false
 
     var section: LiveTVGuideSection { row.section }
     var stationWidth: CGFloat { PrototypeLayout.stationWidth(for: width) }
@@ -126,7 +128,7 @@ struct PrototypeGuideGlassRowModel: Equatable {
             && dimsUnmatched == other.dimsUnmatched && channelMatches == other.channelMatches && plate == other.plate && animatesBars == other.animatesBars
             && isRightToLeft == other.isRightToLeft && locale == other.locale && timeZone == other.timeZone
             && calendar == other.calendar && titleLines == other.titleLines
-            && plateContentHeight == other.plateContentHeight
+            && plateContentHeight == other.plateContentHeight && pureBlackTheme == other.pureBlackTheme
     }
 }
 
@@ -759,8 +761,17 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
     /// playing under the guide with no sheet round it. The focused white card and Reduce Transparency draw the plain fill.
     private let backdrop = UIVisualEffectView(effect: PrototypeGuideGlassCell.glassEffect())
 
-    private static func glassEffect() -> UIVisualEffect {
-        if #available(iOS 26.0, *) { return UIGlassEffect(style: .regular) }
+    private var glassIsPureBlack = false
+
+    /// Regular glass, as tvOS draws. The Black theme's is clear glass tinted toward black: more of the picture shows through,
+    /// darker, so it sits with the theme's near-black surfaces.
+    private static func glassEffect(pureBlack: Bool = false) -> UIVisualEffect {
+        if #available(iOS 26.0, *) {
+            guard pureBlack else { return UIGlassEffect(style: .regular) }
+            let glass = UIGlassEffect(style: .clear)
+            glass.tintColor = UIColor.black.withAlphaComponent(PrototypePlayingGlass.pureBlackCellGlassTintOpacity)
+            return glass
+        }
         return UIBlurEffect(style: .systemUltraThinMaterialDark)
     }
     #endif
@@ -960,7 +971,15 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         let glass = !lit && !UIAccessibility.isReduceTransparencyEnabled
         if backdrop.isHidden == glass { backdrop.isHidden = !glass }
         backgroundColor = glass ? .clear : fill
-        if glass, backdrop.contentView.backgroundColor != fill { backdrop.contentView.backgroundColor = fill }
+        if glass {
+            if glassIsPureBlack != model.pureBlackTheme {
+                glassIsPureBlack = model.pureBlackTheme
+                backdrop.effect = Self.glassEffect(pureBlack: glassIsPureBlack)
+            }
+            let tint = glassIsPureBlack
+                ? fill.withAlphaComponent(fill.cgColor.alpha * PrototypePlayingGlass.pureBlackCellFillScale) : fill
+            if backdrop.contentView.backgroundColor != tint { backdrop.contentView.backgroundColor = tint }
+        }
         #else
         backgroundColor = fill
         #endif
