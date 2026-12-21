@@ -118,5 +118,14 @@ final class ThemePaletteResolutionTests: XCTestCase {
         XCTAssertNotNil(ThemePalette.dark.topGlow)
         XCTAssertNotNil(ThemePalette.light.topGlow)
     }
+
+    /// Only the Black theme reports `isPureBlack`, whatever the system scheme (the Live TV guide's cells read it).
+    func testOnlyTheBlackThemeIsPureBlack() {
+        for theme in AppTheme.allCases {
+            for scheme in [ColorScheme.dark, .light] {
+                XCTAssertEqual(ThemePalette.palette(for: theme, systemColorScheme: scheme).isPureBlack, theme == .pureBlack, "\(theme)")
+            }
+        }
+    }
 }
 #endif

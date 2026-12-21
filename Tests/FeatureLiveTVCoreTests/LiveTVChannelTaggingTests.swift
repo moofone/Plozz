@@ -43,6 +43,19 @@ final class LiveTVChannelTaggingTests: XCTestCase {
         XCTAssertTrue(tags("CA FR: TSN/RDS EXTRA 1", groups: ["CA| SPORTS FR"]).isSuperset(of: ["canada", "french", "tsn", "sports"]))
     }
 
+    /// Regression: a provider files CBC's Windsor station under `CA| NEWS EN` and names it `CBC WINDSOR NEWS`; it is a local
+    /// station, not a news channel. The networks' news services and news feeds stay News.
+    func testLocalNetworkStationInANewsGroupIsNotNews() {
+        let windsor = tags("CA EN: CBC WINDSOR NEWS HD", groups: ["CA| NEWS EN"])
+        XCTAssertFalse(windsor.contains("news"), "\(windsor)")
+        XCTAssertTrue(windsor.isSuperset(of: ["canada", "english", "cbc"]), "\(windsor)")
+        XCTAssertFalse(tags("CA EN: CTV TORONTO NEWS HD", groups: ["CA| NEWS EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: CTV NEWS CHANNEL HD", groups: ["CA| NEWS EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: CBC NEWS NETWORK HD", groups: ["CA| NEWS EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: BBC WORLD NEWS HD", groups: ["CA| NEWS EN"]).contains("news"))
+        XCTAssertTrue(tags("CA EN: CP24", groups: ["CA| NEWS EN"]).contains("news"))
+    }
+
     func testFrenchCanadianChannel() {
         let result = tags("CA FR: AHC", groups: ["CA| DOCUMENTARY FR"])
         XCTAssertTrue(result.isSuperset(of: ["canada", "french", "documentary"]), "\(result)")

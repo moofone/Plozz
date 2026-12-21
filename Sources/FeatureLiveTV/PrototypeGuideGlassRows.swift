@@ -67,6 +67,8 @@ struct PrototypeGuideGlassRowModel: Equatable {
     /// the guide (`PrototypeLayout.touchRowHeight(filling:)`) but its channel column does not, so the plate keeps the
     /// unfilled row's content (Dynamic Type still scales it) and the name still fits the column.
     var plateContentHeight: CGFloat?
+    /// Touch: the app's theme is Black. The resting cells' glass is clearer and darker, with a fainter white fill.
+    var pureBlackTheme = false
 
     var section: LiveTVGuideSection { row.section }
     var stationWidth: CGFloat { PrototypeLayout.stationWidth(for: width) }
@@ -126,7 +128,7 @@ struct PrototypeGuideGlassRowModel: Equatable {
             && dimsUnmatched == other.dimsUnmatched && channelMatches == other.channelMatches && plate == other.plate && animatesBars == other.animatesBars
             && isRightToLeft == other.isRightToLeft && locale == other.locale && timeZone == other.timeZone
             && calendar == other.calendar && titleLines == other.titleLines
-            && plateContentHeight == other.plateContentHeight
+            && plateContentHeight == other.plateContentHeight && pureBlackTheme == other.pureBlackTheme
     }
 }
 
@@ -753,6 +755,26 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
     private var inkLayout: (x: CGFloat, available: CGFloat, spacing: CGFloat, tagWidth: CGFloat, rtl: Bool)?
     private let hold = PrototypeGuideGlassHold()
     private var menuInteraction: UIContextMenuInteraction?
+    #if os(iOS)
+    /// Touch: the resting cell is a piece of the glass tvOS draws as one sheet behind the guide (`PrototypeGuideBacking`'s
+    /// `PlayerNativeGlassSurface`, regular Liquid Glass), with the same white tone fill on top, so it reads over a picture
+    /// playing under the guide with no sheet round it. The focused white card and Reduce Transparency draw the plain fill.
+    private let backdrop = UIVisualEffectView(effect: PrototypeGuideGlassCell.glassEffect())
+
+    private var glassIsPureBlack = false
+
+    /// Regular glass, as tvOS draws. The Black theme's is clear glass tinted toward black: more of the picture shows through,
+    /// darker, so it sits with the theme's near-black surfaces.
+    private static func glassEffect(pureBlack: Bool = false) -> UIVisualEffect {
+        if #available(iOS 26.0, *) {
+            guard pureBlack else { return UIGlassEffect(style: .regular) }
+            let glass = UIGlassEffect(style: .clear)
+            glass.tintColor = UIColor.black.withAlphaComponent(PrototypePlayingGlass.pureBlackCellGlassTintOpacity)
+            return glass
+        }
+        return UIBlurEffect(style: .systemUltraThinMaterialDark)
+    }
+    #endif
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -760,6 +782,17 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         layer.cornerCurve = .continuous
         layer.cornerRadius = PrototypeLayout.programRadius
         layer.borderColor = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
+        #if os(iOS)
+        backdrop.frame = bounds
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.clipsToBounds = true
+        // tvOS's glass is always the dark appearance; over a bright picture the adaptive iOS glass would turn light and grey.
+        backdrop.overrideUserInterfaceStyle = .dark
+        backdrop.layer.cornerCurve = .continuous
+        backdrop.layer.cornerRadius = PrototypeLayout.programRadius
+        backdrop.isUserInteractionEnabled = false
+        addSubview(backdrop)
+        #endif
         title.isUserInteractionEnabled = false
         title.numberOfLines = 1
         title.lineBreakMode = .byTruncatingTail
@@ -931,13 +964,34 @@ final class PrototypeGuideGlassCell: UIView, PrototypeGuideGlassControl, UIConte
         let matched = isSearchMatch(model)
         // In a search guide the matches are a little brighter and everything else recedes; no edge marks either.
         let receded = model.dimsUnmatched && !matched
-        backgroundColor = lit ? .white : UIColor.white.withAlphaComponent(
+        let fill: UIColor = lit ? .white : UIColor.white.withAlphaComponent(
             matched ? tone.fillOpacity + PrototypeSearchGuideMark.extraFillOpacity
                 : receded ? PrototypeSearchGuideMark.recededFillOpacity : tone.fillOpacity)
+        #if os(iOS)
+        let glass = !lit && !UIAccessibility.isReduceTransparencyEnabled
+        if backdrop.isHidden == glass { backdrop.isHidden = !glass }
+        backgroundColor = glass ? .clear : fill
+        if glass {
+            if glassIsPureBlack != model.pureBlackTheme {
+                glassIsPureBlack = model.pureBlackTheme
+                backdrop.effect = Self.glassEffect(pureBlack: glassIsPureBlack)
+            }
+            let tint = glassIsPureBlack
+                ? fill.withAlphaComponent(fill.cgColor.alpha * PrototypePlayingGlass.pureBlackCellFillScale) : fill
+            if backdrop.contentView.backgroundColor != tint { backdrop.contentView.backgroundColor = tint }
+        }
+        #else
+        backgroundColor = fill
+        #endif
         // A resting cell's glass edge; the white card has none, nor does a search guide's cell.
         let rimWidth: CGFloat = lit || model.dimsUnmatched ? 0 : 1
         if layer.borderWidth != rimWidth { layer.borderWidth = rimWidth }
-        let rim = UIColor.white.withAlphaComponent(PrototypePlayingGlass.cellRimOpacity).cgColor
+        #if os(iOS)
+        let rimOpacity = model.pureBlackTheme ? PrototypePlayingGlass.pureBlackCellRimOpacity : PrototypePlayingGlass.cellRimOpacity
+        #else
+        let rimOpacity = PrototypePlayingGlass.cellRimOpacity
+        #endif
+        let rim = UIColor.white.withAlphaComponent(rimOpacity).cgColor
         if layer.borderColor != rim { layer.borderColor = rim }
         // What has aired of the programme on now: black 10% on the focus card, a white wash at rest (the old UIKit guide's).
         if tone == .onNow && (lit || !receded) {
