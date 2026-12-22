@@ -604,6 +604,48 @@ final class LiveTVServerImportTests: XCTestCase {
         XCTAssertEqual(candidates.map(\.url), [guideLogo])
     }
 
+    /// The guide catalog cleans an IPTV name (`IPTVChannelName.split` drops the `(R)` tag) and logo matches are stored under that name. The
+    /// sync-time plan must name the channel the same way, or it finds no logo and the guide row draws the name.
+    func testSyncPlanFindsTheLogoMatchedUnderTheGuideCatalogName() async throws {
+        let server = source()
+        let channels = [ServerLiveTVChannel(id: "feed-r", name: "CA EN: NORTHWIND LONDON HD(R)", groups: ["CA| ENGLISH"])]
+        let context = authorized(server, ServerImportProvider(channels: channels), kind: .iptv)
+        let imports = LiveTVPrototypeImportModel(
+            configuration: LiveTVSourcesConfiguration(servers: [server]),
+            serverProviderResolver: { $0 == server.accountID ? context : nil }
+        )
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        await imports.reload(into: model)
+        let catalog = try LiveTVServerCatalog(source: server, context: context, channels: channels)
+        let shown = try XCTUnwrap(model.channel(id: try XCTUnwrap(catalog.channels.first).id))
+        XCTAssertFalse(shown.name.contains("(R)"), "the guide shows the cleaned name")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sync-plan-name-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let logoService = LiveTVChannelLogoService(
+            store: LiveTVChannelLogoStore(fileURL: directory.appendingPathComponent("logos.json")),
+            directory: .init(fileURL: directory.appendingPathComponent("networks.json"), fetch: { _ in Data() }),
+            wikidata: .init(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (Data(), 500) }),
+            accessProvider: { .disabled }
+        )
+        _ = logoService.store.recordWikidataMatches([
+            LiveTVChannelLogoIdentity(channel: shown): .logo(qid: "Q1", file: "Northwind Logo.svg")
+        ])
+        let expected = try XCTUnwrap(logoService.displayedLogoURL(for: shown))
+
+        let plans = LiveTVSyncArtworkPlanner.channelPlans(
+            channels: channels, sources: [server], accountID: server.accountID, kind: .iptv, logoService: logoService
+        )
+        XCTAssertEqual(plans.map(\.channelID), [shown.id])
+        XCTAssertEqual(plans.first?.candidate?.url, expected)
+        let candidates = LiveTVSyncArtworkPlanner.candidates(
+            channels: channels, onlyChannelIDs: nil, sources: [server], accountID: server.accountID, kind: .iptv,
+            logoService: logoService, limit: 10
+        )
+        XCTAssertEqual(candidates.map(\.url), [expected])
+    }
+
     func testUnchangedLineupUnderNewAuthorizationRepublishesChannelReferences() async throws {
         let server = source()
         let provider = ServerImportProvider(channels: [channel()])

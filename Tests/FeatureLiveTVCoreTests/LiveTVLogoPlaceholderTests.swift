@@ -19,7 +19,7 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
     private let flag = "https://cdn.example/flags/ca.png"
 
     private func lineup() -> [LiveTVPrototypeChannel] {
-        (1...5).map { channel("f\($0)", "CA EN: STATION \($0) HD", guide: flag) }
+        ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO"].enumerated().map { channel("f\($0.offset + 1)", "CA EN: \($0.element) HD", guide: flag) }
             + [
                 channel("cbc1", "CA EN: CBC CALGARY HD", guide: "https://cdn.example/cbc.png"),
                 channel("cbc2", "CA EN: CBC EDMONTON HD", guide: "https://cdn.example/cbc.png"),
@@ -57,6 +57,24 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
         XCTAssertNil(model.placeholderScreeningKey(for: lineup()[0]))
     }
 
+    /// The guide's rows draw station marks rebuilt only when the artwork revision moves and `didResolveArtworkChoices` is posted;
+    /// guide icons that became drawable must do both, or every row keeps drawing its name.
+    func testGuideIconsThatBecomeDrawableTellTheGuideRowsOnce() async throws {
+        let service = makeService { _ in .raster(width: 1_000, height: 400) }
+        let before = service.store.artworkChoicesRevision
+        let notified = expectation(forNotification: LiveTVChannelLogoStore.didResolveArtworkChoices, object: service.store)
+        let solo = channel("solo", "CA EN: UNIQUE", guide: "https://cdn.example/unique.png")
+        let model = try await resolvedModel([solo], service: service)
+        await fulfillment(of: [notified], timeout: 5)
+        XCTAssertEqual(model.effectiveLogoURL(for: solo)?.absoluteString, "https://cdn.example/unique.png")
+        XCTAssertGreaterThan(service.store.artworkChoicesRevision, before, "the station marks re-read what each row draws")
+
+        // Nothing newly drawable (a relaunch's second pass over the same icons): no revision change.
+        let settled = service.store.artworkChoicesRevision
+        _ = try await resolvedModel([solo], service: service)
+        XCTAssertEqual(service.store.artworkChoicesRevision, settled)
+    }
+
     func testAChannelWithOnlyAProviderLogoDrawsItsName() async throws {
         let only = channel("p", "CA EN: UNIQUE", provider: "https://cdn.example/provider.png")
         let model = try await resolvedModel([only])
@@ -71,6 +89,41 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
         XCTAssertTrue(measured.urls.isEmpty)
         let crowd = (1...4).map { channel("c\($0)", "BRAND \($0)", provider: flag) }
         XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: crowd).isEmpty, "provider logos take no part in placeholder screening")
+    }
+
+    /// Sizes measured in an earlier session make an icon drawable at once, before anything measures: the sync-time writer plans the
+    /// guide's station marks at launch, before Live TV is opened. A soft or unmeasurable stored size, or a placeholder, still is not.
+    func testAGuideIconMeasuredInAnEarlierSessionIsDrawableBeforeAnythingMeasures() {
+        let measured = MeasuredURLs()
+        let service = makeService { url in measured.add(url); return .raster(width: 1_000, height: 400) }
+        service.store.recordIconSizes([
+            URL(string: "https://guide.example/crisp.png")!: .raster(width: 1_418, height: 1_536),
+            URL(string: "https://guide.example/soft.png")!: .raster(width: 150, height: 50),
+            URL(string: "https://guide.example/broken.png")!: nil
+        ])
+        let crisp = channel("a", "CA EN: ALPHA", guide: "https://guide.example/crisp.png")
+        XCTAssertEqual(service.displayedLogoURL(for: crisp)?.absoluteString, "https://guide.example/crisp.png")
+        XCTAssertNil(service.displayedLogoURL(for: channel("b", "CA EN: BETA", guide: "https://guide.example/soft.png")))
+        XCTAssertNil(service.displayedLogoURL(for: channel("c", "CA EN: GAMMA", guide: "https://guide.example/broken.png")))
+        XCTAssertNil(service.displayedLogoURL(for: channel("d", "CA EN: DELTA", guide: "https://guide.example/never.png")))
+        service.rejectGuideIcons([URL(string: "https://guide.example/crisp.png")!])
+        XCTAssertNil(service.displayedLogoURL(for: crisp), "a placeholder is never drawn")
+        XCTAssertTrue(measured.urls.isEmpty, "nothing was measured")
+    }
+
+    /// A guide icon sharp in the guide row (328 x 104 px) is drawn though it is smaller than the channel panel's box: the channel shows
+    /// its guide's logo rather than its name. One below the row's size is not.
+    func testAGuideIconSharpInTheRowIsDrawnThoughSmallerThanThePanel() {
+        let service = makeService { _ in nil }
+        service.store.recordIconSizes([
+            URL(string: "https://guide.example/row-wide.png")!: .raster(width: 366, height: 125),
+            URL(string: "https://guide.example/row-tall.png")!: .raster(width: 300, height: 226),
+            URL(string: "https://guide.example/under.png")!: .raster(width: 220, height: 73)
+        ])
+        for (id, name) in [("w", "row-wide"), ("t", "row-tall")] {
+            XCTAssertEqual(service.displayedLogoURL(for: channel(id, "CA EN: \(name)", guide: "https://guide.example/\(name).png"))?.lastPathComponent, "\(name).png")
+        }
+        XCTAssertNil(service.displayedLogoURL(for: channel("u", "CA EN: UNDER", guide: "https://guide.example/under.png")))
     }
 
     func testACrispGuideIconIsDrawnAndASoftOrUnmeasurableOneIsNot() async throws {
@@ -116,6 +169,36 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
         let two = [channel("a", "ALPHA", guide: "https://x/y.png"), channel("b", "BETA", guide: "https://x/y.png")]
         XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: two).isEmpty)
         XCTAssertEqual(LiveTVLogoPlaceholders.placeholders(in: two + [channel("c", "GAMMA", guide: "https://x/y.png")]).count, 1)
+    }
+
+    /// One brand's other spellings sharing its real logo are one family, not unrelated brands: the logo is kept.
+    func testARealLogoSharedByOneBrandsOtherSpellingsIsKept() {
+        let groups: [[String]] = [
+            ["TV: DISNEY JUNIOR", "US: DISNEY JR WEST HD", "CA: DISNEY JUNIOR FRANCE", "UK: DISNEY JR"],
+            ["AT&T: WILLOW SPORTS", "US: WILLOW CRICKET HD", "CA EN: WILLOW CRICKET CANADA HD"],
+            ["AT&T: AMERICAN HEROES CHANNEL", "US: AMERICA HEROES HD", "CA: AHC"],
+            ["CA: ICI MONTREAL", "CA FR: ICI TELE ESTRIE HD", "CA FR: ICI TELE MAURICIE HD", "CA FR: ICI VANCOUVER"],
+            ["AT&T: FOX (WNYW)", "AT&T: FOX 10 LOCAL PHOENIX", "AT&T: FOX 13 LOCAL SEATTLE", "AT&T: FOX 2 LOCAL DETROIT"],
+            ["TV: CARTOON NETWORK", "PRIME: CARTOON NETWORK", "AT&T: CARTOON NETWORK", "CA EN| CARTOON NETWORK HD"],
+            ["AT&T: THE BOB ROSS CHANNEL", "TV: BOB ROSS CHANNEL"],
+            ["AF: TRACE NAIJA", "MUSIC: TRACE NAIJA", "UGA: TRACE NAIJA"]
+        ]
+        for names in groups {
+            let channels = names.enumerated().map { channel("c\($0.offset)", $0.element, guide: "https://x/shared.png") }
+            XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: channels).isEmpty, names[0])
+        }
+    }
+
+    /// Spellings of one brand do not hide a placeholder: three unrelated brands still make one, whatever else shares it.
+    func testUnrelatedBrandsStillMakeAPlaceholderAmongOneBrandsSpellings() {
+        let names = ["DISNEY JUNIOR", "DISNEY JR", "CNN", "ESPN"]
+        let channels = names.enumerated().map { channel("c\($0.offset)", $0.element, guide: "https://x/flag.png") }
+        XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: Array(channels.prefix(3))).isEmpty, "two families")
+        XCTAssertEqual(LiveTVLogoPlaceholders.placeholders(in: channels).count, 1)
+        for names in [["NEWS ALPHA", "NEWS BRAVO", "NEWS CHARLIE"], ["ABC", "ABCX", "XYZ"]] {
+            let others = names.enumerated().map { channel("s\($0.offset)", $0.element, guide: "https://x/s.png") }
+            XCTAssertEqual(LiveTVLogoPlaceholders.placeholders(in: others).count, 1, "generic words and three-letter stems relate nothing: \(names)")
+        }
     }
 
     func testSourcesAreCountedSeparately() {

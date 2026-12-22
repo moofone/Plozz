@@ -87,7 +87,7 @@ struct PlozziOSDetailArtworkRevisit: Equatable {
 }
 
 enum PlozziOSHeroMetrics {
-    static let detailContentTopInset: CGFloat = 24
+    static let detailContentTopInset = LandscapeDetailHero.contentTopInset
 
     /// Whether this hero fills its stage by **mirroring** its own bottom edge
     /// into the space the picture doesn't reach, rather than by cropping the
@@ -116,11 +116,7 @@ enum PlozziOSHeroMetrics {
             : 0
         if isRunningOnMac, style == .landscape, surfaceRole == .home,
            let containerHeight, containerHeight.isFinite, containerHeight > 0 {
-            let preferred = min(max(containerHeight * 0.82, 480), 1_020)
-            return min(
-                preferred + accessibilityExtra,
-                max(containerHeight - HeroStageMetrics.minimumPeek, 1)
-            )
+            return DesktopHomeHero.height(in: containerHeight, accessibilityExtra: accessibilityExtra)
         }
         if style == .compactPortrait {
             return HeroStageMetrics.portraitHomeHeight(
@@ -129,14 +125,15 @@ enum PlozziOSHeroMetrics {
                 accessibilityExtra: accessibilityExtra
             )
         }
-        let base: CGFloat = surfaceRole == .detail ? 760 : 680
-        let detailExtra = surfaceRole == .detail ? detailContentTopInset : 0
-        let preferred = base + accessibilityExtra + detailExtra
+        if surfaceRole == .detail {
+            return LandscapeDetailHero.height(in: usesVerticalToolbar ? containerHeight : nil,
+                                              accessibilityExtra: accessibilityExtra)
+        }
+        let preferred = 680 + accessibilityExtra
         if usesVerticalToolbar, let containerHeight, containerHeight.isFinite, containerHeight > 0 {
             if surfaceRole == .home {
                 return min(preferred, max(1, containerHeight - HeroStageMetrics.minimumPeek))
             }
-            if surfaceRole == .detail { return min(preferred, containerHeight) }
         }
         return preferred
     }
@@ -427,15 +424,6 @@ struct PlozziOSHeroRequest {
     var seasonAvailability: MediaRequestAvailability? = nil
     /// Home and detail heroes open the same season manager.
     var onOpenSeasonRequests: (() -> Void)? = nil
-    /// The Seerr audio choice for a movie; two or more choices add an audio
-    /// menu beside Request. `nil` hides it.
-    var audio: MediaRequestAudioState? = nil
-    var onSelectAudio: ((MediaRequestAudio) -> Void)? = nil
-    /// Moves an open request waiting for one format to Best Available.
-    var onSwitchToBestAvailable: (() -> Void)? = nil
-    /// Picks the resolution Request asks for; with two or more resolutions in
-    /// `audio`, a video menu sits beside Request or Request Seasons.
-    var onSelectVideo: ((MediaRequestVideo) -> Void)? = nil
 
     var actionReadiness: Readiness {
         guard onOpenSeasonRequests != nil else { return cta == .request ? readiness : .ready }
@@ -475,7 +463,6 @@ struct PlozziOSHeroRequestButton: View {
             }
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .primary))
             .accessibilityHint("Choose seasons and review their request status.")
-            videoMenu
         } else {
             switch request.cta {
             case .request:
@@ -497,30 +484,10 @@ struct PlozziOSHeroRequestButton: View {
                         request.actingName.map { Text("Request as \($0)") }
                             ?? Text(request.requestTitle)
                     )
-                    videoMenu
-                    audioMenu
                 }
             case .requested, .awaitingRelease:
-                // Names the quality even once approved; only a pending request can still switch.
-                let waitingFor = request.audio?.requestedQualityText
                 statusPill {
-                    Label {
-                        if let waitingFor {
-                            Text(request.cta.requestStatusTitle) + Text(verbatim: " · ") + waitingFor
-                        } else {
-                            Text(request.cta.requestStatusTitle)
-                        }
-                    } icon: {
-                        Image(systemName: request.cta.requestStatusSystemImage)
-                    }
-                }
-                if request.audio?.canSwitchToBestAvailable == true, let onSwitch = request.onSwitchToBestAvailable {
-                    Button(action: onSwitch) {
-                        Label("Get Best Available", systemImage: "speaker.wave.2")
-                    }
-                    .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
-                    .disabled(request.isRequesting)
-                    .accessibilityHint("Stops waiting for this audio format.")
+                    Label(request.cta.requestStatusTitle, systemImage: request.cta.requestStatusSystemImage)
                 }
             case let .downloading(progress):
                 statusPill {
@@ -573,70 +540,6 @@ struct PlozziOSHeroRequestButton: View {
             .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
             .disabled(true)
     }
-
-    /// Picks the resolution Request asks for. Hidden unless the server has a
-    /// profile for another resolution.
-    @ViewBuilder
-    private var videoMenu: some View {
-        if let audio = request.audio, audio.offersVideoChoice, let onSelectVideo = request.onSelectVideo {
-            Menu {
-                Picker("Video", selection: Binding(get: { audio.selectedVideo }, set: onSelectVideo)) {
-                    ForEach(audio.videoChoices) { choice in
-                        choice.displayTitle(defaultVideo: audio.bestAvailableVideo).tag(choice)
-                    }
-                }
-                .pickerStyle(.inline)
-                Text("Best Available uses Seerr’s default quality. “Up to” takes the best release up to that resolution and upgrades until it gets there.")
-            } label: {
-                Label {
-                    Text(audio.effectiveVideo.title)
-                } icon: {
-                    Image(systemName: "4k.tv")
-                }
-            }
-            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
-            .disabled(request.isRequesting)
-            .accessibilityLabel(Text("Video"))
-            .accessibilityValue(Text(audio.effectiveVideo.title))
-        }
-    }
-
-    /// Picks the audio Request asks for. Hidden unless Radarr has a profile
-    /// for at least one specific format.
-    @ViewBuilder
-    private var audioMenu: some View {
-        if let audio = request.audio, audio.offersChoice, let onSelectAudio = request.onSelectAudio {
-            Menu {
-                Picker("Audio", selection: Binding(get: { audio.selected }, set: onSelectAudio)) {
-                    ForEach(audio.choices) { choice in
-                        choice.displayTitle.tag(choice)
-                    }
-                }
-                .pickerStyle(.inline)
-                Text("Best Available takes the best audio found and upgrades later. A specific format downloads only a release that has it.")
-            } label: {
-                Label {
-                    audio.selected.shortDisplayTitle ?? audio.selected.displayTitle
-                } icon: {
-                    Image(systemName: "speaker.wave.2")
-                }
-            }
-            .buttonStyle(PlozziOSHeroActionButtonStyle(kind: .secondary))
-            .disabled(request.isRequesting)
-            .accessibilityLabel(Text("Audio"))
-            .accessibilityValue(audio.selected.displayTitle)
-        }
-    }
-
-    @ViewBuilder
-    private var requestLabel: some View {
-        if request.isRequesting {
-            ProgressView()
-        } else {
-            Label(request.requestTitle, systemImage: "plus.circle")
-        }
-    }
-
 }
 
 struct PlozziOSSeasonRequestSummaryLabel: View {
@@ -1383,13 +1286,7 @@ struct PlozziOSHeroArtworkImage: View {
 
     var body: some View {
         if isRunningOnMac, style == .landscape, surfaceRole == .home {
-            GeometryReader { proxy in
-                image
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
-                    .clipped()
-            }
+            DesktopHomeHero.artwork(image)
         } else if fitsLandscapeArtwork, style == .landscape, surfaceRole == .home {
             ExtendedArtworkFill(image: image, sideCrop: 0)
         } else {
@@ -1773,7 +1670,7 @@ struct PlozziOSHeroFadeMask: View {
     /// swallows the artwork's edge sooner; dark mode holds the image longer so
     /// it doesn't wash out against the background.
     private var meltStart: CGFloat {
-        colorScheme == .dark ? 0.62 : 0.38
+        HeroArtworkFade.start(isLight: colorScheme == .light)
     }
 
     /// The same idea against the mirror line rather than the whole stage: the
@@ -1792,7 +1689,7 @@ struct PlozziOSHeroFadeMask: View {
     /// narrow phone as a result.
     var body: some View {
         GeometryReader { proxy in
-            gradient(start: start(in: proxy.size))
+            HeroArtworkFade.gradient(isLight: colorScheme == .light, start: start(in: proxy.size))
         }
     }
 
@@ -1817,47 +1714,6 @@ struct PlozziOSHeroFadeMask: View {
         return max(0, baseStart - upwardExtension)
     }
 
-    private func gradient(start: CGFloat) -> some View {
-        let span = max(1 - start, 0.0001)
-        return LinearGradient(
-            stops: colorScheme == .light
-                ? lightModeStops(start: start, span: span)
-                : darkModeStops(start: start, span: span),
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    private func lightModeStops(
-        start: CGFloat,
-        span: CGFloat
-    ) -> [Gradient.Stop] {
-        [
-            .init(color: .black, location: 0),
-            .init(color: .black, location: start),
-            .init(color: .black.opacity(0.98), location: start + span * 0.12),
-            .init(color: .black.opacity(0.90), location: start + span * 0.28),
-            .init(color: .black.opacity(0.72), location: start + span * 0.47),
-            .init(color: .black.opacity(0.46), location: start + span * 0.67),
-            .init(color: .black.opacity(0.22), location: start + span * 0.84),
-            .init(color: .black.opacity(0.07), location: start + span * 0.94),
-            .init(color: .clear, location: 1)
-        ]
-    }
-
-    private func darkModeStops(
-        start: CGFloat,
-        span: CGFloat
-    ) -> [Gradient.Stop] {
-        [
-            .init(color: .black, location: 0),
-            .init(color: .black, location: start),
-            .init(color: .black.opacity(0.72), location: start + span * 0.32),
-            .init(color: .black.opacity(0.36), location: start + span * 0.60),
-            .init(color: .black.opacity(0.10), location: start + span * 0.83),
-            .init(color: .clear, location: 1)
-        ]
-    }
 }
 
 /// The hero's legibility darkening, delegated to the SHARED
@@ -1891,22 +1747,15 @@ struct PlozziOSHeroLegibilityScrim: View {
     /// job undoes the effect the other two exist for.
     var extendsArtwork: Bool = false
 
-    private var tone: Color {
-        colorScheme == .dark ? .black : .white
-    }
-
     var body: some View {
-        HeroLegibilityScrim(
-            tone: tone,
-            edgePeak: extendsArtwork ? 0.62 : 0.55,
-            // A portrait hero has no room for a side wash; only the landscape
-            // layout puts the title in a left-hand column.
-            edges: style == .landscape ? [.leading, .bottom] : [.bottom],
-            sideDarkeningStart: 0.34,
-            // Preserve a small untouched band at the top, then protect every
-            // foreground element with one long, subtle ramp to the bottom.
-            bottomFadeTop: 0.20
-        )
+        if style == .landscape {
+            HeroLegibilityScrim.landscape(isLight: colorScheme == .light, extendsArtwork: extendsArtwork)
+        } else {
+            HeroLegibilityScrim(
+                tone: colorScheme == .dark ? .black : .white, edgePeak: extendsArtwork ? 0.62 : 0.55,
+                edges: [.bottom], sideDarkeningStart: 0.34, bottomFadeTop: 0.20
+            )
+        }
     }
 }
 
@@ -2139,70 +1988,30 @@ private struct PlozziOSSlidingHeroArtwork: View {
     let height: CGFloat
     let offsetX: CGFloat
 
-    private var edgeWidth: CGFloat {
-        width * 0.45
-    }
-
     var body: some View {
-        HStack(spacing: 0) {
-            mirroredEdge(alignment: .trailing)
+        let artwork = FallbackAsyncImage(
+            references: presentation.artworkReferences(settings: artworkPolicy.settings, in: artworkPolicy.area),
+            prefersLandscape: style != .compactPortrait,
+            maxAspectRatio: 3,
+            variant: .heroBackdrop,
+            previewVariant: .heroPreview,
+            artworkPolicy: artworkPolicy.forPlacement(presentation.artworkPlacement),
+            asyncFallbackURL: asyncFallbackURL,
+            pinIdentity: PlozziOSHeroArtworkFallback.cacheIdentity("home:\(presentation.artworkIdentity)", style: style),
+            sharedResolutionIdentity: sharedResolutionIdentity.map {
+                PlozziOSHeroArtworkFallback.cacheIdentity($0, style: style)
+            }
+        ) { image in
+            PlozziOSHeroArtworkImage(image: image, style: style)
+        } placeholder: {
+            palette.backgroundBase
+        }
+        HomeHeroMotion.panel(size: .init(width: width, height: height), offset: offsetX) {
+            artwork.reportingHeroArtwork(id: presentation.itemID)
+        } edge: {
             artwork
-            mirroredEdge(alignment: .leading)
         }
-        .frame(width: width + (edgeWidth * 2), height: height)
-        .offset(x: offsetX)
-        .frame(width: width, height: height)
-        .clipped()
         .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private var artwork: some View {
-        FallbackAsyncImage(
-            references: presentation.artworkReferences(settings: artworkPolicy.settings, in: artworkPolicy.area),
-            prefersLandscape: style != .compactPortrait,
-            maxAspectRatio: 3,
-            variant: .heroBackdrop,
-            previewVariant: .heroPreview,
-            artworkPolicy: artworkPolicy.forPlacement(presentation.artworkPlacement),
-            asyncFallbackURL: asyncFallbackURL,
-            pinIdentity: PlozziOSHeroArtworkFallback.cacheIdentity("home:\(presentation.artworkIdentity)", style: style),
-            sharedResolutionIdentity: sharedResolutionIdentity.map {
-                PlozziOSHeroArtworkFallback.cacheIdentity($0, style: style)
-            }
-        ) { image in
-            PlozziOSHeroArtworkImage(image: image, style: style)
-        } placeholder: {
-            palette.backgroundBase
-        }
-        .reportingHeroArtwork(id: presentation.itemID)
-        .frame(width: width, height: height)
-        .clipped()
-    }
-
-    private func mirroredEdge(alignment: Alignment) -> some View {
-        FallbackAsyncImage(
-            references: presentation.artworkReferences(settings: artworkPolicy.settings, in: artworkPolicy.area),
-            prefersLandscape: style != .compactPortrait,
-            maxAspectRatio: 3,
-            variant: .heroBackdrop,
-            previewVariant: .heroPreview,
-            artworkPolicy: artworkPolicy.forPlacement(presentation.artworkPlacement),
-            asyncFallbackURL: asyncFallbackURL,
-            pinIdentity: PlozziOSHeroArtworkFallback.cacheIdentity("home:\(presentation.artworkIdentity)", style: style),
-            sharedResolutionIdentity: sharedResolutionIdentity.map {
-                PlozziOSHeroArtworkFallback.cacheIdentity($0, style: style)
-            }
-        ) { image in
-            PlozziOSHeroArtworkImage(image: image, style: style)
-        } placeholder: {
-            palette.backgroundBase
-        }
-        .frame(width: width, height: height)
-        .scaleEffect(x: -1)
-        .frame(width: edgeWidth, height: height, alignment: alignment)
-        .clipped()
     }
 }
 
@@ -2755,8 +2564,7 @@ struct PlozziOSDetailHeroForeground: View {
         let entries = actions
         let parentID = entries.first { $0.action == .goToSeason }?.id
         return entries.filter {
-            !$0.action.isPrimaryDetailAction
-                && $0.id != parentID
+            !$0.action.isPrimaryDetailAction && $0.id != parentID
         }
     }
 

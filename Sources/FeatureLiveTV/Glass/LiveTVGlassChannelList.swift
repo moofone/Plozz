@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -224,3 +225,4 @@ struct LiveTVGlassChannelCard: View {
         .accessibilityElement(children: .combine)
     }
 }
+#endif

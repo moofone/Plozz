@@ -611,6 +611,48 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         coordinator.stop()
     }
 
+    func testCombinedChannelKeepsItsReplayAndNeverReplaysFromAnotherSource() async throws {
+        let replay = try XCTUnwrap(LiveTVReplayAvailability(retentionDays: 3))
+        func row(_ id: String, _ source: String, replay: LiveTVReplayAvailability?) -> LiveTVPrototypeChannel {
+            LiveTVPrototypeChannel(
+                id: id, number: 1, name: "CA EN: TSN 1 HD", category: "CA| SPORTS", symbol: "tv", accent: 0, source: .iptv,
+                tagline: "", streamURL: URL(string: "https://\(source).example.test/live.m3u8"), guideID: "TSN1.ca",
+                playlistSourceID: source, replayAvailability: replay, providerNumber: "1.2")
+        }
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        model.deduplicateChannels = true
+        model.providerPriority = ["westtv", "northtv"]
+        try model.replaceChannels([row("west", "westtv", replay: replay), row("north", "northtv", replay: nil)])
+        let merged = try XCTUnwrap(model.channels.first)
+        XCTAssertEqual(model.channels.count, 1)
+        XCTAssertEqual(model.backingChannels(for: merged.id).count, 2)
+        XCTAssertEqual(merged.id, "west")
+        XCTAssertEqual(merged.replayAvailability, replay)
+        XCTAssertEqual(merged.providerNumber, "1.2")
+
+        // The recording's own source refuses it. The other source could play live, but not this programme.
+        var asked: [String] = []
+        let preparation = LiveTVPlaybackPreparation(
+            serverProviderResolver: { _ in nil },
+            playlistReplayResolver: { channel, _, _ in
+                asked.append(channel.id)
+                throw LiveTVPlaybackPreparationError.channelUnavailable
+            })
+        let coordinator = LiveTVPlaybackCoordinator(
+            model: model, preview: LiveTVPreviewController(model: model, followsFocus: false), preparation: preparation,
+            reference: { _ in nil }, isAuthorized: { _, _ in true })
+        let start = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 7_200).rounded(.down))
+        let program = LiveTVPrototypeProgram(
+            id: "p", channelID: merged.id, title: "Match", subtitle: "", start: start, end: start.addingTimeInterval(3_600))
+        XCTAssertTrue(merged.canReplay(program, at: Date()))
+        let played = await coordinator.watch(merged.id, archiveProgram: program).value
+        XCTAssertFalse(played)
+        XCTAssertEqual(asked, [merged.id])
+        XCTAssertNil(preparation.current)
+        XCTAssertEqual(coordinator.watchFailure?.error, .channelUnavailable)
+        coordinator.stop()
+    }
+
     // MARK: - Helpers
 
     private func makeXMLTV(

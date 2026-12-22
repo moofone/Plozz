@@ -89,7 +89,7 @@ final class LiveTVGuideFirstVisibleTests: XCTestCase {
     ) async throws -> [String: Int] {
         let title = GuideVisibleFixture.title(source: source, channel: 1, slot: 0)
         let deadline = ContinuousClock.now.advanced(by: .seconds(45))
-        var found: (UILabel, PrototypeGuideGlassCell, LiveTVPrototypeProgram, CGRect)?
+        var found: (UILabel, UIKitGuideTileButton, LiveTVPrototypeProgram, CGRect)?
         var channelID: String?
         while ContinuousClock.now < deadline {
             if channelID == nil {
@@ -100,11 +100,10 @@ final class LiveTVGuideFirstVisibleTests: XCTestCase {
             if let channelID, let program = model.currentProgram(for: channelID), program.title == title {
                 fixture.trace.mark(source, "Model")
                 for label in labels(window) where label.text?.hasPrefix("Source \(source) News ") == true {
-                    guard let tile = ancestor(of: label, as: PrototypeGuideGlassCell.self),
-                          let target = tile.target,
-                          imports.serverChannelReferences[target.channelID]?.sourceID == "source-\(source)",
-                          let visibleProgram = model.currentProgram(for: target.channelID),
-                          case .program(_, let programID, _) = target, programID == visibleProgram.id,
+                    guard let tile = ancestor(of: label, as: UIKitGuideTileButton.self),
+                          imports.serverChannelReferences[tile.target.channelID]?.sourceID == "source-\(source)",
+                          let visibleProgram = model.currentProgram(for: tile.target.channelID),
+                          case .program(_, let programID, _) = tile.target, programID == visibleProgram.id,
                           label.text == visibleProgram.title,
                           let clipped = visibleBounds(label, in: window),
                           fixture.trace.nativePending(source) > 0 else { continue }
@@ -128,7 +127,7 @@ final class LiveTVGuideFirstVisibleTests: XCTestCase {
             attach(
                 evidence: """
                 phase=\(phase) timedOut=true channels=\(model.channels.count) selectedSource=\(String(describing: model.configuredSourceID))
-                nativePending=\(fixture.trace.nativePending(source))
+                nativePending=\(fixture.trace.nativePending(source)) nativeCompleted=\(fixture.trace.nativeCompleted(source))
                 stages=\(fixture.trace.snapshot(source))
                 \(candidates.joined(separator: "\n"))
                 """,
@@ -141,16 +140,18 @@ final class LiveTVGuideFirstVisibleTests: XCTestCase {
         XCTAssertLessThanOrEqual(program.end.timeIntervalSince(program.start), 4 * 3_600)
         XCTAssertEqual(imports.serverGuideState(channelID: program.channelID, from: fixture.now,
                                                 to: fixture.now.addingTimeInterval(6 * 3_600)), .loading)
+        XCTAssertFalse(fixture.gate.isReleased)
         XCTAssertGreaterThan(fixture.trace.nativePending(source), 0, "A real native HTTP request must still be held.")
+        XCTAssertEqual(fixture.trace.nativeCompleted(source), 0)
         let stages = try fixture.trace.stages(source)
-        XCTAssertLessThanOrEqual(stages["ProviderUs"]!, stages["IndexUs"]!)
-        XCTAssertLessThanOrEqual(stages["IndexUs"]!, stages["ModelUs"]!)
+        XCTAssertLessThanOrEqual(stages["IndexUs"]!, stages["PreviewUs"]!)
+        XCTAssertLessThanOrEqual(stages["PreviewUs"]!, stages["ModelUs"]!)
         XCTAssertLessThanOrEqual(stages["ModelUs"]!, stages["VisibleUs"]!)
         let evidence = """
         phase=\(phase) channel=\(program.channelID) programme=\(program.id) text=\(label.text ?? "")
         window=\(window.bounds) label=\(label.convert(label.bounds, to: window))
         tile=\(tile.convert(tile.bounds, to: window)) visibleText=\(clipped)
-        nativePending=\(fixture.trace.nativePending(source))
+        nativePending=\(fixture.trace.nativePending(source)) nativeCompleted=\(fixture.trace.nativeCompleted(source))
         \(stages.sorted { $0.key < $1.key })
         """
         print("GUIDE_FIRST_VISIBLE \(evidence.replacingOccurrences(of: "\n", with: " "))")
@@ -205,6 +206,7 @@ private final class GuideVisibleTrace: Sendable {
         var origin = DispatchTime.now().uptimeNanoseconds
         var times: [String: Int] = [:]
         var pending: [Int: Int] = [:]
+        var completed: [Int: Int] = [:]
     }
     private let state = Mutex(State())
     func begin() { state.withLock { $0.origin = DispatchTime.now().uptimeNanoseconds; $0.times = [:] } }
@@ -215,17 +217,55 @@ private final class GuideVisibleTrace: Sendable {
         }
     }
     func nativeStarted(_ source: Int) { state.withLock { $0.pending[source, default: 0] += 1 } }
+    func nativeFinished(_ source: Int, completed: Bool) {
+        state.withLock {
+            $0.pending[source, default: 0] -= 1
+            if completed { $0.completed[source, default: 0] += 1 }
+        }
+    }
     func nativePending(_ source: Int) -> Int { state.withLock { $0.pending[source, default: 0] } }
+    func nativeCompleted(_ source: Int) -> Int { state.withLock { $0.completed[source, default: 0] } }
     func snapshot(_ source: Int) -> [String: Int] {
         state.withLock { $0.times.filter { $0.key.hasPrefix("\(source)-") } }
     }
     func stages(_ source: Int) throws -> [String: Int] {
         try state.withLock { value in
-            try Dictionary(uniqueKeysWithValues: ["Provider", "Index", "Model", "Visible"].map {
+            try Dictionary(uniqueKeysWithValues: ["Provider", "Index", "Preview", "Published", "Model", "Visible"].map {
                 let key = "\($0)Us"
                 return (key, try XCTUnwrap(value.times["\(source)-\(key)"], "Missing \(key) for source \(source)"))
             })
         }
+    }
+}
+
+private final class GuideNativeGate: Sendable {
+    private struct State {
+        var released = false
+        var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    }
+    private let state = Mutex(State())
+    var isReleased: Bool { state.withLock { $0.released } }
+    func wait() async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                state.withLock {
+                    if Task.isCancelled { continuation.resume(throwing: CancellationError()) }
+                    else if $0.released { continuation.resume() }
+                    else { $0.waiters[id] = continuation }
+                }
+            }
+        } onCancel: {
+            self.state.withLock { $0.waiters.removeValue(forKey: id) }?.resume(throwing: CancellationError())
+        }
+    }
+    func release() {
+        let waiters = state.withLock {
+            $0.released = true
+            defer { $0.waiters.removeAll() }
+            return Array($0.waiters.values)
+        }
+        for waiter in waiters { waiter.resume() }
     }
 }
 
@@ -235,6 +275,7 @@ private struct GuideVisibleFixture {
     let now: Date
     let server: IPTVTestHTTPServer
     var providers: [GuideMeasuredProvider]
+    let gate: GuideNativeGate
     let trace: GuideVisibleTrace
     let lifecycle: ApplicationStorageLifecycle
 
@@ -276,8 +317,20 @@ private struct GuideVisibleFixture {
     static func make(bodies: [String: Data], now: Date) async throws -> Self {
         let root = URL.documentsDirectory.appendingPathComponent("guide-first-visible-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let trace = GuideVisibleTrace()
-        let server = try IPTVTestHTTPServer { request in
+        let gate = GuideNativeGate(), trace = GuideVisibleTrace()
+        let server = try IPTVTestHTTPServer(beforeResponse: { request in
+            if request.contains("action=get_simple_data_table") || request.contains("action=get_short_epg") {
+                let source = request.contains("/source-1/") ? 1 : 0
+                trace.nativeStarted(source)
+                do {
+                    try await gate.wait()
+                    trace.nativeFinished(source, completed: true)
+                } catch {
+                    trace.nativeFinished(source, completed: false)
+                    throw error
+                }
+            }
+        }) { request in
             let source = request.contains("/source-1/") ? 1 : 0
             if request.contains("/xmltv.php") {
                 return .init(data: bodies["\(source)-xml"]!, headers: ["Cache-Control": "max-age=3600"])
@@ -290,10 +343,7 @@ private struct GuideVisibleFixture {
                 return .init(data: Data("[\(categories.joined(separator: ","))]".utf8))
             }
             if request.contains("action=get_simple_data_table") || request.contains("action=get_short_epg") {
-                // The test server has no pre-response hook, so a native per-channel request is held by delaying its
-                // headers until the client cancels or `server.stop()` closes the connection.
-                trace.nativeStarted(source)
-                return .init(data: Data(#"{"epg_listings":[]}"#.utf8), headerDelay: .seconds(3_600))
+                return .init(data: Data(#"{"epg_listings":[]}"#.utf8))
             }
             if request.contains("action=") { return .init(data: Data("[]".utf8)) }
             return .init(data: Data(#"{"user_info":{"auth":1,"status":"Active"},"server_info":{"timezone":"UTC"}}"#.utf8))
@@ -321,9 +371,10 @@ private struct GuideVisibleFixture {
                     cacheDirectory: directory, configuration: .ephemeral, guideIndex: index)
                 providers.append(GuideMeasuredProvider(base: provider, source: source, trace: trace))
             }
-            return Self(root: root, now: now, server: server, providers: providers, trace: trace,
+            return Self(root: root, now: now, server: server, providers: providers, gate: gate, trace: trace,
                         lifecycle: lifecycle)
         } catch {
+            gate.release()
             for provider in providers { await provider.base.teardown() }
             await server.stop()
             await lifecycle.setApplicationActive(false, revision: 1)
@@ -349,6 +400,7 @@ private struct GuideVisibleFixture {
 
     mutating func close() async {
         let released = providers.map { GuideWeakProvider($0.base) }
+        gate.release()
         for provider in providers { await provider.base.teardown() }
         await server.stop()
         await lifecycle.setApplicationActive(false, revision: 1)
@@ -383,24 +435,18 @@ private struct GuideMeasuredProvider: ServerLiveTVProviding {
     func cachedLiveTVCatalog() async throws -> ServerLiveTVCatalogSnapshot? { try await base.cachedLiveTVCatalog() }
     func liveTVChannels() async throws -> [ServerLiveTVChannel] { try await base.liveTVChannels() }
     func liveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {
-        trace.mark(source, "Provider")
-        return try await base.liveTVGuide(channelIDs: channelIDs, from: from, to: to)
+        try await liveTVGuide(channelIDs: channelIDs, from: from, to: to, onPreview: nil)
     }
-    func cachedLiveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme]? {
-        trace.mark(source, "Provider")
-        return try await base.cachedLiveTVGuide(channelIDs: channelIDs, from: from, to: to)
-    }
-    func searchSavedLiveTVGuide(
-        query: String, channelIDs: [String]?, from: Date, to: Date, limit: Int
+    func liveTVGuide(
+        channelIDs: [String], from: Date, to: Date, onPreview: ServerLiveTVGuidePreview?
     ) async throws -> [ServerLiveTVProgramme] {
-        try await base.searchSavedLiveTVGuide(query: query, channelIDs: channelIDs, from: from, to: to, limit: limit)
+        trace.mark(source, "Provider")
+        return try await base.liveTVGuide(channelIDs: channelIDs, from: from, to: to) { rows in
+            trace.mark(source, "Preview")
+            try await onPreview?(rows)
+            trace.mark(source, "Published")
+        }
     }
-    func invalidateLiveTVGuideCache() async { await base.invalidateLiveTVGuideCache() }
-    func updateSavedLiveTVGuide() async throws -> Date? { try await base.updateSavedLiveTVGuide() }
-    func refreshSavedLiveTVGuide(trigger: SavedGuideRefreshTrigger) async throws -> SavedGuideRefreshReport? {
-        try await base.refreshSavedLiveTVGuide(trigger: trigger)
-    }
-    func warmLiveTVConnection() async { await base.warmLiveTVConnection() }
     func openLiveTVChannel(id: String) async throws -> any LiveTVStreamLease {
         XCTFail("Guide benchmark must not open playback.")
         throw ServerLiveTVError.unsupportedPlaybackMode
@@ -455,30 +501,6 @@ private struct GuideMeasuredIndex: IPTVGuideIndexLoading {
         download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse
     ) async throws -> Date? {
         try await base.updateSaved(url: url, catalog: catalog, download: download)
-    }
-    func refreshSaved(
-        url: URL, catalog: @escaping @Sendable () async throws -> [IPTVProvider.IPTVGuideChannel],
-        download: @escaping @Sendable (XMLTVGuideCacheMetadata?) async throws -> XMLTVGuideResponse,
-        trigger: SavedGuideRefreshTrigger
-    ) async throws -> SavedGuideRefreshReport? {
-        try await base.refreshSaved(url: url, catalog: catalog, download: download, trigger: trigger)
-    }
-    func snapshotRecords(url: URL, from: Date, to: Date) async throws -> [LiveTVGuideSnapshot.GuideRecord]? {
-        try await base.snapshotRecords(url: url, from: from, to: to)
-    }
-    func cachedGuideIcons(
-        url: URL, channels: [ServerLiveTVChannel], trustsGuideIDs: Bool
-    ) async throws -> [String: URL] {
-        try await base.cachedGuideIcons(url: url, channels: channels, trustsGuideIDs: trustsGuideIDs)
-    }
-    func searchProgrammes(
-        url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,
-        trustsGuideIDs: Bool, catalogRevision: String?,
-        pinnedCatalog: @escaping @Sendable () throws -> [IPTVProvider.IPTVGuideChannel]
-    ) async throws -> [ServerLiveTVProgramme]? {
-        try await base.searchProgrammes(
-            url: url, channels: channels, query: query, from: from, to: to, limit: limit,
-            trustsGuideIDs: trustsGuideIDs, catalogRevision: catalogRevision, pinnedCatalog: pinnedCatalog)
     }
     func invalidate() async { await base.invalidate() }
     func cancel() async { await base.cancel() }

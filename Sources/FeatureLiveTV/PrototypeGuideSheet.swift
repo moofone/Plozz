@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import SwiftUI
 
@@ -413,4 +414,5 @@ struct PrototypePlayingScrim: View {
         .accessibilityHidden(true)
     }
 }
+#endif
 #endif

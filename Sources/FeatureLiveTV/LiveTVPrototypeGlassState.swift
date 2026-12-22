@@ -1,3 +1,4 @@
+#if os(tvOS)
 import SwiftUI
 
 /// What the Live TV browse screen is presenting above the guide. Focus movement
@@ -337,4 +338,5 @@ struct LiveTVPrototypeGlassScrim: View {
         .accessibilityHidden(true)
     }
 }
+#endif
 #endif

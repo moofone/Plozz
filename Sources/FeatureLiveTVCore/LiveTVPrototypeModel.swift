@@ -45,6 +45,8 @@ public enum LiveTVPreferencesIssue: Equatable, Sendable {
 public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let number: Int
+    public let providerNumber: String?
+    public var displayNumber: String { providerNumber ?? String(number) }
     public private(set) var name: String
     public let category: String
     public let symbol: String
@@ -70,6 +72,16 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
     public let country: String?
     public let groups: [String]?
     public let plozzChannelMood: LibraryChannelArtworkMood?
+    public let replayAvailability: LiveTVReplayAvailability?
+
+    public func canReplay(_ program: LiveTVPrototypeProgram, at now: Date) -> Bool {
+        replayInterval(for: program, at: now) != nil
+    }
+
+    func replayInterval(for program: LiveTVPrototypeProgram, at now: Date) -> DateInterval? {
+        guard source == .iptv, program.channelID == id, program.libraryItem == nil else { return nil }
+        return replayAvailability?.playableInterval(start: program.start, end: program.end, at: now)
+    }
     /// Channel icon the matched XMLTV guide declares; absent until a guide import matches it.
     /// Absent from caches written before guide icons existed, which decode as `nil`.
     public let guideLogoURL: URL?
@@ -81,9 +93,9 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
     /// The show a 24/7 single-show channel repeats (`LiveTVChannelKind.showLoopTitle`); derived with `tags`, not encoded.
     public let loopTitle: String?
     private enum CodingKeys: String, CodingKey {
-        case id, number, name, category, symbol, accent, source, tagline, logoURL, streamURL
+        case id, number, providerNumber, name, category, symbol, accent, source, tagline, logoURL, streamURL
         case logoNeedsDarkBackground, guideID, guideName, httpHeaders, playlistSourceID
-        case language, country, groups, plozzChannelMood, guideLogoURL
+        case language, country, groups, plozzChannelMood, replayAvailability, guideLogoURL
     }
     /// A playlist line that only labels a run of channels, such as `#### CANADA NEWS ####`.
     /// An IPTV entry whose trimmed name is wrapped in "#" or "*" decoration is a marker when
@@ -134,11 +146,14 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
         tags: [IPTVChannelTag] = [],
         eventSlot: LiveTVEventSlot? = nil,
         guideLogoURL: URL? = nil,
-        loopTitle: String? = nil
+        loopTitle: String? = nil,
+        replayAvailability: LiveTVReplayAvailability? = nil,
+        providerNumber: String? = nil
     ) {
         precondition((0...5).contains(accent), "Live TV fixture accent must be between 0 and 5.")
         self.id = id
         self.number = number
+        self.providerNumber = providerNumber
         self.name = name
         self.category = category
         self.symbol = symbol
@@ -156,6 +171,7 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
         self.country = country
         self.groups = groups
         self.plozzChannelMood = plozzChannelMood
+        self.replayAvailability = replayAvailability
         self.tags = tags
         self.eventSlot = eventSlot
         self.guideLogoURL = guideLogoURL
@@ -325,6 +341,7 @@ private final class LiveTVPrototypePreferencesState {
     var favoriteChannels: [LiveTVHiddenChannel] = []
     var channelOverrides: [String: LiveTVChannelMetadataOverride] = [:]
     var hiddenChannels: [LiveTVHiddenChannel] = []
+    var cleanChannelNames = LiveTVViewSettings().cleanChannelNames
     var issue: LiveTVPreferencesIssue?
 }
 
@@ -415,6 +432,16 @@ public final class LiveTVPrototypeModel {
     public let reminders = LiveTVReminderSession()
 
     public var favoriteMultiviews: [LiveTVMultiviewFavorite] { preferences.favoriteMultiviews }
+    public var cleanChannelNames: Bool {
+        get { preferences.cleanChannelNames }
+        set {
+            guard preferences.cleanChannelNames != newValue else { return }
+            preferences.cleanChannelNames = newValue
+            #if !os(tvOS)
+            rebuildCatalog()
+            #endif
+        }
+    }
 
     @discardableResult
     public func saveMultiviewFavorite(_ favorite: LiveTVMultiviewFavorite) -> Bool {
@@ -802,6 +829,35 @@ public final class LiveTVPrototypeModel {
         return channels.filter { !hidden.contains($0.id) }
     }
 
+    package enum ChannelList: Hashable { case all, favorites, recent, hidden }
+
+    /// Account pages share guide search and ordering without changing the saved
+    /// filters of the combined guide or another window's search.
+    package func channelIDs(sourceID: String, list: ChannelList, query: String) async throws -> [String] {
+        guard preferencesIssue == nil else { return [] }
+        let filter = BrowseFilter(query: query, playlistSourceID: sourceID, favoritesOnly: list == .favorites,
+                                  guideOnly: false, sort: sort)
+        let hidden = effectiveHiddenChannelIDs
+        let work = Task.detached(priority: .userInitiated) { [channels, favoriteIDs, favoriteOrder, recentChannelIDs] in
+            try Task.checkCancellation()
+            let candidates = list == .hidden ? channels.filter { hidden.contains($0.id) } : channels
+            let matches = Self.filteredCatalog(
+                channels: candidates, searchIndex: nil, filter: filter, hidden: list == .hidden ? [] : hidden,
+                favoriteIDs: favoriteIDs, tagMembers: nil, categories: [], categoryIndices: [:],
+                previous: .init(channels: [], categories: []), refreshCategoryCounts: false, hasGuide: { _ in false }
+            ).channels
+            try Task.checkCancellation()
+            switch list {
+            case .all, .hidden: return matches.map(\.id)
+            case .favorites, .recent:
+                let ordered = Self.orderedSections(visible: matches, recentIDs: recentChannelIDs,
+                                                   favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs)
+                return (list == .favorites ? ordered.favorites : ordered.recent).map(\.id)
+            }
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
     /// Apply the current profile's IPTV approval and optional scan exclusions.
     /// Server/library catalogs must already have passed their provider authorization.
     public func catalogChannels(
@@ -903,6 +959,8 @@ public final class LiveTVPrototypeModel {
     @ObservationIgnored private let logoService: LiveTVChannelLogoService?
     @ObservationIgnored private var logoTask: Task<Void, Never>?
     @ObservationIgnored private var didEmitLogoSeamSummary = false
+    /// Drawable guide icons when the logos last redrew, so each measured batch redraws once.
+    @ObservationIgnored private var drawnGuideIconCount = 0
     /// Whether the lineup logos were last resolved for is a complete one (not cached rows, which only read stored results).
     @ObservationIgnored private var logoLineupIsComplete = false
     @ObservationIgnored private(set) var isResolvingLogos = false
@@ -1321,6 +1379,10 @@ public final class LiveTVPrototypeModel {
             }
             let iconURLs = Set(plan.guideIcons.map(\.url))
             logoService.noteCompleteLineup(channelIDsBySource: plan.channelIDsBySource, iconURLs: iconURLs)
+            // The user's guide icons need no lookup: measure them alongside the TMDB/Wikidata pass, which can take a long time
+            // for a large lineup, instead of after it. Before, no guide icon could draw until every channel had been looked up.
+            async let guideIconsMeasured: Void = { await self?.measureGuideIcons(
+                of: plan.guideIcons, using: logoService, generation: generation) }()
             if !plan.pending.isEmpty {
                 await logoService.resolve(plan.pending) { urls in
                     await self?.applyLogos(urls, generation: generation)
@@ -1333,7 +1395,7 @@ public final class LiveTVPrototypeModel {
                     NotificationCenter.default.post(name: LiveTVChannelLogoStore.didResolveArtworkChoices, object: logoService.store)
                 }
             }
-            await self?.measureGuideIcons(of: plan.guideIcons, using: logoService, generation: generation)
+            await guideIconsMeasured
             logoService.store.requestWrite()
             #if DEBUG
             if await self?.didEmitLogoSeamSummary == false {
@@ -1392,8 +1454,22 @@ public final class LiveTVPrototypeModel {
         }.value
         guard !pending.isEmpty else { return }
         let drawableBefore = service.drawableGuideIconCount
-        _ = await service.guideIconSizes(for: pending)
-        guard generation == logoGeneration, !Task.isCancelled, service.drawableGuideIconCount != drawableBefore else { return }
+        drawnGuideIconCount = drawableBefore
+        _ = await service.guideIconSizes(for: pending) { [weak self] in
+            await self?.noteGuideIconsDrawable(using: service, generation: generation)
+        }
+        // The guide's rows draw station marks committed from what each channel drew when they were built, before these icons
+        // were measured: tell them once, as for newly resolved logos, so they are rebuilt with the drawable icons.
+        guard service.drawableGuideIconCount != drawableBefore else { return }
+        service.store.noteDrawableArtworkChanged()
+        NotificationCenter.default.post(name: LiveTVChannelLogoStore.didResolveArtworkChoices, object: service.store)
+    }
+
+    /// Redraws once a batch of guide icons became drawable, while the rest of a large lineup is still measuring.
+    private func noteGuideIconsDrawable(using service: LiveTVChannelLogoService, generation: Int) {
+        let count = service.drawableGuideIconCount
+        guard generation == logoGeneration, !Task.isCancelled, count != drawnGuideIconCount else { return }
+        drawnGuideIconCount = count
         logoState.revision &+= 1
     }
 
@@ -2794,7 +2870,7 @@ public final class LiveTVPrototypeModel {
                 playlistSourceID: channel.playlistSourceID, language: value?.language ?? language,
                 country: value?.country ?? country, groups: value?.category.map { [$0] } ?? channel.groups,
                 plozzChannelMood: channel.plozzChannelMood, tags: tags, eventSlot: eventSlot, guideLogoURL: channel.guideLogoURL,
-                loopTitle: loopTitle
+                loopTitle: loopTitle, replayAvailability: channel.replayAvailability, providerNumber: channel.providerNumber
             )
         }
     }
@@ -3011,7 +3087,7 @@ public final class LiveTVPrototypeModel {
             let name = sort == .name || !normalizedQuery.isEmpty ? (entry?.name ?? Self.normalized(channel.name)) : ""
             guard !normalizedQuery.isEmpty else { return (index, 0, channel.number, channel.id, name) }
             if let indexedRank { return (index, indexedRank, channel.number, channel.id, name) }
-            let number = entry?.number ?? String(channel.number)
+            let number = entry?.number ?? channel.displayNumber
             if number == normalizedQuery {
                 return (index, 0, channel.number, channel.id, name)
             }
@@ -3363,10 +3439,10 @@ public final class LiveTVPrototypeModel {
         guideChannels = result.rows
     }
 
-    private nonisolated static func guideRows(
+    private nonisolated static func orderedSections(
         visible visibleChannels: [LiveTVPrototypeChannel], recentIDs: [String],
         favoriteOrder: [String], favoriteIDs: Set<String>
-    ) -> GuideRows {
+    ) -> (recent: [LiveTVPrototypeChannel], favorites: [LiveTVPrototypeChannel]) {
         let retainedIDs = Set(recentIDs).union(favoriteOrder)
         let visibleByID = retainedIDs.isEmpty ? [:] : Dictionary(
             uniqueKeysWithValues: visibleChannels.lazy.filter { retainedIDs.contains($0.id) }.map { ($0.id, $0) }
@@ -3377,6 +3453,15 @@ public final class LiveTVPrototypeModel {
         if !favoriteIDs.isSubset(of: orderedIDs) {
             favorites += visibleChannels.filter { favoriteIDs.contains($0.id) && !orderedIDs.contains($0.id) }
         }
+        return (recent, favorites)
+    }
+
+    private nonisolated static func guideRows(
+        visible visibleChannels: [LiveTVPrototypeChannel], recentIDs: [String],
+        favoriteOrder: [String], favoriteIDs: Set<String>
+    ) -> GuideRows {
+        let (recent, favorites) = orderedSections(visible: visibleChannels, recentIDs: recentIDs,
+                                                 favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs)
         let groups: [(LiveTVGuideSection, [LiveTVPrototypeChannel])] = [
             (.recent, recent), (.favorites, favorites), (.channels, visibleChannels)
         ]

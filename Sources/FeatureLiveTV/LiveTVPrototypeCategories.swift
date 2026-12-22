@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
@@ -60,3 +61,4 @@ struct PrototypeCategoryTile: View {
         .accessibilityValue(Text("\(count) channels"))
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
@@ -98,4 +99,5 @@ struct LiveTVLineupSettingsPage: View {
     }
 }
 
+#endif
 #endif

@@ -121,8 +121,6 @@ source tools/lib/apple-build-lease.sh
 acquire_apple_build_shared_lease "plozz/deploy-tv"
 tools/prepare-frame-ass-engine.sh --verify-only
 source tools/lib/swift-package-storage.sh
-PLOZZ_TV_CLONED_SOURCE_PACKAGES="${PLOZZ_TV_CLONED_SOURCE_PACKAGES:-$ROOT/.build/package-workspaces/deploy-tv}"
-configure_plozz_package_resolution "$PLOZZ_TV_CLONED_SOURCE_PACKAGES"
 APPLE_BUILD_LEASE_SIGNALLED=0
 RESTORE_CANONICAL=0
 cleanup_deploy_tv() {
@@ -142,6 +140,21 @@ trap 'apple_build_lease_signal_exit 129' HUP
 trap 'apple_build_lease_signal_exit 130' INT
 trap 'apple_build_lease_signal_exit 143' TERM
 trap cleanup_deploy_tv EXIT
+source tools/lib/local-build.sh
+configure_plozz_shared_build_caches
+configure_plozz_build_concurrency
+if [[ "$SIM_BUILD" == 1 && "$BRANDED" == 0 && "$CLEAN" == 0 ]]; then
+  lock_plozz_build tvos-debug write
+  plozz_debug_storage tvos "${PLOZZ_TV_CLONED_SOURCE_PACKAGES:-}"
+  BUILD_SETTING_OVERRIDES+=(-derivedDataPath "$PLOZZ_DEBUG_ROOT")
+else
+  lock_plozz_build deploy-tv write
+  configure_plozz_package_resolution "${PLOZZ_TV_CLONED_SOURCE_PACKAGES:-$ROOT/.build/package-workspaces/deploy-tv}"
+fi
+BUILD_SETTING_OVERRIDES+=(
+  COMPILER_INDEX_STORE_ENABLE=NO
+  ${PLOZZ_SHARED_CACHE_ARGS[@]+"${PLOZZ_SHARED_CACHE_ARGS[@]}"}
+)
 
 # --- Opt-in per-branch app (--branded) ---------------------------------------
 # Installs a SEPARATE app `com.thatcube.Plozz.<slug>` named "Plozz <slug>" so this
@@ -246,12 +259,14 @@ if [[ -n "$PREBUILD_APP_PATH" ]]; then
 fi
 
 set -o pipefail
-"${BOUNDED[@]}" "$BUILD_TIMEOUT" "tvOS build" -- xcodebuild \
+plozz_run_in_host_build_slot \
+  "${BOUNDED[@]}" "$BUILD_TIMEOUT" "tvOS build" -- xcodebuild \
   -project "$PROJECT" \
   -scheme "$SCHEME" \
   -configuration "$CONFIG" \
   -destination "$DESTINATION" \
   "${PACKAGE_RESOLUTION_ARGS[@]}" \
+  ${PLOZZ_XCODE_JOBS_ARGS[@]+"${PLOZZ_XCODE_JOBS_ARGS[@]}"} \
   "${BUILD_SETTING_OVERRIDES[@]}" \
   build \
   | { command -v xcbeautify >/dev/null 2>&1 && xcbeautify || cat; }

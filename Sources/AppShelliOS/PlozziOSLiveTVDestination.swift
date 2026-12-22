@@ -77,6 +77,14 @@ struct PlozziOSLiveTVDestination: View {
         self.restoreDestination = restoreDestination
     }
 
+    static func sourceApprovalContext(profiles: ProfilesModel, profileID: String) -> LiveTVSourceApprovalContext? {
+        // An unavailable roster yields a display-only fallback with a new creation date
+        // on every read. It cannot authorize sources or serve as a stable change token.
+        guard profiles.activeProfileID == profileID,
+              profiles.profiles.contains(where: { $0.id == profileID }) else { return nil }
+        return LiveTVSourceApprovalContext(profiles: profiles)
+    }
+
     private func liveTVContent(cache: LiveTVIndexedCache, runtime: LiveTVLibraryRuntime) -> some View {
         LiveTVPrototypeView(
             isActive: isActive,
@@ -107,7 +115,6 @@ struct PlozziOSLiveTVDestination: View {
             importModel: importModel,
             profileID: profileID,
             preferencesNamespace: runtime.preferencesNamespace,
-            allowsManagingChannels: !profiles.activeProfile.isKids,
             libraryService: runtime.service,
             libraryHistory: runtime.history,
             libraryIssue: runtime.issue,
@@ -115,7 +122,9 @@ struct PlozziOSLiveTVDestination: View {
             reloadLibrary: runtime.retry,
             prepareLibraryChannels: runtime.prepareForEditing,
             libraryIsAuthorized: { [weak runtime] in runtime?.authorizationID != nil },
-            sourceApprovalContext: { [profiles] in LiveTVSourceApprovalContext(profiles: profiles) },
+            sourceApprovalContext: { [profiles, profileID] in
+                Self.sourceApprovalContext(profiles: profiles, profileID: profileID)
+            },
             homeModel: HomeLiveTVRuntime.model(profileID: profileID),
             homeAuthorizationID: HomeLiveTVRuntime.authorizationID(profileID: profileID, accounts: accountsProviders),
             onOpenTitle: navigateToItem.map { navigator in { navigator($0) } },
@@ -125,16 +134,13 @@ struct PlozziOSLiveTVDestination: View {
                 channelID: playback.channel.id,
                 title: playback.channel.name,
                 input: playback.input,
-                logoURL: playback.channel.displayedLogoURL,
+                logoURL: playback.channel.logoURL,
                 plozzChannelMood: playback.channel.plozzChannelMood,
                 makeEngine: {
                     runtime.makeEngine(
                         engine: try PlozzigenVideoEngine(
                             authenticatedHTTPResolver: playback.authenticatedHTTPResolver,
                             liveBufferPreference: { LivePlaybackBufferStore().load() },
-                            liveAdaptiveCushion: playback.isMultiview ? { nil } : { [scope = playback.channel.bufferAdaptationScope(namespace: preferencesNamespace)] in
-                                scope.targetSeconds()
-                            },
                             videoUpscalingPreference: { [preferencesNamespace] in
                                 PlaybackSettingsStore(namespace: preferencesNamespace).load().videoUpscaling
                             },
@@ -175,18 +181,12 @@ struct PlozziOSLiveTVDestination: View {
                 onPlaybackUpdate: playback.playbackUpdate,
                 onPlaybackFailed: playback.playbackFailed,
                 onVideoAspectRatioChange: playback.videoAspectRatioChanged,
-                onPresentedFrameChange: playback.presentedFrameChanged,
-                onMeasuredResolution: { height in
-                    let key = playback.channel.qualityKey
-                    LiveChannelMeasuredQualityStore.shared.record(height: height, sourceID: key.sourceID, channelID: key.channelID)
-                },
                 onMultiview: playback.canOpenMultiview ? playback.openMultiview : nil,
                 outputGroup: liveOutputGroup,
                 outputID: playback.paneID,
                 isAudible: playback.isAudible,
                 countsAsWatching: playback.countsAsWatching,
                 isMultiview: playback.isMultiview,
-                bufferAdaptation: playback.isMultiview ? nil : playback.channel.bufferAdaptationScope(namespace: preferencesNamespace),
                 trackPreferences: runtime.trackPreferences,
                 displayTransitionSettings: {
                     PlaybackSettingsStore(namespace: preferencesNamespace).load()
@@ -333,8 +333,7 @@ struct PlozziOSLiveTVSourcesDestination: View {
             PlozziOSLiveTVSourcesContent(
                 runtime: runtime, library: library, accounts: accountsProviders,
                 connectServer: connectServer, didConfigurePlaylist: didConfigurePlaylist,
-                settingsPreferences: settingsPreferences, sourcePresentation: sourcePresentation,
-                preferencesNamespace: preferencesNamespace
+                settingsPreferences: settingsPreferences, sourcePresentation: sourcePresentation
             )
         }
     }
@@ -348,7 +347,6 @@ private struct PlozziOSLiveTVSourcesContent: View {
     let didConfigurePlaylist: () -> Void
     var settingsPreferences: AnyView? = nil
     var sourcePresentation: LiveTVSourcesView.Presentation = .settingsPane
-    var preferencesNamespace: String?
     @State private var managesChannels = false
     @State private var scansChannels = false
     @State private var scanOfferSourceID: String?
@@ -377,9 +375,9 @@ private struct PlozziOSLiveTVSourcesContent: View {
             LiveTVSourcesScanView(runtime: runtime) {
                 LiveTVScanSourcesView(
                     coordinator: runtime.scanBinding.coordinator,
-                    sourceNames: LiveTVScanSourcesView.sourceNames(for: runtime.catalog.imports.configuration),
-                    filterOptions: runtime.catalog.catalog.scanFilterOptions(),
-                    isLoadingCatalog: runtime.catalog.isLoading
+                    sourceNames: Dictionary(uniqueKeysWithValues: runtime.catalog.imports.configuration.playlists.map {
+                        ($0.id, $0.name)
+                    })
                 )
             }
         }
@@ -405,15 +403,7 @@ private struct PlozziOSLiveTVSourcesContent: View {
                 scanChannels: { scansChannels = true },
                 scanCoordinator: runtime.scanBinding.coordinator,
                 didImportPlaylist: { scanOfferSourceID = $0 },
-                settingsPreferences: settingsPreferences.map { preferences in
-                    // My Channels (the guide's set-up, also in its Smart Guide picker) heads the settings, before the guide's, as on tvOS.
-                    AnyView(Group {
-                        if sourcePresentation == .settingsPane, runtime.isPresentationCurrent {
-                            LiveTVLineupSettingsLink(namespace: preferencesNamespace)
-                        }
-                        preferences
-                    })
-                },
+                settingsPreferences: settingsPreferences,
                 automaticChannels: library?.automaticChannelsPresentation,
                 customChannelCount: library?.service.visibleDefinitions.filter { !$0.isAutomatic }.count ?? 0
             )

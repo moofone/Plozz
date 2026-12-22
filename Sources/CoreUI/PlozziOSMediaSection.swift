@@ -9,6 +9,21 @@ public enum PlozziOSPageHeaderLayout {
     public static let actionSpacing: CGFloat = 12
 }
 
+public extension ToolbarContent {
+    @ToolbarContentBuilder
+    func plozziOSPageActions() -> some ToolbarContent {
+        #if canImport(SwiftUI, _version: 8.0.85)
+        if #available(iOS 27.1, *) {
+            axisBehavior(.verticalPreferred)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
 public struct PlozziOSPageHeading: View {
     private let title: Text
     @Environment(\.themePalette) private var palette
@@ -90,7 +105,7 @@ public enum PlozziOSMediaRailLayout {
     }
     public static let visibleSpacing: CGFloat = 12
     public static let shadowClearance: CGFloat = 10
-    public static let desktopBrowseThreshold = 10
+    public static let desktopBrowseThreshold = DesktopMediaRailLayout.browseThreshold
 
     public static func pageInset(
         for sizeClass: UserInterfaceSizeClass?, usesDesktopSizing: Bool = false

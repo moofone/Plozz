@@ -38,6 +38,10 @@ public enum SettingsSearchQualityNetwork: String, CaseIterable, Sendable {
 public enum SettingsSearchSubtitlePage: String, CaseIterable, Sendable {
     case appearance, outline, background, formatting, dual
 
+    package func availablePage(isLiveTV: Bool) -> Self {
+        isLiveTV && self == .dual ? .appearance : self
+    }
+
     public var title: LocalizedStringResource {
         switch self {
         case .appearance: "Appearance"
@@ -61,6 +65,14 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
     case releaseNotes, publicMetaDB
     case trakt, simkl, wetrakr, anilist, myanimelist, lastfm
     case mdbList = "mdblist"
+
+    package static func trackerPages(weTrakr: Bool, music: Bool, publicMetaDB: Bool = true, mdbList: Bool = false) -> [Self] {
+        let pages: [Self] = [.trakt, .simkl, .wetrakr, .anilist, .myanimelist, .lastfm, .mdbList, .publicMetaDB]
+        return pages.filter {
+            ($0 != .wetrakr || weTrakr) && ($0 != .lastfm || music) && ($0 != .publicMetaDB || publicMetaDB)
+                && ($0 != .mdbList || mdbList)
+        }
+    }
 
     public var trackerAccount: (rowID: String, name: String)? {
         switch self {
@@ -488,7 +500,7 @@ public enum SettingsSearchCatalog {
         .init("lossless-audio", page: .playback, title: "Prefer lossless audio",
               keywords: "sound surround compressed HDMI ARC receiver audio compatibility"),
         .init("hdmi-audio-passthrough", page: .playback, title: "HDMI audio passthrough",
-              keywords: "experimental pass through bitstream receiver lossless AC-3 E-AC-3 DTS DTS-HD TrueHD",
+              keywords: "experimental test speakers surround pass through bitstream receiver lossless AC-3 E-AC-3 DTS DTS-HD TrueHD",
               platform: .television),
         .init("identify-songs", page: .playback, title: "Identify songs",
               keywords: "shazam music song soundtrack what song is playing apple music"),
@@ -586,6 +598,10 @@ public enum SettingsSearchCatalog {
               keywords: "movie show ratings review scores reviews stars external"),
         .init("detail-age", page: .detail, title: "Show Common Sense age",
               keywords: "movie show family guidance recommended age children appropriate"),
+        .init("detail-seasons", page: .detail, title: "Season picker",
+              keywords: "tv shows series seasons episodes tabs buttons dropdown menu adaptive layout", platform: .mobile),
+        .init("live-start", page: .liveTV, title: "Live TV opens to",
+              keywords: "start live channel guide categories default screen", platform: .mobile),
         .init("channel-order", page: .liveTV, title: "Channel order",
               keywords: "sort channels alphabetically name number order"),
         .init("channel-filter-style", page: .liveTV, title: "Filter channels by",
@@ -593,7 +609,7 @@ public enum SettingsSearchCatalog {
         .init("guide-display", page: .liveTV, title: "Show channels as",
               keywords: "channel list grid guide epg no guide layout view display"),
         .init("combine-duplicates", page: .liveTV, title: "Combine duplicate channels",
-              keywords: "duplicate channels merge dedupe providers playlists combine backup quality"),
+              keywords: "duplicate channels merge dedupe providers playlists combine backup quality", platform: .television),
         .init("guide-density", page: .liveTV, title: "Guide density",
               keywords: "dense compact smaller text two lines programme program titles"),
         .init("guide-preferences", page: .liveTV, title: "Guide preferences",

@@ -50,6 +50,54 @@ final class ChannelLogoContrastRuleTests: XCTestCase {
         }
     }
 
+    private func prepared(_ width: Int, _ height: Int, theme: ChannelLogoExtraction.Theme, pixel: (Int, Int) -> [UInt8]) throws
+        -> (prepared: ChannelLogoExtraction.Prepared, pixels: ChannelLogoPixels) {
+        var bytes = [UInt8]()
+        for y in 0..<height { for x in 0..<width { bytes += pixel(x, y) } }
+        let icon = try XCTUnwrap(ChannelLogoPixels(width: width, height: height, bytes: bytes))
+        let data = try XCTUnwrap(ChannelLogoExtraction.makeImage(icon).flatMap { UIImage(cgImage: $0).pngData() })
+        let prepared = try XCTUnwrap(ChannelLogoExtraction.prepare(data: data, providerRequestsDarkBackground: false, theme: theme))
+        return (prepared, try XCTUnwrap(ChannelLogoExtraction.rgbaPixels(try XCTUnwrap(prepared.image.cgImage))))
+    }
+
+    /// A quality icon of black tiles with white letters and a black word beside them would read only on light rows. On the dark row it
+    /// is reversed instead of becoming the channel's name: white tiles whose letters show the row through them, and a white word.
+    func testBlackTileWordmarkIsReversedOnTheDarkRowNotDrawnAsText() throws {
+        // SYNTHETIC: three 80 x 80 black tiles, each with a 24 x 48 white letter, over a black 200 x 60 word, on transparency.
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+            let tileX = x - 10 - (x - 10) / 95 * 95
+            let inTile = x >= 10 && x < 290 && (x - 10) / 95 < 3 && tileX < 80 && y >= 10 && y < 90
+            if inTile { return tileX >= 28 && tileX < 52 && y >= 26 && y < 74 ? [255, 255, 255, 255] : [0, 0, 0, 255] }
+            return x >= 90 && x < 290 && y >= 120 && y < 180 ? [0, 0, 0, 255] : [0, 0, 0, 0]
+        }
+        let dark = try prepared(300, 200, theme: .dark, pixel: pixel)
+        XCTAssertFalse(dark.prepared.needsTextFallback, "readable \(dark.prepared.readableShare)")
+        XCTAssertFalse(dark.prepared.isDark)
+        // Trimmed by 10 on the left and top: tile 1 starts at (0, 0), its letter at (28, 16), the word at (80, 110).
+        func rgba(_ x: Int, _ y: Int) -> [UInt8] { Array(dark.pixels.bytes[((y * dark.pixels.width + x) * 4)..<((y * dark.pixels.width + x) * 4 + 4)]) }
+        XCTAssertEqual(rgba(5, 5), [255, 255, 255, 255], "the tile is white")
+        XCTAssertEqual(rgba(40, 40)[3], 0, "the letter is knocked out: the row shows through")
+        XCTAssertEqual(rgba(150, 140), [255, 255, 255, 255], "the word is white")
+        XCTAssertFalse(try prepared(300, 200, theme: .light, pixel: pixel).prepared.needsTextFallback)
+    }
+
+    /// A quality icon whose wordmark is a mid blue (too bright to count as dark ink, too dark to read on the dark row) beside an orange
+    /// mark: the wordmark is whitened and the mark keeps its colour, instead of the channel's name.
+    func testLowContrastColourWordmarkIsWhitenedAndTheReadableMarkKeepsItsColour() throws {
+        // SYNTHETIC: an orange 120 x 80 mark over a mid-blue 260 x 140 wordmark, on transparency.
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+            if x >= 90 && x < 210 && y >= 10 && y < 90 { return [247, 148, 29, 255] }
+            return x >= 20 && x < 280 && y >= 110 && y < 250 ? [0, 84, 166, 255] : [0, 0, 0, 0]
+        }
+        let dark = try prepared(300, 260, theme: .dark, pixel: pixel)
+        XCTAssertFalse(dark.prepared.needsTextFallback, "readable \(dark.prepared.readableShare)")
+        // Trimmed by 20 on the left and 10 on top.
+        func rgba(_ x: Int, _ y: Int) -> [UInt8] { Array(dark.pixels.bytes[((y * dark.pixels.width + x) * 4)..<((y * dark.pixels.width + x) * 4 + 4)]) }
+        XCTAssertEqual(rgba(130, 40), [247, 148, 29, 255], "the readable mark is untouched")
+        XCTAssertEqual(rgba(130, 170), [255, 255, 255, 255], "the wordmark is whitened")
+        XCTAssertFalse(try prepared(300, 260, theme: .light, pixel: pixel).prepared.needsTextFallback)
+    }
+
     /// A tile with a baked box (the 1024 x 967 boxed logo) is not an icon even though its box strips cleanly.
     func testBoxedTileIsRejectedByTheOriginalImagesOpaqueShare() throws {
         let fox = try XCTUnwrap(try fixtures().first { $0.name == "FOX_NEWS_colour.png" })

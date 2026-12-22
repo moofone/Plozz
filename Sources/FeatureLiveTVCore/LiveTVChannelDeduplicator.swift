@@ -87,7 +87,9 @@ public struct LiveTVLogicalChannel: Identifiable, Equatable, Sendable {
             tags: primary.tags,
             eventSlot: primary.eventSlot,
             guideLogoURL: bestGuideLogo,
-            loopTitle: primary.loopTitle
+            loopTitle: primary.loopTitle,
+            replayAvailability: primary.replayAvailability,
+            providerNumber: primary.providerNumber
         )
     }
 }

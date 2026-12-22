@@ -48,10 +48,12 @@ let package = Package(
     // when `.stringsdata` files are being written. See docs/localization.md.
     defaultLocalization: "en",
     platforms: [
+        .macOS(.v15),
         .iOS(.v18),
         .tvOS(.v18)
     ],
     products: [
+        .library(name: "AppShellMac", targets: ["AppShellMac"]),
         .library(name: "CoreModels", targets: ["CoreModels"]),
         .library(name: "CoreNetworking", targets: ["CoreNetworking"]),
         .library(name: "CoreUI", targets: ["CoreUI"]),
@@ -113,7 +115,8 @@ let package = Package(
         // See docs/playback-engines.md for integration and fork corrections.
         //
         // Pinned to the playback-corrected fork integrating upstream 7.84.0
-        // (da31ca6ab0286ae2363c6a53b728f7379e81bd76). This retains Plozz's
+        // (da31ca6ab0286ae2363c6a53b728f7379e81bd76) with the Remote IO
+        // HDMI changes through upstream 8d0c3245. This retains Plozz's
         // AAC timing, ASS duration, dynamic linkage, frame/cache APIs and privacy manifest,
         // plus bounded position-aware compressed-source preparation and older-runtime cleanup.
         //
@@ -278,14 +281,14 @@ let package = Package(
         // Audio shaping stays off; the host selects profile-scoped SDR upscaling.
         // Resume preroll backfill no longer opens a false native-scrub landing watch.
         // 7.66.0 includes AAC/PCE, subtitle-seek and packet-wait fixes.
-        // FEL curve folding is available for beta on-demand playback; engine-owned Now Playing stays off.
+        // FEL curve folding is available for beta on-demand playback; only Mac uses engine-owned Now Playing.
         // Native media-selection IPC uses bounded off-main readers during media-service stalls.
         // Selective P7 conversion requires positive MEL/FEL evidence; unknown P7 keeps HDR10.
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
-        // 7.77.0 + live fast join (`liveFastJoin`) and H.264 hardware decode: the plozz-7.77.0-live-perf pin from upstream #554.
+        // 7.78.0 + live fast join (`liveFastJoin`), HDMI bitstream passthrough, HDR preview display release, and VOD keyframe resume (`resumeSnapBackSeconds`).
         localASSEngine.map { .package(path: $0, traits: aetherEngineTraits) } ?? .package(
             url: "https://github.com/moofone/AetherEngine",
-            revision: "43fa405abb72ca2e6097e407ca224c6548889b2e",
+            revision: "31cc8e36bcad6020bb6eb45589c261d8dc304862",
             traits: aetherEngineTraits
         ),
         // NOTE: FFmpegBuild (FFmpeg n9.1 media libraries) and LibDovi (Dolby Vision
@@ -352,6 +355,32 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
     ],
     targets: [
+        .target(
+            name: "AppShellMac",
+            dependencies: [
+                "CoreModels", "CoreNetworking", "FeatureAuthCore", "ProviderJellyfin", "ProviderPlex", "ProviderSilo",
+                "MediaTransportCore", "EnginePlozzigenMac", "ProviderSubsonic", "MediaDownloads", "DownloadRuntime", "CoreSecureStore",
+                "ProviderIPTV", "IPTVGuideRuntime", "ProviderShare", "FeatureShareOnboarding", "ShareRuntimeCore",
+                "SharedRendering", "FeatureDiscoveryCore", "FeatureLiveTVCore", "FeatureSearchCore", "HeroKit", "MetadataKit",
+                "PlaybackSelectionKit", "HomeBrowseKit", "HomeWidgetRuntime", "FeatureMusicCore", "TrackerRuntime", "TrackerSettingsUI",
+                "FeatureWatchlistCore", "CloudSyncRuntime", "FeatureSyncCloud", "FeatureSyncSetup",
+                "RatingsService", "DiscoveryBrowseKit", "SeerService", "MDBListService"
+            ]
+        ),
+        .target(
+            name: "EnginePlozzigenMac",
+            dependencies: [
+                "CoreModels", "CoreNetworking", "MediaTransportCore", "EngineTransport", "SharedRendering", "SongRecognitionKit",
+                .product(name: "AetherEngine", package: "AetherEngine")
+            ]
+        ),
+        .target(
+            name: "EngineTransport",
+            dependencies: [
+                "CoreModels", "CoreNetworking", "MediaTransportCore", "SongRecognitionKit",
+                .product(name: "AetherEngine", package: "AetherEngine")
+            ]
+        ),
         // MARK: Core
         .target(
             name: "CoreModels",
@@ -366,9 +395,13 @@ let package = Package(
 
         // MARK: Shared UI (design system + reusable tvOS components)
         .target(
+            name: "SharedRendering",
+            dependencies: ["CoreModels", "CoreNetworking"]
+        ),
+        .target(
             name: "CoreUI",
             dependencies: [
-                "CoreModels", "MetadataKit",
+                "CoreModels", "MetadataKit", "SharedRendering",
                 .target(name: "NavigationUpdateLink", condition: .when(platforms: [.iOS]))
             ],
             resources: [.process("Resources")]
@@ -400,6 +433,10 @@ let package = Package(
         .target(
             name: "ProviderSubsonic",
             dependencies: ["CoreModels", "CoreNetworking"]
+        ),
+        .target(
+            name: "IPTVGuideRuntime",
+            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore", "FeatureLiveTVCore", "ProviderIPTV"]
         ),
         .target(
             name: "ProviderIPTV",
@@ -496,8 +533,33 @@ let package = Package(
             dependencies: ["CoreModels", "CoreUI", "FeatureAuthCore", "ProviderPlex", "ProviderSilo", "ProviderSubsonic"]
         ),
         .target(
+            name: "HeroKit",
+            dependencies: ["CoreModels", "CoreNetworking"]
+        ),
+        .target(
+            name: "PlaybackSelectionKit",
+            dependencies: ["CoreModels", "CoreNetworking", "MetadataKit"]
+        ),
+        .target(
+            name: "HomeBrowseKit",
+            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore", "HeroKit", "MetadataKit"]
+        ),
+        .target(
+            name: "HomeWidgetRuntime",
+            dependencies: ["CoreModels", "MetadataKit", "SharedRendering"]
+        ),
+        .target(
+            name: "DiscoveryBrowseKit",
+            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore", "HeroKit", "MetadataKit", "SeerService"]
+        ),
+        .target(
             name: "FeatureHomeCore",
             dependencies: [
+                "DiscoveryBrowseKit",
+                "SharedRendering",
+                "HeroKit",
+                "HomeBrowseKit",
+                "PlaybackSelectionKit",
                 "CoreModels",
                 "CoreNetworking",
                 // For `PersonDetailViewModel`, which lives here rather than in
@@ -521,8 +583,12 @@ let package = Package(
             dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore"]
         ),
         .target(
+            name: "SongRecognitionKit",
+            dependencies: ["CoreModels"]
+        ),
+        .target(
             name: "FeaturePlayback",
-            dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "TraktService", "MetadataKit", "OpenSubtitlesService"],
+            dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "TraktService", "MetadataKit", "OpenSubtitlesService", "SongRecognitionKit"],
             resources: [.process("Resources")],
             linkerSettings: [
                 // Force-link AVKit on tvOS so its `UIWindow (AVAdditions)`
@@ -552,12 +618,21 @@ let package = Package(
             dependencies: ["CoreModels", "CoreNetworking", "CoreUI", "FeatureLiveTVCore", "MetadataKit"]
         ),
         .target(
+            name: "TrackerSettingsUI",
+            dependencies: [
+                "TrackerRuntime", "CoreModels", "CoreNetworking", "SharedRendering", "MDBListService",
+                .target(name: "CoreUI", condition: .when(platforms: [.iOS, .tvOS])),
+                "TraktService", "SimklService", "WetrakrService", "PublicMetaDBService", "AniListService", "MALService", "LastFmService"
+            ],
+            resources: [.process("Resources")]
+        ),
+        .target(
             name: "FeatureSettings",
-            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "MDBListService", "PublicMetaDBService", "SeerService", "SchedulesDirectService", "SimklService", "AniListService", "MALService", "LastFmService", "OpenSubtitlesService"]
+            dependencies: ["CoreModels", "CoreUI", "CoreNetworking", "CrashReporting", "FeatureProfiles", "TraktService", "WetrakrService", "MDBListService", "PublicMetaDBService", "SeerService", "SchedulesDirectService", "SimklService", "AniListService", "MALService", "LastFmService", "OpenSubtitlesService", "TrackerSettingsUI"]
         ),
         .target(
             name: "FeatureProfiles",
-            dependencies: ["CoreModels", "CoreUI"]
+            dependencies: ["CoreModels", "CoreUI", "SharedRendering"]
         ),
         .target(
             name: "FeatureWatchlistCore",
@@ -572,25 +647,28 @@ let package = Package(
             dependencies: ["CoreModels", "CoreNetworking", "SeerService"]
         ),
 
-        // Non-secret config auto-sync over CloudKit (CKSyncEngine, private DB).
-        // Isolated here because it imports CloudKit; the pure snapshot<->records
-        // core lives in CoreModels. Propagates the shared household setup
-        // (descriptors, profiles, per-profile settings + membership) across one
-        // Apple ID's devices. NEVER carries tokens/passwords (that's pairing).
+        // One private-database engine. Credential channels are separate from config.
         .target(
             name: "FeatureSyncCloud",
             dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore", "TraktService"]
         ),
+        .target(
+            name: "CloudSyncRuntime",
+            dependencies: [
+                "CoreModels", "CoreNetworking", "CoreSecureStore", "FeatureAuthCore", "FeatureSyncCloud",
+                "FeatureLiveTVCore", "FeatureWatchlistCore", "FeatureSyncSetup", "ProviderSilo", "TraktService"
+            ]
+        ),
 
         // MARK: Music (browse + audio playback engine)
         //
-        // Self-contained music experience: aggregator/view models, the conditional
-        // Music tab UI, and the app-scoped `AudioPlaybackController` (AVQueuePlayer
-        // + background audio + Now Playing). Depends only on CoreModels/CoreUI so
-        // it stays decoupled from the video feature modules.
+        .target(
+            name: "FeatureMusicCore",
+            dependencies: ["CoreModels", "CoreNetworking"]
+        ),
         .target(
             name: "FeatureMusic",
-            dependencies: ["CoreModels", "CoreUI", "MetadataKit", "CoreNetworking"],
+            dependencies: ["FeatureMusicCore", "CoreModels", "CoreUI", "SharedRendering", "MetadataKit", "CoreNetworking"],
             resources: [.process("iOS/Resources"), .copy("iOS/Mozz-NOTICE.txt")]
         ),
 
@@ -641,6 +719,11 @@ let package = Package(
         .target(
             name: "MediaDownloads",
             dependencies: ["CoreModels", "MediaTransportCore"]
+        ),
+        .target(
+            name: "DownloadRuntime",
+            dependencies: ["CoreModels", "CoreNetworking", "MediaDownloads", "MediaTransportCore",
+                           "ProviderJellyfin", "ProviderPlex", "ProviderSilo"]
         ),
 
         // MARK: WebDAV/HTTP transport
@@ -872,6 +955,7 @@ let package = Package(
         .target(
             name: "EnginePlozzigen",
             dependencies: [
+                "EngineTransport",
                 "CoreModels",
                 "CoreNetworking",
                 "MetadataKit",
@@ -885,8 +969,23 @@ let package = Package(
         ),
 
         .target(
+            name: "TrackerRuntime",
+            dependencies: [
+                "CoreModels", "CoreNetworking", "CoreSecureStore", "MetadataKit", "HomeBrowseKit", "HeroKit", "MDBListService",
+                "FeatureWatchlistCore", "ProviderJellyfin", "ProviderPlex", "ProviderSilo",
+                "TraktService", "SimklService", "WetrakrService", "PublicMetaDBService", "AniListService", "MALService", "LastFmService"
+            ]
+        ),
+        .target(
             name: "AppRuntime",
             dependencies: [
+                "PlaybackSelectionKit",
+                "DiscoveryBrowseKit",
+                "HomeBrowseKit",
+                "CloudSyncRuntime",
+                "TrackerRuntime",
+                "ShareRuntimeCore",
+                "HeroKit",
                 "CoreModels",
                 "CoreNetworking",
                 "CoreUI",
@@ -910,6 +1009,7 @@ let package = Package(
                 "ProviderSubsonic",
                 "ProviderPlex",
                 "ProviderIPTV",
+                "IPTVGuideRuntime",
                 "ProviderShare",
                 "CoreSecureStore",
                 "TraktService",
@@ -920,11 +1020,20 @@ let package = Package(
             ]
         ),
 
-        // MARK: Shared media-share onboarding (used by both tvOS + iOS shells)
+        .target(
+            name: "ShareRuntimeCore",
+            dependencies: [
+                "CoreModels", "FeatureAuthCore", "ProviderShare", "MediaTransportCore",
+                "MediaTransportFTP", "MediaTransportHTTP", "MediaTransportNFS",
+                "MediaTransportSFTP", "MediaTransportSMB", "MediaTransportWebDAV"
+            ]
+        ),
+
+        // MARK: Shared media-share onboarding
         .target(
             name: "FeatureShareOnboarding",
             dependencies: [
-                "AppRuntime",
+                "ShareRuntimeCore",
                 "CoreModels",
                 "CoreNetworking",
                 "FeatureAuthCore",
@@ -992,6 +1101,8 @@ let package = Package(
         .target(
             name: "AppShelliOS",
             dependencies: [
+                "HomeWidgetRuntime",
+                "DownloadRuntime",
                 "FeatureMusic",
                 "FeatureShareOnboarding",
                 "AppRuntime",
@@ -1091,7 +1202,8 @@ let package = Package(
         .testTarget(
             name: "AppRuntimeTests",
             dependencies: [
-                "AppRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore", "FeatureSearchCore",
+                "CloudSyncRuntime",
+                "AppRuntime", "TrackerRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore", "FeatureSearchCore",
                 .target(name: "FeatureHome", condition: .when(platforms: [.tvOS])),
                 "FeatureSyncCloud", "MediaTransportCore", "ProviderShare", "TestSupportPerformance", "TestSupportNetworking"
             ]
@@ -1102,11 +1214,11 @@ let package = Package(
         ),
         .testTarget(
             name: "AppShellTests",
-            dependencies: ["AppRuntime", "AppShell", "CoreModels", "FeatureHomeCore", "FeatureShareOnboarding", "MediaTransportHTTP", "MediaTransportSFTP", "MediaTransportFTP", "MediaTransportNFS", "MediaTransportWebDAV"]
+            dependencies: ["AppRuntime", "AppShell", "CoreModels", "FeatureHomeCore", "FeatureShareOnboarding", "MediaTransportHTTP", "MediaTransportSFTP", "MediaTransportFTP", "MediaTransportNFS", "MediaTransportWebDAV", "TrackerRuntime"]
         ),
         .testTarget(
             name: "CoreUITests",
-            dependencies: ["CoreUI", "CoreModels", "TopShelfKit", "TestSupportPerformance"],
+            dependencies: ["CoreUI", "CoreModels", "TopShelfKit", "TestSupportPerformance", "SharedRendering"],
             resources: [.copy("Fixtures")]
         ),
         .testTarget(
@@ -1195,6 +1307,7 @@ let package = Package(
             dependencies: [
                 "FeatureHome",
                 "FeatureHomeCore",
+                "SharedRendering",
                 "HeroUI",
                 "CoreModels",
                 "RatingsService",
@@ -1203,7 +1316,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FeatureHomeCoreTests",
-            dependencies: ["FeatureHomeCore", "CoreModels", "MetadataKit", "ProviderJellyfin",
+            dependencies: ["FeatureHomeCore", "SharedRendering", "CoreModels", "MetadataKit", "ProviderJellyfin",
                            "CoreNetworking", "TestSupportPerformance", "TestSupportContentRefresh"]
         ),
         .testTarget(
@@ -1228,7 +1341,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FeaturePlaybackTests",
-            dependencies: ["FeaturePlayback", "CoreModels", "CoreUI", "CoreNetworking", "CoreSecureStore", "OpenSubtitlesService", "TestSupportPerformance", "TestSupportNetworking"]
+            dependencies: ["FeaturePlayback", "SongRecognitionKit", "CoreModels", "CoreUI", "CoreNetworking", "CoreSecureStore", "OpenSubtitlesService", "TestSupportPerformance", "TestSupportNetworking"]
         ),
         .testTarget(
             name: "ProviderPlaybackIntegrationTests",
@@ -1319,6 +1432,7 @@ let package = Package(
             dependencies: [
                 .target(name: "DiscNavigation", condition: .when(platforms: [.iOS, .tvOS])),
                 "CoreModels",
+                "EngineTransport",
                 "EnginePlozzigen",
                 "MediaTransportCore",
                 "MediaTransportHTTP",

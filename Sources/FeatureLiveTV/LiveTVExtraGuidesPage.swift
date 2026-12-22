@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
@@ -76,3 +77,4 @@ struct LiveTVExtraGuidesPage: View {
         }
     }
 }
+#endif

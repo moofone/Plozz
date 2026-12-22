@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -811,3 +812,4 @@ struct PrototypeSearchSummary: View {
         .lineLimit(1)
     }
 }
+#endif

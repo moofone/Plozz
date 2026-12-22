@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import SwiftUI
@@ -43,3 +44,4 @@ private struct LiveTVGlassTagInversion: ViewModifier {
         if isActive { content.colorInvert() } else { content }
     }
 }
+#endif

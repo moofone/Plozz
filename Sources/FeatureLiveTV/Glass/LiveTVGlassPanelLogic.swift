@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreGraphics
 import CoreText
 import CoreUI
@@ -641,3 +642,4 @@ enum LiveTVGlassPanelLeftPress {
         return stops.first { $0.frame.contains(centre) }?.stop
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if os(tvOS)
 import Foundation
 
 /// For presentation boundaries that need the final string (layout measurement, joining fragments, or UIKit).
@@ -8,3 +9,4 @@ enum LiveTVDisplayText {
         return String(localized: resource) // l10n:content — final presentation String in the active locale
     }
 }
+#endif

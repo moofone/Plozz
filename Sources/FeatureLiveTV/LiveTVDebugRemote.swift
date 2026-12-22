@@ -1,3 +1,4 @@
+#if os(tvOS)
 #if DEBUG
 import CoreNetworking
 import Foundation
@@ -272,4 +273,5 @@ public struct LiveTVDebugRemoteOpenRouter: View {
             }
     }
 }
+#endif
 #endif

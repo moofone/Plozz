@@ -461,8 +461,9 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             if icons.count == channels.count { break }
             try Task.checkCancellation()
             do {
+                // Matched as this guide's listings are (`extraGuideProgrammes`), so a row's icon is the station whose listings it shows.
                 let found = try await guideIndex.cachedGuideIcons(
-                    url: url, channels: channels, trustsGuideIDs: false
+                    url: url, channels: channels, trustsGuideIDs: true
                 )
                 try Task.checkCancellation()
                 for (id, icon) in found where icons[id] == nil {
@@ -645,6 +646,12 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     }
 
     public func liveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme] {
+        try await liveTVGuide(channelIDs: channelIDs, from: from, to: to, onPreview: nil)
+    }
+
+    public func liveTVGuide(
+        channelIDs: [String], from: Date, to: Date, onPreview: ServerLiveTVGuidePreview?
+    ) async throws -> [ServerLiveTVProgramme] {
         guard from < to, to.timeIntervalSince(from) <= 172_800, channelIDs.count <= 2_000 else {
             throw ServerLiveTVError.invalidGuideWindow
         }
@@ -655,7 +662,9 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         let diagnostics = IPTVGuideDiagnostics(credential: client.credential, channels: channelIDs.count)
         do {
             let programmes = try await IPTVHTTP.$performanceMetrics.withValue(metrics) {
-                try await retrieveGuide(channelIDs: channelIDs, from: from, to: to, diagnostics: diagnostics)
+                try await retrieveGuide(
+                    channelIDs: channelIDs, from: from, to: to, diagnostics: diagnostics, onPreview: onPreview
+                )
             }
             try Task.checkCancellation()
             diagnostics.finish(rows: programmes.count)
@@ -673,6 +682,12 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 IPTVPerformanceMetrics.outcome(for: error),
                 metrics: .init(bytes: counts?.bytes, rows: partial?.programmes.count, requests: counts?.requests)
             )
+            if let refusal = error as? IPTVError, refusal == .authentication || refusal == .expired {
+                // A fresh saved index must not immediately resurrect listings after denial.
+                await client.discardGuideAnswers()
+                await guideIndex?.invalidate()
+                throw refusal == .authentication ? ServerLiveTVError.permissionDenied : .subscriptionRequired
+            }
             throw error
         }
     }
@@ -680,11 +695,13 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     /// User-added extra guides take priority (in configured order); the provider's own guide fills any remaining rows they have no listings for,
     /// and the hours an extra guide leaves empty on a row it does list (an extra guide often starts hours after now).
     private func retrieveGuide(
-        channelIDs: [String], from: Date, to: Date, diagnostics: IPTVGuideDiagnostics
+        channelIDs: [String], from: Date, to: Date, diagnostics: IPTVGuideDiagnostics, onPreview: ServerLiveTVGuidePreview?
     ) async throws -> [ServerLiveTVProgramme] {
         let credential = client.credential
         guard !credential.extraGuideURLs.isEmpty, !channelIDs.isEmpty else {
-            return try await retrieveProviderGuide(channelIDs: channelIDs, from: from, to: to, diagnostics: diagnostics)
+            return try await retrieveProviderGuide(
+                channelIDs: channelIDs, from: from, to: to, diagnostics: diagnostics, onPreview: onPreview
+            )
         }
         var seen = Set<String>()
         let requestedIDs = channelIDs.filter { seen.insert($0).inserted }
@@ -695,7 +712,14 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         guard !gapIDs.isEmpty else { return programmes }
         var providerFailure: (any Error)?
         do {
-            let provider = try await retrieveProviderGuide(channelIDs: gapIDs, from: from, to: to, diagnostics: diagnostics)
+            // A preview follows the same rule as the final answer: extra guides first, the provider's around them.
+            let extra = programmes
+            let preview: ServerLiveTVGuidePreview? = onPreview.map { publish in
+                { rows in try await publish(Self.filling(extra, with: rows)) }
+            }
+            let provider = try await retrieveProviderGuide(
+                channelIDs: gapIDs, from: from, to: to, diagnostics: diagnostics, onPreview: preview
+            )
             programmes = Self.filling(programmes, with: provider)
         } catch let partial as ServerLiveTVPartialGuideError {
             programmes = Self.filling(programmes, with: partial.programmes)
@@ -789,7 +813,7 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
     }
 
     private func retrieveProviderGuide(
-        channelIDs: [String], from: Date, to: Date, diagnostics: IPTVGuideDiagnostics
+        channelIDs: [String], from: Date, to: Date, diagnostics: IPTVGuideDiagnostics, onPreview: ServerLiveTVGuidePreview?
     ) async throws -> [ServerLiveTVProgramme] {
         let credential = client.credential
         guard credential.mode == .xtream, credential.explicitGuideURLs.isEmpty else {
@@ -821,9 +845,17 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
             requestedIDs.flatMap { byChannel[$0] ?? [] }
         }
         // Native listings use stream IDs, even when the channel has no XMLTV guide ID.
+        var preview = onPreview
         for id in requestedIDs where !covered.contains(id) {
             try Task.checkCancellation()
             if await client.hasEmptyGuideAnswer(id) { continue }
+            // Show the verified batch before the one-by-one requests, which can take minutes on a slow panel.
+            if let publish = preview, !batch.isEmpty {
+                guard try await client.guideLineupStillMatches(lineup) else { throw CancellationError() }
+                try await publish(batch)
+                try Task.checkCancellation()
+                preview = nil
+            }
             let request = IPTVGuideDiagnostics.Request()
             do {
                 let rows = try await IPTVGuideDiagnostics.$request.withValue(request) {

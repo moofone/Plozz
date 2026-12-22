@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import FeatureLiveTVCore
 import SwiftUI
@@ -594,4 +595,5 @@ struct PrototypeChannelSearchResults: View {
         }
     }
 }
+#endif
 #endif

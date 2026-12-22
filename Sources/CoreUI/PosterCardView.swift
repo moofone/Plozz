@@ -55,7 +55,8 @@ public struct PosterCardView: View {
     /// slot, leaving watch state (top-trailing) and progress (bottom) untouched.
     ///
     /// Callers distinguish localized copy from preformatted content with `Text`.
-    private let statusCueText: Text?
+    private var statusCueText: Text?
+    private var libraryMark: MediaLibraryMark?
     /// When `true`, selecting the card starts playback immediately (Continue
     /// Watching, landscape library rows) rather than opening a detail page. Such
     /// cards show the resume chip — play glyph + progress bar + time-remaining —
@@ -106,6 +107,8 @@ public struct PosterCardView: View {
     @Environment(\.themePalette) private var palette
     @Environment(\.plozzArtworkSourceReady) private var artworkSourceReady
     @Environment(\.locale) private var locale
+    @Environment(\.plozzShowsLibraryStatusText) private var showsLibraryStatusText
+    @Environment(\.plozzSeerConnected) private var seerConnected
     @Environment(\.plozzShowsUnwatchedEpisodeCount) private var showsUnwatchedEpisodeCount
     @Environment(\.plozzShowsProgressBars) private var showsProgressBars
     /// Per-profile card presentation (framed glass card vs borderless artwork).
@@ -195,7 +198,7 @@ public struct PosterCardView: View {
     }
 
     private var hidesPlaybackStatus: Bool {
-        hideThumbnail || presentationArtworkPolicy.area == .continueWatching
+        hideThumbnail || presentationArtworkPolicy.area == .continueWatching || libraryMark == .notInLibrary
     }
 
     /// A poster-shaped episode card is masked by *narrowing its sources*, not by
@@ -233,6 +236,13 @@ public struct PosterCardView: View {
     }
 
     private var cardAccessibilityValue: String? {
+        guard var label = libraryMark?.accessibilityLabel else { return cardAccessibilitySubtitle }
+        label.locale = locale
+        let status = String(localized: label) // l10n:content — native poster accessibility boundary
+        return [cardAccessibilitySubtitle, status].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private var cardAccessibilitySubtitle: String? {
         if var accessibilitySubtitle {
             accessibilitySubtitle.locale = locale
             return String(localized: accessibilitySubtitle) // l10n:content — native accessibility boundary
@@ -282,6 +292,14 @@ public struct PosterCardView: View {
         // Share the lookup identity across this rendering and its callbacks, not
         // the answer: preparation may settle between first paint and the next read.
         var card = self
+        if showsLibraryStatusText, statusCueText == nil, artworkOnlyConfiguration == nil {
+            card.libraryMark = MediaPlaybackIndicatorState(item).visibleLibraryMark(
+                hidesStatus: hidesPlaybackStatus, seerConnected: seerConnected
+            )
+            if card.libraryMark == .notInLibrary {
+                card.statusCueText = Text(MediaLibraryMark.notInLibrary.accessibilityLabel)
+            }
+        }
         if usesLogoArtwork, seriesSource.prefersTextlessBackdrop {
             let key = TextlessBackdropStore.key(for: item)
             card.textlessKey = key
@@ -751,6 +769,7 @@ public struct PosterCardView: View {
         #endif
         .focusableCard(
             isFocused: $isFocused, cornerRadius: borderlessCornerRadius,
+            accessibilityLabel: libraryMark == nil ? nil : cardAccessibilityTitle,
             accessibilityValue: cardAccessibilityValue, action: selectCard)
         // A borderless card's focus halo + scale bloom extend *beyond* the layout
         // bounds. `compositingGroup` composites them as one unit without clipping;
@@ -1246,7 +1265,7 @@ public struct PosterCardView: View {
     /// keeps the other as a last resort — a cropped poster still identifies the
     /// show, and a blank card does not.
     private var placeholderArtworkReferences: [ArtworkReference] {
-        item.seriesArtworkReferences(prefersPortrait: style == .poster)
+        item.protectedSeriesArtworkReferences(prefersPortrait: style == .poster)
     }
 
     /// Last-resort series art from the metadata router, so a show whose server
@@ -1277,7 +1296,8 @@ public struct PosterCardView: View {
         return MediaArtworkPlaceholder(
             tint: subtitleColor, symbol: .init(for: item), cornerRadius: artworkOnlyConfiguration?.cornerRadius ?? radius,
             cornerStyle: artworkOnlyConfiguration?.cornerStyle ?? .continuous,
-            title: placeholderTitle, titleColor: titleColor
+            title: placeholderTitle, titleColor: titleColor,
+            titleFont: .system(size: metrics.cardTitleFontSize, weight: .semibold)
         )
     }
 
@@ -1496,7 +1516,9 @@ public struct PosterCardView: View {
             statusCueText
                 .font(.system(size: metrics.cardStatusCueFontSize, weight: .semibold))
                 .foregroundStyle(.white)
-                .lineLimit(1)
+                .lineLimit(libraryMark == .notInLibrary ? 2 : 1)
+                .multilineTextAlignment(.center)
+                .minimumScaleFactor(libraryMark == .notInLibrary ? 0.8 : 1)
                 .padding(.horizontal, metrics.cardStatusCueHorizontalPadding)
                 .padding(.vertical, metrics.cardStatusCueVerticalPadding)
                 .background(.black.opacity(0.72), in: Capsule(style: .continuous))
@@ -1613,20 +1635,8 @@ enum PosterCardPresentation {
         kind == .collection || kind == .playlist || kind == .folder
     }
 
-    /// Roles that commonly carry title text, not pixel-level text detection.
-    /// This hint prefers cleaner backgrounds and protects Continue Watching from
-    /// duplicate titles; it must not veto an explicit row-logo choice.
-    /// Genre or provider identity cannot establish whether an image contains text.
     static func titleBearingArtwork(for item: MediaItem) -> Set<ArtworkReference> {
-        var titled: Set<ArtworkReference> = []
-        if let poster = item.seriesPosterURL { titled.insert(.remote(poster)) }
-        // A movie or series shows its own art, where `posterURL` is the poster.
-        if item.kind != .episode, let poster = item.posterURL { titled.insert(.remote(poster)) }
-        item.artworkSelections
-            .filter { [.seriesPoster, .poster, .landscapeCard].contains($0.placement) }
-            .flatMap(\.references)
-            .forEach { titled.insert($0) }
-        return titled
+        item.titleBearingArtwork
     }
 
     static func continueWatchingPrimaryReference(
@@ -1699,7 +1709,7 @@ enum PosterCardPresentation {
     }
 
     static func showsWatchStatus(for kind: MediaItemKind) -> Bool {
-        kind != .folder && kind != .collection && kind != .playlist
+        MediaPlaybackIndicatorPresentation.showsWatchStatus(for: kind)
     }
 
     static func showsPlaybackIndicators(for kind: MediaItemKind) -> Bool {
@@ -1720,6 +1730,7 @@ enum PosterCardPresentation {
 
 /// Folder names stay in the caption when enabled, otherwise inside the placeholder.
 struct FolderPlaceholderArtwork: View {
+    @Environment(\.plozzMetrics) private var metrics
     let foreground: Color
     let background: Color
     let isFocused: Bool
@@ -1731,6 +1742,7 @@ struct FolderPlaceholderArtwork: View {
             background
             ArtworkPlaceholderContent(
                 title: title, foreground: foreground,
+                titleFont: .system(size: metrics.cardTitleFontSize, weight: .semibold),
                 symbol: Image(systemName: "folder.fill")
                     .symbolRenderingMode(.hierarchical)
                     .font(.system(size: iconSize, weight: .medium))
@@ -1870,44 +1882,6 @@ private struct CardAccessibilityMetadata: ViewModifier {
 #endif
 
 public extension MediaItem {
-    func posterCaptionText(spoilerSettings: SpoilerSettings) -> Text {
-        if kind == .episode, let parentTitle, !parentTitle.isEmpty {
-            return Text(verbatim: parentTitle)
-        }
-        if spoilerSettings.shouldHideText(for: self) {
-            return Text(spoilerSettings.maskedTitle(for: self))
-        }
-        return Text(verbatim: title)
-    }
-
-    /// For cards with the series as their heading. Don't repeat the episode's
-    /// name when it's already the heading, or expose it when spoilers are hidden.
-    func episodeCaptionDetail(spoilers: SpoilerSettings) -> String? {  // l10n:content — provider episode title and formatted season/episode code
-        guard kind == .episode else { return nil }
-        let code = seasonEpisodeLabel
-        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !spoilers.shouldHideText(for: self), let parentTitle, !parentTitle.isEmpty,
-              !name.isEmpty, name != parentTitle, name != code else { return code }
-        return [code, name].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// Shared provider metadata for SwiftUI cards and native library cells.
-    func posterCaptionSubtitle(showsSubtitle: Bool = true, showsRuntime: Bool = true, // l10n:content — joins provider metadata and locale-resolved remaining time for native captions
-                               continueWatchingSpoilers: SpoilerSettings? = nil, locale: Locale = .current) -> String? {
-        var parts: [String] = []
-        if showsSubtitle, let spoilers = continueWatchingSpoilers, seasonEpisodeLabel != nil,
-           let episode = episodeCaptionDetail(spoilers: spoilers) {
-            parts.append(episode)
-        } else if showsSubtitle, let subtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !subtitle.isEmpty {
-            parts.append(subtitle)
-        }
-        if showsRuntime, let runtime = cardRuntimeText?.trimmingCharacters(in: .whitespacesAndNewlines), !runtime.isEmpty {
-            let remaining = LocalizedStringResource("\(runtime) left", locale: locale)
-            parts.append(cardRuntimeIsRemaining ? String(localized: remaining) : runtime) // l10n:content — final card caption/accessibility string in the view's locale
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
     /// Library-image candidates for bounded card prefetch. Display resolution
     /// may use additional fallbacks after these preferred candidates fail.
     func artworkCandidates(

@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -821,3 +822,4 @@ private extension LiveTVChannelHealthReason {
         }
     }
 }
+#endif

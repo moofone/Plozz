@@ -198,7 +198,14 @@ extension LiveTVPrototypeImportModel {
                         do {
                             nativePrograms = try await context.provider.liveTVGuide(
                                 channelIDs: nativeIDs, from: chunkStart, to: end
-                            )
+                            ) { @MainActor rows in
+                                // Like saved listings: never on a moving frame, but without the full quiet period.
+                                await self.guideMotion.waitUntilStopped()
+                                try self.publishGuidePreview(
+                                    rows, window: window, source: source, context: context,
+                                    request: request, sourceRevision: sourceRevision, into: model
+                                )
+                            }
                         } catch let partial as ServerLiveTVPartialGuideError {
                             let failure = LiveTVServerImportError.sanitizedGuide(partial.failure)
                             guard !isCancellation(partial.failure), failure != .permissionDenied,
@@ -272,7 +279,8 @@ extension LiveTVPrototypeImportModel {
                         ) else { return .cancelled }
                         let failure = LiveTVServerImportError.sanitizedGuide(error)
                         result = .failed
-                        if failure == .permissionDenied {
+                        let accessDenied = failure == .permissionDenied || failure == .subscriptionRequired
+                        if accessDenied {
                             cachedServerCatalogs[source.id]?.programs = []
                             cachedServerCatalogs[source.id]?.pendingGuideChannelIDs = []
                             try? publishPlaylists(into: model)
@@ -284,13 +292,47 @@ extension LiveTVPrototypeImportModel {
                         updateServerStatus(source.id) {
                             $0.programCount = cachedServerCatalogs[source.id]?.programs.count ?? 0
                         }
-                        if failure == .permissionDenied { return .failed }
+                        if accessDenied { return .failed }
                     }
                 }
             }
         }
         captureServerGuideSnapshot(now: from)
         return result
+    }
+
+    /// Fills blank channels only, while the rest of the window is still being fetched. It never replaces listings already
+    /// shown or marks the window, or any channel in it, complete.
+    private func publishGuidePreview(
+        _ rows: [ServerLiveTVProgramme], window: LiveTVServerGuideWindowStatus,
+        source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider,
+        request: Int, sourceRevision: Int, into model: LiveTVPrototypeModel
+    ) throws {
+        try Task.checkCancellation()
+        guard activeServerGuideRequests.contains(window.id),
+              acceptServerResult(source, context: context, request: request, sourceRevision: sourceRevision, into: model),
+              var catalog = cachedServerCatalogs[source.id] else { throw CancellationError() }
+        var blank = Set(window.channelIDs)
+        for row in catalog.programs where row.end > window.from && row.start < window.to {
+            blank.remove(row.channelID)
+        }
+        let programs = try catalog.mapPrograms(rows, source: source).filter {
+            blank.contains($0.channelID) && $0.end > window.from && $0.start < window.to
+        }
+        guard !programs.isEmpty, let merged = LiveTVPrototypeProgram.mergingGuide(
+            catalog.programs, incoming: programs, replacing: Set(programs.map(\.channelID)), from: window.from, to: window.to
+        ) else { return }
+        let previous = cachedServerCatalogs[source.id]
+        catalog.programs = merged
+        cachedServerCatalogs[source.id] = catalog
+        do {
+            try validateCacheBudget()
+            try publishPlaylists(into: model)
+        } catch {
+            cachedServerCatalogs[source.id] = previous
+            throw LiveTVServerImportError.invalidGuide
+        }
+        openTrace("guide.previewPublished")
     }
 
     /// DEBUG, only with `-PlozzLiveTVMetadataAudit`: writes `guide.jsonl` from the provider's saved guide (its stations and the
@@ -330,7 +372,8 @@ extension LiveTVPrototypeImportModel {
         }
         guard let reference = serverChannelReferences[channelID],
               let status = serverSources.first(where: { $0.id == reference.sourceID }) else { return .unrequested }
-        if status.failure != nil || status.guideFailure == .permissionDenied { return .failed }
+        if status.failure != nil || status.guideFailure == .permissionDenied
+            || status.guideFailure == .subscriptionRequired { return .failed }
         if status.availability?.supportsGuide == false { return .disabled }
         var state = LiveTVGuideGapState.noListings
         for phase in serverGuideCoveragePhases(channelID: channelID, from: from, to: to) {

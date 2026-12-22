@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import SwiftUI
 
@@ -74,3 +75,4 @@ enum LiveTVGlassInk {
     static let menuTertiary = Color.white.opacity(0.6)
     static let menuSecondary = Color.white.opacity(0.6)
 }
+#endif

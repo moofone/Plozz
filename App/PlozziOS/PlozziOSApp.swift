@@ -54,10 +54,7 @@ struct PlozziOSApp: App {
         // Mirrors the tvOS entry point. `PLZSTALL=1` arms the opt-in main-actor
         // wake-up probe, which is how a device run can attribute the post-back
         // navigation lock to a real stall instead of a screenshot guess.
-        MainActor.assumeIsolated {
-            MainThreadStallProbe.startIfRequested()
-            LiveTVSiriPhrases.install()
-        }
+        MainActor.assumeIsolated { MainThreadStallProbe.startIfRequested() }
     }
 
     var body: some Scene {

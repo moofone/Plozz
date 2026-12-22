@@ -39,6 +39,7 @@ private struct HomeRowBrowseContent<Card: View>: View {
     @State private var finishedOpeningLoad = false
     #if os(iOS)
     @Environment(\.themePalette) private var palette
+    @Environment(\.plozzCardStyle) private var cardStyle
     #endif
     #if os(tvOS)
     @Namespace private var entryFocusScope
@@ -76,20 +77,26 @@ private struct HomeRowBrowseContent<Card: View>: View {
                 .focusSection()
                 #endif
                 #if os(iOS)
+                PlozziOSPageHeader(title) {}
                 PlozzReservedPlaceholder(isPending: awaitsGrid, revealsPlaceholder: true) {
-                    loadingGrid
+                    loadingGrid.padding(.horizontal, gridInset)
                 } content: {
-                    mediaGrid
-                    footer
+                    mediaGrid.padding(.horizontal, gridInset)
+                    footer.padding(.horizontal, PlozziOSPageHeaderLayout.horizontalInset)
                 }
                 #else
                 mediaGrid
                 footer
                 #endif
             }
+            #if os(iOS)
+            .padding(.leading, navigationInset)
+            .padding(.bottom, 24)
+            #else
             .padding(.leading, horizontalPadding + navigationInset)
             .padding(.trailing, horizontalPadding)
             .padding(.vertical, 24)
+            #endif
         }
         .scrollClipDisabled()
         .accessibilityIdentifier("home-row-browser")
@@ -122,18 +129,24 @@ private struct HomeRowBrowseContent<Card: View>: View {
                 HomeAmbientMeshBackground(isActive: false)
             }
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                sortControl.labelStyle(.iconOnly)
                 filterControl.labelStyle(.iconOnly)
+                sortControl.labelStyle(.iconOnly)
             }
+            .plozziOSPageActions()
         }
         #endif
     }
 
     #if os(iOS)
+    private var gridInset: CGFloat {
+        PlozziOSMediaRailLayout.artworkAlignedInset(
+            PlozziOSPageHeaderLayout.horizontalInset, metrics: metrics, cardStyle: cardStyle
+        )
+    }
+
     private var awaitsGrid: Bool {
         model.error == nil && (model.query != model.appliedQuery
             || (model.items.isEmpty && (model.isLoading || (!finishedOpeningLoad && model.hasMore))))
