@@ -314,6 +314,46 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         ]), [["d1"], ["d2"]])
     }
 
+    /// Rows of two lists, each list with its own guide IDs. Returns the names that share a row, by list order.
+    private func grouped(_ west: [(String, String?)], _ north: [(String, String?)], group: String = "US| GENERAL") -> Set<Set<String>> {
+        let rows = [("westtv", west), ("northtv", north)].flatMap { source, rows in
+            rows.map { makeChannel(id: "\(source.first!):\($0.0)", name: $0.0, sourceID: source, groups: [group], guideID: $0.1) }
+        }
+        return clusters(rows)
+    }
+
+    func testGeographyInAGuideIDIsNotAFeed() {
+        XCTAssertEqual(grouped(
+            [("US: CBS 31 (WMBD) PEORIA HD", nil)],
+            [("US| CBS 31 PEORIA IL (WMBD)", "loc.CBS (WMBD) Central Illinois, IL")]
+        ), [["w:US: CBS 31 (WMBD) PEORIA HD", "n:US| CBS 31 PEORIA IL (WMBD)"]])
+        // A West feed whose name omits it is still told apart by its guide ID.
+        XCTAssertEqual(grouped([("US: HBO SIGNATURE", "HBOSignature.us")], [("US| HBO SIGNATURE", "HBOSignatureWest.us")]).count, 2)
+    }
+
+    func testQualityWordsWithATrailingPlusAreNotPartOfTheName() {
+        XCTAssertEqual(grouped([("US: ALPINE SPORTS UHD/4K+", nil), ("US: RIDGE ULTIMATE ³⁸⁴⁰ᴾ+", nil)],
+                               [("US| ALPINE SPORTS HD", nil), ("US| RIDGE ULTIMATE 4K+", nil)]).count, 2)
+        XCTAssertEqual(grouped([("US: ALPINE SPORTS+ 4K", nil)], [("US| ALPINE SPORTS 4K", nil)]).count, 2, "`+` on the name is a different channel")
+    }
+
+    func testUnlabelledFeedBesideItsWestFeedIsTheEastFeed() {
+        let west = [("US: ALPINE KIDS HD", nil as String?), ("US: ALPINE KIDS WEST HD", nil)]
+        XCTAssertEqual(grouped(west, [("US| ALPINE KIDS EAST HD", nil), ("US| ALPINE KIDS WEST HD", nil)]), [
+            ["w:US: ALPINE KIDS HD", "n:US| ALPINE KIDS EAST HD"], ["w:US: ALPINE KIDS WEST HD", "n:US| ALPINE KIDS WEST HD"]
+        ])
+        // Without a West feed in that list, the unlabelled row could be either.
+        XCTAssertEqual(grouped([west[0]], [("US| ALPINE KIDS EAST HD", nil), ("US| ALPINE KIDS WEST HD", nil)]).count, 3)
+        // A list that carries both an unlabelled and an East row means two channels.
+        XCTAssertEqual(grouped(west, [("US| ALPINE KIDS EAST HD", nil), ("US| ALPINE KIDS HD", nil)]).count, 3)
+    }
+
+    func testNestedFillerWordsDoNotConflict() {
+        XCTAssertEqual(grouped([("UK: ALPINE! TV +1", nil)], [("UK| ALPINE TV CHANNEL +1", nil)], group: "UK| GENERAL").count, 1)
+        XCTAssertEqual(grouped([("US: ALPINE NETWORK", nil)], [("US| ALPINE CHANNEL", nil)]).count, 2)
+        XCTAssertEqual(grouped([("US: ALPINE TV", nil)], [("US| ALPINE CHANNEL", nil)]).count, 2)
+    }
+
     func testSimilarWordsUnderOneMistaggedIDAreNotTreatedAsTypos() {
         XCTAssertEqual(clusters([
             makeChannel(id: "fr", name: "CA: HISTORIA", sourceID: "a", groups: ["CA| General"], guideID: "History.ca"),

@@ -419,8 +419,8 @@ public enum LiveTVChannelDeduplicator {
         let slashVariants: [[String]]
         let words: [String]
         let callSign: String?
-        let places: [String]
-        let feedQualifiers: Set<String>
+        var places: [String]
+        var feedQualifiers: Set<String>
         let plusShift: String?
         var stationStem: String?
         var stationMergeKey: String?
@@ -537,7 +537,8 @@ public enum LiveTVChannelDeduplicator {
                 ?? LiveTVChannelDeduplicator.explicitCallSign(in: channel.name)
             self.places = LiveTVChannelRegion.places(name: IPTVChannelName.split(reading.name).name
                 .replacingOccurrences(of: "westcountry", with: "West Country", options: .caseInsensitive), groups: groups, country: resolvedCountry)
-            self.feedQualifiers = LiveTVChannelDeduplicator.feedQualifiers(in: reading.name, stationID: effectiveStationID)
+            self.feedQualifiers = LiveTVChannelDeduplicator.feedQualifiers(
+                in: reading.name, stationID: effectiveStationID, isAffiliate: self.callSign != nil)
             self.plusShift = LiveTVChannelDeduplicator.plusShift(in: channel.name, stationID: effectiveStationID)
 
             let normalized = LiveTVChannelDeduplicator.normalizeBaseName(
@@ -610,6 +611,20 @@ public enum LiveTVChannelDeduplicator {
             }
         }
 
+        /// Reads the row as the unlabelled national feed.
+        mutating func dropEastLabel(name: String) {
+            compactName = name
+            feedQualifiers.remove("east")
+            places.removeAll { $0.lowercased() == "east" }
+            var parts = feedToken.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            parts[0] = places.map { $0.lowercased() }.joined(separator: "-")
+            parts[parts.count - 1] = feedQualifiers.sorted().joined(separator: ",")
+            feedToken = parts.joined(separator: "|")
+            if let stationStem {
+                stationMergeKey = "station|\(country ?? "")|\(stationStem)|\(plusShift ?? "")|\(parts[parts.count - 1])"
+            }
+        }
+
         /// The number beside the network (`ABC 7`), not every digit in the row (`WLS ABC 7 A3`).
         var dialNumber: String? {
             guard let network = semanticTokens.firstIndex(where: { LiveTVCallSignData.networks[$0] != nil }) else { return numericTokens.first }
@@ -662,6 +677,7 @@ public enum LiveTVChannelDeduplicator {
     private static func resolveKeys(_ descriptors: inout [ChannelDescriptor]) {
         inferSourceCountries(&descriptors)
         settleSpellings(&descriptors)
+        settleEastFeeds(&descriptors)
         struct Evidence {
             var fillers = Set<String>()
             var languages = Set<String>()
@@ -709,8 +725,9 @@ public enum LiveTVChannelDeduplicator {
                    && writesBoth.allSatisfy { (languagesBySource["\($0)|\(country)"]?.count ?? 0) > 1 }) {
                 descriptors[index].language = known.languages.first
             }
-            // `NFL Network` and `NFL Channel` are different, so the word is optional only when a single variant exists.
-            let filler = known.fillers.count > 1 || item.isGenericName ? item.fillerWords : ""
+            // `NFL Network` and `NFL Channel` are different, so the word is optional only when the variants do not compete:
+            // `GREAT TV` and `GREAT TV CHANNEL` do not.
+            let filler = !isNested(known.fillers) || item.isGenericName ? item.fillerWords : ""
             let name = "\(item.compactName)|\(filler)|\(item.feedToken)"
             if !item.isGenericName { descriptors[index].placelessName = item.kind == .showLoop ? nil : name }
             if let country = item.country, !genericOnlyNames.contains(item.normalizedBaseName) {
@@ -785,6 +802,55 @@ public enum LiveTVChannelDeduplicator {
             descriptors[index].compactName = common.text
             if descriptors[index].loopTitle != nil { descriptors[index].loopTitle?.key = common.text }
         }
+    }
+
+    /// Whether each filler variant contains the shorter ones (`TV`, `TV Channel`).
+    private static func isNested(_ fillers: Set<String>) -> Bool {
+        guard fillers.count > 1 else { return true }
+        let variants = fillers.map { Set($0.split(separator: "+")) }.sorted { $0.count < $1.count }
+        return zip(variants, variants.dropFirst()).allSatisfy { $0.isSubset(of: $1) }
+    }
+
+    /// A list that carries `DISNEY JR` and `DISNEY JR WEST` means the East feed by the first, so another list's
+    /// `DISNEY JR EAST` is that channel. Not when any list carries both an unlabelled and an East row.
+    private static func settleEastFeeds(_ descriptors: inout [ChannelDescriptor]) {
+        struct Feeds { var plain = false; var east = false; var west = false }
+        func scope(_ item: ChannelDescriptor) -> String? {
+            guard item.isMergeable, item.kind != .showLoop, !item.compactName.isEmpty, let country = item.country,
+                  country == "US" || country == "CA", item.callSign == nil,
+                  LiveTVCallSignData.networks[item.compactName] == nil else { return nil }
+            // One coast at most; other feed words stay part of the name's identity.
+            let others = item.feedQualifiers.subtracting(["east", "west"]).sorted().joined(separator: ",")
+            let places = item.places.filter { !["east", "west"].contains($0.lowercased()) }.joined(separator: "-")
+            return "\(country)|\(coastlessName(item))|\(places)|\(item.plusShift ?? "")|\(others)"
+        }
+        var feedsByScope: [String: [String: Feeds]] = [:]
+        for item in descriptors {
+            guard let key = scope(item) else { continue }
+            var feeds = feedsByScope[key]?[item.sourceKey] ?? Feeds()
+            if item.feedQualifiers.contains("east") { feeds.east = true }
+            else if item.feedQualifiers.contains("west") { feeds.west = true }
+            else { feeds.plain = true }
+            feedsByScope[key, default: [:]][item.sourceKey] = feeds
+        }
+        let settled = Set(feedsByScope.filter { _, sources in
+            sources.values.contains { $0.east } && sources.values.contains { $0.plain && $0.west }
+                && !sources.values.contains { $0.plain && $0.east }
+        }.keys)
+        guard !settled.isEmpty else { return }
+        for index in descriptors.indices where descriptors[index].feedQualifiers.contains("east") {
+            guard let key = scope(descriptors[index]), settled.contains(key) else { continue }
+            descriptors[index].dropEastLabel(name: coastlessName(descriptors[index]))
+        }
+    }
+
+    /// The compact name without its coast (`disneyjreast`, `disneyjrwest`).
+    private static func coastlessName(_ item: ChannelDescriptor) -> String {
+        for coast in ["east", "west"] where item.feedQualifiers.contains(coast) && item.compactName.hasSuffix(coast) {
+            let name = String(item.compactName.dropLast(coast.count))
+            if !name.isEmpty { return name }
+        }
+        return item.compactName
     }
 
     /// Network, city and dial number name one station. When every row that adds a call sign adds the same one, the rows
@@ -1626,7 +1692,7 @@ public enum LiveTVChannelDeduplicator {
 
     /// The feed words in a name and its station ID. A brand's own word (`Comedy Central`, `Sky Atlantic`) needs no exception:
     /// every row of that channel carries it, so the sets still agree.
-    private static func feedQualifiers(in name: String, stationID: String?) -> Set<String> {
+    private static func feedQualifiers(in name: String, stationID: String?, isAffiliate: Bool) -> Set<String> {
         func scan(_ text: String) -> Set<String> {
             let words = text.lowercased().split { !$0.isLetter }.map(String.init)
             // `MID WEST` and `NORTH EAST` are regions, not the West or East feed.
@@ -1635,7 +1701,8 @@ public enum LiveTVChannelDeduplicator {
             })
         }
         let named = scan(name)
-        guard let stationID else { return named }
+        // A local station's ID gives its area: `CBS (WMBD) Central Illinois`.
+        guard let stationID, !isAffiliate else { return named }
         var stated = scan(stationID)
         // `HBOWest.us` runs the feed into the name. Elsewhere such an ending is usually a region (`ITVWest.uk`).
         if stationID.range(of: #"(?<!mid|north|south)west\.(?:us|ca)\d*$"#, options: [.regularExpression, .caseInsensitive]) != nil {

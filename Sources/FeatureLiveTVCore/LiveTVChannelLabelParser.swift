@@ -200,7 +200,7 @@ struct LiveTVChannelLabelParser {
 
     /// `raw` without its leading and trailing country and language labels.
     private static func removingPlaces(from raw: String, knownCountry: String?) -> Reading {
-        var reading = Reading(name: spellingFlags(strippingBadges(raw)))
+        var reading = Reading(name: spellingFlags(strippingBadges(strippingQualityPlus(raw))))
         for _ in 0..<3 {
             guard let segment = leadingSegment(of: reading.name), let place = place(in: segment.label),
                   isDistinctive(segment.rest) else { break }
@@ -300,6 +300,18 @@ struct LiveTVChannelLabelParser {
         guard name.utf8.contains(where: { $0 >= 0x80 }) else { return name }
         let kept = name.unicodeScalars.filter { !(0x24B6...0x24E9).contains($0.value) }
         return String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static let qualityPlus = try? NSRegularExpression(
+        pattern: #"(?<![a-z0-9])((?:u|f)?hd|[48]k|\d{3,4}p)\s?\+(?![a-z0-9])"#, options: .caseInsensitive)
+
+    /// `UHD/4K+` and `³⁸⁴⁰ᴾ+` praise the picture; the plus is not part of the name.
+    private static func strippingQualityPlus(_ name: String) -> String {
+        guard name.utf8.contains(0x2B), let qualityPlus else { return name }
+        let text = IPTVChannelName.foldingSuperscripts(name)
+        let range = NSRange(text.startIndex..., in: text)
+        guard qualityPlus.firstMatch(in: text, range: range) != nil else { return name }
+        return qualityPlus.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
     }
 
     /// Whether `text` still identifies a channel by itself: `CHAMP | 01` must not become `01`.
