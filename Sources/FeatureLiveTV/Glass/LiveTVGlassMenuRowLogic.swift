@@ -1,3 +1,4 @@
+#if os(tvOS)
 import Foundation
 import FeatureLiveTVCore
 
@@ -164,3 +165,4 @@ enum LiveTVContentFocusHandoff {
             && !rememberedIsAvailable
     }
 }
+#endif

@@ -47,6 +47,27 @@ public enum IPTVChannelName {
         String(text.decomposedStringWithCompatibilityMapping.uppercased().filter { $0.isLetter || $0.isNumber })
     }
 
+    /// Prefer affected names, retaining at most three distinct preview rows.
+    public static func previewSamples(from names: some Sequence<String>) -> [String] {
+        let limit = 3
+        var changed: [(name: String, cleaned: String)] = []
+        var unchanged: [String] = []
+        for name in names {
+            let value = cleaned(name)
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if value != name {
+                guard !changed.contains(where: { $0.cleaned == value }) else { continue }
+                changed.append((name, value))
+                if changed.count == limit { return changed.map(\.name) }
+            } else if unchanged.count < limit, !unchanged.contains(name) {
+                unchanged.append(name)
+            }
+        }
+        return Array((changed.map(\.name) + unchanged.filter { name in
+            !changed.contains(where: { $0.cleaned == name })
+        }).prefix(limit))
+    }
+
     public static func cleaned(_ name: String) -> String {
         // Most lineups are ASCII, and a large one cleans tens of thousands of names
         // while Live TV opens. The byte path applies the same rules without Unicode work.

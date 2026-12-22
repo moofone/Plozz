@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import CoreModels
 import FeatureLiveTVCore
@@ -200,19 +201,13 @@ struct PrototypeBrowser: View {
         nonmutating set { selection.setProgram(newValue) }
     }
 
-    fileprivate struct GuideWorkRequest: Equatable {
-        let window: PrototypeServerGuideRequest?
-        let preparationRevision: Int
-    }
-
     /// The listings to load for the guide scrolled to `top`. Runs in `PrototypeGuideLoads`' body, so everything read
     /// from this view's environment (`active`, `preparationRevision`) is read here in the browser's body and passed in.
     private func loadRequests(active: Bool, preparationRevision: Int) -> (LiveTVGuideRowID?) -> PrototypeGuideLoads.Requests {
         { top in
             .init(
-                server: GuideWorkRequest(
-                    window: guideOpenTraced("browse.serverGuideRequest") { serverGuideRequest(top: top, active: active) },
-                    preparationRevision: preparationRevision),
+                server: guideOpenTraced("browse.serverGuideRequest") { serverGuideRequest(top: top, active: active) }
+                    .map { .init(window: $0, preparationRevision: preparationRevision) },
                 cached: cachedGuideRequest(top: top, active: active),
                 library: libraryGuideRequest(top: top, active: active))
         }
@@ -601,14 +596,14 @@ struct PrototypeBrowser: View {
                 requests: loadRequests(
                     active: isPresented && scenePhase == .active,
                     preparationRevision: guidePreparation?.completionRevision ?? 0),
-                loadServer: loadServerGuides, loadCached: loadCachedWindow, loadLibrary: loadLibraryWindow)
+                loadSaved: loadSavedServerGuides, loadServer: loadServerGuides, loadRest: loadRemainingServerGuides,
+                loadCached: loadCachedWindow, loadLibrary: loadLibraryWindow)
         }
         .onDisappear { hasFocus = false }
     }
 
-    private func loadServerGuides(_ work: GuideWorkRequest) async {
-        guard let guideRequest = work.window else { return }
-        let preparationRevision = work.preparationRevision
+    private func loadSavedServerGuides(_ guideRequest: PrototypeServerGuideRequest?) async {
+        guard let guideRequest else { return }
         let channelIDs = guideRequest.channels.map(\.id)
         // Publish already-saved local guide rows immediately (0 ms, no network) so
         // scrolling never shows "No guide information" while waiting on debounce,
@@ -622,16 +617,26 @@ struct PrototypeBrowser: View {
             )
             preloadStart = preloadEnd
         }
+    }
+
+    /// Fetches the listings of the rows in view. `begin` claims the request once the guide has paused; from then on a
+    /// row change no longer cancels it (a cold guide can take minutes to download), and `isLatest` ends it after the
+    /// block being fetched so the newest rows come next. Returns whether the whole request was fetched.
+    private func loadServerGuides(
+        _ work: PrototypeServerGuideWork.Request, begin: () -> Bool, isLatest: () -> Bool
+    ) async -> Bool {
+        let guideRequest = work.window
+        let channelIDs = guideRequest.channels.map(\.id)
         try? await Task.sleep(for: .milliseconds(250))
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return false }
         // Starting a fetch marks its rows loading, which re-renders them and the screens reading the source status:
         // wait for the guide to pause, so stepping through rows (each step can change the request) costs no frame.
         await imports.guideMotion.waitUntilStill()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, begin() else { return false }
         // Block by block, so extending the guide fetches only the new hours
         // instead of re-requesting the whole span as one partly loaded chunk.
         var blockStart = guideRequest.from
-        let force = appliedPreparationRevision != preparationRevision
+        let force = appliedPreparationRevision != work.preparationRevision
         while blockStart < guideRequest.to, !Task.isCancelled {
             let blockEnd = min(guideRequest.to, blockStart.addingTimeInterval(Self.guideStepSeconds))
             await imports.reloadServerGuides(
@@ -639,11 +644,19 @@ struct PrototypeBrowser: View {
                 from: blockStart, to: blockEnd, into: model, force: force
             )
             blockStart = blockEnd
+            if !isLatest() { break }
         }
-        guard !Task.isCancelled else { return }
-        appliedPreparationRevision = preparationRevision
-        // Then the rest of the guide, nearest rows first, so rows are filled before they are scrolled to rather than as
-        // they arrive. Loaded listings are skipped, so a move that restarts this picks up where it stopped.
+        guard !Task.isCancelled, blockStart >= guideRequest.to else { return false }
+        appliedPreparationRevision = work.preparationRevision
+        return true
+    }
+
+    /// The rest of the guide once the rows in view are in, nearest rows first, so rows are filled before they are
+    /// scrolled to rather than as they arrive. Loaded listings are skipped, so a move that restarts this picks up
+    /// where it stopped.
+    private func loadRemainingServerGuides(_ guideRequest: PrototypeServerGuideRequest?) async {
+        guard let guideRequest else { return }
+        let channelIDs = guideRequest.channels.map(\.id)
         let rest = PrototypeServerGuideRequest.remainingChannelIDs(
             rows: model.guideRowIDs, requested: channelIDs,
             references: imports.serverChannelReferences, enabledSourceIDs: serverGuideSourceIDs)
@@ -2688,26 +2701,44 @@ final class PrototypeGuideViewport {
 
 /// Runs the guide's listings loads for the rows in view. A view of its own, so a scroll that changes the top row
 /// recomputes the requests (and restarts a load) here, without re-rendering the browser.
-private struct PrototypeGuideLoads: View {
+struct PrototypeGuideLoads: View {
     struct Requests {
-        let server: PrototypeBrowser.GuideWorkRequest
+        let server: PrototypeServerGuideWork.Request?
         let cached: PrototypeGuideWindowRequest?
         let library: PrototypeLibraryGuideRequest?
     }
 
     let viewport: PrototypeGuideViewport
     let requests: (LiveTVGuideRowID?) -> Requests
-    let loadServer: (PrototypeBrowser.GuideWorkRequest) async -> Void
+    let loadSaved: (PrototypeServerGuideRequest?) async -> Void
+    let loadServer: (PrototypeServerGuideWork.Request, _ begin: () -> Bool, _ isLatest: () -> Bool) async -> Bool
+    let loadRest: (PrototypeServerGuideRequest?) async -> Void
     let loadCached: (PrototypeGuideWindowRequest?) async -> Void
     let loadLibrary: (PrototypeLibraryGuideRequest?) async -> Void
+    @State private var work = PrototypeServerGuideWork()
+    /// The request whose rows are all in; the rest of the guide fills only while it is still the one in view.
+    @State private var completed: PrototypeServerGuideWork.Request?
 
     var body: some View {
         let current = requests(viewport.rowID)
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .task(id: current.server) { await loadServer(current.server) }
+            .onChange(of: current.server, initial: true) { _, request in work.update(request) }
+            // Saved listings follow every row change, even while a download started for earlier rows is running.
+            .task(id: current.server) { await loadSaved(current.server?.window) }
+            .task(id: work.scheduled) {
+                guard let scheduled = work.scheduled else { return }
+                let finished = await loadServer(scheduled, { work.begin(scheduled) }, { work.latest == scheduled })
+                guard !Task.isCancelled else { return }
+                if finished { completed = scheduled }
+                work.finish(scheduled)
+            }
+            .task(id: completed == current.server ? completed : nil) {
+                await loadRest(completed == current.server ? completed?.window : nil)
+            }
             .task(id: current.cached) { await loadCached(current.cached) }
             .task(id: current.library) { await loadLibrary(current.library) }
     }
 }
+#endif

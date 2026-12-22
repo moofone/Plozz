@@ -15,6 +15,7 @@ import MediaTransportCore
 import MetadataKit
 import FeatureSearch
 import FeatureSettings
+import EnginePlozzigen
 import FeatureProfiles
 import RatingsService
 import TraktService
@@ -1276,6 +1277,9 @@ struct MainTabView: View {
             )
             .settingsPageBackground()
             .environment(Self.subtitleStyleDestination)
+            #if os(tvOS)
+            .environment(\.makeHDMIAudioTestPlayer, { HDMIAudioTestPlayer() })
+            #endif
     }
 
     /// Extracted from `body`: the `HomeTab` initializer takes ~40 arguments and,
@@ -1382,6 +1386,7 @@ struct MainTabView: View {
             let runtime = homeRuntime
             return SearchTab(
                 accounts: accounts,
+                musicAvailability: musicAvailability, audioController: audioController, showNowPlaying: $showNowPlaying,
                 isProfileAuthorized: isLiveTVProfileAuthorized,
                 profileID: activeProfile.id,
                 navigationStyleModel: navigationStyleModel,
@@ -1881,13 +1886,19 @@ struct MainTabView: View {
         libraryNavigationEntryOverride = nil
     }
 
-    private var routedShell: some View {
+    private var routedShellBase: some View {
         contentAwareShell
         .homeLiveTVScope(
             profileID: activeProfile.id, namespace: liveTVPreferencesNamespace,
             accounts: accountsProviders, isAuthorized: isLiveTVProfileAuthorized,
             navigate: {
                 guard isLiveTVProfileAuthorized() else { return false }
+                if HomeLiveTVRuntime.model(profileID: activeProfile.id).spokenRequest != nil {
+                    playRequest = nil
+                    resumePrompt = nil
+                    pendingPlaylistOrigin = nil
+                    showNowPlaying = false
+                }
                 retainsExplicitLiveTVEntry = true
                 if navigationStyle == .tabBar {
                     selectedTab.wrappedValue = .liveTV
@@ -1912,11 +1923,28 @@ struct MainTabView: View {
         }
         #if os(tvOS)
         .onContinueUserActivity(LiveTVGuideButton.activityType) { _ in openLiveTVGuide() }
+        .onReceive(NotificationCenter.default.publisher(for: HomeViewPlaybackHandoff.requested)) { _ in
+            playRequest = nil
+            resumePrompt = nil
+            pendingPlaylistOrigin = nil
+        }
+        .onChange(of: audioController.presentationRequest?.id, initial: true) { _, id in
+            guard let id, let command = audioController.consumePresentation(id),
+                  isLiveTVProfileAuthorized(), audioController.hasActivePlayback else { return }
+            showNowPlaying = command != .minimize
+        }
+        .onChange(of: audioController.hasActivePlayback) { _, active in
+            if !active { showNowPlaying = false }
+        }
         .onChange(of: homeRuntime.mediaLinkPresentationReady && scenePhase == .active && isLiveTVProfileAuthorized()
                   ? searchInbox?.pending?.id : nil, initial: true) { _, id in
             if let id { openDictatedSearch(id) }
         }
         #endif
+    }
+
+    private var routedShell: some View {
+        routedShellBase
         .background {
             // Switching tabs is `MainTabView`'s job, so the capture rig's tab
             // requests are consumed here rather than in either shell. A leaf

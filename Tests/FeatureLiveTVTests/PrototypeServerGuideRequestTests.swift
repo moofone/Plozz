@@ -1,6 +1,7 @@
 #if DEBUG && canImport(SwiftUI)
 import FeatureLiveTVCore
 import Foundation
+import SwiftUI
 import XCTest
 @testable import FeatureLiveTV
 
@@ -122,6 +123,68 @@ final class PrototypeServerGuideRequestTests: XCTestCase {
         XCTAssertNil(work.scheduled)
     }
 
+    #if os(tvOS)
+    /// The mounted Apple TV guide loads, not only the scheduler: rows moved while a cold guide downloads must not cancel
+    /// that download, saved rows still follow each move, and the newest rows load next (#563).
+    func testMountedGuideKeepsAColdDownloadAliveWhileRowsMove() async throws {
+        let rows = rows(count: 100)
+        let refs = references(for: rows)
+        let viewport = PrototypeGuideViewport()
+        viewport.setRow(rows[0])
+        let log = GuideLoadLog()
+        let start = start
+        let view = PrototypeGuideLoads(
+            viewport: viewport,
+            requests: { top in
+                .init(
+                    server: PrototypeServerGuideRequest(
+                        rows: rows, anchorIndex: top.flatMap { rows.firstIndex(of: $0) }, references: refs,
+                        enabledSourceIDs: ["source"], from: start, to: start.addingTimeInterval(21_600)
+                    ).map { .init(window: $0, preparationRevision: 0) },
+                    cached: nil, library: nil)
+            },
+            loadSaved: { if let id = $0?.channels.first?.id { log.saved.append(id) } },
+            loadServer: { request, begin, isLatest in
+                // The guide's own debounce: SwiftUI restarts a new view's task once while it mounts.
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, begin(), let id = request.window.channels.first?.id else { return false }
+                log.started.append(id)
+                while log.holdsDownload, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+                if Task.isCancelled { log.cancelled.append(id); return false }
+                return isLatest()
+            },
+            loadRest: { if let id = $0?.channels.first?.id { log.rest.append(id) } },
+            loadCached: { _ in }, loadLibrary: { _ in })
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: .zero)
+        window.frame = CGRect(x: 0, y: 0, width: 1_920, height: 1_080)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        try await wait { log.started == ["channel-0"] }
+        for index in [20, 50] {
+            viewport.setRow(rows[index])
+            try await wait { log.saved.last == "channel-\(index - 3)" }
+        }
+        XCTAssertEqual(log.started, ["channel-0"])
+        XCTAssertEqual(log.cancelled, [])
+        XCTAssertEqual(log.rest, [])
+        log.holdsDownload = false
+        try await wait { log.rest == ["channel-47"] }
+        XCTAssertEqual(log.started, ["channel-0", "channel-47"])
+        XCTAssertEqual(log.cancelled, [])
+    }
+
+    private func wait(until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Timed out") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+    #endif
+
     func testReloadedLineupRechecksUnchangedVisibleRowsAfterPendingFetchFinishes() throws {
         let rows = rows(count: 30)
         let refs = references(for: rows)
@@ -235,4 +298,15 @@ final class PrototypeServerGuideRequestTests: XCTestCase {
         XCTAssertEqual(rest, ["c2", "c1", "c5", "c0"])
     }
 }
+
+#if os(tvOS)
+@MainActor
+private final class GuideLoadLog {
+    var saved: [String] = []
+    var started: [String] = []
+    var cancelled: [String] = []
+    var rest: [String] = []
+    var holdsDownload = true
+}
+#endif
 #endif

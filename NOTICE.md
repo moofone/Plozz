@@ -21,7 +21,7 @@ embedded in the app bundle as frameworks (`AetherLibavcodec.framework`,
 
 | Component | Source (pinned) | License |
 |---|---|---|
-| AetherEngine (media engine; "Plozzigen") | `github.com/moofone/AetherEngine` @ `43fa405abb72ca2e6097e407ca224c6548889b2e` | LGPL-3.0 with Apple Store exception |
+| AetherEngine (media engine; "Plozzigen") | `github.com/moofone/AetherEngine` @ `31cc8e36bcad6020bb6eb45589c261d8dc304862` | LGPL-3.0 with Apple Store exception |
 | FFmpeg `libav*` (demux / decode / audio bridge / HLS-fMP4 and S/PDIF mux) | `github.com/superuser404notfound/FFmpegBuild` @ `4.2.0` (FFmpeg **n9.1**) | **LGPL-2.1-or-later** |
 | dav1d 1.5.5 (AV1 software decoder, separate xcframework) | bundled by FFmpegBuild | BSD-2-Clause (permissive) |
 | zimg 3.0.6 (image scaling and color conversion) | bundled by FFmpegBuild | WTFPL |

@@ -1,3 +1,4 @@
+#if os(tvOS)
 import Foundation
 
 /// What the matchup card at the top of the right channel panel shows for a two-team event.
@@ -98,4 +99,5 @@ struct LiveTVGlassMatchupCard: View {
         .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 }
+#endif
 #endif

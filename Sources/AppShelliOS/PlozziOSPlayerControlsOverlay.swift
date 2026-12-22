@@ -275,8 +275,7 @@ struct PlozziOSPlayerControlsOverlay: View {
                 scheduleAutoHide()
             }
         }
-        .onChange(of: controlsVisible, initial: true) { _, visible in
-            viewModel.controls.controlBarVisible = visible
+        .onChange(of: controlsVisible) { _, visible in
             if !visible { viewModel.controls.timelineClock.isEnabled = false }
         }
         .onChange(of: isCardOpen) { _, _ in cardOpenChanged() }
@@ -327,7 +326,6 @@ struct PlozziOSPlayerControlsOverlay: View {
             scrubPreviewCoordinator?.clear()
             viewModel.controls.isScrubbing = false
             viewModel.controls.timelineClock.isEnabled = false
-            viewModel.controls.controlBarVisible = false
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
@@ -1040,21 +1038,19 @@ struct PlozziOSPlayerTransport<PlaybackControls: View>: View {
 
     private var trackControlGroup: some View {
         let item = viewModel.currentPlaybackItem
-        return HStack(spacing: 8) {
-            PlayerMoreMenuButton(
-                model: viewModel.controls,
-                availability: .init(
-                    maximumSpeed: viewModel.maximumPlaybackSpeed, video: supportsVideoZoom,
-                    quality: viewModel.streamingQualityAvailable ? viewModel.streamingOptions?.quality : nil,
-                    qualitySupport: viewModel.streamingQualitySupport,
-                    versions: hasVersions, disc: .init(player: viewModel)
-                ),
-                presentation: menuPresentation,
-                layout: .init(size: availableSize),
-                actions: menuActions(for: item)
-            )
-            .accessibilityIdentifier("player-track-controls")
-        }
+        return PlayerMoreMenuButton(
+            model: viewModel.controls,
+            availability: .init(
+                maximumSpeed: viewModel.maximumPlaybackSpeed, video: supportsVideoZoom,
+                quality: viewModel.streamingQualityAvailable ? viewModel.streamingOptions?.quality : nil,
+                qualitySupport: viewModel.streamingQualitySupport,
+                versions: hasVersions, disc: .init(player: viewModel)
+            ),
+            presentation: menuPresentation,
+            layout: .init(size: availableSize),
+            actions: menuActions(for: item)
+        )
+        .accessibilityIdentifier("player-track-controls")
     }
 
     private func menuActions(for item: MediaItem?) -> PlayerMoreMenuActions {

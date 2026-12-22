@@ -1,3 +1,4 @@
+#if os(tvOS)
 #if DEBUG && (os(tvOS) || os(iOS))
 import FeatureLiveTVCore
 import SwiftUI
@@ -70,4 +71,5 @@ extension View {
         modifier(ObservesGuideProgramme(program: program))
     }
 }
+#endif
 #endif

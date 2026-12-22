@@ -107,16 +107,19 @@ private struct LiveTVBrowsingSettingsSections: View {
             }
         }
         #else
-        // iPhone and iPad follow the Apple TV's sections: Live TV opens to its guide (or Channel List), filtered by a Smart Guide or
-        // a provider group as chosen here.
-        SettingsSectionGroup("Smart Guides") {
-            channelFilterStyle
-        }
-        .sectionDescription(Text("Build guides for exactly what you want."))
-        SettingsSectionGroup("Guide") {
-            guideDisplay
+        SettingsSectionGroup("Guide & browsing") {
+            SettingsMenuRow(
+                title: "Live TV opens to",
+                value: Text(settings.startsWithCategories ? LocalizedStringResource("Categories") : "Guide")
+            ) {
+                Picker("Live TV opens to", selection: $settings.startsWithCategories) {
+                    Text("Categories").tag(true)
+                    Text("Guide").tag(false)
+                }
+            }
+            .accessibilityIdentifier("live-tv-start-view")
+            .settingsSearchAnchor("live-start")
             channelOrder
-            guideDensity
             SettingsPageLink {
                 GroupedSettingsPage(title: "Guide preferences") {
                     LiveTVGuidePreferences(settings: $settings)
@@ -138,7 +141,9 @@ private struct LiveTVBrowsingSettingsSections: View {
             .accessibilityIdentifier("live-tv-channel-visibility")
             .settingsSearchAnchor("channel-visibility")
         }
+        LiveTVChannelNameSettings(settings: $settings)
         #endif
+        #if os(tvOS)
         if let schedulesDirectPage, !showsSchedulesDirectInGuideSources {
             SettingsSectionGroup("Guide Data") {
                 SettingsPageLink {
@@ -151,6 +156,7 @@ private struct LiveTVBrowsingSettingsSections: View {
                 .settingsSearchAnchor("schedules-direct")
             }
         }
+        #endif
         #if os(iOS)
         SettingsSectionGroup("Playback") {
             Toggle("Stop without Wi-Fi or Ethernet", isOn: $settings.wifiOnly).settingsSearchAnchor("live-network")
@@ -242,9 +248,11 @@ private struct LiveTVGuidePreferences: View {
     var body: some View {
         #if !os(tvOS)
         SettingsSectionGroup {
+            Toggle("Preview after watching", isOn: $settings.previewAfterWatching)
+                .settingsSearchAnchor("live-preview-after")
             Toggle("Recently watched", isOn: $settings.showsRecentChannels).settingsSearchAnchor("live-recent")
         } footer: {
-            Text("Shows the channels you watched last at the top of the guide.")
+            Text("Preview after watching keeps the channel playing when you return to the guide. Recently watched shows your last watched channels at the top of the guide.")
         }
         #endif
         SettingsSectionGroup {
@@ -271,11 +279,48 @@ private struct LiveTVChannelVisibilitySettings: View {
     let hiddenChannels: LiveTVHiddenChannelsSettingsModel
 
     var body: some View {
+        #if !os(tvOS)
+        SettingsSectionGroup("Filters") {
+            Toggle("Favorites only", isOn: $settings.favoritesOnly).settingsSearchAnchor("live-favorites-only")
+            Toggle("With guide listings", isOn: $settings.guideOnly).settingsSearchAnchor("live-guide-only")
+        }
+        #endif
         SettingsSectionGroup {
             LiveTVHiddenChannelsLink(hiddenChannels: hiddenChannels)
         }
     }
 }
+
+#if !os(tvOS)
+struct LiveTVChannelNameSettings: View {
+    @Binding var settings: LiveTVViewSettings
+    @Environment(\.liveTVChannelNamePreviewSamples) private var samples
+    private let example = "## UK|NOW TV SPORT U H D 3840P ##"
+
+    var body: some View {
+        SettingsSectionGroup("Channel names") {
+            Toggle("Clean channel names", isOn: $settings.cleanChannelNames)
+                .accessibilityIdentifier("live-tv-clean-channel-names")
+                .settingsSearchAnchor("live-clean-channel-names")
+            VStack(alignment: .leading, spacing: 8) {
+                Text(samples.isEmpty ? LocalizedStringResource("Example") : "Preview")
+                    .font(.caption).settingsRowSecondary()
+                ForEach(Array((samples.isEmpty ? [example] : samples).enumerated()), id: \.offset) { index, name in
+                    Text(verbatim: settings.cleanChannelNames ? IPTVChannelName.cleaned(name) : name)
+                        .lineLimit(1)
+                        .accessibilityIdentifier(index == 0
+                            ? "live-tv-channel-name-preview" : "live-tv-channel-name-preview-\(index)")
+                }
+            }
+        } footer: {
+            Text(
+                "Cleans up extra symbols and spacing. Names you've edited stay the same.",
+                comment: "IPTV channel-name formatting footer. User-renamed channels are not changed."
+            )
+        }
+    }
+}
+#endif
 
 /// Hidden Channels: opens the channels hidden one by one, to show them again.
 private struct LiveTVHiddenChannelsLink: View {
@@ -292,51 +337,6 @@ private struct LiveTVHiddenChannelsLink: View {
         }
         .buttonStyle(SettingsFormButtonStyle())
         .accessibilityIdentifier("live-tv-hidden-channels")
-    }
-}
-
-struct GroupedSettingsPage<Content: View>: View {
-    let title: Text
-    let backIdentifier: String
-    @ViewBuilder let content: () -> Content
-    init(title: LocalizedStringResource, backIdentifier: String = "live-tv-settings-back", @ViewBuilder content: @escaping () -> Content) {
-        self.title = Text(title)
-        self.backIdentifier = backIdentifier
-        self.content = content
-    }
-
-    init(verbatim title: String, backIdentifier: String, @ViewBuilder content: @escaping () -> Content) { // l10n:content — provider or user-supplied title
-        self.title = Text(verbatim: title)
-        self.backIdentifier = backIdentifier
-        self.content = content
-    }
-    #if os(tvOS)
-    @SettingsPageDismiss private var dismiss
-    @Environment(\.settingsInWorkspace) private var inWorkspace
-    #endif
-
-    var body: some View {
-        #if os(tvOS)
-        ScrollView {
-            VStack(alignment: .leading, spacing: SettingsFormMetrics.sectionSpacing) {
-                SettingsPageHeader(title)
-                    .environment(\.settingsPageBackButton, inWorkspace ? AnyView(
-                        SettingsBackButton { dismiss() }
-                            .accessibilityIdentifier(backIdentifier)
-                    ) : nil)
-                content()
-                    .settingsPageEntryFocus()
-            }
-            .padding(.horizontal, SettingsFormMetrics.pageInset)
-            .padding(.top, SettingsFormMetrics.pageTopInset)
-            .padding(.bottom, SettingsFormMetrics.pageBottomInset)
-        }
-        .scrollClipDisabled()
-        .background { SettingsPageBackground() }
-        #else
-        SettingsPageScroll(content: content)
-            .navigationTitle(title)
-        #endif
     }
 }
 

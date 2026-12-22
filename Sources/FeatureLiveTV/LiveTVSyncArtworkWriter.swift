@@ -1,3 +1,4 @@
+#if os(tvOS)
 #if canImport(UIKit)
 import CoreModels
 import CoreUI
@@ -249,4 +250,5 @@ public actor LiveTVSyncArtworkWriter {
         }
     }
 }
+#endif
 #endif

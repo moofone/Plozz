@@ -3,6 +3,7 @@ import AppRuntime
 import CoreModels
 import CoreUI
 import CrashReporting
+import DownloadRuntime
 import FeatureAuth
 import FeatureHomeCore
 import FeatureLiveTV
@@ -36,10 +37,10 @@ extension PlozziOSAppModel {
     }
 
     func makeMDBListHome() -> MDBListHomeContext? {
-        guard let service = activeMDBListService, let client = service.client else { return nil }
+        guard let service = activeMDBListService else { return nil }
         let modelKey = homeModelKey
         return MDBListHomeRuntime.make(
-            reader: client, identitySources: identityIndex.identitySourcesProvider,
+            reader: service.homeReader, identitySources: identityIndex.identitySourcesProvider,
             isCurrent: { [weak self] in self?.homeModelKey == modelKey },
             allowsDiscovery: { [weak self] in
                 guard let self, homeModelKey == modelKey else { return false }
@@ -52,6 +53,24 @@ extension PlozziOSAppModel {
 @MainActor
 enum PlozziOSProcessComposition {
     static let appModel = LazyViewState<PlozziOSAppModel>()
+}
+
+extension PlozziOSAppModel: SiriMediaSource {
+    var siriMediaContext: SiriMediaContext? {
+        guard allowsHomeContentAccess, !isChangingOfflineMode,
+              plexHomeUsers.plexReauthentication == nil, plexHomeUsers.pendingPlexUserSelection == nil,
+              !syncSetup.needsOnboardingChoice, initialSetupRestoration.phase == .hidden else { return nil }
+        let online = !isOfflineMode
+        let accounts = accountsProviders.homeAccounts
+        guard !online || Set(accounts.map(\.account.id)) == Set(accountsProviders.activeAccountIDs(forProfile: profiles.activeProfileID))
+        else { return nil }
+        let activeMusic = online && music?.authorizationID == PlozziOSMusicRuntime.authorizationID(appModel: self)
+        return .init(profile: profiles.activeProfile, generation: profiles.selectionGeneration,
+                     authorization: accountsProviders.liveTVAuthorizationID, accounts: online ? accounts : [],
+                     hidden: settings.homeVisibility.visibility.disabledKeys, controller: activeMusic ? music?.player.controller : nil,
+                     resolver: authenticatedHTTPResolver, live: HomeLiveTVRuntime.model(profileID: profiles.activeProfileID),
+                     settings: settings.playback.settings, online: online)
+    }
 }
 
 extension PlozziOSAppModel: SiriVideoCatalogSource {
@@ -243,8 +262,6 @@ public struct PlozziOSRootView: View {
             }
             pendingWidgetTap = nil
             if ExternalPlaybackRuntime.shared.receive(url) { return }
-            // `plozz://livetv/…`: search, a channel, a Smart Guide or My Channels, from a link, Siri or a Shortcut.
-            if LiveTVLinkRouter.shared.handle(url: url) { return }
             if let link = MediaDeepLink.parse(url) {
                 mediaLinks.receive(link, context: mediaLinkContext)
                 updateMediaLinkPresentation()
@@ -256,7 +273,10 @@ public struct PlozziOSRootView: View {
         .onChange(of: mediaLinks.hasPending || presentedMediaLink != nil ? mediaLinkContext : nil) { _, context in
             if context != nil { updateMediaLinkPresentation() }
         }
-        .onAppear { SiriVideoCatalog.shared.source = appModel }
+        .onAppear {
+            SiriVideoCatalog.shared.source = appModel
+            SiriMediaSession.shared.source = appModel
+        }
         .receiveVideoActions(profile: appModel.profiles.activeProfileID,
                              ready: mediaLinkContext.scope != nil && mediaLinkContext.ready && !appModel.isOfflineMode) { link in
             mediaLinks.receive(link, context: mediaLinkContext)
@@ -676,7 +696,6 @@ public struct PlozziOSRootView: View {
         .environment(appModel.settings.homeVisibility)
         .environment(appModel.guidePreparation)
         .environment(appModel.liveTVAlternateAddresses)
-        .environment(appModel.extraGuides)
         .background { PlozziOSMusicLifecycle(appModel: appModel) }
         .environment(heroTrailerController)
         .themeMusicScope(
@@ -1172,17 +1191,6 @@ private struct PendingPairing: Identifiable {
     var id: String { invite }
 }
 
-extension PlozziOSDestination {
-    /// Pages whose picture runs under the regular top tab bar: Home's hero art, and Live TV's full-screen picture behind its
-    /// glass (as on tvOS). The bar's full-width backdrop would cut a band off the top of either.
-    var hidesRegularTabBackdrop: Bool {
-        switch self {
-        case .home, .liveTV: true
-        default: false
-        }
-    }
-}
-
 enum PlozziOSDestination: Identifiable, Hashable {
     case home
     case watchlist
@@ -1399,7 +1407,6 @@ private struct PlozziOSPickerHost: UIViewControllerRepresentable {
 
 struct PlozziOSTabShell: View {
     @Environment(\.locale) private var locale
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.themePalette) private var palette
     @Environment(\.plozzReduceTransparency) private var reduceTransparency
@@ -1420,6 +1427,8 @@ struct PlozziOSTabShell: View {
     @State private var retainsExplicitWatchlistEntry = false
     @State private var retainsExplicitDownloadEntry = false
     @State private var downloadNavigationID: UUID?
+    @State private var searchNavigationID: UUID?
+    @State private var spokenSearch: SiriMediaSession.Search?
     @State private var hasChosenNavigationDestination = false
     @State private var scrollToTopRequest = 0
     @State private var searchFocusRequest = 0
@@ -1602,44 +1611,8 @@ struct PlozziOSTabShell: View {
                 visibleLibraries: appModel.visibleNavigationLibraries,
                 hasMusic: appModel.music?.availability.hasMusic == true
             ),
-            hasUpcomingContent: navigationAvailability(appModel: appModel).hasUpcomingContent,
-            hasLiveTVSource: navigationAvailability(appModel: appModel).hasLiveTVSource
+            hasUpcomingContent: navigationAvailability(appModel: appModel).hasUpcomingContent
         )
-    }
-
-    /// Settings is actually gone (not merely closing): the deferred profile and pairing actions run now.
-    private func settingsDidDismiss() {
-        appModel.noteSettingsPresented(false)
-        if appModel.hasPendingProfileCreation {
-            appModel.completePendingProfileCreation()
-        } else if wantsProfileSwitcher {
-            wantsProfileSwitcher = false
-            showingProfileSwitcher = true
-        } else if let id = pendingSwitchProfileID {
-            // This direct Settings action uses the root's authorization
-            // cover, so it waits until Settings is actually gone.
-            pendingSwitchProfileID = nil
-            appModel.selectProfile(id)
-        }
-        if selectedDestination == .settings {
-            let fallback = tabDestinations.first {
-                $0 != .settings
-            } ?? .settings
-            selectDestination(tabDestinations.contains(lastContentDestination)
-                && lastContentDestination != .settings
-                ? lastContentDestination
-                : fallback)
-        }
-        consumeDeferredPairingURL()
-        onNotificationPresentationDismissed(.settings)
-    }
-
-    private func openLiveTVForLink() -> Bool {
-        guard appModel.isLiveTVProfileAuthorized else { return false }
-        showingSettings = false
-        retainsExplicitLiveTVEntry = true
-        openDestination(.liveTV)
-        return true
     }
 
     private func refreshWatchlistNavigation() {
@@ -1765,7 +1738,7 @@ struct PlozziOSTabShell: View {
                     .environment(\.plozziOSOverflowNavigation, overflowNavigation)
                     .plozzOpaqueNavigationChrome()
             }
-            .id(destination == .downloads ? downloadNavigationID : nil)
+            .id(destination == .downloads ? downloadNavigationID : destination == .search ? searchNavigationID : nil)
         }
     }
 
@@ -1885,34 +1858,26 @@ struct PlozziOSTabShell: View {
                 keepsNavigationBar: keepsNavigationBar
             )
             .environment(\.plozziOSSearchIsFrontmost, searchIsFrontmost)
+            .environment(\.plozziOSSpokenSearch, $spokenSearch)
             .environment(\.plozziOSSearchFocusRequest, searchFocusRequest)
             .plozziOSItemNavigation(appModel: appModel)
             .toolbarBackground(.hidden, for: .navigationBar)
             .background { AppBackground(palette: palette) }
         case .allLibraries:
-            PlozziOSAllLibrariesDestinationView(appModel: appModel)
+            PlozziOSAllLibrariesDestinationView(appModel: appModel, onShowSettings: showSettings)
                 .id(homeContentIdentity + "|" + allLibrariesSourceSignature(appModel.visibleNavigationLibraries))
                 .plozziOSItemNavigation(appModel: appModel)
                 .plozziOSLibraryDestination(appModel: appModel)
-                .toolbar {
-                    if usesVerticalToolbar || !hasVisibleSettingsNavigationEntry {
-                        PlozziOSSettingsToolbarItem(horizontalPlacement: .primaryAction, action: showSettings)
-                    }
-                }
                 .background { AppBackground(palette: palette) }
         case let .library(key):
             if let library = appModel.visibleNavigationLibraries.first(where: { $0.key == key }) {
                 PlozziOSLibraryDestinationView(
                     appModel: appModel,
-                    route: PlozziOSLibraryRoute(library: library.library, accountID: library.accountID)
+                    route: PlozziOSLibraryRoute(library: library.library, accountID: library.accountID),
+                    onShowSettings: showSettings
                 )
                 .id(homeContentIdentity)
                 .plozziOSItemNavigation(appModel: appModel)
-                .toolbar {
-                    if usesVerticalToolbar || !hasVisibleSettingsNavigationEntry {
-                        PlozziOSSettingsToolbarItem(horizontalPlacement: .primaryAction, action: showSettings)
-                    }
-                }
                 .background { AppBackground(palette: palette) }
             }
         case .settings:
@@ -1991,10 +1956,6 @@ struct PlozziOSTabShell: View {
         )
     }
 
-    private var usesSystemSelectionTint: Bool {
-        effectiveSelectedDestination == .liveTV && !isShowingMorePage && horizontalSizeClass == .regular
-    }
-
     private var contentAwareTabs: some View {
         TabView(selection: destinationSelection) {
             ForEach(tabDestinations) { destination in
@@ -2016,11 +1977,9 @@ struct PlozziOSTabShell: View {
         }
 
         .tabViewStyle(.sidebarAdaptable)
-        // The monochrome tint doubles as the sidebar's selected-row label colour, which matches the selection
-        // capsule over Live TV's full-bleed picture (backdrop hidden below); let the system pick it there.
-        .tint(usesSystemSelectionTint ? nil : palette.primaryText)
+        .tint(palette.primaryText)
         .modifier(PlozziOSNavigationBackground(
-            hidesRegularTabBackdrop: effectiveSelectedDestination.hidesRegularTabBackdrop && !isShowingMorePage
+            hidesRegularTabBackdrop: effectiveSelectedDestination == .home && !isShowingMorePage
         ))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if usesOpaqueBottomBar {
@@ -2090,10 +2049,7 @@ struct PlozziOSTabShell: View {
             authorizationID: appModel.accountsProviders.liveTVAuthorizationID,
             isAuthorized: tabDestinations.contains(.liveTV) && appModel.isLiveTVProfileAuthorized,
             namespace: appModel.profiles.activeNamespace,
-            resolver: appModel.accountsProviders.liveTVProviderResolver(),
-            sources: LiveTVChannelLogoRuntime.serverSourcesLoader(
-                profileID: appModel.profiles.activeProfileID, namespace: appModel.profiles.activeNamespace
-            )
+            resolver: appModel.accountsProviders.liveTVProviderResolver()
         )
     }
 
@@ -2169,8 +2125,16 @@ struct PlozziOSTabShell: View {
             guard appModel.music?.authorizationID != nil else { return }
             openDestination(.music)
         }
-        // Shows Live TV for each outside request (link, Siri, Shortcut); the Live TV screen then carries it out.
-        .background { LiveTVLinkOpenRouter(open: openLiveTVForLink) }
+        .onChange(of: SiriMediaSession.shared.search?.id, initial: true) { _, id in
+            guard let id, let request = SiriMediaSession.shared.takeSearch(id, from: appModel),
+                  tabDestinations.contains(.search), !showingProfileSwitcher, !appModel.isOfflineMode else { return }
+            showingSettings = false
+            appModel.music?.player.isPresented = false
+            _ = HomeViewPlaybackHandoff.request()
+            searchNavigationID = request.id
+            spokenSearch = request
+            openDestination(.search)
+        }
         .homeLiveTVScope(
             profileID: appModel.profiles.activeProfileID,
             namespace: appModel.profiles.activeNamespace,
@@ -2292,7 +2256,31 @@ struct PlozziOSTabShell: View {
         .onChange(of: appModel.hasPendingProfileCreation) { _, pending in
             if pending { showingSettings = false }
         }
-        .plozzSheet(isPresented: $showingSettings, onDismiss: settingsDidDismiss) {
+        .plozzSheet(isPresented: $showingSettings, onDismiss: {
+            appModel.noteSettingsPresented(false)
+            if appModel.hasPendingProfileCreation {
+                appModel.completePendingProfileCreation()
+            } else if wantsProfileSwitcher {
+                wantsProfileSwitcher = false
+                showingProfileSwitcher = true
+            } else if let id = pendingSwitchProfileID {
+                // This direct Settings action uses the root's authorization
+                // cover, so it waits until Settings is actually gone.
+                pendingSwitchProfileID = nil
+                appModel.selectProfile(id)
+            }
+            if selectedDestination == .settings {
+                let fallback = tabDestinations.first {
+                    $0 != .settings
+                } ?? .settings
+                selectDestination(tabDestinations.contains(lastContentDestination)
+                    && lastContentDestination != .settings
+                    ? lastContentDestination
+                    : fallback)
+            }
+            consumeDeferredPairingURL()
+            onNotificationPresentationDismissed(.settings)
+        }) {
             PlozziOSSettingsView(
                 appModel: appModel,
                 onClose: { showingSettings = false },
@@ -3231,6 +3219,7 @@ struct PlozziOSWatchlistLandingView: View {
                 WatchlistFilterMenu(filter: $browse.preferences.filter)
                     .labelStyle(.iconOnly)
             }
+            .plozziOSPageActions()
             PlozziOSSettingsToolbarItem(action: onShowSettings)
         }
     }

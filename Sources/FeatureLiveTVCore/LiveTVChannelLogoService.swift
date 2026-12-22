@@ -106,18 +106,31 @@ public actor LiveTVChannelLogoService {
     private let measureGuideIcon: @Sendable (URL) async -> LiveTVLogoSize?
     /// Measured guide icons, kept for the session; `nil` records an icon that could not be measured.
     private var guideIconSizes: [URL: LiveTVLogoSize?] = [:]
-    /// What the display seam may draw of the guide's XMLTV icons: measured crisp, and not rejected as a placeholder.
-    private nonisolated let guideIconState = GuideIconState()
+    /// What the display seam may draw of the guide's XMLTV icons: measured sharp in the guide row, and not rejected as a placeholder.
+    private nonisolated let guideIconState: GuideIconState
 
     private final class GuideIconState: @unchecked Sendable {
         private let lock = NSLock()
         private var crisp = Set<URL>()
         private var rejected = Set<URL>()
+        /// Sizes measured in an earlier session: an icon known to be crisp is drawable before anything measures this session, so the
+        /// sync-time artwork writer, which runs before Live TV is opened, draws it too.
+        private let store: LiveTVChannelLogoStore
+        init(store: LiveTVChannelLogoStore) { self.store = store }
         func record(_ sizes: [URL: LiveTVLogoSize]) {
-            lock.withLock { for (url, size) in sizes where LiveTVLogoQuality.isCrisp(size, for: .hero) { crisp.insert(url) } }
+            lock.withLock { for (url, size) in sizes where Self.isSharp(size) { crisp.insert(url) } }
         }
         func reject(_ urls: Set<URL>) { lock.withLock { rejected = urls } }
-        func isDrawable(_ url: URL) -> Bool { lock.withLock { crisp.contains(url) && !rejected.contains(url) } }
+        func isDrawable(_ url: URL) -> Bool {
+            let (known, isRejected) = lock.withLock { (crisp.contains(url), rejected.contains(url)) }
+            if isRejected { return false }
+            if known { return true }
+            guard case let size?? = store.iconSize(for: url) else { return false }
+            return Self.isSharp(size)
+        }
+        /// A guide icon is drawn when it is sharp in the guide row it is chosen for (``LiveTVLogoTarget/guide``): a channel with only
+        /// its guide's icon shows that rather than its name, though the larger channel panel may draw it slightly soft.
+        static func isSharp(_ size: LiveTVLogoSize) -> Bool { LiveTVLogoQuality.isCrisp(size, for: .guide) }
         var count: Int { lock.withLock { crisp.count } }
     }
 
@@ -153,6 +166,7 @@ public actor LiveTVChannelLogoService {
         self.measureLogoColour = measureLogoColour
         self.colourState = ColourState(store: store)
         self.measureGuideIcon = measureGuideIcon
+        self.guideIconState = GuideIconState(store: store)
         self.store = store
         self.directory = directory
         self.wikidata = wikidata
@@ -380,30 +394,63 @@ public actor LiveTVChannelLogoService {
     /// Guide icons shared by several unrelated channels (flags, brand images); they are never drawn.
     public nonisolated func rejectGuideIcons(_ urls: Set<URL>) { guideIconState.reject(urls) }
 
+    /// Guide icons downloaded at once while measuring; the first ones in `urls` (visible channels) are measured first.
+    static let guideIconMeasureWidth = 6
+    /// Measured icons between two `progress` reports, so drawable icons appear while a large lineup is still measuring.
+    static let guideIconBatchSize = 24
+
     /// The pixel size of each guide icon, downloading each one once per session, in order, until cancelled.
     /// An icon that cannot be measured is left out, so it is never drawn.
     /// A size is measured once per icon URL, ever: the answer is kept in the logo store, so a relaunch measures nothing.
-    public func guideIconSizes(for urls: [URL]) async -> [URL: LiveTVLogoSize] {
+    /// Known sizes become drawable at once; the rest are measured a few at a time, and each batch is recorded and reported through
+    /// `progress` as it finishes, never only after the whole lineup.
+    public func guideIconSizes(
+        for urls: [URL], progress: @Sendable () async -> Void = {}
+    ) async -> [URL: LiveTVLogoSize] {
         var sizes: [URL: LiveTVLogoSize] = [:]
-        var measured: [URL: LiveTVLogoSize?] = [:]
+        var unknown: [URL] = []
         for url in urls {
-            if Task.isCancelled { break }
             // Outer nil: never measured. `.some(nil)`: measured, and could not be measured.
             var cached: LiveTVLogoSize?? = guideIconSizes[url]
             if cached == nil { cached = store.iconSize(for: url) }
             if let known = cached {
                 guideIconSizes[url] = .some(known)
                 if let size = known { sizes[url] = size }
-                continue
+            } else {
+                unknown.append(url)
             }
-            let size = await measureGuideIcon(url)
-            if Task.isCancelled { break }
-            guideIconSizes[url] = .some(size)
-            measured[url] = .some(size)
-            if let size { sizes[url] = size }
         }
-        store.recordIconSizes(measured)
         guideIconState.record(sizes)
+        if !sizes.isEmpty { await progress() }
+        let measure = measureGuideIcon
+        var start = 0
+        while start < unknown.count, !Task.isCancelled {
+            let batch = Array(unknown[start..<min(start + Self.guideIconBatchSize, unknown.count)])
+            start += batch.count
+            var measured: [URL: LiveTVLogoSize?] = [:]
+            await withTaskGroup(of: (URL, LiveTVLogoSize?).self) { group in
+                var next = 0
+                func add() {
+                    let url = batch[next]
+                    next += 1
+                    group.addTask { (url, await measure(url)) }
+                }
+                while next < min(Self.guideIconMeasureWidth, batch.count) { add() }
+                while let (url, size) = await group.next() {
+                    measured[url] = .some(size)
+                    if next < batch.count, !Task.isCancelled { add() }
+                }
+            }
+            if Task.isCancelled { break }
+            var batchSizes: [URL: LiveTVLogoSize] = [:]
+            for (url, size) in measured {
+                guideIconSizes[url] = .some(size)
+                if let size { batchSizes[url] = size; sizes[url] = size }
+            }
+            store.recordIconSizes(measured)
+            guideIconState.record(batchSizes)
+            if !batchSizes.isEmpty { await progress() }
+        }
         return sizes
     }
 

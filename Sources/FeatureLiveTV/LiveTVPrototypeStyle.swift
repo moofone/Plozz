@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import CoreModels
 import FeatureLiveTVCore
@@ -881,3 +882,4 @@ extension LiveTVGuideDensity {
     /// How many lines a programme title may take before it is cut with "…".
     var titleLines: Int { self == .dense ? 2 : 1 }
 }
+#endif

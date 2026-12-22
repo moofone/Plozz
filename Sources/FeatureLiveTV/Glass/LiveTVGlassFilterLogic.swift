@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreGraphics
 import CoreModels
 import FeatureLiveTVCore
@@ -312,3 +313,4 @@ enum LiveTVGlassTagMoreMenu {
         ]
     }
 }
+#endif

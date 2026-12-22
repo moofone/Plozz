@@ -1,3 +1,4 @@
+import CoreModels
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -63,10 +64,9 @@ public actor TMDbNetworkDirectory {
         self.now = now
     }
 
-    /// `Application Support/Plozz/TMDbNetworks/directory.json`.
+    /// `Plozz/TMDbNetworks/directory.json` under ``PlozzLocalStorage`` (Application Support; Caches on tvOS).
     public static func defaultFileURL() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        let base = PlozzLocalStorage.baseDirectory()
         return base.appendingPathComponent("Plozz", isDirectory: true)
             .appendingPathComponent("TMDbNetworks", isDirectory: true)
             .appendingPathComponent("directory.json")

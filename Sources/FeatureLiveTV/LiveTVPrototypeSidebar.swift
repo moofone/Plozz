@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import CoreModels
 import FeatureLiveTVCore
@@ -319,4 +320,5 @@ private struct PrototypeSidebarNativeControl: ViewModifier {
         }
     }
 }
+#endif
 #endif

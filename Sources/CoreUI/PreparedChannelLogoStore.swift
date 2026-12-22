@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import CryptoKit
+import CoreModels
 import Foundation
 import UIKit
 
@@ -8,11 +9,12 @@ import UIKit
 /// A prepared logo is final for its logo URL, the provider's dark-background flag and the theme, because the logo bytes are kept
 /// permanently (``LiveTVLogoImageStore``). It is therefore computed once and read back on every later launch, so a relaunch does no
 /// decode, ink analysis, trim or recolour. One file per key: a length-prefixed JSON header with the scalar results, then the PNG of
-/// the trimmed image. Files live in Application Support, excluded from backup; the oldest are removed past ``capacityBytes``.
+/// the trimmed image. Files live under ``PlozzLocalStorage`` (Application Support; Caches on tvOS), excluded from backup; the oldest are removed past ``capacityBytes``.
 enum PreparedChannelLogoStore {
     /// Bump when the treatment in ``ChannelLogoExtraction/prepare(analysis:providerRequestsDarkBackground:whitensMixedInk:theme:)``
     /// changes, so stale results are not read.
-    static let formatVersion = 1
+    /// 2: quality icons that missed the contrast rule are rescued (``ChannelLogoExtraction/contrastRescued(_:filled:theme:)``).
+    static let formatVersion = 2
     static let capacityBytes = 256 * 1_024 * 1_024
 
     /// Tests point this at a temporary directory.
@@ -47,8 +49,7 @@ enum PreparedChannelLogoStore {
     static func protect(keys: Set<String>) { lock.withLock { protectedKeys.formUnion(keys) } }
 
     static func defaultDirectory() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        let base = PlozzLocalStorage.baseDirectory()
         return base.appendingPathComponent("Plozz", isDirectory: true)
             .appendingPathComponent("PreparedChannelLogos", isDirectory: true)
     }

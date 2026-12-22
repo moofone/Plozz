@@ -1,3 +1,4 @@
+#if os(tvOS)
 #if canImport(UIKit)
 import CoreUI
 import FeatureLiveTVCore
@@ -130,4 +131,5 @@ extension EnvironmentValues {
         set { self[LiveTVGuideStationMarksKey.self] = newValue }
     }
 }
+#endif
 #endif

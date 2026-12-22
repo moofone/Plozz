@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreUI
 import CoreModels
 import FeatureLiveTVCore
@@ -273,6 +274,7 @@ struct PrototypeTouchBrowseToolbar: ToolbarContent {
                 .disabled(isDisabled)
             }
         }
+        .plozziOSPageActions()
     }
 }
 
@@ -789,3 +791,4 @@ struct PrototypeGuideSourceStatus: View {
         }
     }
 }
+#endif

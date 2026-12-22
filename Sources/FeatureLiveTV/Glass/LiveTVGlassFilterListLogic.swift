@@ -1,3 +1,4 @@
+#if os(tvOS)
 import FeatureLiveTVCore
 import Foundation
 
@@ -229,3 +230,4 @@ enum LiveTVFilterMove {
         return steps
     }
 }
+#endif

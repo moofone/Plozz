@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -359,3 +360,4 @@ struct PrototypeGuideSkeletonRows: View {
     }
 
 }
+#endif

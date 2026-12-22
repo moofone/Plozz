@@ -1,3 +1,4 @@
+#if os(tvOS)
 import AppIntents
 import CoreNetworking
 import FeatureLiveTV
@@ -197,3 +198,4 @@ enum LiveTVSiriPhrases {
         PlozzVideoShortcuts.updateAppShortcutParameters()
     }
 }
+#endif

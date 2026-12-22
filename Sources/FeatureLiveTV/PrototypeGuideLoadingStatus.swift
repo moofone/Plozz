@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -88,3 +89,4 @@ private extension ServerCatalogImportActivity.Import.Stage {
         }
     }
 }
+#endif

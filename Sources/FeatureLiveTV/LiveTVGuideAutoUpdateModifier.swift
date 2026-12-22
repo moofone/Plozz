@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreModels
 import CoreUI
 import FeatureLiveTVCore
@@ -170,3 +171,4 @@ public extension View {
         ))
     }
 }
+#endif

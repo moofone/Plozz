@@ -1,3 +1,4 @@
+#if os(tvOS)
 import CoreGraphics
 
 /// Which edges of the guide's timeline have more content hidden beyond them, and the one static mask that softens
@@ -261,4 +262,5 @@ final class GuideEdgeFadeContainer: UIView {
         writeExemption()
     }
 }
+#endif
 #endif
