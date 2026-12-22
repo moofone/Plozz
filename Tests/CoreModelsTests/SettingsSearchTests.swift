@@ -195,6 +195,8 @@ final class SettingsSearchTests: XCTestCase {
         for id in ["guide-display", "guide-density", "channel-filter-style"] {
             XCTAssertTrue(phone.contains(id) && tablet.contains(id) && tv.contains(id), id)
         }
+        XCTAssertTrue(tv.contains("combine-duplicates"))
+        XCTAssertFalse(phone.contains("combine-duplicates") || tablet.contains("combine-duplicates"))
         // Apple TV opens to its guide; only iPhone and iPad have a category directory to start on.
         XCTAssertTrue(phone.contains("live-start") && tablet.contains("live-start"))
         XCTAssertFalse(tv.contains("live-start"))

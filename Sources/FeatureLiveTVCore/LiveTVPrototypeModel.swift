@@ -347,6 +347,14 @@ private final class LiveTVPrototypePreferencesState {
 
 @MainActor
 @Observable
+private final class LiveTVDeduplicationState {
+    var deduplicateChannels = false
+    var providerPriority: [String] = []
+    var logicalChannels: [LiveTVLogicalChannel] = []
+}
+
+@MainActor
+@Observable
 private final class LiveTVPrototypeGuideState {
     var programs: [String: [LiveTVPrototypeProgram]] = [:]
     var knownChannelIDs: Set<String> = []
@@ -534,6 +542,42 @@ public final class LiveTVPrototypeModel {
         }
     }
 
+    private let deduplicationState = LiveTVDeduplicationState()
+
+    /// Collapse matching channels across providers and within-provider quality/backup variants
+    /// into one logical guide row. Driven by `LiveTVViewSettings.deduplicateChannels` (default ON).
+    public var deduplicateChannels: Bool {
+        get { deduplicationState.deduplicateChannels }
+        set {
+            guard deduplicationState.deduplicateChannels != newValue else { return }
+            deduplicationState.deduplicateChannels = newValue
+            preparedBuild = nil
+            rebuildCatalog()
+        }
+    }
+
+    /// Preferred configured source IDs in priority order for breaking quality ties when deduplicating.
+    public var providerPriority: [String] {
+        get { deduplicationState.providerPriority }
+        set {
+            let sanitized = LiveTVViewSettings.sanitizedProviderPriority(newValue)
+            guard deduplicationState.providerPriority != sanitized else { return }
+            deduplicationState.providerPriority = sanitized
+            if deduplicationState.deduplicateChannels {
+                preparedBuild = nil
+                rebuildCatalog()
+            }
+        }
+    }
+
+    /// Logical channels for the active catalog (empty when deduplication is off).
+    public private(set) var logicalChannels: [LiveTVLogicalChannel] {
+        get { deduplicationState.logicalChannels }
+        set { deduplicationState.logicalChannels = newValue }
+    }
+    @ObservationIgnored private var logicalByChannelID: [String: LiveTVLogicalChannel] = [:]
+    @ObservationIgnored private var rawChannelsByID = LiveTVCatalogIndex<LiveTVPrototypeChannel>()
+
     public var sort: LiveTVPrototypeSort = .channelNumber {
         didSet {
             guard sort != oldValue else { return }
@@ -663,7 +707,9 @@ public final class LiveTVPrototypeModel {
         get { organizationState.effectiveFavoriteIDs }
         set {
             preferences.favoriteIDs = newValue
-            organizationState.effectiveFavoriteIDs = newValue.union(categoryFavoriteIDs)
+            organizationState.effectiveFavoriteIDs = Self.expandedFavoriteIDs(
+                explicit: newValue, category: categoryFavoriteIDs, logicalChannels: logicalChannels
+            )
         }
     }
     private let organizationState = LiveTVChannelOrganizationState()
@@ -691,7 +737,9 @@ public final class LiveTVPrototypeModel {
         get { organizationState.favoriteIDs }
         set {
             organizationState.favoriteIDs = newValue
-            organizationState.effectiveFavoriteIDs = preferences.favoriteIDs.union(newValue)
+            organizationState.effectiveFavoriteIDs = Self.expandedFavoriteIDs(
+                explicit: preferences.favoriteIDs, category: newValue, logicalChannels: logicalChannels
+            )
         }
     }
     private var organizationHiddenChannelIDs: Set<String> {
@@ -724,7 +772,7 @@ public final class LiveTVPrototypeModel {
     }
     public var unavailableFavorites: [LiveTVHiddenChannel] {
         let saved = Dictionary(uniqueKeysWithValues: favoriteChannels.map { ($0.id, $0) })
-        return favoriteOrder.filter { channelsByID[$0] == nil }.map { id in
+        return favoriteOrder.filter { channelsByID[$0] == nil && rawChannelsByID[$0] == nil }.map { id in
             saved[id] ?? LiveTVHiddenChannel(id: id, name: "Unavailable channel")
         }
     }
@@ -888,6 +936,13 @@ public final class LiveTVPrototypeModel {
         didSet { (logoService ?? .shared).rejectGuideIcons(Set(placeholderLogos.map(\.url))) }
     }
     @ObservationIgnored private var preparedBuild: CatalogBuild?
+    /// The last complete grouping, reused while the names and provider order it came from are unchanged.
+    @ObservationIgnored private var lastDeduplication: DeduplicatedCatalog?
+    @ObservationIgnored private var deduplicationTask: Task<Void, Never>?
+    /// False while last session's saved rows stand in for the lineup. They were saved already grouped and must appear at once.
+    @ObservationIgnored private var suppliedLineupIsComplete = true
+    /// Matching compares every channel with the rest of the lineup, so a larger lineup is never matched on the main actor.
+    nonisolated static let synchronousDeduplicationLimit = 500
     /// How many publications installed a background build rather than deriving on the main actor.
     @ObservationIgnored private(set) var preparedInstallCount = 0
     @ObservationIgnored private let preferencesStore: (any LiveTVPreferencesStoring)?
@@ -970,6 +1025,7 @@ public final class LiveTVPrototypeModel {
 
     deinit {
         logoTask?.cancel()
+        deduplicationTask?.cancel()
         if let remoteLogoObserver { NotificationCenter.default.removeObserver(remoteLogoObserver) }
     }
 
@@ -980,6 +1036,7 @@ public final class LiveTVPrototypeModel {
         let (ids, channels, changed) = (lineup.ids, lineup.channels, lineup.changed)
         derivedPlaceholderLogos = lineup.placeholders
         suppliedChannels = channels
+        suppliedLineupIsComplete = isCompleteLineup
         if !importedPrograms.isEmpty { importedPrograms = importedPrograms.filter { ids.contains($0.key) } }
         rebuildCatalog()
         if changed || (isCompleteLineup && !logoLineupIsComplete) { resolveLogos(isCompleteLineup: isCompleteLineup) }
@@ -988,7 +1045,7 @@ public final class LiveTVPrototypeModel {
     public func replacePrograms(_ programs: [LiveTVPrototypeProgram]) throws {
         guard Set(programs.map(\.id)).count == programs.count,
               programs.allSatisfy({
-                  channelsByID[$0.channelID] != nil
+                  (channelsByID[$0.channelID] != nil || rawChannelsByID[$0.channelID] != nil)
                       && $0.start.timeIntervalSince1970.isFinite
                       && $0.end.timeIntervalSince1970.isFinite
                       && $0.start < $0.end
@@ -1031,6 +1088,10 @@ public final class LiveTVPrototypeModel {
         let (ids, channels) = (lineup.ids, lineup.channels)
         if !lineup.changed {
             try replacePrograms(programs)
+            if isCompleteLineup, !suppliedLineupIsComplete {
+                suppliedLineupIsComplete = true
+                if deduplicateChannels { rebuildCatalog() }
+            }
             if isCompleteLineup, !logoLineupIsComplete { resolveLogos(isCompleteLineup: true) }
             return
         }
@@ -1040,6 +1101,7 @@ public final class LiveTVPrototypeModel {
         }) else { throw LiveTVPrototypeDataError.invalidProgram }
         derivedPlaceholderLogos = lineup.placeholders
         suppliedChannels = channels
+        suppliedLineupIsComplete = isCompleteLineup
         importedPrograms = Dictionary(grouping: programs, by: \.channelID).mapValues {
             $0.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
         }
@@ -1072,7 +1134,36 @@ public final class LiveTVPrototypeModel {
     }
 
     public func channel(id: String) -> LiveTVPrototypeChannel? {
-        channelsByID[id]
+        channelsByID[id] ?? logicalByChannelID[id]?.presentedChannel
+    }
+
+    /// Returns the raw backing channel for `id`, including channels collapsed behind a higher-priority duplicate.
+    public func backingChannel(id: String) -> LiveTVPrototypeChannel? {
+        rawChannelsByID[id] ?? channelsByID[id]
+    }
+
+    /// Returns the merged logical channel containing `channelID` (whether `channelID` is a backing channel ID or logical ID).
+    public func logicalChannel(for channelID: String) -> LiveTVLogicalChannel? {
+        logicalByChannelID[channelID]
+    }
+
+    /// Returns all backing channels for `channelID` in ranked playback/failover order.
+    public func backingChannels(for channelID: String) -> [LiveTVPrototypeChannel] {
+        if let logical = logicalByChannelID[channelID] { return logical.backingChannels }
+        return channelsByID[channelID].map { [$0] } ?? []
+    }
+
+    private nonisolated static func expandedFavoriteIDs(
+        explicit: Set<String>, category: Set<String>, logicalChannels: [LiveTVLogicalChannel]
+    ) -> Set<String> {
+        var combined = explicit.union(category)
+        guard !logicalChannels.isEmpty, !explicit.isEmpty else { return combined }
+        for logical in logicalChannels where logical.isCollapsed {
+            if logical.backingChannels.contains(where: { explicit.contains($0.id) }) {
+                combined.insert(logical.primary.id)
+            }
+        }
+        return combined
     }
 
     // MARK: Channel logos
@@ -1517,12 +1608,13 @@ public final class LiveTVPrototypeModel {
     public func toggleFavorite(_ id: String) {
         var favorites = preferences.favoriteIDs
         var organization = organization
+        let groupIDs = logicalByChannelID[id]?.allChannelIDs ?? [id]
         if favoriteIDs.contains(id) {
-            favorites.remove(id)
-            organization.excludedFavoriteIDs.insert(id)
+            favorites.subtract(groupIDs)
+            organization.excludedFavoriteIDs.formUnion(groupIDs)
         } else {
             favorites.insert(id)
-            organization.excludedFavoriteIDs.remove(id)
+            organization.excludedFavoriteIDs.subtract(groupIDs)
         }
         guard persistPreferences(LiveTVPreferences(
             favoriteIDs: favorites,
@@ -1556,9 +1648,10 @@ public final class LiveTVPrototypeModel {
     /// A stale-source confirmation is rejected without changing the lineup.
     @discardableResult
     public func recordWatched(_ id: String) -> Bool {
-        guard id == playingChannelID, channelsByID[id] != nil else { return false }
-        guard recentChannelIDs.first != id else { return true }
-        let recent = [id] + recentChannelIDs.filter { $0 != id }.prefix(2)
+        let resolvedID = channelsByID[id] != nil ? id : (logicalByChannelID[id]?.primary.id ?? id)
+        guard (id == playingChannelID || resolvedID == playingChannelID), channelsByID[resolvedID] != nil else { return false }
+        guard recentChannelIDs.first != resolvedID else { return true }
+        let recent = [resolvedID] + recentChannelIDs.filter { $0 != resolvedID }.prefix(2)
         guard persistPreferences(LiveTVPreferences(
             favoriteIDs: preferences.favoriteIDs,
             recentChannelIDs: recent,
@@ -1927,7 +2020,8 @@ public final class LiveTVPrototypeModel {
         let boundedHours = min(hours, 7 * 24)
         let requestedEnd = date.addingTimeInterval(TimeInterval(boundedHours) * 3_600)
         if usesPublicStreams {
-            return (importedPrograms[channelID] ?? []).filter {
+            let donorID = guideDonorChannelID(for: channelID) ?? channelID
+            return (importedPrograms[donorID] ?? []).filter {
                 $0.start < requestedEnd && $0.end > date
             }
         }
@@ -1964,13 +2058,14 @@ public final class LiveTVPrototypeModel {
 
     /// Invalid channel IDs report through `tuneFailed` without changing the stream.
     public func tune(_ id: String) {
-        guard let channel = channelsByID[id] else {
+        let resolvedID = channelsByID[id] != nil ? id : (logicalByChannelID[id]?.primary.id ?? id)
+        guard let channel = channelsByID[resolvedID] else {
             tuneFailed = true
             return
         }
         // An idle event slot has nothing to play.
         guard channel.eventSlot?.isIdle != true else { return }
-        if playingChannelID == id {
+        if playingChannelID == resolvedID {
             tuneFailed = false
             return
         }
@@ -1982,7 +2077,7 @@ public final class LiveTVPrototypeModel {
         #endif
 
         previousChannelID = playingChannelID
-        playingChannelID = id
+        playingChannelID = resolvedID
         isPaused = false
         behindLiveSeconds = 0
         tuneFailed = false
@@ -2021,13 +2116,14 @@ public final class LiveTVPrototypeModel {
     /// Valid for `channels` only; nil until built (a lineup that was not prepared in the background builds it on first search).
     @ObservationIgnored private var searchIndex: SearchIndex?
 
-    private func rebuildCatalog() {
+    private func rebuildCatalog(using finished: CatalogBuild? = nil) {
         searchIndex = nil
         isRebuildingCatalog = true
         defer { isRebuildingCatalog = false }
         catalogRevision &+= 1
-        let prepared = preparedBuild
-        preparedBuild = nil
+        // A finished regrouping is not the build prepared for the next lineup, which stays available.
+        let prepared = finished ?? preparedBuild
+        if finished == nil { preparedBuild = nil }
         favoriteFilters.invalidateTagIndex()
         if let prepared, let suppliedChannels,
            prepared.inputs == catalogInputs(supplied: suppliedChannels) {
@@ -2065,18 +2161,110 @@ public final class LiveTVPrototypeModel {
         #else
         channels = suppliedChannels ?? []
         #endif
-        channels = Self.named(channels, overrides: channelOverrides)
+        let rawNamed = Self.named(channels, overrides: channelOverrides)
+        let dedup = currentDeduplication(of: rawNamed)
+        channels = dedup.presented
+        logicalChannels = dedup.logical
+        logicalByChannelID = dedup.byChannelID
+        rawChannelsByID = LiveTVCatalogIndex(rawNamed)
         channelsByID = LiveTVCatalogIndex(channels)
+        organizationState.effectiveFavoriteIDs = Self.expandedFavoriteIDs(
+            explicit: preferences.favoriteIDs, category: categoryFavoriteIDs, logicalChannels: logicalChannels
+        )
         refreshOrganization()
         refreshCategories()
         dropRemovedPlayback()
         refreshVisibleChannels()
     }
 
+    /// The grouping to publish now. For a large lineup whose grouping is out of date that is the previous grouping carried over
+    /// to the new rows; the new one is computed in the background and published when it is ready.
+    private func currentDeduplication(of rawNamed: [LiveTVPrototypeChannel]) -> DeduplicatedCatalog {
+        guard deduplicateChannels, rawNamed.count > 1 else {
+            return DeduplicatedCatalog(rawNamed: rawNamed, providerPriority: providerPriority)
+        }
+        if let last = lastDeduplication, last.matches(rawNamed, providerPriority: providerPriority) { return last }
+        guard suppliedLineupIsComplete else {
+            return DeduplicatedCatalog(rawNamed: rawNamed, providerPriority: providerPriority)
+        }
+        // A reopened guide publishes the finished match at once instead of the ungrouped rows and then a second rebuild.
+        if let last = DeduplicationRunner.shared.last, last.matches(rawNamed, providerPriority: providerPriority) {
+            lastDeduplication = last
+            return last
+        }
+        guard rawNamed.count > Self.synchronousDeduplicationLimit else {
+            let result = Self.deduplicatedCatalog(
+                rawNamed: rawNamed, enabled: true, providerPriority: providerPriority, reusing: nil)
+            lastDeduplication = result
+            return result
+        }
+        scheduleDeduplication(of: rawNamed)
+        return DeduplicatedCatalog(
+            rawNamed: rawNamed, providerPriority: providerPriority, carryingOver: logicalByChannelID)
+    }
+
+    /// One pass runs at a time. If the lineup changed meanwhile, publishing the result finds it out of date and starts the next.
+    private func scheduleDeduplication(of rawNamed: [LiveTVPrototypeChannel]) {
+        guard deduplicationTask == nil else { return }
+        let priority = providerPriority
+        let inputs = suppliedChannels.flatMap(catalogInputs(supplied:))
+        // Low priority: the guide is already on screen, and matching must not compete with opening it or with playback.
+        // It stays off the main actor until there is something to publish: the results of a guide that has closed are large, and
+        // must be neither derived nor freed on the main actor while the next guide opens.
+        deduplicationTask = Task.detached(priority: .utility) { [weak self] in
+            guard let grouping = await DeduplicationRunner.shared.grouping(of: rawNamed, providerPriority: priority),
+                  !Task.isCancelled else { return }
+            let build = inputs.flatMap { Self.build($0, reusing: grouping) }
+            guard !Task.isCancelled else { return }
+            await self?.publish(grouping, build: build)
+        }
+    }
+
+    private func publish(_ grouping: DeduplicatedCatalog, build: CatalogBuild?) {
+        deduplicationTask = nil
+        guard deduplicateChannels else { return }
+        let replaced = (
+            lastDeduplication, channels, logicalChannels, logicalByChannelID, rawChannelsByID, channelsByID, searchIndex, filteredCatalog)
+        lastDeduplication = grouping
+        rebuildCatalog(using: build)
+        // Freeing a large lineup takes long enough to drop frames, so the last reference goes away on another thread.
+        Task.detached(priority: .utility) { withExtendedLifetime(replaced) {} }
+    }
+
+    /// Matches one large lineup at a time for the whole process and keeps the latest result, so a guide that is closed and
+    /// reopened joins the match already running, or reuses its result, instead of starting another.
+    private actor DeduplicationRunner {
+        static let shared = DeduplicationRunner()
+        private let latest = OSAllocatedUnfairLock<DeduplicatedCatalog?>(initialState: nil)
+
+        /// Readable while a match is running.
+        nonisolated var last: DeduplicatedCatalog? { latest.withLock { $0 } }
+
+        /// How many matches ran; one whose guide closed while it waited does not.
+        private(set) var passCount = 0
+
+        /// `nil` when the guide that asked has closed.
+        func grouping(of rows: [LiveTVPrototypeChannel], providerPriority: [String]) -> DeduplicatedCatalog? {
+            guard !Task.isCancelled else { return nil }
+            passCount += 1
+            let result = LiveTVPrototypeModel.deduplicatedCatalog(
+                rawNamed: rows, enabled: true, providerPriority: providerPriority, reusing: last)
+            latest.withLock { $0 = result }
+            return result
+        }
+    }
+
+    static var deduplicationPassCount: Int { get async { await DeduplicationRunner.shared.passCount } }
+
+    /// Waits until the published grouping matches the current lineup.
+    func waitForDeduplication() async {
+        while let task = deduplicationTask { await task.value }
+    }
+
     private func dropRemovedPlayback() {
-        if let playingChannelID, channelsByID[playingChannelID] == nil {
+        if let playingChannelID, channelsByID[playingChannelID] == nil, rawChannelsByID[playingChannelID] == nil {
             stop()
-        } else if let previousChannelID, channelsByID[previousChannelID] == nil {
+        } else if let previousChannelID, channelsByID[previousChannelID] == nil, rawChannelsByID[previousChannelID] == nil {
             self.previousChannelID = nil
         }
     }
@@ -2202,6 +2390,8 @@ public final class LiveTVPrototypeModel {
         var favoriteOrder: [String]
         var playingChannelID: String?
         var watchedIDs: [String]
+        var deduplicateChannels: Bool
+        var providerPriority: [String]
     }
 
     /// Each channel's searchable text, folded once when the lineup is built, so typing compares strings and folds nothing.
@@ -2275,6 +2465,9 @@ public final class LiveTVPrototypeModel {
         let inputs: CatalogInputs
         let tagIndex: LiveTVChannelTagIndex
         let channels: [LiveTVPrototypeChannel]
+        let rawIndex: LiveTVCatalogIndex<LiveTVPrototypeChannel>
+        let deduplication: DeduplicatedCatalog
+        let deduplicationIsProvisional: Bool
         let index: LiveTVCatalogIndex<LiveTVPrototypeChannel>
         let organization: OrganizationResult
         let categories: CategoryResult
@@ -2301,7 +2494,8 @@ public final class LiveTVPrototypeModel {
             organization: organization, hiddenChannels: hiddenChannels, scanHidden: scanHiddenChannelIDs,
             explicitFavorites: preferences.favoriteIDs, filter: browseFilter,
             recentIDs: showsRecentChannels ? recentChannelIDs : [], favoriteOrder: favoriteOrder,
-            playingChannelID: playingChannelID, watchedIDs: recentChannelIDs
+            playingChannelID: playingChannelID, watchedIDs: recentChannelIDs,
+            deduplicateChannels: deduplicateChannels, providerPriority: providerPriority
         )
     }
 
@@ -2346,7 +2540,7 @@ public final class LiveTVPrototypeModel {
         let current = suppliedChannels
         let source = channels
         defer { timing.emit(stage: "prepare", count: source.count) }
-        let (channels, isNew, lineup) = await Task.detached(priority: .userInitiated) { () -> ([LiveTVPrototypeChannel], Bool, PreparedLineup) in
+        let derived = await Self.detached { () -> ([LiveTVPrototypeChannel], Bool, PreparedLineup)? in
             var timing = CatalogPreparationTiming()
             var assigned: LiveTVStableChannelNumbers?
             let numbered: [LiveTVPrototypeChannel]
@@ -2358,10 +2552,12 @@ public final class LiveTVPrototypeModel {
                 numbered = source
             }
             timing.mark("numbering")
+            guard !Task.isCancelled else { return nil }
             let changed = current != numbered
             timing.mark("compare")
             let ids = Set(source.map(\.id))
             timing.mark("ids")
+            guard !Task.isCancelled else { return nil }
             let placeholders = LiveTVLogoPlaceholders.placeholders(in: numbered)
             timing.mark("placeholders")
             let lineup = PreparedLineup(
@@ -2369,36 +2565,155 @@ public final class LiveTVPrototypeModel {
                 changed: changed, ids: ids, placeholders: placeholders)
             timing.emit(stage: "lineup", count: source.count)
             return (numbered, changed, lineup)
-        }.value
+        }
         timing.mark("awaitLineup")
+        guard let (channels, isNew, lineup) = derived else { return }
         if !Task.isCancelled { preparedLineup = lineup }
         guard isNew, !Task.isCancelled, let inputs = catalogInputs(supplied: channels) else { return }
         timing.mark("inputs")
-        let build = await Task.detached(priority: .userInitiated) { Self.build(inputs) }.value
+        let last = lastDeduplication ?? DeduplicationRunner.shared.last
+        let groups = logicalByChannelID
+        // Publishing a large lineup never waits for matching: it shows the previous groups, and `install` starts the match.
+        let build = await Self.detached { Self.build(inputs, reusing: last, carryingOver: groups) }
         timing.mark("awaitBuild")
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, let build else { return }
         preparedBuild = build
         timing.mark("storeBuild")
     }
 
-    private nonisolated static func build(_ inputs: CatalogInputs) -> CatalogBuild {
+    /// Runs `work` off the main actor and passes the caller's cancellation on to it, so a guide that closes stops deriving its
+    /// lineup instead of competing with the next one to open.
+    private nonisolated static func detached<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        let task = Task.detached(priority: .userInitiated) { work() }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// A lineup's rows grouped into logical channels, with what they were grouped from.
+    private struct DeduplicatedCatalog: Sendable {
+        let rawNamed: [LiveTVPrototypeChannel]
+        let providerPriority: [String]
+        let presented: [LiveTVPrototypeChannel]
+        let logical: [LiveTVLogicalChannel]
+        let byChannelID: [String: LiveTVLogicalChannel]
+
+        /// Every row on its own.
+        nonisolated init(rawNamed: [LiveTVPrototypeChannel], providerPriority: [String]) {
+            self.rawNamed = rawNamed
+            self.providerPriority = providerPriority
+            presented = rawNamed
+            logical = []
+            byChannelID = [:]
+        }
+
+        nonisolated init(rawNamed: [LiveTVPrototypeChannel], providerPriority: [String], logical: [LiveTVLogicalChannel]) {
+            self.rawNamed = rawNamed
+            self.providerPriority = providerPriority
+            self.logical = logical
+            presented = logical.map(\.presentedChannel)
+            var byID: [String: LiveTVLogicalChannel] = [:]
+            byID.reserveCapacity(rawNamed.count + logical.count)
+            for item in logical {
+                byID[item.id] = item
+                for backing in item.backingChannels { byID[backing.id] = item }
+            }
+            byChannelID = byID
+        }
+
+        /// The previous groups applied to the current rows: removed rows leave their group and new rows stand alone.
+        nonisolated init(
+            rawNamed: [LiveTVPrototypeChannel], providerPriority: [String], carryingOver previous: [String: LiveTVLogicalChannel]
+        ) {
+            guard !previous.isEmpty else {
+                self.init(rawNamed: rawNamed, providerPriority: providerPriority)
+                return
+            }
+            let rows = Dictionary(rawNamed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var published = Set<String>()
+            var logical: [LiveTVLogicalChannel] = []
+            for row in rawNamed {
+                let group = previous[row.id]
+                guard published.insert(group?.id ?? row.id).inserted else { continue }
+                let backing = group?.backingChannels.compactMap { rows[$0.id] } ?? [row]
+                var categories = Set<String>(), sources = Set<String>()
+                logical.append(LiveTVLogicalChannel(
+                    id: group?.id ?? row.id, primary: backing.first ?? row, backingChannels: backing,
+                    matchReason: backing.count > 1 ? group?.matchReason ?? .unique : .unique,
+                    guideDonorChannelID: group?.guideDonorChannelID.flatMap { rows[$0] == nil ? nil : $0 },
+                    programs: group?.programs ?? [],
+                    mergedCategories: backing.flatMap(\.categories).filter { categories.insert($0).inserted },
+                    mergedLogoURL: backing.lazy.compactMap { $0.guideLogoURL ?? $0.logoURL }.first,
+                    sourceIDs: backing.map { $0.configuredSourceID ?? $0.source.rawValue }.filter { sources.insert($0).inserted }
+                ))
+            }
+            self.init(rawNamed: rawNamed, providerPriority: providerPriority, logical: logical)
+        }
+
+        nonisolated func matches(_ rows: [LiveTVPrototypeChannel], providerPriority priority: [String]) -> Bool {
+            providerPriority == priority && rawNamed == rows
+        }
+    }
+
+    private nonisolated static func deduplicatedCatalog(
+        rawNamed: [LiveTVPrototypeChannel], enabled: Bool, providerPriority: [String], reusing last: DeduplicatedCatalog?
+    ) -> DeduplicatedCatalog {
+        guard enabled, rawNamed.count > 1 else {
+            return DeduplicatedCatalog(rawNamed: rawNamed, providerPriority: providerPriority)
+        }
+        if let last, last.matches(rawNamed, providerPriority: providerPriority) { return last }
+        let result = LiveTVChannelDeduplicator.deduplicate(
+            channels: rawNamed,
+            options: LiveTVDeduplicationOptions(isEnabled: true, providerPriority: providerPriority),
+            measuredQuality: .shared
+        )
+        return DeduplicatedCatalog(rawNamed: rawNamed, providerPriority: providerPriority, logical: result.logicalChannels)
+    }
+
+    /// With `groups`, a large lineup that would need matching is built from those groups instead. `nil` once its task is cancelled.
+    private nonisolated static func build(
+        _ inputs: CatalogInputs, reusing last: DeduplicatedCatalog?, carryingOver groups: [String: LiveTVLogicalChannel]? = nil
+    ) -> CatalogBuild? {
         var timing = CatalogPreparationTiming()
-        let channels = named(inputs.supplied, overrides: inputs.overrides)
+        let rawNamed = named(inputs.supplied, overrides: inputs.overrides)
+        guard !Task.isCancelled else { return nil }
+        let needsMatching = inputs.deduplicateChannels && rawNamed.count > synchronousDeduplicationLimit
+            && last?.matches(rawNamed, providerPriority: inputs.providerPriority) != true
+        let dedup: DeduplicatedCatalog
+        let isProvisional: Bool
+        if let groups, needsMatching {
+            dedup = DeduplicatedCatalog(rawNamed: rawNamed, providerPriority: inputs.providerPriority, carryingOver: groups)
+            isProvisional = true
+        } else {
+            dedup = deduplicatedCatalog(
+                rawNamed: rawNamed, enabled: inputs.deduplicateChannels, providerPriority: inputs.providerPriority,
+                reusing: last
+            )
+            isProvisional = false
+        }
+        let channels = dedup.presented
         timing.mark("named")
+        guard !Task.isCancelled else { return nil }
+        let isAbandoned = OSAllocatedUnfairLock(initialState: false)
+        defer { isAbandoned.withLock { $0 = true } }
         // These indexes depend only on the named rows, not organization or category derivation. Join before filtering;
         // no partially built index is published, and the caller still validates the complete catalog inputs.
         let indexes = OSAllocatedUnfairLock<(tags: LiveTVChannelTagIndex, search: SearchIndex)?>(initialState: nil)
         let pendingIndexes = DispatchGroup()
-        DispatchQueue.global(qos: .userInitiated).async(group: pendingIndexes) {
+        // At the caller's priority: a background regrouping must not compete with opening the guide.
+        let qos: DispatchQoS.QoSClass = Task.currentPriority <= .utility ? .utility : .userInitiated
+        DispatchQueue.global(qos: qos).async(group: pendingIndexes) {
             var timing = CatalogPreparationTiming()
+            guard !isAbandoned.withLock({ $0 }) else { return }
             let tags = LiveTVChannelTagIndex.buildInParallel(channels: channels)
+            guard !isAbandoned.withLock({ $0 }) else { return }
             let search = SearchIndex(channels)
             indexes.withLock { $0 = (tags, search) }
             timing.mark("tagAndSearchIndexes")
             timing.emit(stage: "indexes", count: channels.count)
         }
+        let rawIndex = LiveTVCatalogIndex(rawNamed)
         let index = LiveTVCatalogIndex(channels)
         timing.mark("catalogIndex")
+        guard !Task.isCancelled else { return nil }
         let manuallyHidden = Set(inputs.hiddenChannels.map(\.id))
         let organization = organizationResult(
             channels: channels, index: index, organization: inputs.organization,
@@ -2406,9 +2721,13 @@ public final class LiveTVPrototypeModel {
         )
         let hidden = manuallyHidden.union(inputs.scanHidden).union(organization.hidden)
         timing.mark("organization")
+        guard !Task.isCancelled else { return nil }
         let categories = categoryResult(channels: channels, hidden: hidden)
         timing.mark("categories")
-        let favoriteIDs = inputs.explicitFavorites.union(organization.favorites)
+        guard !Task.isCancelled else { return nil }
+        let favoriteIDs = expandedFavoriteIDs(
+            explicit: inputs.explicitFavorites, category: organization.favorites, logicalChannels: dedup.logical
+        )
         pendingIndexes.wait()
         guard let (tagIndex, searchIndex) = indexes.withLock({ $0 }) else {
             preconditionFailure("Catalog indexes must finish before filtering")
@@ -2432,7 +2751,9 @@ public final class LiveTVPrototypeModel {
         timing.mark("guideRows")
         timing.emit(stage: "build", count: inputs.supplied.count)
         return CatalogBuild(
-            searchIndex: searchIndex, inputs: inputs, tagIndex: tagIndex, channels: channels, index: index, organization: organization,
+            searchIndex: searchIndex, inputs: inputs, tagIndex: tagIndex, channels: channels,
+            rawIndex: rawIndex, deduplication: dedup, deduplicationIsProvisional: isProvisional,
+            index: index, organization: organization,
             categories: categories, filtered: filtered, rows: rows
         )
     }
@@ -2440,6 +2761,14 @@ public final class LiveTVPrototypeModel {
     /// The same assignments, in the same order, as a rebuild on the main actor.
     private func install(_ build: CatalogBuild) {
         channels = build.channels
+        logicalChannels = build.deduplication.logical
+        logicalByChannelID = build.deduplication.byChannelID
+        if build.deduplicationIsProvisional {
+            scheduleDeduplication(of: build.deduplication.rawNamed)
+        } else if build.inputs.deduplicateChannels {
+            lastDeduplication = build.deduplication
+        }
+        rawChannelsByID = build.rawIndex
         searchIndex = build.searchIndex
         channelsByID = build.index
         favoriteFilters.install(tagIndex: build.tagIndex, channels: build.channels)
@@ -3146,13 +3475,40 @@ public final class LiveTVPrototypeModel {
         return GuideRows(rows: updated, ids: updated.map(\.id), index: LiveTVCatalogIndex(updated))
     }
 
+    /// Picks one single EPG donor across a merged logical channel's backing feeds (never interleaving feeds).
+    private func guideDonorChannelID(for channelID: String) -> String? {
+        if importedPrograms[channelID]?.contains(where: { $0.end > now }) == true {
+            return channelID
+        }
+        if let logical = logicalByChannelID[channelID], logical.isCollapsed {
+            let candidates = logical.backingChannels.compactMap { backing -> (id: String, programs: [LiveTVPrototypeProgram])? in
+                guard let programs = importedPrograms[backing.id], !programs.isEmpty else { return nil }
+                return (backing.id, programs)
+            }
+            if let current = candidates.first(where: { $0.programs.contains(where: { $0.end > now }) }) {
+                return current.id
+            }
+            if let fallback = candidates.first { return fallback.id }
+        }
+        return importedPrograms[channelID]?.isEmpty == false ? channelID : nil
+    }
+
     private func hasGuide(for channel: LiveTVPrototypeChannel) -> Bool {
         if channel.loopTitle != nil { return true }
         // Imported channels use only provider listings, never synthetic schedules.
         if usesPublicStreams {
             // Filtering must not hide channels before demand loading can discover their guide.
-            return knownGuideChannelIDs.contains(channel.id) || guideState.pendingChannelIDs.contains(channel.id)
-                || importedPrograms[channel.id]?.isEmpty == false
+            if knownGuideChannelIDs.contains(channel.id) || guideState.pendingChannelIDs.contains(channel.id)
+                || importedPrograms[channel.id]?.isEmpty == false {
+                return true
+            }
+            if let logical = logicalByChannelID[channel.id], logical.isCollapsed {
+                return logical.backingChannels.contains {
+                    knownGuideChannelIDs.contains($0.id) || guideState.pendingChannelIDs.contains($0.id)
+                        || importedPrograms[$0.id]?.isEmpty == false
+                }
+            }
+            return false
         }
         #if DEBUG
         switch scenario {

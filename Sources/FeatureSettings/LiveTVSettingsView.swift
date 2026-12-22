@@ -99,6 +99,7 @@ private struct LiveTVBrowsingSettingsSections: View {
         SettingsSectionGroup("Guide") {
             guideDisplay
             channelOrder
+            combineDuplicates
             guideDensity
             LiveTVGuideRefreshRows(settings: $settings)
             if let guideSourcesRow {
@@ -181,6 +182,14 @@ private extension LiveTVBrowsingSettingsSections {
         .accessibilityIdentifier("live-tv-channel-order")
         .settingsSearchAnchor("channel-order")
     }
+
+    #if os(tvOS)
+    var combineDuplicates: some View {
+        Toggle("Combine duplicate channels", isOn: $settings.deduplicateChannels)
+            .accessibilityIdentifier("live-tv-combine-duplicates")
+            .settingsSearchAnchor("combine-duplicates")
+    }
+    #endif
 
     var channelFilterStyle: some View {
         SettingsMenuRow(

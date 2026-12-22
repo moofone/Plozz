@@ -75,6 +75,10 @@ public struct LiveTVViewSettings: Equatable, Sendable {
     /// How the Apple TV Live TV page lays out the lineup: the guide (the default) or the channel list. With no guide data at all
     /// the channel list shows either way (`LiveTVGuideDisplay.shown`).
     public var guideDisplay: LiveTVGuideDisplay
+    /// Collapse duplicate channels across providers and within-provider quality/backup variants into one guide row.
+    public var deduplicateChannels: Bool
+    /// Preferred provider source IDs in priority order for breaking quality ties when deduplicating channels.
+    public var providerPriority: [String]
 
     public init(
         sortByName: Bool = false,
@@ -92,7 +96,9 @@ public struct LiveTVViewSettings: Equatable, Sendable {
         previewStyle: LiveTVPreviewStyle? = nil,
         channelFilterStyle: LiveTVChannelFilterStyle = .favouriteFilters,
         guideDensity: LiveTVGuideDensity = .dense,
-        guideDisplay: LiveTVGuideDisplay = .guide
+        guideDisplay: LiveTVGuideDisplay = .guide,
+        deduplicateChannels: Bool = true,
+        providerPriority: [String] = []
     ) {
         self.channelFilterStyle = channelFilterStyle
         self.guideDensity = guideDensity
@@ -109,6 +115,17 @@ public struct LiveTVViewSettings: Equatable, Sendable {
         self.previewAfterWatching = previewAfterWatching
         self.showsRecentChannels = showsRecentChannels
         self.guideUpdateInterval = guideUpdateInterval
+        self.deduplicateChannels = deduplicateChannels
+        self.providerPriority = Self.sanitizedProviderPriority(providerPriority)
+    }
+
+    public static func sanitizedProviderPriority(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.compactMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { return nil }
+            return trimmed
+        }
     }
 
     public var allowsAutomaticPreview: Bool { hasChosenAutoPreview && autoPreview }
@@ -151,6 +168,8 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
     static let channelFilterStyleKey = "com.plozz.liveTV.view.channelFilterStyle"
     static let guideDensityKey = "com.plozz.liveTV.view.guideDensity"
     static let guideDisplayKey = "com.plozz.liveTV.view.guideDisplay"
+    static let deduplicateChannelsKey = "com.plozz.liveTV.view.deduplicateChannels"
+    static let providerPriorityKey = "com.plozz.liveTV.view.providerPriority"
 
     private let defaults: UserDefaults
     private let sortByNameKey: String
@@ -170,6 +189,8 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
     private let channelFilterStyleKey: String
     private let guideDensityKey: String
     private let guideDisplayKey: String
+    private let deduplicateChannelsKey: String
+    private let providerPriorityKey: String
 
     /// - Parameter namespace: per-profile scope. `nil` (the default/primary
     ///   profile) uses un-suffixed keys; other profiles pass their `Profile.id`.
@@ -194,6 +215,8 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
         self.channelFilterStyleKey = SettingsKey.scoped(Self.channelFilterStyleKey, namespace: namespace)
         self.guideDensityKey = SettingsKey.scoped(Self.guideDensityKey, namespace: namespace)
         self.guideDisplayKey = SettingsKey.scoped(Self.guideDisplayKey, namespace: namespace)
+        self.deduplicateChannelsKey = SettingsKey.scoped(Self.deduplicateChannelsKey, namespace: namespace)
+        self.providerPriorityKey = SettingsKey.scoped(Self.providerPriorityKey, namespace: namespace)
     }
 
     public func load() -> LiveTVViewSettings {
@@ -222,7 +245,9 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
             guideDensity: defaults.string(forKey: guideDensityKey)
                 .flatMap(LiveTVGuideDensity.init(rawValue:)) ?? fallback.guideDensity,
             guideDisplay: defaults.string(forKey: guideDisplayKey)
-                .flatMap(LiveTVGuideDisplay.init(rawValue:)) ?? fallback.guideDisplay
+                .flatMap(LiveTVGuideDisplay.init(rawValue:)) ?? fallback.guideDisplay,
+            deduplicateChannels: value(forKey: deduplicateChannelsKey, default: fallback.deduplicateChannels),
+            providerPriority: (defaults.object(forKey: providerPriorityKey) as? [String]) ?? fallback.providerPriority
         )
     }
 
@@ -246,6 +271,8 @@ public final class LiveTVViewSettingsStore: LiveTVViewSettingsStoring, @unchecke
         defaults.set(settings.channelFilterStyle.rawValue, forKey: channelFilterStyleKey)
         defaults.set(settings.guideDensity.rawValue, forKey: guideDensityKey)
         defaults.set(settings.guideDisplay.rawValue, forKey: guideDisplayKey)
+        defaults.set(settings.deduplicateChannels, forKey: deduplicateChannelsKey)
+        defaults.set(LiveTVViewSettings.sanitizedProviderPriority(settings.providerPriority), forKey: providerPriorityKey)
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 

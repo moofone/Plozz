@@ -422,6 +422,10 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             favoriteFilterStore: preferencesStore == nil ? nil : LiveTVFavoriteFilterStore(namespace: preferencesNamespace)
         )
         _model = State(initialValue: model)
+        if let initialViewSettings {
+            model.deduplicateChannels = initialViewSettings.deduplicateChannels
+            model.providerPriority = initialViewSettings.providerPriority
+        }
         if startsWithCategories { model.category = nil }
         let scanBinding = LiveTVScanCatalogBinding(
             profileID: profileID, model: model,
@@ -4518,6 +4522,8 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             if settings.startsWithCategories { model.category = nil }
         }
         model.sort = settings.sortByName ? .name : .channelNumber
+        model.deduplicateChannels = settings.deduplicateChannels
+        model.providerPriority = settings.providerPriority
         // The tvOS glass guide has no pinned Recently watched row or section labels.
         #if os(tvOS)
         model.showsRecentChannels = false
