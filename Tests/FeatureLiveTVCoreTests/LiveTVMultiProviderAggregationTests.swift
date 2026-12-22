@@ -373,11 +373,11 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         XCTAssertEqual(model.channels.count, 2)
     }
 
-    private func largeLineup() -> [LiveTVPrototypeChannel] {
+    private func largeLineup(_ station: String) -> [LiveTVPrototypeChannel] {
         (1...400).flatMap { index in
             ["a", "b"].map { source in
                 LiveTVPrototypeChannel(
-                    id: "\(source)-\(index)", number: index, name: source == "a" ? "US: STATION \(index) HD" : "US| STATION \(index)",
+                    id: "\(source)-\(index)", number: index, name: source == "a" ? "US: \(station) \(index) HD" : "US| \(station) \(index)",
                     category: "US| General", symbol: "tv", accent: 0, source: .iptv, tagline: "",
                     configuredSourceID: source, groups: ["US| General"]
                 )
@@ -386,7 +386,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
     }
 
     func testLargeLineupIsMatchedInTheBackgroundAndKeepsItsGroupsMeanwhile() async throws {
-        let lineup = largeLineup()
+        let lineup = largeLineup("BACKGROUND")
         XCTAssertGreaterThan(lineup.count, LiveTVPrototypeModel.synchronousDeduplicationLimit)
         let model = LiveTVPrototypeModel(now: now, channels: lineup)
         model.deduplicateChannels = true
@@ -410,7 +410,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
     }
 
     func testChangeDuringBackgroundMatchingIsMatchedAgain() async throws {
-        let lineup = largeLineup()
+        let lineup = largeLineup("CHANGED")
         let model = LiveTVPrototypeModel(now: now, channels: lineup)
         model.deduplicateChannels = true
         try model.replaceChannels(Array(lineup.prefix(600)))
@@ -426,7 +426,7 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
     func testPreparedLargeLineupPublishesBeforeItIsMatched() async throws {
         let model = LiveTVPrototypeModel(now: now, channels: [])
         model.deduplicateChannels = true
-        let lineup = Array(largeLineup().reversed())
+        let lineup = Array(largeLineup("PREPARED").reversed())
         await model.prepareCatalog(channels: lineup)
         try model.replaceChannels(lineup)
         XCTAssertEqual(model.preparedInstallCount, 1)
@@ -442,8 +442,59 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         XCTAssertEqual(reopened.channels.count, 400)
     }
 
+    func testReopenedGuidePublishesTheFinishedMatchWithoutPreparation() async throws {
+        let lineup = largeLineup("REOPENED")
+        let model = LiveTVPrototypeModel(now: now, channels: lineup)
+        model.deduplicateChannels = true
+        await model.waitForDeduplication()
+        let passes = await LiveTVPrototypeModel.deduplicationPassCount
+
+        let reopened = LiveTVPrototypeModel(now: now, channels: [])
+        reopened.deduplicateChannels = true
+        try reopened.replaceChannels(lineup)
+        XCTAssertEqual(reopened.channels.count, 400)
+        await reopened.waitForDeduplication()
+        let passesAfter = await LiveTVPrototypeModel.deduplicationPassCount
+        XCTAssertEqual(passesAfter, passes)
+    }
+
+    func testGuideClosedBeforeItsMatchStartsIsNotMatched() async throws {
+        let passes = await LiveTVPrototypeModel.deduplicationPassCount
+        let open = LiveTVPrototypeModel(now: now, channels: largeLineup("STILL OPEN"))
+        weak var closedModel: LiveTVPrototypeModel?
+        open.deduplicateChannels = true
+        do {
+            let closed = LiveTVPrototypeModel(now: now, channels: largeLineup("CLOSED"))
+            closed.deduplicateChannels = true
+            closedModel = closed
+        }
+        XCTAssertNil(closedModel, "A waiting match must not keep a closed guide alive.")
+        await open.waitForDeduplication()
+        XCTAssertEqual(open.channels.count, 400)
+        // A later match waits its turn behind anything the closed guide left.
+        let next = LiveTVPrototypeModel(now: now, channels: largeLineup("NEXT"))
+        next.deduplicateChannels = true
+        await next.waitForDeduplication()
+        let passesAfter = await LiveTVPrototypeModel.deduplicationPassCount
+        XCTAssertEqual(passesAfter, passes + 2)
+    }
+
+    func testGuideClosedWhilePreparingItsLineupKeepsNothingFromThePreparation() async throws {
+        let lineup = largeLineup("ABANDONED")
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        model.deduplicateChannels = true
+        let preparation = Task { await model.prepareCatalog(channels: lineup) }
+        preparation.cancel()
+        await preparation.value
+        try model.replaceChannels(lineup)
+        XCTAssertEqual(model.preparedInstallCount, 0)
+        XCTAssertEqual(model.channels.count, 800)
+        await model.waitForDeduplication()
+        XCTAssertEqual(model.channels.count, 400)
+    }
+
     func testSavedRowsAreNotMatchedUntilTheLineupIsComplete() async throws {
-        let rows = Array(largeLineup().prefix(100))
+        let rows = Array(largeLineup("SAVED").prefix(100))
         let model = LiveTVPrototypeModel(now: now, channels: [])
         model.deduplicateChannels = true
         try model.replaceCatalog(channels: rows, programs: [], isCompleteLineup: false)
