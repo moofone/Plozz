@@ -592,6 +592,8 @@ public enum SettingsSearchCatalog {
               keywords: "smart guides favourite favorite filters provider groups categories playlist group-title"),
         .init("guide-display", page: .liveTV, title: "Show channels as",
               keywords: "channel list grid guide epg no guide layout view display"),
+        .init("combine-duplicates", page: .liveTV, title: "Combine duplicate channels",
+              keywords: "duplicate channels merge dedupe providers playlists combine backup quality"),
         .init("guide-density", page: .liveTV, title: "Guide density",
               keywords: "dense compact smaller text two lines programme program titles"),
         .init("guide-preferences", page: .liveTV, title: "Guide preferences",

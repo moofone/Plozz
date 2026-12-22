@@ -25,6 +25,33 @@ final class LiveTVViewSettingsStoreTests: XCTestCase {
         XCTAssertEqual(settings.channelFilterStyle, .favouriteFilters, "Smart Guides are the default")
         XCTAssertEqual(settings.guideDensity, .dense, "Dense is the default: a short slot's title takes a second line")
         XCTAssertEqual(settings.guideDisplay, .guide, "The guide is the default; the channel list is chosen or used when there's no guide")
+        XCTAssertTrue(settings.deduplicateChannels, "Channel deduplication is ON by default")
+        XCTAssertEqual(settings.providerPriority, [])
+    }
+
+    func testDeduplicateChannelsPersistsForEachProfileAndIgnoresMalformedValues() {
+        let defaults = makeDefaults()
+        let storeA = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a")
+        let storeB = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-b")
+        XCTAssertTrue(storeA.load().deduplicateChannels)
+        XCTAssertTrue(storeB.load().deduplicateChannels)
+
+        var settings = storeA.load()
+        settings.deduplicateChannels = false
+        settings.providerPriority = ["westtv", " ", "northtv", "westtv"]
+        storeA.save(settings)
+
+        let reloadedA = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load()
+        XCTAssertFalse(reloadedA.deduplicateChannels)
+        XCTAssertEqual(reloadedA.providerPriority, ["westtv", "northtv"])
+        XCTAssertTrue(storeB.load().deduplicateChannels)
+        XCTAssertEqual(storeB.load().providerPriority, [])
+
+        defaults.set("off", forKey: SettingsKey.scoped(LiveTVViewSettingsStore.deduplicateChannelsKey, namespace: "profile-a"))
+        defaults.set(123, forKey: SettingsKey.scoped(LiveTVViewSettingsStore.providerPriorityKey, namespace: "profile-a"))
+        let malformed = LiveTVViewSettingsStore(defaults: defaults, namespace: "profile-a").load()
+        XCTAssertTrue(malformed.deduplicateChannels, "Malformed deduplicate value falls back to default ON")
+        XCTAssertEqual(malformed.providerPriority, [])
     }
 
     func testGuideDisplayPersistsForEachProfileAndIgnoresUnknownValues() {

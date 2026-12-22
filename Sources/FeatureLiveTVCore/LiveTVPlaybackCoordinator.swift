@@ -42,6 +42,8 @@ public final class LiveTVPlaybackCoordinator {
     public private(set) var isInteractionActive = true
     public private(set) var acceptedWatchID: UUID?
     public private(set) var presentationID = UUID()
+    /// The backing channel ID that actually opened for the active playback (equals the primary channel ID unless failover or source switching picked an alternate).
+    public private(set) var activeBackingChannelID: String?
     private var cleanupCount = 0
     private var suppressedPreviewChannelID: String?
 
@@ -77,6 +79,7 @@ public final class LiveTVPlaybackCoordinator {
     private struct Target {
         let channel: LiveTVPrototypeChannel
         let reference: LiveTVServerChannelReference?
+        let candidates: [LiveTVPrototypeChannel]
         let origin: LiveTVGuideRowID?
         let expandsPlayer: Bool
     }
@@ -151,6 +154,7 @@ public final class LiveTVPlaybackCoordinator {
     @discardableResult
     public func watch(
         _ channelID: String,
+        preferredBackingChannelID: String? = nil,
         origin: LiveTVGuideRowID? = nil,
         expandsPlayer: Bool = true
     ) -> Task<Bool, Never> {
@@ -160,8 +164,18 @@ public final class LiveTVPlaybackCoordinator {
         }
         cancelPreviewPreparation()
         suppressedPreviewChannelID = nil
+        var candidates = model.backingChannels(for: channelID)
+        if candidates.isEmpty { candidates = [channel] }
+        if let preferredBackingChannelID,
+           let index = candidates.firstIndex(where: { $0.id == preferredBackingChannelID }),
+           index > 0 {
+            let chosen = candidates.remove(at: index)
+            candidates.insert(chosen, at: 0)
+        }
+        let primaryCandidate = candidates[0]
         return beginWatch(Target(
-            channel: channel, reference: reference(channelID), origin: origin, expandsPlayer: expandsPlayer
+            channel: channel, reference: reference(primaryCandidate.id),
+            candidates: candidates, origin: origin, expandsPlayer: expandsPlayer
         ))
     }
 
@@ -346,6 +360,7 @@ public final class LiveTVPlaybackCoordinator {
             return
         }
         if hasPlayerPresentation { retirePresentation() }
+        activeBackingChannelID = nil
         model.stop()
         // A terminal old player callback must not cancel a different candidate.
         if watchID == nil && !preparation.isPreparing && preview.pendingRequest == nil {
@@ -379,33 +394,45 @@ public final class LiveTVPlaybackCoordinator {
             }
             guard self.watchID == id, self.isActive, self.isInteractionActive,
                   self.interactionRevision == interaction, !Task.isCancelled else { return false }
-            let authorized = self.authorization(
-                for: target.channel, reference: target.reference, boundary: boundary
-            )
-            if let currentID {
-                guard self.preparation.current?.id == currentID,
-                      let accountID = target.reference?.accountID, authorized() else {
-                    self.finishWatch(id)
-                    return false
+            var committed = false
+            var lastError: LiveTVPlaybackPreparationError?
+            var lastWasGuideOnly = false
+            var lastAuthorized = false
+            var lastCandidateRef: LiveTVServerChannelReference?
+            let candidates = target.candidates.isEmpty ? [target.channel] : target.candidates
+
+            for (candidateIndex, candidate) in candidates.enumerated() {
+                guard self.watchID == id, self.isActive, self.isInteractionActive,
+                      self.interactionRevision == interaction, !Task.isCancelled else { return false }
+                let candidateRef = candidateIndex == 0 ? target.reference : self.reference(candidate.id)
+                let authorized = self.authorization(for: candidate, reference: candidateRef, boundary: boundary)
+                if candidateIndex == 0, let currentID {
+                    guard self.preparation.current?.id == currentID,
+                          let accountID = candidateRef?.accountID, authorized() else {
+                        self.finishWatch(id)
+                        return false
+                    }
+                    let stopped = await self.stopCurrentAndWait(currentID: currentID, accountID: accountID)
+                    self.synchronizePlayerState()
+                    guard stopped, self.watchID == id, self.isInteractionActive,
+                          self.interactionRevision == interaction, authorized(), !Task.isCancelled else { return false }
                 }
-                let stopped = await self.stopCurrentAndWait(currentID: currentID, accountID: accountID)
-                self.synchronizePlayerState()
-                guard stopped, self.watchID == id, self.isInteractionActive,
-                      self.interactionRevision == interaction, authorized(), !Task.isCancelled else { return false }
-            }
-            let isGuideOnly = self.guideOnly(target.channel.id)
-            let committed: Bool
-            if isGuideOnly {
-                committed = false
-            } else {
+                let isGuideOnly = self.guideOnly(candidate.id)
+                if isGuideOnly {
+                    lastWasGuideOnly = true
+                    lastError = .unsupportedPlaybackMode
+                    lastAuthorized = authorized()
+                    lastCandidateRef = candidateRef
+                    continue
+                }
                 let accepts = { [weak self] in
                     guard let self, self.watchID == id, self.isActive, self.isInteractionActive,
                           self.lifecycle == boundary, self.interactionRevision == interaction,
                           !Task.isCancelled else { return false }
                     return true
                 }
-                committed = await self.preparation.prepare(
-                    target.channel, serverReference: target.reference, isAuthorized: authorized,
+                let didCommit = await self.preparation.prepare(
+                    candidate, serverReference: candidateRef, isAuthorized: authorized,
                     commit: { [weak self] in
                         guard accepts(), let self else { return false }
                         self.preview.watch(
@@ -415,23 +442,40 @@ public final class LiveTVPlaybackCoordinator {
                             self.model.clearTuneFailure()
                             return false
                         }
+                        self.activeBackingChannelID = candidate.id
                         return true
                     },
                     accept: accepts
                 )
+                if didCommit {
+                    committed = true
+                    break
+                }
+                guard self.watchID == id, !Task.isCancelled, self.isActive, self.isInteractionActive,
+                      self.interactionRevision == interaction else { return false }
+                let failure = self.preparation.failure ?? .preparationFailed
+                lastWasGuideOnly = false
+                lastError = failure
+                lastAuthorized = authorized()
+                lastCandidateRef = candidateRef
+                // Never fail over across an authorization revocation.
+                if failure == .authorizationChanged { break }
             }
             guard self.watchID == id else { return false }
             self.finishWatch(id)
             if committed { self.acceptedWatchID = id }
             if !committed, !Task.isCancelled, self.isInteractionActive,
-               self.interactionRevision == interaction, authorized() {
-                let error = isGuideOnly ? .unsupportedPlaybackMode
-                    : (self.preparation.failure ?? .preparationFailed)
-                self.failedTarget = target
+               self.interactionRevision == interaction, lastAuthorized {
+                let error = lastWasGuideOnly ? .unsupportedPlaybackMode : (lastError ?? .preparationFailed)
+                let failed = Target(
+                    channel: target.channel, reference: lastCandidateRef ?? target.reference,
+                    candidates: candidates, origin: target.origin, expandsPlayer: target.expandsPlayer
+                )
+                self.failedTarget = failed
                 self.failedWatchID = id
                 self.watchFailure = LiveTVWatchFailure(
-                    id: id, channelID: target.channel.id, error: error, isGuideOnly: isGuideOnly,
-                    currentToStop: error == .tunerUnavailable ? self.relevantCurrent(for: target) : nil
+                    id: id, channelID: target.channel.id, error: error, isGuideOnly: lastWasGuideOnly,
+                    currentToStop: error == .tunerUnavailable ? self.relevantCurrent(for: failed) : nil
                 )
             }
             self.synchronizePlayerState()
@@ -502,7 +546,7 @@ public enum LiveTVPlaybackCatalogAuthorization {
         configuration: LiveTVSourcesConfiguration,
         libraryService: LibraryChannelService? = nil
     ) -> Bool {
-        guard let live = model.channel(id: channel.id),
+        guard let live = model.backingChannel(id: channel.id),
               live.source == channel.source, live.configuredSourceID == channel.configuredSourceID,
               live.streamURL == channel.streamURL, live.httpHeaders == channel.httpHeaders else { return false }
         if channel.source == .plozz {

@@ -192,7 +192,7 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertFalse(phone.contains("card-focus"))
         XCTAssertFalse(phone.contains("navigation-layout"))
         // The glass guide's settings are on every platform that has it.
-        for id in ["guide-display", "guide-density", "channel-filter-style"] {
+        for id in ["guide-display", "guide-density", "channel-filter-style", "combine-duplicates"] {
             XCTAssertTrue(phone.contains(id) && tablet.contains(id) && tv.contains(id), id)
         }
         // Live TV opens to its guide everywhere, as on Apple TV: there is no category directory to start on.

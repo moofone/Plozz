@@ -146,7 +146,7 @@ public enum LiveTVLineupPlace {
         return nil
     }
 
-    private static let countryByName: [String: String] = {
+    static let countryByName: [String: String] = {
         var table: [String: String] = [:]
         let locale = Locale(identifier: "en_GB")
         for region in Locale.Region.isoRegions where region.identifier.count == 2 && region.identifier.allSatisfy(\.isLetter) {
