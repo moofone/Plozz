@@ -635,6 +635,38 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         coordinator.stop()
     }
 
+    func testCombinedChannelTakesTheLowestNumberAndItsLabel() throws {
+        func row(_ id: String, _ source: String, _ name: String, _ number: Int, label: String? = nil) -> LiveTVPrototypeChannel {
+            LiveTVPrototypeChannel(
+                id: id, number: number, name: name, category: "CA| SPORTS", symbol: "tv", accent: 0, source: .iptv,
+                tagline: "", streamURL: URL(string: "https://\(source).example.test/\(id).m3u8"),
+                playlistSourceID: source, providerNumber: label)
+        }
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        model.deduplicateChannels = true
+        model.providerPriority = ["westtv", "northtv"]
+        try model.replaceChannels([
+            row("other", "northtv", "CA EN: TSN 2 HD", 9),
+            row("west", "westtv", "CA EN: TSN 1 HD", 13_805, label: "138.5"),
+            row("north", "northtv", "CA EN: TSN 1 HD", 5, label: "5.1"),
+        ])
+        let merged = try XCTUnwrap(model.visibleChannels.first)
+        XCTAssertEqual(merged.id, "west", "The preferred source still plays, whichever number is shown")
+        XCTAssertEqual(merged.number, 5)
+        XCTAssertEqual(merged.displayNumber, "5.1")
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["west", "other"])
+
+        // Equal numbers: the preferred source's label.
+        try model.replaceChannels([
+            row("north", "northtv", "CA EN: TSN 1 HD", 5, label: "5.1"),
+            row("west", "westtv", "CA EN: TSN 1 HD", 5, label: "5.2"),
+        ])
+        XCTAssertEqual(model.visibleChannels.map(\.displayNumber), ["5.2"])
+
+        model.deduplicateChannels = false
+        XCTAssertEqual(Set(model.visibleChannels.map(\.displayNumber)), ["5.1", "5.2"])
+    }
+
     func testCombinedChannelKeepsItsReplayAndNeverReplaysFromAnotherSource() async throws {
         let replay = try XCTUnwrap(LiveTVReplayAvailability(retentionDays: 3))
         func row(_ id: String, _ source: String, replay: LiveTVReplayAvailability?) -> LiveTVPrototypeChannel {

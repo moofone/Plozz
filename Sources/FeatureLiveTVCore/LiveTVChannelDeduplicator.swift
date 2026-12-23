@@ -56,9 +56,12 @@ public struct LiveTVLogicalChannel: Identifiable, Equatable, Sendable {
 
     /// The channel presented in the guide row: keeps `primary.id` and playback attributes while
     /// carrying the unioned categories and best available artwork from its backing sources.
+    /// It takes the lowest number among them, so combining never moves a channel further down the guide.
     public var presentedChannel: LiveTVPrototypeChannel {
         guard isCollapsed else { return primary }
         let bestGuideLogo = primary.guideLogoURL ?? backingChannels.compactMap(\.guideLogoURL).first
+        // The number and its provider label come from the same source; the primary's own wins a tie.
+        let numbered = backingChannels.min { $0.number < $1.number } ?? primary
         let bestLogo = primary.logoURL ?? backingChannels.compactMap(\.logoURL).first
         let bestCountry = primary.country ?? backingChannels.compactMap(\.country).first
         let bestLanguage = primary.language ?? backingChannels.compactMap(\.language).first
@@ -66,7 +69,7 @@ public struct LiveTVLogicalChannel: Identifiable, Equatable, Sendable {
         let bestGuideName = primary.guideName ?? backingChannels.compactMap(\.guideName).first
         return LiveTVPrototypeChannel(
             id: primary.id,
-            number: primary.number,
+            number: numbered.number,
             name: primary.name,
             category: mergedCategories.first ?? primary.category,
             symbol: primary.symbol,
@@ -89,7 +92,7 @@ public struct LiveTVLogicalChannel: Identifiable, Equatable, Sendable {
             guideLogoURL: bestGuideLogo,
             loopTitle: primary.loopTitle,
             replayAvailability: primary.replayAvailability,
-            providerNumber: primary.providerNumber
+            providerNumber: numbered.providerNumber
         )
     }
 }
