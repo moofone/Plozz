@@ -335374,6 +335374,239 @@
         }
       }
     },
+    "Combine duplicate channels" : {
+      "comment" : "Live TV setting toggle on Apple TV. When on, the same channel offered by more than one TV provider appears once in the guide.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "دمج القنوات المكررة"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Обединяване на дублирани канали"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ডুপ্লিকেট চ্যানেল একত্র করুন"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Combina els canals duplicats"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Sloučit duplicitní kanály"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Saml dublerede kanaler"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Doppelte Kanäle zusammenfassen"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Συνδυασμός διπλότυπων καναλιών"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Combinar canales duplicados"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ترکیب کانال‌های تکراری"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yhdistä päällekkäiset kanavat"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Regrouper les chaînes en double"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "איחוד ערוצים כפולים"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "डुप्लिकेट चैनल मिलाएँ"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Objedini duplicirane kanale"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Ismétlődő csatornák összevonása"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Gabungkan saluran duplikat"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Combina canali duplicati"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "重複チャンネルをまとめる"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "중복 채널 합치기"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Gabungkan saluran pendua"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Slå sammen dupliserte kanaler"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dubbele zenders samenvoegen"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Łącz powielone kanały"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Combinar canais duplicados"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Combină canalele duplicate"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Объединять повторяющиеся каналы"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Zlúčiť duplicitné kanály"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Združi podvojene kanale"
+          }
+        },
+        "sr-Latn" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Objedini duplirane kanale"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Slå ihop dubbla kanaler"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "รวมช่องที่ซ้ำกัน"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Yinelenen kanalları birleştir"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Об’єднувати повторювані канали"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "دہرے چینلز یکجا کریں"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Gộp các kênh trùng lặp"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "合并重复频道"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "合併重複頻道"
+          }
+        }
+      }
+    },
     "Combined" : {
       "localizations" : {
         "ar" : {
@@ -1551696,6 +1551929,239 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "已下載 僅限 本機 網路 飛航模式 連線"
+          }
+        }
+      }
+    },
+    "duplicate channels merge dedupe providers playlists combine backup quality" : {
+      "comment" : "Hidden settings-search keywords for the Live TV 'Combine duplicate channels' setting. Space-separated words a user might type; not shown on screen. Use natural search words in the target language.",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "قنوات مكررة دمج جمع إزالة التكرار مزوّدو الخدمة قوائم التشغيل احتياطي جودة"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "дублирани канали обединяване сливане премахване на дубликати доставчици плейлисти резервен качество"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ডুপ্লিকেট চ্যানেল একত্র করা মেলানো প্রদানকারী প্লেলিস্ট ব্যাকআপ মান"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "canals duplicats combinar unir fusionar eliminar duplicats proveïdors llistes de reproducció reserva qualitat"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "duplicitní kanály sloučit spojit odstranit duplicity poskytovatelé playlisty záložní kvalita"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "dublerede kanaler dubletter saml flet kombiner udbydere afspilningslister reserve kvalitet"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "doppelte Sender Kanäle Duplikate zusammenfassen zusammenführen kombinieren Anbieter Wiedergabelisten Ersatz Qualität"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "διπλότυπα διπλά κανάλια συνδυασμός συγχώνευση πάροχοι λίστες αναπαραγωγής εφεδρικό ποιότητα"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "canales duplicados repetidos combinar fusionar unir proveedores listas de reproducción respaldo calidad"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "کانال‌های تکراری ترکیب ادغام حذف تکراری ارائه‌دهندگان فهرست‌های پخش پشتیبان کیفیت"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "päällekkäiset kanavat kaksoiskappaleet yhdistä palveluntarjoajat soittolistat varakanava laatu"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "chaînes en double doublons regrouper fusionner combiner fournisseurs listes de lecture secours qualité"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ערוצים כפולים כפילויות איחוד מיזוג שילוב ספקים פלייליסטים רשימות השמעה גיבוי איכות"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "डुप्लिकेट चैनल मर्ज मिलाएँ संयोजित सेवा प्रदाता प्लेलिस्ट बैकअप क्वालिटी"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "duplicirani dvostruki kanali duplikati objedini spoji kombiniraj pružatelji popisi za reprodukciju pričuva kvaliteta"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ismétlődő csatornák duplikátumok összevonás egyesítés szolgáltatók lejátszási listák tartalék minőség"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "saluran duplikat ganda gabungkan satukan penyedia daftar putar cadangan kualitas"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "canali duplicati doppi combina unisci fornitori playlist riserva qualità"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "重複 チャンネル まとめる 統合 結合 配信元 プロバイダー プレイリスト 予備 バックアップ 画質"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "중복 채널 합치기 병합 통합 제공업체 재생목록 백업 예비 화질"
+          }
+        },
+        "ms" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "saluran pendua gabung gabungkan penyedia senarai main sandaran kualiti"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "dupliserte kanaler duplikater slå sammen kombiner leverandører spillelister reserve kvalitet"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "dubbele zenders kanalen duplicaten samenvoegen combineren aanbieders afspeellijsten reserve kwaliteit"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "powielone zduplikowane kanały duplikaty łącz scal dostawcy listy odtwarzania zapasowy jakość"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "canais duplicados repetidos combinar mesclar unir provedores listas de reprodução reserva qualidade"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "canale duplicate combinare îmbinare unire furnizori liste de redare rezervă calitate"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "повторяющиеся каналы дубликаты объединить провайдеры плейлисты резервный качество"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "duplicitné kanály duplicity zlúčiť spojiť poskytovatelia playlisty zoznamy prehrávania záložný kvalita"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "podvojeni kanali dvojniki združi kombiniraj ponudniki seznami predvajanja rezerva kakovost"
+          }
+        },
+        "sr-Latn" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "duplirani kanali duplikati objedini spoji kombinuj pružaoci usluga plejliste liste za reprodukciju rezerva kvalitet"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "dubbla kanaler dubbletter slå ihop kombinera leverantörer spellistor reserv kvalitet"
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ช่องซ้ำ รวม ผสาน ผู้ให้บริการ เพลย์ลิสต์ สำรอง คุณภาพ"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "yinelenen kanallar tekrarlanan birleştir sağlayıcılar çalma listeleri yedek kalite"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "повторювані канали дублікати об’єднати постачальники плейлисти списки відтворення резервний якість"
+          }
+        },
+        "ur" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "دہرے چینلز نقلیں یکجا ملانا فراہم کنندگان پلے لسٹس بیک اپ معیار"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "kênh trùng lặp gộp hợp nhất kết hợp nhà cung cấp danh sách phát dự phòng chất lượng"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "重复频道 合并 去重 服务提供方 提供商 播放列表 备用 画质"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "重複頻道 合併 去除重複 服務提供者 供應商 播放清單 備用 畫質"
           }
         }
       }
