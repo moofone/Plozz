@@ -813,7 +813,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 }
                 return sameBuffer ? false : rowIDs != parent.rows
             }
-            let heldAnchor = rowsChanged && holdsAnchorOnReplacement ? currentViewport() : nil
+            // Rows replaced under focus (duplicates were combined, a source finished loading): the focused row stays where it is.
+            let heldFocus = rowsChanged ? glassFocused.flatMap { target in
+                focusedItem.flatMap { rowIndex(of: $0) }.flatMap { rowIDs.indices.contains($0) && rowIDs[$0] == target.rowID ? target : nil }
+            } : nil
+            let focusAnchor = heldFocus.flatMap { viewport(of: $0.rowID) }
+            let heldAnchor = rowsChanged ? (holdsAnchorOnReplacement ? currentViewport() : focusAnchor) : nil
             if rowsChanged {
                 cancelVerticalHold()
                 rowIDs = parent.rows
@@ -844,6 +849,13 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
             )
             if rowsChanged {
                 placeViewport(initial: parent.initialViewport, held: heldAnchor)
+                if let heldFocus, indices[heldFocus.rowID] != nil {
+                    // Reloading takes focus off the row; steer UIKit's own update back to it, then confirm once laid out.
+                    redirectTarget = heldFocus
+                    pendingFocus = heldFocus
+                    pendingRetries = 0
+                    schedulePendingFocusRetry()
+                }
                 guideOpenTraced("list.reloadData") { collectionView.reloadData() }
             } else if usesGlassRows, parent.glassInputs != nil, parent.glassInputs == glassCacheKey {
                 // Unchanged inputs: rows update from the observable data they read (`glassRowChanged`).
@@ -913,6 +925,12 @@ struct PrototypeNativeGuideList<Revision: Equatable, Stationary: View, Scrolling
                 return .init(row: rowIDs[placement.index], relativeOffset: placement.relativeOffset)
             }
             return anchor(atOffset: collectionView.contentOffset.y)
+        }
+
+        private func viewport(of row: LiveTVGuideRowID) -> PrototypeGuideListViewport? {
+            guard let index = indices[row],
+                  let frame = guideLayout.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame else { return nil }
+            return .init(row: row, relativeOffset: collectionView.contentOffset.y - frame.minY)
         }
 
         /// The row at the top edge of the viewport and the distance below that row's top, from layout geometry alone.

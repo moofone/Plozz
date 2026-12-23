@@ -31,6 +31,15 @@ final class LiveTVGuideAvailabilityTests: XCTestCase {
         XCTAssertEqual(LiveTVGuideAvailability.resolve(inputs(library: true, settled: false)), .available)
     }
 
+    func testARefreshKeepsTheLastAnswerUntilTheSourcesSettle() {
+        XCTAssertEqual(LiveTVGuideAvailability.none.updated(to: .unknown, hasChannels: true), .none)
+        XCTAssertEqual(LiveTVGuideAvailability.available.updated(to: .unknown, hasChannels: true), .available)
+        XCTAssertEqual(LiveTVGuideAvailability.none.updated(to: .available, hasChannels: true), .available)
+        XCTAssertEqual(LiveTVGuideAvailability.available.updated(to: .none, hasChannels: true), .none)
+        XCTAssertEqual(LiveTVGuideAvailability.none.updated(to: .unknown, hasChannels: false), .unknown,
+                       "With no channels left the guide explains why it is empty; the channel list would be blank")
+    }
+
     func testTheChannelListShowsWhenChosenOrWhenThereIsNoGuide() {
         XCTAssertEqual(LiveTVGuideDisplay.shown(preferred: .guide, hasNoGuide: false), .guide)
         XCTAssertEqual(LiveTVGuideDisplay.shown(preferred: .guide, hasNoGuide: true), .channelList)

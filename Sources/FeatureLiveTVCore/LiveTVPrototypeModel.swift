@@ -1137,6 +1137,11 @@ public final class LiveTVPrototypeModel {
         channelsByID[id] ?? logicalByChannelID[id]?.presentedChannel
     }
 
+    /// The channel the guide lists `id` as: itself, or the channel it was combined into.
+    public func listedChannelID(for id: String) -> String {
+        channelsByID[id] == nil ? logicalByChannelID[id]?.presentedChannel.id ?? id : id
+    }
+
     /// Returns the raw backing channel for `id`, including channels collapsed behind a higher-priority duplicate.
     public func backingChannel(id: String) -> LiveTVPrototypeChannel? {
         rawChannelsByID[id] ?? channelsByID[id]
@@ -1151,6 +1156,12 @@ public final class LiveTVPrototypeModel {
     public func backingChannels(for channelID: String) -> [LiveTVPrototypeChannel] {
         if let logical = logicalByChannelID[channelID] { return logical.backingChannels }
         return channelsByID[channelID].map { [$0] } ?? []
+    }
+
+    /// The channels whose listings the guide row `channelID` can show, itself first: a combined channel borrows from its sources.
+    public func listingChannelIDs(for channelID: String) -> [String] {
+        guard let logical = logicalByChannelID[channelID], logical.isCollapsed else { return [channelID] }
+        return [channelID] + logical.backingChannels.map(\.id).filter { $0 != channelID }
     }
 
     private nonisolated static func expandedFavoriteIDs(
@@ -1597,6 +1608,7 @@ public final class LiveTVPrototypeModel {
     }
 
     public func guideRow(for channelID: String, preferring section: LiveTVGuideSection? = nil) -> LiveTVGuideRowID? {
+        let channelID = listedChannelID(for: channelID)
         if let section, let entry = guideEntry(for: .init(channelID: channelID, section: section)) {
             return entry.id
         }

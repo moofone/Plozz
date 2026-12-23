@@ -18,10 +18,11 @@ struct PrototypeGuideWindowRequest: Equatable {
     init?(
         rows: [LiveTVGuideRowID], anchorIndex: Int?,
         from: Date, to: Date, sources: [LiveTVGuideSourceStatus],
-        enabledSourceIDs: Set<String>, mappings: [String: LiveTVGuideMappingOverride]
+        enabledSourceIDs: Set<String>, mappings: [String: LiveTVGuideMappingOverride],
+        feeds: (String) -> [String] = { [$0] }
     ) {
         let channels = PrototypeServerGuideRequest.nearbyChannelIDs(
-            rows: rows, anchorIndex: anchorIndex, limit: Self.rowLimit
+            rows: rows, anchorIndex: anchorIndex, limit: Self.rowLimit, feeds: feeds
         )
         let enabled = sources.filter { enabledSourceIDs.contains($0.id) }
         guard !channels.isEmpty, !enabled.isEmpty, from < to else { return nil }

@@ -572,12 +572,16 @@ struct PrototypeBrowser: View {
             }
             if selectedRowID.flatMap({ model.guideEntry(for: $0) }) == nil {
                 focusedProgram = nil
-                let replacement = selectedID.flatMap { model.guideRow(for: $0) } ?? rows.first?.id
+                // A channel combined into another one is followed there, on its logo if that is where focus was.
+                let section = selectedRowID?.section
+                let replacement = selectedID.flatMap { model.guideRow(for: $0, preferring: section) } ?? rows.first?.id
+                let wasOnPlate = if case .channel = lastFocused { true } else { false }
                 selectedRowID = replacement
                 selectedID = replacement?.channelID
                 scrollID = replacement
                 lastFocused = replacement.map {
-                    .defaultContent(in: model, row: $0, from: guideStart, hours: guideHours)
+                    wasOnPlate ? .channel($0.channelID, section: $0.section)
+                        : .defaultContent(in: model, row: $0, from: guideStart, hours: guideHours)
                 }
                 if hasFocus, !isRestoringFocus {
                     pendingFocus = lastFocused
@@ -659,7 +663,8 @@ struct PrototypeBrowser: View {
         let channelIDs = guideRequest.channels.map(\.id)
         let rest = PrototypeServerGuideRequest.remainingChannelIDs(
             rows: model.guideRowIDs, requested: channelIDs,
-            references: imports.serverChannelReferences, enabledSourceIDs: serverGuideSourceIDs)
+            references: imports.serverChannelReferences, enabledSourceIDs: serverGuideSourceIDs,
+            feeds: model.listingChannelIDs)
         for offset in stride(from: 0, to: rest.count, by: PrototypeServerGuideRequest.prefetchBatchSize) {
             let batch = Array(rest[offset..<min(rest.count, offset + PrototypeServerGuideRequest.prefetchBatchSize)])
             var start = guideRequest.from
@@ -921,7 +926,8 @@ struct PrototypeBrowser: View {
             from: dataRange.start, to: dataRange.end,
             catalogRefreshes: Dictionary(uniqueKeysWithValues: imports.serverSources.compactMap { source in
                 source.lastRefresh.map { (source.id, $0) }
-            })
+            }),
+            feeds: model.listingChannelIDs
         )
     }
 
@@ -951,7 +957,7 @@ struct PrototypeBrowser: View {
             anchorIndex: guideAnchorIndex(near: top),
             from: dataRange.start, to: dataRange.end,
             sources: imports.guideSources, enabledSourceIDs: imports.enabledSourceIDs,
-            mappings: imports.mappingOverrides
+            mappings: imports.mappingOverrides, feeds: model.listingChannelIDs
         )
     }
 
