@@ -409,6 +409,30 @@ final class LiveTVMultiProviderAggregationTests: XCTestCase {
         XCTAssertEqual(model.channels.count, 400)
     }
 
+    /// Focus on a channel that is combined into another one goes to that one, so each old ID must lead to a listed row.
+    func testACombinedChannelLeadsToTheRowItIsListedAs() async throws {
+        let lineup = largeLineup("FOCUS")
+        let model = LiveTVPrototypeModel(now: now, channels: lineup)
+        model.deduplicateChannels = true
+        XCTAssertEqual(model.guideRow(for: "a-7")?.channelID, "a-7")
+        XCTAssertEqual(model.guideRow(for: "b-7")?.channelID, "b-7")
+        await model.waitForDeduplication()
+
+        let listed = model.listedChannelID(for: "a-7")
+        XCTAssertEqual(model.listedChannelID(for: "b-7"), listed)
+        XCTAssertTrue(model.visibleChannels.contains { $0.id == listed })
+        XCTAssertEqual(model.guideRow(for: "a-7")?.channelID, listed)
+        XCTAssertEqual(model.guideRow(for: "b-7")?.channelID, listed)
+        XCTAssertEqual(model.listedChannelID(for: "missing"), "missing")
+        XCTAssertEqual(model.listingChannelIDs(for: listed).first, listed)
+        XCTAssertEqual(Set(model.listingChannelIDs(for: listed)), ["a-7", "b-7"])
+        XCTAssertEqual(model.listingChannelIDs(for: "missing"), ["missing"])
+        XCTAssertNil(model.guideRow(for: "missing"))
+
+        model.deduplicateChannels = false
+        XCTAssertEqual(model.guideRow(for: "b-7")?.channelID, "b-7")
+    }
+
     func testChangeDuringBackgroundMatchingIsMatchedAgain() async throws {
         let lineup = largeLineup("CHANGED")
         let model = LiveTVPrototypeModel(now: now, channels: lineup)

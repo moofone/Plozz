@@ -1575,6 +1575,22 @@ public struct LiveTVPrototypeView<PlayerContent: View>: View {
             if active { categorySidebarCollapsed = false }
             updatePreviewAvailability()
         }
+        #if os(tvOS)
+        .onChange(of: showsChannelList) { _, showsList in
+            // The sources finished loading while a channel was focused, and the guide and the channel list traded places:
+            // focus goes to the same channel in the other one.
+            guard guideHasFocus, !isSearching else { return }
+            if let row = selectedRowID.flatMap({ model.guideRow(for: $0.channelID, preferring: $0.section) }) {
+                selectedRowID = row
+                selectedChannelID = row.channelID
+            }
+            if showsList {
+                guidePlateRequest?.wrappedValue = .lastFocusedItem
+            } else {
+                preview.requestBrowsingFocus()
+            }
+        }
+        #endif
         .onChange(of: guideHasFocus) { _, focused in
             #if os(tvOS)
             if focused && !isSearching {

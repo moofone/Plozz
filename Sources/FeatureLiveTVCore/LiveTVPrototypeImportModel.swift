@@ -1365,8 +1365,9 @@ public final class LiveTVPrototypeImportModel {
         let activeGuides = guideSources.filter { enabledSourceIDs.contains($0.id) }.compactMap { cachedGuides[$0.id] }
         coverageStart = (activeGuides.compactMap(\.coverageStart) + nativePrograms.map(\.start)).min()
         coverageEnd = (activeGuides.compactMap(\.coverageEnd) + nativePrograms.map(\.end)).max()
-        let availability = resolveGuideAvailability(
-            guideChannelCount: matchedChannelCount, hasLibraryChannels: !generatedChannels.isEmpty)
+        let availability = guideAvailability.updated(
+            to: resolveGuideAvailability(guideChannelCount: matchedChannelCount, hasLibraryChannels: !generatedChannels.isEmpty),
+            hasChannels: !publishedChannels.isEmpty)
         if guideAvailability != availability { guideAvailability = availability }
         catalogRevision &+= 1
     }

@@ -45,4 +45,10 @@ public enum LiveTVGuideAvailability: Equatable, Sendable {
         if inputs.guideSourcesLoaded && inputs.guideChannelCount == 0 { return .none }
         return .available
     }
+
+    /// The answer to show once sources say `new`. Sources being read again say nothing yet, so the last answer stands while
+    /// there are channels to show; otherwise every refresh would swap the channel list for the guide and back.
+    public func updated(to new: LiveTVGuideAvailability, hasChannels: Bool) -> LiveTVGuideAvailability {
+        new == .unknown && hasChannels ? self : new
+    }
 }

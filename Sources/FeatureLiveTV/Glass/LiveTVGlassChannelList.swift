@@ -45,6 +45,9 @@ struct LiveTVGlassChannelList: View {
     @Environment(\.liveTVGlassLayout) private var glass
     @FocusState private var focused: String?
     @State private var remembered: String?
+    /// The card focus is being kept on while the lineup changes under it (`followLineup`).
+    @State private var following: String?
+    @State private var followTask: Task<Void, Never>?
     /// A hold's release is not also a Select (`holdsForPresentation`).
     @State private var holdConsumedSelect = false
 
@@ -66,21 +69,36 @@ struct LiveTVGlassChannelList: View {
                 let fit = max(1, Int((geometry.size.height - 2 * lift.height + gap) / (cardHeight + gap)))
                 let rows = min(fit, max(1, rowsNeeded))
                 let height = CGFloat(rows) * cardHeight + CGFloat(rows - 1) * gap + 2 * lift.height
-                ScrollView(.vertical) {
-                    LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: Metrics.columns),
-                        spacing: gap
-                    ) {
-                        ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
-                            card(channel, index: index)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: Metrics.columns),
+                            spacing: gap
+                        ) {
+                            ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
+                                card(channel, index: index)
+                            }
+                        }
+                        .scrollTargetLayout()
+                        .padding(.horizontal, lift.width)
+                        .padding(.vertical, lift.height)
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.viewAligned)
+                    .onChange(of: model.guideChannelsRevision) { _, _ in followLineup { proxy.scrollTo($0) } }
+                    .onChange(of: plateRequest?.wrappedValue) { _, request in
+                        guard request != nil else { return }
+                        plateRequest?.wrappedValue = nil
+                        let entry = LiveTVChannelListFocus.entry(
+                            remembered: remembered, selected: selection.untracked.channelID, channelIDs: channels.map(\.id))
+                        if remembered == nil, let entry {
+                            // The first entry can be a channel far down the list, whose card isn't built yet.
+                            keepFocus(on: entry) { proxy.scrollTo($0) }
+                        } else {
+                            focused = entry
                         }
                     }
-                    .scrollTargetLayout()
-                    .padding(.horizontal, lift.width)
-                    .padding(.vertical, lift.height)
                 }
-                .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.viewAligned)
                 .frame(width: right - left + 2 * lift.width, height: height)
                 // A tvOS scroll view draws past its bounds (for focus effects): the next row would show under the sheet.
                 .clipped()
@@ -97,19 +115,45 @@ struct LiveTVGlassChannelList: View {
             }
         }
         .focusSection()
+        .onDisappear { followTask?.cancel() }
         .onChange(of: focused) { _, id in
-            if hasFocus != (id != nil) { hasFocus = id != nil }
-            guard let id else { return }
-            remembered = id
-            selection.setChannel(id)
-            selection.setRow(LiveTVGuideRowID(channelID: id))
-            selection.setProgram(nil)
+            // Where UIKit puts focus while the lineup changes is not the viewer's choice.
+            if let following, id != following { return }
+            settleFocus(id)
         }
-        .onChange(of: plateRequest?.wrappedValue) { _, request in
-            guard request != nil else { return }
-            plateRequest?.wrappedValue = nil
-            focused = LiveTVChannelListFocus.entry(
-                remembered: remembered, selected: selection.untracked.channelID, channelIDs: channels.map(\.id))
+    }
+
+    private func settleFocus(_ id: String?) {
+        if hasFocus != (id != nil) { hasFocus = id != nil }
+        guard let id else { return }
+        remembered = id
+        selection.setChannel(id)
+        selection.setRow(LiveTVGuideRowID(channelID: id))
+        selection.setProgram(nil)
+    }
+
+    /// The lineup changed under a focused card (duplicates were combined, a source finished loading). The card may have moved,
+    /// or been combined into another one: keep focus on that channel instead of letting it fall to the first card or the menu row.
+    private func followLineup(scrollTo: @escaping (String) -> Void) {
+        guard hasFocus, let remembered else { return }
+        let target = model.listedChannelID(for: remembered)
+        guard channels.contains(where: { $0.id == target }) else { return }
+        keepFocus(on: target, scrollTo: scrollTo)
+    }
+
+    private func keepFocus(on target: String, scrollTo: @escaping (String) -> Void) {
+        followTask?.cancel()
+        following = target
+        followTask = Task { @MainActor in
+            for _ in 0..<10 {
+                scrollTo(target)
+                focused = target
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+                if focused == target { break }
+            }
+            following = nil
+            settleFocus(focused)
         }
     }
 

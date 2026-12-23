@@ -39,9 +39,10 @@ struct PrototypeServerGuideRequest: Equatable {
         enabledSourceIDs: Set<String>,
         from: Date,
         to: Date,
-        catalogRefreshes: [String: Date] = [:]
+        catalogRefreshes: [String: Date] = [:],
+        feeds: (String) -> [String] = { [$0] }
     ) {
-        let channels = Self.nearbyChannelIDs(rows: rows, anchorIndex: anchorIndex, limit: Self.rowLimit)
+        let channels = Self.nearbyChannelIDs(rows: rows, anchorIndex: anchorIndex, limit: Self.rowLimit, feeds: feeds)
             .compactMap { id -> Channel? in
                 guard let reference = references[id], enabledSourceIDs.contains(reference.sourceID) else { return nil }
                 return Channel(id: id, reference: reference, catalogRefresh: catalogRefreshes[reference.sourceID])
@@ -61,32 +62,33 @@ struct PrototypeServerGuideRequest: Equatable {
     /// before it is scrolled to.
     static func remainingChannelIDs(
         rows: [LiveTVGuideRowID], requested: [String],
-        references: [String: LiveTVServerChannelReference], enabledSourceIDs: Set<String>
+        references: [String: LiveTVServerChannelReference], enabledSourceIDs: Set<String>,
+        feeds: (String) -> [String] = { [$0] }
     ) -> [String] {
         let done = Set(requested)
         let center = requested.first.flatMap { first in rows.firstIndex { $0.channelID == first } } ?? 0
         var seen = done
         return rows.indices
             .sorted { abs($0 - center) == abs($1 - center) ? $0 < $1 : abs($0 - center) < abs($1 - center) }
-            .compactMap { index -> String? in
-                let id = rows[index].channelID
+            .flatMap { feeds(rows[$0].channelID) }
+            .compactMap { id -> String? in
                 guard let reference = references[id], enabledSourceIDs.contains(reference.sourceID),
                       seen.insert(id).inserted else { return nil }
                 return id
             }
     }
 
+    /// `feeds`: the channels a row's listings can come from. A combined channel shows whichever of its sources has listings,
+    /// so all of them are asked for.
     static func nearbyChannelIDs(
-        rows: [LiveTVGuideRowID], anchorIndex: Int?, limit: Int
+        rows: [LiveTVGuideRowID], anchorIndex: Int?, limit: Int, feeds: (String) -> [String] = { [$0] }
     ) -> [String] {
         guard !rows.isEmpty, limit > 0 else { return [] }
         let center = anchorIndex.flatMap { rows.indices.contains($0) ? $0 : nil } ?? 0
         let lower = max(0, min(center - 3, rows.count - limit))
         let upper = min(rows.count, lower + limit)
         var seen = Set<String>()
-        return rows[lower..<upper].compactMap { row in
-            seen.insert(row.channelID).inserted ? row.channelID : nil
-        }
+        return rows[lower..<upper].flatMap { feeds($0.channelID) }.filter { seen.insert($0).inserted }
     }
 }
 
