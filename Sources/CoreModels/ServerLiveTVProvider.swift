@@ -37,6 +37,9 @@ public protocol ServerLiveTVProviding: Sendable {
         from: Date,
         to: Date
     ) async throws -> [ServerLiveTVProgramme]?
+    /// Provider-local channel IDs whose saved guide schedule consists solely of explicit
+    /// discontinued-channel notices across every saved guide source (never touches the network).
+    func cachedDiscontinuedLiveTVChannelIDs(at now: Date) async throws -> Set<String>
     /// Searches already-saved local guide listings for `query` in `[from, to)`: programmes whose title or subtitle
     /// matches first, then those matching only in other metadata, at most `limit`. `channelIDs` narrows the
     /// provider-local channels; nil searches the whole saved lineup. Never makes a network request or opens a stream.
@@ -140,6 +143,7 @@ public extension ServerLiveTVProviding {
     var usesPerChannelLiveTVGuide: Bool { false }
     func cachedLiveTVCatalog() async throws -> ServerLiveTVCatalogSnapshot? { nil }
     func cachedLiveTVGuide(channelIDs: [String], from: Date, to: Date) async throws -> [ServerLiveTVProgramme]? { nil }
+    func cachedDiscontinuedLiveTVChannelIDs(at now: Date) async throws -> Set<String> { [] }
     func searchSavedLiveTVGuide(
         query: String, channelIDs: [String]?, from: Date, to: Date, limit: Int
     ) async throws -> [ServerLiveTVProgramme] { [] }

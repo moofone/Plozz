@@ -508,6 +508,59 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
         return result
     }
 
+    public func cachedDiscontinuedLiveTVChannelIDs(at now: Date) async throws -> Set<String> {
+        guard let guideIndex, let inputs = try await client.savedGuideInputs() else { return [] }
+        let lineup = inputs.lineup
+        guard !lineup.ordered.isEmpty else { return [] }
+        let trustsProviderGuideIDs = client.credential.mode == .xtream && client.credential.explicitGuideURLs.isEmpty
+        let sources: [(url: URL, trustsGuideIDs: Bool)] =
+            client.credential.extraGuideURLs.map { ($0, true) }
+            + inputs.providerURLs.map { ($0, trustsProviderGuideIDs) }
+        guard !sources.isEmpty else { return [] }
+        var candidates = Set<String>()
+        var perSourceDiscontinued: [URL: Set<String>] = [:]
+        for source in sources {
+            try Task.checkCancellation()
+            if let found = try? await guideIndex.cachedDiscontinuedChannelIDs(
+                url: source.url, channels: lineup.ordered, trustsGuideIDs: source.trustsGuideIDs
+            ) {
+                perSourceDiscontinued[source.url] = found
+                candidates.formUnion(found)
+            }
+        }
+        guard !candidates.isEmpty else { return [] }
+        // With a single saved guide, every candidate is already verified across that guide's full active window.
+        // With multiple saved guides, confirm no other guide supplies a real programme for any candidate.
+        var surviving = Set<String>()
+        if sources.count > 1 {
+            let window = DateInterval(start: now.addingTimeInterval(-3_600), duration: 48 * 3_600)
+            for source in sources {
+                let markedHere = perSourceDiscontinued[source.url] ?? []
+                let toCheck = candidates.subtracting(surviving).subtracting(markedHere)
+                    .compactMap { lineup.byID[$0] }
+                guard !toCheck.isEmpty else { continue }
+                for offset in stride(from: 0, to: toCheck.count, by: 2_000) {
+                    try Task.checkCancellation()
+                    let batch = Array(toCheck[offset..<min(toCheck.count, offset + 2_000)])
+                    if let programmes = try? await guideIndex.cachedProgrammes(
+                        url: source.url, channels: batch, from: window.start, to: window.end,
+                        trustsGuideIDs: source.trustsGuideIDs, catalogRevision: lineup.revision,
+                        pinnedCatalog: { lineup.ordered }
+                    ) {
+                        for programme in programmes where !LiveTVDiscontinuedChannel.isDiscontinuedProgramme(
+                            title: programme.title, description: programme.overview
+                        ) {
+                            surviving.insert(programme.channelID)
+                        }
+                    }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        guard try await client.isCurrentGuideLineup(lineup) else { return [] }
+        return candidates.subtracting(surviving)
+    }
+
     /// Reads listings for one saved snapshot. The public read and search each validate it once before returning; search
     /// does not rejoin the catalogue actor for every verification page while a cold catalogue refresh is running.
     private func cachedLiveTVGuide(

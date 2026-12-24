@@ -311,6 +311,38 @@ public actor LiveTVGuideIndex {
         return icons
     }
 
+    /// Returns row IDs whose matched station in this saved XMLTV index has only discontinued-channel
+    /// notices across its parsed schedule. Never starts a download or mutates state.
+    public func cachedDiscontinuedChannelIDs(
+        from url: URL, trustsGuideIDs: Bool,
+        lineup: @Sendable () throws -> [LiveTVPrototypeChannel]
+    ) async throws -> Set<String> {
+        let requestEpoch = epoch
+        try checkRequest(requestEpoch)
+        guard !requiresValidation || validated[url] == requestEpoch else { return [] }
+        let sourceID = Self.sourceID(url)
+        guard let state = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url),
+              state.isReusable(at: clock()),
+              let guide = try await cache.savedGuideStations(sourceID: sourceID, sourceURL: url),
+              !guide.discontinuedGuideChannelIDs.isEmpty else { return [] }
+        try checkRequest(requestEpoch)
+        let matcher = LiveTVGuideMatcher(provider: LiveTVGuideSource.provider(for: url))
+        let matches = matcher.match(
+            channels: try lineup(), guideChannels: guide.guideChannels, trustsGuideIDs: trustsGuideIDs
+        )
+        var ids = Set<String>()
+        for stationID in guide.discontinuedGuideChannelIDs {
+            for channel in matches[stationID] ?? [] {
+                ids.insert(channel.id)
+            }
+        }
+        try checkRequest(requestEpoch)
+        let current = try await cache.guideIndexState(sourceID: sourceID, sourceURL: url)
+        try checkRequest(requestEpoch)
+        guard current?.generation == state.generation, current?.isReusable(at: clock()) == true else { return [] }
+        return ids
+    }
+
     private func cachedPrograms(
         from url: URL, channels: [LiveTVPrototypeChannel], range: DateInterval,
         trustsGuideIDs: Bool, catalogRevision: String?, pinnedCatalog: PinnedCatalog?,
