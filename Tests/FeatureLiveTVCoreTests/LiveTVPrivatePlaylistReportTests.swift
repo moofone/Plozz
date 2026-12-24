@@ -38,7 +38,7 @@ final class LiveTVPrivatePlaylistReportTests: XCTestCase {
         let kept = Set(LiveTVLineupFilter.apply(.standard, to: channels).kept.map(\.id))
         let model = LiveTVPrototypeModel(channels: channels)
         let logos = networks.isEmpty ? [] : LiveTVLogoMatchEvaluator.evaluate(
-            rows: channels.map { .init(name: $0.name, groups: $0.categories, logoKey: nil, hasLogo: false, guideID: $0.guideID) },
+            rows: channels.map { .init(name: $0.name, groups: $0.categories, logoKey: nil, hasLogo: false, guideID: $0.guideID, country: $0.country) },
             inputs: .init(networks: networks)).results
         var labels = LiveTVChannelLabelParser(channels: channels)
         var classifier = LiveTVLineupClassifier()

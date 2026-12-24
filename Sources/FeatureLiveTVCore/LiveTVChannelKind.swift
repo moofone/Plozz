@@ -61,7 +61,7 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
 
     /// A section header (`IPTVChannelName.isSectionMarker`, rule C) against the row's own groups, or alone when it has none.
     public static func isSectionMarker(name: String, groups: [String]) -> Bool {
-        guard let first = name.first(where: { !$0.isWhitespace }), first == "#" || first == "*" else { return false }
+        guard IPTVChannelName.opensLikeSectionMarker(name) else { return false }
         if groups.isEmpty { return IPTVChannelName.isSectionMarker(name: name, groupTitle: nil) }
         return groups.contains { IPTVChannelName.isSectionMarker(name: name, groupTitle: $0) }
     }

@@ -923,7 +923,7 @@ public enum LiveTVChannelDeduplicator {
         if let lcs = lhs.callSign, let rcs = rhs.callSign, lcs != rcs,
            lcs.prefix(4) != rcs.prefix(4) || min(lcs.count, rcs.count) > 4 { return true }
         if !sameAffiliate(lhs, rhs), !lhs.places.isEmpty, !rhs.places.isEmpty, lhs.places != rhs.places { return true }
-        if let ls = lhs.stationStem, let rs = rhs.stationStem, ls != rs, !(spellsName(ls, of: lhs) && spellsName(rs, of: rhs)),
+        if let ls = lhs.stationStem, let rs = rhs.stationStem, ls != rs, !isSameStationMisspelled(ls, rs), !(spellsName(ls, of: lhs) && spellsName(rs, of: rhs)),
            !sameAffiliate(lhs, rhs),
            lhs.canonicalMergeKey == nil || lhs.canonicalMergeKey != rhs.canonicalMergeKey || identifyDifferentStations(lhs, rhs) {
             return true
@@ -1110,6 +1110,13 @@ public enum LiveTVChannelDeduplicator {
             return levenshteinDistance(lhs, rhs, limit: 1) <= 1
         }
         return false
+    }
+
+    /// `skysportspremierleague` and `skysportspremiereleague`: one letter added to a long station id is a slip, not another
+    /// station. The names still have to agree. Digits, short ids and a changed letter stay different stations.
+    private static func isSameStationMisspelled(_ lhs: String, _ rhs: String) -> Bool {
+        min(lhs.count, rhs.count) >= 12 && abs(lhs.count - rhs.count) == 1
+            && lhs.filter(\.isNumber) == rhs.filter(\.isNumber) && levenshteinDistance(lhs, rhs, limit: 1) == 1
     }
 
     private static func levenshteinDistance(_ lhs: String, _ rhs: String, limit: Int) -> Int {

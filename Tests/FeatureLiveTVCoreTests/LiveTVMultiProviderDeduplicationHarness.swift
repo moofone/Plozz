@@ -312,6 +312,7 @@ enum LiveTVDedupSpec {
             }
         }
 
+        parsedChannels = LiveTVCountryConvention.normalizing(parsedChannels)
         if let lineup {
             let filtered = LiveTVLineupFilter.apply(lineup, to: parsedChannels)
             let keptIDs = Set(filtered.kept.map(\.id))

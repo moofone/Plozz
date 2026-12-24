@@ -56,7 +56,7 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
     public let logoURL: URL?
     public let streamURL: URL?
     public let logoNeedsDarkBackground: Bool
-    public let guideID: String?
+    public private(set) var guideID: String?
     public private(set) var guideName: String?
 
     fileprivate func applyingName(_ replacement: String?) -> Self {
@@ -66,10 +66,23 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
         copy.guideName = replacement
         return copy
     }
+    func droppingGuideID() -> Self {
+        var copy = self
+        copy.guideID = nil
+        return copy
+    }
+
+    /// The channel under the name and country its playlist's own convention gives it (`LiveTVCountryConvention`).
+    func labelled(_ reading: LiveTVCountryConvention.Reading) -> Self {
+        var copy = self
+        copy.name = reading.name
+        copy.country = reading.country
+        return copy
+    }
     public let httpHeaders: [String: String]
     public let playlistSourceID: String?
     public let language: String?
-    public let country: String?
+    public private(set) var country: String?
     public let groups: [String]?
     public let plozzChannelMood: LibraryChannelArtworkMood?
     public let replayAvailability: LiveTVReplayAvailability?
@@ -106,7 +119,7 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
     /// lineup but never enter the catalog: not the guide, counts, search, multiview, favourites
     /// or logo matching. Nothing else is parsed from the name.
     public var isSectionMarker: Bool {
-        guard source == .iptv, let opening = name.first(where: { !$0.isWhitespace }), opening == "#" || opening == "*" else { return false }
+        guard source == .iptv, IPTVChannelName.opensLikeSectionMarker(name) else { return false }
         return categories.contains { IPTVChannelName.isSectionMarker(name: name, groupTitle: $0) }
     }
     public var languages: [String] { Self.metadataValues(language) }

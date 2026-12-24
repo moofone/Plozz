@@ -172,6 +172,8 @@ public struct M3UPlaylistParser: Sendable {
         private var headerCatchupCorrection: String?
         private var entryCount = 0
         private var skippedEntryCount = 0
+        /// Films and episodes a live list leaves out: neither channels nor counted against the entry limit.
+        private var onDemandCount = 0
         private var fallbackNumber = 0
         private var importedIndexes: [String: Int] = [:]
         private var declaredGuideURLs: [URL] = []
@@ -225,9 +227,9 @@ public struct M3UPlaylistParser: Sendable {
             if lineByteCount > 0 { try consumeBufferedLine() }
             if isHLS { throw LiveTVSourceImportError.streamManifest }
             if pending != nil { skippedEntryCount += 1; pending = nil }
-            guard hasPlaylistStart else { throw LiveTVSourceImportError.emptyPlaylist }
+            guard hasPlaylistStart, onDemandCount == 0 || !channels.isEmpty else { throw LiveTVSourceImportError.emptyPlaylist }
             return M3UPlaylistImport(
-                channels: channels, entryCount: entryCount, skippedEntryCount: skippedEntryCount,
+                channels: channels, entryCount: entryCount - onDemandCount, skippedEntryCount: skippedEntryCount,
                 declaredGuideURLs: declaredGuideURLs, originURL: parser.baseURL
             )
         }
@@ -365,6 +367,11 @@ public struct M3UPlaylistParser: Sendable {
                     entry.headers[header.name] = header.value
                 }
             }
+            if !indexesCatalog, M3UPlaylistParser.isOnDemand(
+                attributes: entry.attributes, url: streamURL, duration: entry.duration) {
+                onDemandCount += 1
+                return
+            }
             fallbackNumber += 1
             let tvgID = parser.clean(entry.attributes["tvg-id"])
             let logoURL = !parser.readsLogos ? nil : (parser.clean(entry.attributes["tvg-logo"]) ?? parser.clean(entry.attributes["logo"]))
@@ -428,10 +435,26 @@ public struct M3UPlaylistParser: Sendable {
 
         private mutating func countEntry() throws {
             entryCount += 1
-            guard indexesCatalog || entryCount <= M3UPlaylistParser.maximumEntries else {
+            guard indexesCatalog || entryCount - onDemandCount <= M3UPlaylistParser.maximumEntries else {
                 throw parser.limitExceeded(.entries, observed: entryCount, maximum: M3UPlaylistParser.maximumEntries)
             }
         }
+    }
+
+    private static let fileContainers: Set<String> = ["mkv", "mp4", "avi", "m4v", "mov", "wmv", "mpg", "mpeg", "flv", "webm"]
+
+    /// Whether an entry is a film or episode. What the list states wins; a stored file counts only with a running time, since a
+    /// channel can loop a file.
+    static func isOnDemand(attributes: [String: String], url: URL, duration: TimeInterval?) -> Bool {
+        switch (attributes["tvg-type"] ?? attributes["type"] ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+        case "live", "channel", "radio": return false
+        case "movie", "movies", "vod", "series", "episode": return true
+        default: break
+        }
+        let path = url.path.lowercased()
+        if path.contains("/live/") { return false }
+        if path.contains("/movie/") || path.contains("/series/") { return true }
+        return (duration ?? 0) > 0 && fileContainers.contains(url.pathExtension.lowercased())
     }
 
     private func limitExceeded(

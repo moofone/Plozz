@@ -9,25 +9,37 @@ public enum IPTVChannelName {
     /// contained by the group label after its `CC|` prefix, so "## UK|BBC One H D ##" stays a channel.
     public static func isSectionMarker(name: String, groupTitle: String?) -> Bool {
         // Nearly every channel fails here, so the name is not rebuilt for it (this runs for every channel of a 43,000-channel lineup).
-        guard let opening = name.first(where: { !$0.isWhitespace }), opening == "#" || opening == "*" else { return false }
+        guard opensLikeSectionMarker(name) else { return false }
         let value = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard let marker = value.first, marker == "#" || marker == "*" else { return false }
+        guard let marker = value.first else { return false }
         let leading = value.prefix { $0 == marker }.count
         let trailing = value.reversed().prefix { $0 == marker }.count
-        guard leading >= 2, trailing >= 2, leading + trailing < value.count else { return false }
+        // A drawn symbol (`▬ ALBANIA ▬`) decorates by itself; punctuation has to repeat.
+        let minimum = marker.isASCII ? 2 : 1
+        guard leading >= minimum, trailing >= minimum, leading + trailing < value.count else { return false }
         let inner = value.dropFirst(leading).dropLast(trailing).trimmingCharacters(in: .whitespaces)
         guard inner.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
         // A slot named for an event is a channel (it belongs to the Events path), however it is decorated.
         guard !looksLikeEvent(inner) else { return false }
         if leading >= 3, trailing >= 3 { return true }
-        guard leading == 2, trailing == 2, let groupTitle else { return false }
-        let label = groupTitle.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).last.map(String.init) ?? groupTitle
+        guard leading == trailing, let groupTitle else { return false }
+        let label = groupTitle.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "|" || $0 == ":" }).last.map(String.init) ?? groupTitle
         let group = normalizedForMarker(label), text = normalizedForMarker(inner)
         if !group.isEmpty && !text.isEmpty && (text.contains(group) || group.contains(text)) { return true }
         // "## DISNEY+ ORIGINAL RAW ##" under "US| DISNEY+ NETWORK RAW": it opens with the group's own first word, a label for the run.
         let firstWord = { (text: String) in text.split(separator: " ").first.map { normalizedForMarker(String($0)) } ?? "" }
         let innerFirst = firstWord(inner), groupFirst = firstWord(label)
         return innerFirst.count >= 4 && innerFirst == groupFirst
+    }
+
+    /// Whether a name starts with decoration rather than text: any symbol or rule a list draws its titles with, not only `#` and `*`.
+    public static func opensLikeSectionMarker(_ name: String) -> Bool {
+        guard let opening = name.unicodeScalars.first(where: { !$0.properties.isWhitespace }) else { return false }
+        if opening.isASCII { return "#*=-_~+".unicodeScalars.contains(opening) }
+        return switch opening.properties.generalCategory {
+        case .otherSymbol, .mathSymbol, .dashPunctuation, .otherPunctuation: true
+        default: false
+        }
     }
 
     /// ` vs `, ` @ ` or ` at ` between two words; a clock time; a date stamp; the placeholder text.

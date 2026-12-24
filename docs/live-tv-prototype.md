@@ -1619,6 +1619,18 @@ is no prior in-memory history to migrate on the first updated launch.
   than a retained raw response, full decoded string and split-line array.
   Legacy source imports accept up to 100,000 entries and 128 MiB, with a 64 KiB
   line bound. New IPTV account imports use the disk-backed path described above.
+  Films and episodes in a legacy source are not channels: they are left out and
+  do not count toward the entry limit. The list's own type wins, then a
+  `/live/`, `/movie/` or `/series/` path; a stored file needs a running time.
+  A list's layout is learned from the whole list, never from a provider name.
+  `LiveTVCountryConvention` reads a country written before or after the name, in
+  brackets, as a flag, a two or three letter code or a full name, and trusts a
+  position only when groups, stated countries or guide IDs agree. US states are
+  not read as countries where the list says otherwise. `LiveTVGuideIDTrust`
+  drops a guide ID written on several unrelated channels from the channels it
+  does not name. Playlists and IPTV accounts share this step; channel IDs, and
+  so favourites, do not change. An IPTV account's own guide lookup still uses
+  the names and guide IDs the provider sent.
   An exact 100,000-entry network fixture exceeds the previous 20 MiB ceiling
   without truncation. Parsed response caching has a separate 64 MiB budget;
   guide bodies retain their existing limits and cannot reuse playlist validators.
