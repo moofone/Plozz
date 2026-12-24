@@ -63,6 +63,10 @@ public protocol IPTVGuideIndexLoading: Sendable {
     func cachedGuideIcons(
         url: URL, channels: [ServerLiveTVChannel], trustsGuideIDs: Bool
     ) async throws -> [String: URL]
+    /// Row IDs whose matched station in the saved index carries only discontinued-channel notices.
+    func cachedDiscontinuedChannelIDs(
+        url: URL, channels: [IPTVProvider.IPTVGuideChannel], trustsGuideIDs: Bool
+    ) async throws -> Set<String>
     /// The profile's automatic update interval; nil when automatic updates are off.
     var updateInterval: TimeInterval? { get }
     func invalidate() async
@@ -108,6 +112,10 @@ public extension IPTVGuideIndexLoading {
     func cachedGuideIcons(
         url: URL, channels: [ServerLiveTVChannel], trustsGuideIDs: Bool
     ) async throws -> [String: URL] { [:] }
+
+    func cachedDiscontinuedChannelIDs(
+        url: URL, channels: [IPTVProvider.IPTVGuideChannel], trustsGuideIDs: Bool
+    ) async throws -> Set<String> { [] }
 
     func searchProgrammes(
         url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,

@@ -19,6 +19,9 @@ public struct LiveTVGuideImport: Codable, Sendable {
     public let guideChannels: [String: [String]]
     /// First valid `<channel><icon>` per guide channel ID.
     public let guideIcons: [String: URL]
+    /// Guide station IDs whose listings in the parsed window consist exclusively of explicit
+    /// discontinued-channel notices (at least one notice, zero active programmes).
+    public let discontinuedGuideChannelIDs: Set<String>
 
     public init(
         programs: [LiveTVPrototypeProgram],
@@ -30,7 +33,8 @@ public struct LiveTVGuideImport: Codable, Sendable {
         matches: [String: LiveTVGuideMatch] = [:],
         guideChannels: [String: [String]] = [:],
         sourceProgramCount: Int? = nil,
-        guideIcons: [String: URL] = [:]
+        guideIcons: [String: URL] = [:],
+        discontinuedGuideChannelIDs: Set<String> = []
     ) {
         self.programs = programs
         self.matchedChannelCount = matchedChannelCount
@@ -42,9 +46,10 @@ public struct LiveTVGuideImport: Codable, Sendable {
         self.guideChannels = guideChannels
         self.sourceProgramCount = sourceProgramCount
         self.guideIcons = guideIcons
+        self.discontinuedGuideChannelIDs = discontinuedGuideChannelIDs
     }
 
-    /// Caches written before channel icons existed have no `guideIcons` key.
+    /// Caches written before channel icons or discontinued-station tracking existed omit those keys.
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         programs = try values.decode([LiveTVPrototypeProgram].self, forKey: .programs)
@@ -57,11 +62,12 @@ public struct LiveTVGuideImport: Codable, Sendable {
         matches = try values.decode([String: LiveTVGuideMatch].self, forKey: .matches)
         guideChannels = try values.decode([String: [String]].self, forKey: .guideChannels)
         guideIcons = try values.decodeIfPresent([String: URL].self, forKey: .guideIcons) ?? [:]
+        discontinuedGuideChannelIDs = try values.decodeIfPresent(Set<String>.self, forKey: .discontinuedGuideChannelIDs) ?? []
     }
 }
 
 public struct LiveTVXMLTVParser: Sendable {
-    static let cacheVersion = 4
+    static let cacheVersion = 5
     public static let maximumCompressedBytes = XMLTVResourceLimits.compressedBytes
     public static let maximumExpandedBytes = XMLTVResourceLimits.expandedBytes
     public static let maximumGuideChannels = 100_000
@@ -409,6 +415,8 @@ private final class XMLTVDelegate: NSObject, XMLParserDelegate {
     private(set) var coverageStart: Date?
     private(set) var coverageEnd: Date?
     private var skippedProgrammes: [SkippedProgrammeReason: Int] = [:]
+    private var discontinuedCandidateGuideIDs = Set<String>()
+    private var activeGuideIDs = Set<String>()
 
     func logSummary(
         requestedChannels: Int, matchedStations: Int, result: LiveTVGuideImport, indexGuideStations: Bool
@@ -520,7 +528,8 @@ private final class XMLTVDelegate: NSObject, XMLParserDelegate {
             matches: assignments,
             guideChannels: guideChannels,
             sourceProgramCount: sourceProgramCount,
-            guideIcons: guideIcons
+            guideIcons: guideIcons,
+            discontinuedGuideChannelIDs: discontinuedCandidateGuideIDs.subtracting(activeGuideIDs)
         )
     }
 
@@ -979,6 +988,16 @@ private final class XMLTVDelegate: NSObject, XMLParserDelegate {
     private func emitProgramme(_ program: PendingProgram, parser: XMLParser) {
         guard let lowerBound, let upperBound, program.start < upperBound, program.end > lowerBound else { return }
         coverageEnd = max(coverageEnd ?? program.end, program.end)
+        if !activeGuideIDs.contains(program.guideChannelID) {
+            if LiveTVDiscontinuedChannel.isDiscontinuedProgramme(
+                title: program.title, description: program.details.description
+            ) {
+                discontinuedCandidateGuideIDs.insert(program.guideChannelID)
+            } else {
+                activeGuideIDs.insert(program.guideChannelID)
+                discontinuedCandidateGuideIDs.remove(program.guideChannelID)
+            }
+        }
         if sink == nil {
             retainedTextBytes += program.textBytes
         }
