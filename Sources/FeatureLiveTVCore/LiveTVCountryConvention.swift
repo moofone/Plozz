@@ -1,5 +1,6 @@
 import CoreModels
 import Foundation
+import os
 
 /// Where one playlist writes a channel's country, learned from the whole list.
 ///
@@ -14,23 +15,35 @@ struct LiveTVCountryConvention {
         case trailingBracket, trailingSeparated, trailingBare
     }
 
-    struct Row {
+    struct Row: Sendable {
         var name: String
         var groups: [String]
         var country: String?
         var guideID: String?
     }
 
-    struct Reading: Equatable {
+    struct Reading: Equatable, Sendable {
         var name: String
         var country: String
     }
 
-    private struct Candidate {
+    private struct Candidate: Sendable {
         var position: Position
         var token: String
         var country: String
         var name: String
+    }
+
+    /// All a row says by itself, before the list decides what to trust.
+    private struct Facts: Sendable {
+        var isTitle = false
+        var candidates: [Candidate] = []
+        var listed: Set<String> = []
+        var evidence: Set<String> = []
+        /// `DALLAS TX`: ends in a state that is no country.
+        var endsInState = false
+        /// Whether the group title alone may name the country; prefixed groups are read where they always were.
+        var groupMayDecide = false
     }
 
     private struct Tally {
@@ -45,27 +58,23 @@ struct LiveTVCountryConvention {
     private static let minimumShare = 0.25
     private static let minimumAgreement = 0.7
 
-    private(set) var learned: Set<Position> = []
-    private var countriesByGroup: [String: Set<String>] = [:]
-    private var qualityWords: [String: Bool] = [:]
+    private var learned: Set<Position> = []
 
-    init(rows: some Sequence<Row>) {
+    private init(_ facts: [Facts]) {
         var tallies: [Position: Tally] = [:]
         var total = 0
-        for row in rows {
+        for row in facts where !row.isTitle {
             total += 1
-            let evidence = evidence(for: row)
-            for candidate in candidates(in: row.name) {
+            for candidate in row.candidates {
                 var tally = tallies[candidate.position, default: Tally()]
                 tally.rows += 1
                 if Self.stateCodes.contains(candidate.token) { tally.stateCodes += 1 }
-                if !evidence.isEmpty {
-                    if evidence.contains(candidate.country) { tally.agreeing += 1 } else { tally.disagreeing += 1 }
+                if !row.evidence.isEmpty {
+                    if row.evidence.contains(candidate.country) { tally.agreeing += 1 } else { tally.disagreeing += 1 }
                 }
                 tallies[candidate.position] = tally
             }
-            // `DALLAS TX`: a state that is no country shows what the list's endings are.
-            if let ending = lastWord(of: row.name), Self.stateCodes.contains(ending), Self.country(of: ending) == nil {
+            if row.endsInState {
                 tallies[.trailingBare, default: Tally()].otherStateCodes += 1
                 tallies[.trailingBracket, default: Tally()].otherStateCodes += 1
             }
@@ -82,48 +91,125 @@ struct LiveTVCountryConvention {
     }
 
     /// The row's name without its country label, and that country; `nil` when nothing supports reading one.
-    mutating func read(_ row: Row) -> Reading? {
-        let listed = listedCountries(for: row)
-        let evidence = listed.isEmpty ? evidence(for: row) : listed
+    private func reading(of name: String, _ facts: Facts) -> Reading? {
+        guard !facts.isTitle else { return nil }
         var fallback: Reading?
-        for candidate in candidates(in: row.name) {
-            let supported = evidence.contains(candidate.country)
+        for candidate in facts.candidates {
+            let supported = facts.evidence.contains(candidate.country)
             // `CBS ATLANTA GA` in a US group is Georgia, whatever the list does elsewhere.
-            if Self.stateCodes.contains(candidate.token), !listed.isEmpty, !supported { continue }
+            if Self.stateCodes.contains(candidate.token), !facts.listed.isEmpty, !supported { continue }
             if learned.contains(candidate.position) { return Reading(name: candidate.name, country: candidate.country) }
             if supported, candidate.position != .leadingBare, candidate.position != .trailingBare, fallback == nil {
                 fallback = Reading(name: candidate.name, country: candidate.country)
             }
         }
         if let fallback { return fallback }
-        // The title alone says it (`Live: Norway`). Prefixed groups are read where they always were.
-        guard row.country?.isEmpty != false, listed.count == 1, let country = listed.first,
-              !row.groups.contains(where: Self.opensWithUnderstoodPrefix) else { return nil }
-        return Reading(name: row.name, country: country)
+        // The title alone says it (`Live: Norway`).
+        guard facts.groupMayDecide, let country = facts.listed.first else { return nil }
+        return Reading(name: name, country: country)
+    }
+
+    /// What each row says, in input order. Rows are independent, so a long list is read in chunks side by side.
+    private static func facts(of rows: [Row]) -> [Facts] {
+        let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, rows.count / 4_096)
+        guard workers > 1 else {
+            var reader = Reader()
+            return rows.map { reader.facts(of: $0) }
+        }
+        let chunks = OSAllocatedUnfairLock(initialState: [[Facts]](repeating: [], count: workers))
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            var reader = Reader()
+            let read = rows[(rows.count * worker / workers)..<(rows.count * (worker + 1) / workers)].map { reader.facts(of: $0) }
+            chunks.withLock { $0[worker] = read }
+        }
+        return chunks.withLock { $0.flatMap(\.self) }
     }
 
     // MARK: Evidence
 
-    private mutating func evidence(for row: Row) -> Set<String> {
-        let listed = listedCountries(for: row)
-        guard listed.isEmpty, let suffix = Self.guideCountry(row.guideID) else { return listed }
-        return [suffix]
-    }
+    /// Reads rows one by one, remembering the groups and words lists repeat thousands of times.
+    private struct Reader {
+        private var countriesByGroup: [String: Set<String>] = [:]
+        private var prefixedGroups: [String: Bool] = [:]
+        private var qualityWords: [Substring: Bool] = [:]
+        private var understoodTokens: [Substring: Bool] = [:]
 
-    /// The countries the provider states or groups the row under. A guide id's suffix is weaker: lists reuse one id across countries.
-    private mutating func listedCountries(for row: Row) -> Set<String> {
-        if let stated = row.country, !stated.isEmpty {
-            let codes = LiveTVPrototypeChannel.metadataValues(stated).compactMap { Self.country(of: $0.uppercased()) }
-            if !codes.isEmpty { return Set(codes) }
+        mutating func facts(of row: Row) -> Facts {
+            // A section title (`▬ Norway [NO] ▬`) keeps the drawing it is recognised by.
+            if IPTVChannelName.opensLikeSectionMarker(row.name),
+               row.groups.contains(where: { IPTVChannelName.isSectionMarker(name: row.name, groupTitle: $0) }) {
+                return Facts(isTitle: true)
+            }
+            var facts = Facts()
+            facts.listed = listedCountries(for: row)
+            facts.evidence = facts.listed.isEmpty
+                ? LiveTVCountryConvention.guideCountry(row.guideID).map { [$0] } ?? [] : facts.listed
+            let text = LiveTVCountryConvention.spellingFlags(row.name).trimmingCharacters(in: .whitespaces)
+            let (body, quality) = settingAsideQuality(text)
+            if let ending = LiveTVCountryConvention.lastCode(of: body) {
+                facts.endsInState = LiveTVCountryConvention.stateCodes.contains(ending)
+                    && LiveTVCountryConvention.country(of: ending) == nil
+            }
+            // `UK: ITV 3` is the form every later stage reads already, whatever else the name ends in.
+            if !opensWithUnderstoodPrefix(text) {
+                facts.candidates = LiveTVCountryConvention.candidates(in: text, body: body, quality: quality)
+            }
+            if row.country?.isEmpty != false, facts.listed.count == 1 {
+                facts.groupMayDecide = !row.groups.contains { isPrefixedGroup($0) }
+            }
+            return facts
         }
-        var found: Set<String> = []
-        for group in row.groups {
-            if let known = countriesByGroup[group] { found.formUnion(known); continue }
-            let named = Self.countriesNamed(in: group)
-            countriesByGroup[group] = named
-            found.formUnion(named)
+
+        /// The countries the provider states or groups the row under. A guide id's suffix is weaker: lists reuse one id across countries.
+        private mutating func listedCountries(for row: Row) -> Set<String> {
+            if let stated = row.country, !stated.isEmpty {
+                let codes = LiveTVPrototypeChannel.metadataValues(stated).compactMap { LiveTVCountryConvention.country(of: $0.uppercased()) }
+                if !codes.isEmpty { return Set(codes) }
+            }
+            var found: Set<String> = []
+            for group in row.groups {
+                if let known = countriesByGroup[group] { found.formUnion(known); continue }
+                let named = LiveTVCountryConvention.countriesNamed(in: group)
+                countriesByGroup[group] = named
+                found.formUnion(named)
+            }
+            return found
         }
-        return found
+
+        private mutating func isPrefixedGroup(_ group: String) -> Bool {
+            if let known = prefixedGroups[group] { return known }
+            let value = opensWithUnderstoodPrefix(group)
+            prefixedGroups[group] = value
+            return value
+        }
+
+        private mutating func opensWithUnderstoodPrefix(_ text: String) -> Bool {
+            guard let end = text.prefix(14).firstIndex(where: { $0 == ":" || $0 == "|" }), end != text.startIndex,
+                  let token = text[..<end].split(separator: " ", maxSplits: 1).first else { return false }
+            if let known = understoodTokens[token] { return known }
+            let value = LiveTVCountryConvention.isUnderstood(String(token))
+            understoodTokens[token] = value
+            return value
+        }
+
+        /// `ITV 3 UK HD` and `ITV 3 HD UK` say the same, so quality words are set aside while the end is read.
+        private mutating func settingAsideQuality(_ text: String) -> (body: Substring, quality: Substring) {
+            var end = text.endIndex
+            while let space = text[..<end].lastIndex(where: \.isWhitespace), isQuality(text[text.index(after: space)..<end]) {
+                let before = LiveTVCountryConvention.trimmedEnd(text[..<space])
+                if before.isEmpty { break }
+                end = before.endIndex
+            }
+            return (text[..<end], LiveTVCountryConvention.trimmedStart(text[end...]))
+        }
+
+        private mutating func isQuality(_ word: Substring) -> Bool {
+            guard word.utf8.count <= 24 else { return false }
+            if let known = qualityWords[word] { return known }
+            let value = IPTVChannelName.split("X " + word).name == "X"
+            qualityWords[word] = value
+            return value
+        }
     }
 
     /// Every country a group title names: `Live: USA & Canada` is both, `UK| SPORTS` is one, `African Countries` none.
@@ -203,26 +289,16 @@ struct LiveTVCountryConvention {
             && !"[](){}<>«»【】".contains(character)
     }
 
-    private mutating func candidates(in raw: String) -> [Candidate] {
-        let text = Self.spellingFlags(raw).trimmingCharacters(in: .whitespaces)
-        // `UK: ITV 3` is the form every later stage reads already, whatever else the name ends in.
-        if Self.opensWithUnderstoodPrefix(text) { return [] }
+    private static func candidates(in text: String, body: Substring, quality: Substring) -> [Candidate] {
         var found: [Candidate] = []
-        if let (position, token, rest) = Self.leading(text), let country = Self.country(of: token), Self.isName(rest) {
+        if let (position, token, rest) = leading(text), let country = country(of: token), isName(rest) {
             found.append(Candidate(position: position, token: token, country: country, name: rest))
         }
-        // `ITV 3 UK HD` and `ITV 3 HD UK` say the same, so quality words are set aside while the end is read.
-        let (body, quality) = settingAsideQuality(text)
-        if let (position, token, rest) = Self.trailing(body), let country = Self.country(of: token), Self.isName(rest) {
-            let name = quality.isEmpty ? rest : rest + " " + quality
+        if let (position, token, rest) = trailing(body), let country = country(of: token), isName(rest) {
+            let name = (quality.isEmpty ? rest : rest + " " + quality).split(whereSeparator: \.isWhitespace).joined(separator: " ")
             found.append(Candidate(position: position, token: token, country: country, name: name))
         }
         return found
-    }
-
-    private static func opensWithUnderstoodPrefix(_ text: String) -> Bool {
-        guard let end = text.prefix(14).firstIndex(where: { $0 == ":" || $0 == "|" }), end != text.startIndex else { return false }
-        return text[..<end].split(separator: " ").first.map { isUnderstood(String($0)) } == true
     }
 
     private static func isUnderstood(_ token: String) -> Bool {
@@ -252,7 +328,7 @@ struct LiveTVCountryConvention {
         return (.leadingBare, word, trimmed(text[space...]))
     }
 
-    private static func trailing(_ text: String) -> (Position, String, String)? {
+    private static func trailing(_ text: Substring) -> (Position, String, String)? {
         guard let last = text.last else { return nil }
         if let opener = closers.first(where: { $0.value == last })?.key {
             let inner = text.dropLast()
@@ -269,27 +345,22 @@ struct LiveTVCountryConvention {
         return (.trailingBare, word, trimmed(text[..<space]))
     }
 
-    private mutating func settingAsideQuality(_ text: String) -> (body: String, quality: String) {
-        var words = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        var quality: [String] = []
-        while words.count > 1, let last = words.last, isQuality(last) {
-            quality.insert(last, at: 0)
-            words.removeLast()
+    /// The last run of letters and digits when it is written like a code.
+    private static func lastCode(of text: Substring) -> String? {
+        var end = text.endIndex
+        while end > text.startIndex, !isWordCharacter(text[text.index(before: end)]) { end = text.index(before: end) }
+        var start = end
+        while start > text.startIndex, isWordCharacter(text[text.index(before: start)]) {
+            start = text.index(before: start)
+            if text.utf8.distance(from: start, to: end) > 3 { return nil }
         }
-        return (words.joined(separator: " "), quality.joined(separator: " "))
+        let word = String(text[start..<end])
+        return isCode(word) ? word : nil
     }
 
-    private mutating func isQuality(_ word: String) -> Bool {
-        guard word.utf8.count <= 24 else { return false }
-        if let known = qualityWords[word] { return known }
-        let value = IPTVChannelName.split("X " + word).name == "X"
-        qualityWords[word] = value
-        return value
-    }
+    private static func isWordCharacter(_ character: Character) -> Bool { character.isLetter || character.isNumber }
 
-    private mutating func lastWord(of name: String) -> String? {
-        settingAsideQuality(name).body.split { !$0.isLetter && !$0.isNumber }.last.map(String.init)
-    }
+    private static func trimmedStart(_ text: Substring) -> Substring { text.drop(while: \.isWhitespace) }
 
     private static func trimmed(_ text: Substring) -> String {
         let start = text.drop { $0.isWhitespace || isSeparator($0) }
@@ -377,16 +448,16 @@ extension LiveTVCountryConvention {
     /// `rows` with each country label moved from the name to the country field, and guide ids the list uses as filler dropped
     /// (`LiveTVGuideIDTrust`). Channel ids and groups are untouched.
     static func normalizing<Labelled: LiveTVCountryLabelled>(_ rows: [Labelled]) -> [Labelled] {
-        let trust = LiveTVGuideIDTrust(rows: rows.lazy.map(\.countryRow))
-        let rows = rows.map { trust.isFiller($0.countryRow) ? $0.droppingGuideID() : $0 }
-        // A section title (`▬ Norway [NO] ▬`) keeps the drawing it is recognised by.
-        let isTitle = { (row: Row) in
-            row.groups.contains { IPTVChannelName.isSectionMarker(name: row.name, groupTitle: $0) }
-        }
-        var convention = LiveTVCountryConvention(rows: rows.lazy.map(\.countryRow).filter { !isTitle($0) })
-        return rows.map { row in
-            let value = row.countryRow
-            return isTitle(value) ? row : convention.read(value).map(row.labelled) ?? row
+        let values = rows.map(\.countryRow)
+        let trust = LiveTVGuideIDTrust(rows: values)
+        var trusted = values
+        for index in trusted.indices where trust.isFiller(trusted[index]) { trusted[index].guideID = nil }
+        let facts = facts(of: trusted)
+        let convention = LiveTVCountryConvention(facts)
+        return rows.indices.map { index in
+            var row = rows[index]
+            if trusted[index].guideID != values[index].guideID { row = row.droppingGuideID() }
+            return convention.reading(of: trusted[index].name, facts[index]).map(row.labelled) ?? row
         }
     }
 }
