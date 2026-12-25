@@ -169,6 +169,36 @@ public enum LiveTVRegionMetadata {
         return languageAliases[key] ?? key
     }
 
+    /// The one language a playlist field states, however it writes it: `EN`, `eng`, `en-US`, `English`, `Français`.
+    /// `nil` for several languages, for none (`und`) and for text that is no language. Unlike `language(_:)`, whose
+    /// results are saved in region choices, an unknown value never comes back as a key of its own.
+    public static func singleLanguageCode(_ values: [String]) -> String? {
+        let codes = Set(values.compactMap { value -> String? in
+            let key = normalized(value)
+            let base = key.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? key
+            for candidate in [key, base] where !unspecificLanguages.contains(candidate) {
+                if let code = languageAliases[candidate] ?? otherLanguageNames[candidate] { return code }
+            }
+            return nil
+        })
+        return codes.count == 1 ? codes.first : nil
+    }
+
+    private static let unspecificLanguages: Set<String> = ["und", "mul", "mis", "zxx"]
+
+    /// Languages in their own words, and the older three-letter codes (ISO 639-2/B) broadcasters still write.
+    private static let otherLanguageNames: [String: String] = {
+        var result: [String: String] = [:]
+        for language in Locale.LanguageCode.isoLanguageCodes where language.identifier.count == 2 {
+            let code = language.identifier
+            if let name = Locale(identifier: code).localizedString(forLanguageCode: code) { result[normalized(name)] = code }
+        }
+        return result.merging([
+            "alb": "sq", "arm": "hy", "baq": "eu", "bur": "my", "chi": "zh", "cze": "cs", "dut": "nl", "fre": "fr", "geo": "ka",
+            "ger": "de", "gre": "el", "ice": "is", "mac": "mk", "may": "ms", "per": "fa", "rum": "ro", "slo": "sk", "tib": "bo", "wel": "cy"
+        ]) { $1 }
+    }()
+
     private static let countryAliases: [String: String] = {
         let locale = Locale(identifier: "en_US_POSIX")
         var result = ["usa": "us", "uk": "gb"]

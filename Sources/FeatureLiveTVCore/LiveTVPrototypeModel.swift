@@ -836,13 +836,15 @@ public final class LiveTVPrototypeModel {
     @ObservationIgnored private var indexedDiscontinuedChannelIDs: Set<String> = []
     public var effectiveHiddenChannelIDs: Set<String> {
         hiddenChannelIDs.union(Self.healthHiddenIDs(
-            scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs), logical: logicalChannels
+            scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs), logical: logicalByChannelID
         )).union(organizationHiddenChannelIDs)
     }
 
-    private nonisolated static func healthHiddenIDs(_ unhealthy: Set<String>, logical: [LiveTVLogicalChannel]) -> Set<String> {
+    /// A combined channel is hidden only when none of its sources works. Rows ask for this one by one, so only the unhealthy are visited.
+    private nonisolated static func healthHiddenIDs(_ unhealthy: Set<String>, logical: [String: LiveTVLogicalChannel]) -> Set<String> {
         var hidden = unhealthy
-        for group in logical where group.isCollapsed {
+        for id in unhealthy {
+            guard let group = logical[id], group.isCollapsed else { continue }
             if group.backingChannels.allSatisfy({ unhealthy.contains($0.id) }) { hidden.insert(group.primary.id) }
             else { hidden.remove(group.primary.id) }
         }
@@ -2820,7 +2822,7 @@ public final class LiveTVPrototypeModel {
         timing.mark("catalogIndex")
         guard !Task.isCancelled else { return nil }
         let manuallyHidden = Set(inputs.hiddenChannels.map(\.id))
-        let healthHidden = healthHiddenIDs(inputs.scanHidden.union(inputs.guideDiscontinued), logical: dedup.logical)
+        let healthHidden = healthHiddenIDs(inputs.scanHidden.union(inputs.guideDiscontinued), logical: dedup.byChannelID)
         let organization = organizationResult(
             channels: channels, index: index, organization: inputs.organization,
             manuallyHidden: manuallyHidden, scanHidden: healthHidden,
@@ -3335,7 +3337,7 @@ public final class LiveTVPrototypeModel {
         install(Self.organizationResult(
             channels: channels, index: channelsByID, organization: organization,
             manuallyHidden: hiddenChannelIDs, scanHidden: Self.healthHiddenIDs(
-                scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs), logical: logicalChannels),
+                scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs), logical: logicalByChannelID),
             guideDiscontinued: [], hiddenChannels: hiddenChannels
         ))
     }

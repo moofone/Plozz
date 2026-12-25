@@ -515,7 +515,8 @@ public enum LiveTVChannelDeduplicator {
             let resolvedLanguage: String? = {
                 if let lang = reading.language ?? facts.language { return lang.uppercased() }
                 if let lang = tags.compactMap(\.language).first { return lang.uppercased() }
-                if let lang = channel.languages.first, !lang.isEmpty { return lang.uppercased() }
+                // `English`, `eng` and `EN` are one language; a field naming several says nothing about this feed.
+                if let lang = LiveTVRegionMetadata.singleLanguageCode(channel.languages) { return lang.uppercased() }
                 for group in groups {
                     if let groupLang = IPTVChannelName.split(group).tags.compactMap(\.language).first {
                         return groupLang.uppercased()

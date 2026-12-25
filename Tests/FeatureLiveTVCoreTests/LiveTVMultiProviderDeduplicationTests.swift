@@ -69,6 +69,23 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         )
     }
 
+    /// Every list writes a language its own way; only a different language keeps two feeds apart.
+    func testTheSameLanguageWrittenDifferentlyStillCombines() {
+        func count(_ left: String?, _ right: String?) -> Int {
+            LiveTVChannelDeduplicator.deduplicate(channels: [("a", left), ("b", right)].map { source, language in
+                makeChannel(id: source, name: "Aurora News", sourceID: source, groups: ["CA| News"], language: language)
+            }).logicalChannels.count
+        }
+        for language in ["English", "eng", "en-CA", "ENGLISH", "en", "und", "English;French", "Main audio", nil] {
+            XCTAssertEqual(count("EN", language), 1, language ?? "none")
+            XCTAssertEqual(count(language, nil), 1, language ?? "none")
+        }
+        for language in ["French", "fre", "fra", "Français", "fr_CA"] {
+            XCTAssertEqual(count("FR", language), 1, language)
+            XCTAssertEqual(count("English", language), 2, language)
+        }
+    }
+
     func testExplicitLanguagesContradictEvenWhenCountriesComeOnlyFromStationIDs() {
         let channels = [
             makeChannel(id: "a", name: "Aurora News", sourceID: "a", groups: [], guideID: "aurora.us", language: "EN"),
