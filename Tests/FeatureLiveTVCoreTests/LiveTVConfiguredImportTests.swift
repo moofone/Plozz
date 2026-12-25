@@ -666,6 +666,50 @@ final class LiveTVConfiguredImportTests: XCTestCase {
         XCTAssertTrue(model.visibleChannels.allSatisfy { $0.playlistSourceID == first.id })
     }
 
+    #if DEBUG
+    func testReplayMetadataAndPrivateTemplateSurviveLineupScopeIdentityAndNumbering() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let playlist = source()
+        let text = """
+        #EXTM3U
+        #EXTINF:-1 tvg-id="excluded.fr" tvg-country="FR",Excluded Aurora
+        https://example.test/excluded
+        #EXTINF:-1 tvg-id="aurora.ca" tvg-country="CA" catchup="append" catchup-days="3" catchup-source="?start={utc}&duration={duration}&private=fixture-only",Aurora News
+        https://example.test/aurora
+        """
+        let parsed = try LiveTVPlaylistParser().parse(text)
+        let kept = parsed.replacingChannels([parsed.channels[1]])
+        XCTAssertEqual(kept.replayTemplates.count, 1)
+        let scoped = LiveTVConfiguredSources.scope(kept, to: playlist.id)
+        let scopedRow = try XCTUnwrap(scoped.channels.first)
+        XCTAssertNotNil(scoped.replayTemplates[scopedRow.id])
+        XCTAssertEqual(scopedRow.replayAvailability?.retentionDays, 3)
+        let numbered = LiveTVPrototypeChannel(id: "numbered", number: 1, name: "Aurora News", category: "News",
+            symbol: "tv", accent: 0, source: .iptv, tagline: "", replayAvailability: scopedRow.replayAvailability, providerNumber: "7.2")
+        XCTAssertEqual(numbered.withNumber(99).replayAvailability, numbered.replayAvailability)
+        XCTAssertEqual(numbered.withNumber(99).providerNumber, "7.2")
+        let decoded = try JSONDecoder().decode(LiveTVPrototypeChannel.self, from: JSONEncoder().encode(numbered))
+        XCTAssertEqual(decoded.replayAvailability, numbered.replayAvailability)
+        XCTAssertEqual(decoded.providerNumber, "7.2")
+        let encoded = String(decoding: try JSONEncoder().encode(scoped), as: UTF8.self)
+        XCTAssertFalse(encoded.contains("fixture-only"), "ordinary Codable caches must not contain the replay template")
+
+        let imports = LiveTVPrototypeImportModel(configuration: .init(playlists: [playlist]),
+            loader: ConfiguredImportLoader(playlists: [playlist.playlistURL: text]), cache: fixture.cache)
+        imports.lineupState = LiveTVLineupState(store: nil)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        await imports.reload(into: model)
+        let row = try XCTUnwrap(model.channels.first)
+        XCTAssertEqual(row.replayAvailability?.retentionDays, 3)
+        XCTAssertEqual(model.channels.count, 1)
+        let program = LiveTVPrototypeProgram(id: "archive", channelID: row.id, title: "Earlier bulletin", subtitle: "",
+            start: now.addingTimeInterval(-3_600), end: now.addingTimeInterval(-1_800))
+        XCTAssertNoThrow(try imports.playlistReplayInput(channel: row, program: program, at: now))
+    }
+    #endif
+
     private func source(id: String = "custom", guides: [URL] = [], isEnabled: Bool = true) -> LiveTVPlaylistSource {
         LiveTVPlaylistSource(
             id: id, name: id, playlistURL: URL(string: "https://example.test/\(id).m3u?token=sample-only")!,

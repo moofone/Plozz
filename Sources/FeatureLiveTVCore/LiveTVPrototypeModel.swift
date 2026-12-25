@@ -198,7 +198,8 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
             tagline: tagline, logoURL: logoURL, streamURL: streamURL, logoNeedsDarkBackground: logoNeedsDarkBackground,
             guideID: guideID, guideName: guideName, httpHeaders: httpHeaders, playlistSourceID: playlistSourceID,
             language: language, country: country, groups: groups, plozzChannelMood: plozzChannelMood, tags: tags,
-            eventSlot: eventSlot, guideLogoURL: guideLogoURL, loopTitle: loopTitle
+            eventSlot: eventSlot, guideLogoURL: guideLogoURL, loopTitle: loopTitle,
+            replayAvailability: replayAvailability, providerNumber: providerNumber
         )
     }
 
@@ -221,7 +222,9 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
             country: try values.decodeIfPresent(String.self, forKey: .country),
             groups: try values.decodeIfPresent([String].self, forKey: .groups),
             plozzChannelMood: try values.decodeIfPresent(LibraryChannelArtworkMood.self, forKey: .plozzChannelMood),
-            guideLogoURL: try values.decodeIfPresent(URL.self, forKey: .guideLogoURL)
+            guideLogoURL: try values.decodeIfPresent(URL.self, forKey: .guideLogoURL),
+            replayAvailability: try values.decodeIfPresent(LiveTVReplayAvailability.self, forKey: .replayAvailability),
+            providerNumber: try values.decodeIfPresent(String.self, forKey: .providerNumber)
         )
     }
 

@@ -223,11 +223,7 @@ struct LiveTVChannelIdentity {
             for old in record.legacyIDs { migrated[old] = record.id }
         }
         return LiveTVIdentityResolution(
-            playlist: LiveTVPlaylistImport(
-                channels: channels, entryCount: playlist.entryCount, skippedEntryCount: playlist.skippedEntryCount,
-                declaredGuideURLs: playlist.declaredGuideURLs, permitsPersistence: playlist.permitsPersistence,
-                originURL: playlist.originURL
-            ),
+            playlist: playlist.replacingChannels(channels, originalIDs: playlist.channels.map(\.id)),
             migratedIDs: migrated, reviews: reviews.map {
                 LiveTVIdentityReview(
                     channelID: $0.channelID, name: $0.name,
@@ -251,7 +247,9 @@ extension LiveTVPrototypeChannel {
             source: source, tagline: tagline, logoURL: logoURL, streamURL: streamURL,
             logoNeedsDarkBackground: logoNeedsDarkBackground, guideID: guideID, guideName: guideName,
             httpHeaders: httpHeaders, playlistSourceID: sourceID, language: language, country: country, groups: groups,
-            guideLogoURL: guideLogoURL
+            plozzChannelMood: plozzChannelMood, tags: tags, eventSlot: eventSlot,
+            guideLogoURL: guideLogoURL, loopTitle: loopTitle,
+            replayAvailability: replayAvailability, providerNumber: providerNumber
         )
     }
 }

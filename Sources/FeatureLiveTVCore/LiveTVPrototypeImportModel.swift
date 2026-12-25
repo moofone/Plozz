@@ -914,10 +914,7 @@ public final class LiveTVPrototypeImportModel {
             sourceID: source.id, inventory: result.inventory, leftOut: result.leftOut,
             summary: result.summary, kind: "playlist")
         result.audit?.finishInBackground()
-        return LiveTVPlaylistImport(
-            channels: result.kept, entryCount: playlist.entryCount, skippedEntryCount: playlist.skippedEntryCount,
-            declaredGuideURLs: playlist.declaredGuideURLs, permitsPersistence: playlist.permitsPersistence,
-            originURL: playlist.originURL)
+        return playlist.replacingChannels(result.kept)
     }
 
     /// Rows saved under an earlier lineup are cut to the current one before they are shown.
