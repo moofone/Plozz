@@ -105,7 +105,22 @@ public enum LiveTVEventSlotClassifier {
     /// A cheap superset of what `classify` accepts, so a catalog build only classifies the few candidates:
     /// a provider group that names events, or a name containing `EVENT` (for `NO EVENT STREAMING`).
     static func isCandidate(name: String, groups: [String], groupIsEvent: (String) -> Bool) -> Bool {
-        groups.contains(where: groupIsEvent) || mentionsEvent(name)
+        groups.contains(where: groupIsEvent) || mentionsEvent(name) || mentionsStamp(name)
+    }
+
+    /// `(2098-12-31`: a dated slot need not say EVENT anywhere.
+    private static func mentionsStamp(_ name: String) -> Bool {
+        var matched = 0
+        for byte in name.utf8 {
+            let fits = switch matched {
+            case 0: byte == 0x28
+            case 5: byte == 0x2D
+            default: byte >= 0x30 && byte <= 0x39
+            }
+            matched = fits ? matched + 1 : (byte == 0x28 ? 1 : 0)
+            if matched == 6 { return true }
+        }
+        return false
     }
 
     private static func mentionsEvent(_ name: String) -> Bool {

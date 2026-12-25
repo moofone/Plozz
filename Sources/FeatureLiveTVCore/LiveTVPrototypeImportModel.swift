@@ -902,6 +902,7 @@ public final class LiveTVPrototypeImportModel {
     private func applyingLineup(
         to playlist: LiveTVPlaylistImport, source: LiveTVPlaylistSource, model: LiveTVPrototypeModel
     ) -> LiveTVPlaylistImport {
+        let playlist = playlist.replacingChannels(LiveTVCountryConvention.normalizing(playlist.channels))
         guard let lineupState else { return playlist }
         let keeps = lineupKeepIDs(model)
         let preserves = preservesChannelIDs(for: source.id)

@@ -53,7 +53,7 @@ struct LiveTVChannelTagging {
         for channel: LiveTVPrototypeChannel, measured: (LiveTVPrototypeChannel) -> LiveChannelResolutionLabel?, into result: inout [Int]
     ) {
         // Section markers are not channels; only a name that starts with decoration can be one.
-        if let first = channel.name.first(where: { !$0.isWhitespace }), first == "#" || first == "*", channel.isSectionMarker { return }
+        if channel.isSectionMarker { return }
         stamp += 1
         func add(_ slots: [Int]) { for slot in slots where stamps[slot] != stamp { stamps[slot] = stamp; result.append(slot) } }
 

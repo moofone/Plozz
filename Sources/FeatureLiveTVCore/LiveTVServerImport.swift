@@ -57,8 +57,9 @@ extension LiveTVPrototypeImportModel {
                 ) else { continue }
                 let lineup = serverLineupInput(model)
                 let mapping = Task.detached {
-                    let rows = Self.applyingLineup(lineup, to: snapshot.channels, source: source, context: context)
-                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? snapshot.channels), rows)
+                    let read = Self.normalized(snapshot.channels, context: context)
+                    let rows = Self.applyingLineup(lineup, to: read, source: source, context: context)
+                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? read), rows)
                 }
                 let (mapped, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value
@@ -146,6 +147,13 @@ extension LiveTVPrototypeImportModel {
     /// The lineup and the always-kept ids a server list is cut with; nil when Live TV has no lineup (every row loads).
     func serverLineupInput(_ model: LiveTVPrototypeModel) -> (lineup: LiveTVLineup, keepIDs: Set<String>)? {
         lineupState.map { ($0.applied, model.favoriteIDs.union(model.recentChannelIDs)) }
+    }
+
+    /// An IPTV account's list in the one form the rest of the app reads. Media servers name their channels themselves.
+    nonisolated static func normalized(
+        _ channels: [ServerLiveTVChannel], context: LiveTVAuthorizedServerProvider
+    ) -> [ServerLiveTVChannel] {
+        context.kind == .iptv ? LiveTVCountryConvention.normalizing(channels) : channels
     }
 
     /// One shared cut for every way a server's list is read (fresh, saved). Runs off the main actor.
@@ -346,8 +354,9 @@ extension LiveTVPrototypeImportModel {
                 // Your Lineup: the list is cut here, before mapping, preparing, publishing, guides, logos or tags see a row.
                 let lineup = serverLineupInput(model)
                 let mapping = Task.detached(priority: .userInitiated) {
-                    let rows = Self.applyingLineup(lineup, to: readChannels, source: source, context: context)
-                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? readChannels), rows)
+                    let read = Self.normalized(readChannels, context: context)
+                    let rows = Self.applyingLineup(lineup, to: read, source: source, context: context)
+                    return (try await LiveTVServerCatalog.build(source: source, context: context, channels: rows?.kept ?? read), rows)
                 }
                 var (catalog, lineupRows) = try await withTaskCancellationHandler {
                     try await mapping.value

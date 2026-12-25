@@ -18,13 +18,16 @@ enum LiveTVPlaceholder {
         if LiveTVDiscontinuedChannel.isDiscontinuedChannelName(name) { return true }
         guard LiveTVEventSlotClassifier.isCandidate(name: name, groups: eventGroups, groupIsEvent: isEventGroup),
               let slot = LiveTVEventSlotClassifier.classify(name: name, groups: eventGroups) else { return false }
-        return isPlaceholder(slot, now: now)
+        return isPlaceholder(slot, inEventGroup: eventGroups.contains(where: isEventGroup), now: now)
     }
 
+    /// A stamp gives no end. In a group that is not named for events the row may be an all-day meet, so it stays a day.
+    private static let ungroupedDuration: TimeInterval = 24 * 3_600
+
     /// An idle slot, or an event that started more than a slot's duration ago.
-    static func isPlaceholder(_ slot: LiveTVEventSlot, now: Date) -> Bool {
+    static func isPlaceholder(_ slot: LiveTVEventSlot, inEventGroup: Bool, now: Date) -> Bool {
         if slot.isIdle { return true }
         guard let start = slot.start else { return false }
-        return start.addingTimeInterval(LiveTVEventSlot.defaultDuration) <= now
+        return start.addingTimeInterval(inEventGroup ? LiveTVEventSlot.defaultDuration : ungroupedDuration) <= now
     }
 }

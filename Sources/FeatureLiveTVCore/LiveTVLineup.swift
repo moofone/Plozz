@@ -127,9 +127,12 @@ public enum LiveTVLineupPlace {
            let raw = IPTVChannelName.split(fullGroup).tags.lazy.compactMap(\.country).first {
             let key = raw.uppercased()
             let code = LiveTVChannelTagging.countryCodes[key] ?? (key.count == 2 ? key : nil)
-            return (code, nil, false)
+            if let code { return (code, nil, false) }
         }
-        return (nil, nil, false)
+        // No prefix this app knows: read what the title spells out. Two countries (`USA & Canada`) place nothing by themselves.
+        let named = LiveTVCountryConvention.countriesNamed(in: fullGroup)
+        if named.count == 1 { return (named.first, nil, false) }
+        return (nil, named.isEmpty ? LiveTVCountryConvention.regionNamed(in: fullGroup) : nil, false)
     }
 
     /// A country the text names ("24/7 INDIA", "BANGLADESH"), read as whole words; the first one in the text.
