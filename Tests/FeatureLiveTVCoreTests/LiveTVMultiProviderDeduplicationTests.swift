@@ -69,6 +69,32 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         )
     }
 
+    func testExplicitLanguagesContradictEvenWhenCountriesComeOnlyFromStationIDs() {
+        let channels = [
+            makeChannel(id: "a", name: "Aurora News", sourceID: "a", groups: [], guideID: "aurora.us", language: "EN"),
+            makeChannel(id: "b", name: "Aurora News", sourceID: "b", groups: [], guideID: "aurora.fr", language: "FR")
+        ]
+        XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: channels, now: now).logicalChannels.count, 2)
+        let sameLanguage = [channels[0], makeChannel(id: "c", name: "Aurora News", sourceID: "c", groups: [],
+                                                    guideID: "aurora.fr", language: "EN")]
+        XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: sameLanguage, now: now).logicalChannels.count, 1)
+    }
+
+    func testSpellingToleranceCountsCharactersAndDoesNotCorrectIdeographs() {
+        for names in [["星湖南卫视", "星湖北卫视"],
+                      ["星光晨间地方文化湖南卫视", "星光晨间地方文化湖北卫视"]] {
+            let channels = names.enumerated().map {
+                makeChannel(id: String($0.offset), name: $0.element, sourceID: String($0.offset), groups: [])
+            }
+            XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: channels, now: now).logicalChannels.count, 2)
+        }
+        let typo = [
+            makeChannel(id: "a", name: "Aurora Adventure", sourceID: "a", groups: []),
+            makeChannel(id: "b", name: "Aurora Adveture", sourceID: "b", groups: [])
+        ]
+        XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: typo, now: now).logicalChannels.count, 1)
+    }
+
     // MARK: - Settings Contract (Default ON / Toggle OFF)
 
     func testDeduplicateDefaultsToEnabledAndToggleOffRestoresEveryBackingRow() {
