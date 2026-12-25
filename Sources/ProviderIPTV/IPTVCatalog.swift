@@ -216,6 +216,27 @@ final class IPTVCatalog {
         if changesLive { try invalidateLineup() }
     }
 
+    /// A collision retires the ambiguous legacy ID for every endpoint, independent of playlist order.
+    func insertPlaylistLive(_ record: IPTVRecord, secrets: Set<String>, collidedIDs: inout Set<String>) throws {
+        guard let url = record.streamURL else { throw IPTVError.malformed }
+        let legacyID = record.item.id
+        let fingerprint = IPTVMapping.playlistEndpointFingerprint(url, secrets: secrets)
+        var incoming = record
+        if !collidedIDs.contains(legacyID), try contains(legacyID, in: .incoming),
+           var previous = try records(where: "id = ?", values: [legacyID], limit: 1, in: .incoming).first,
+           let previousURL = previous.streamURL {
+            let previousFingerprint = IPTVMapping.playlistEndpointFingerprint(previousURL, secrets: secrets)
+            if previousFingerprint != fingerprint {
+                collidedIDs.insert(legacyID)
+                previous.item.id = legacyID + "-" + previousFingerprint.prefix(24)
+                try insert(previous, into: .incoming)
+                try dropFromImport(legacyID)
+            }
+        }
+        if collidedIDs.contains(legacyID) { incoming.item.id = legacyID + "-" + fingerprint.prefix(24) }
+        try insert(incoming, into: .incoming)
+    }
+
     /// Changes when another connection commits to the catalogue.
     func dataVersion() throws -> Int64 {
         let statement = try prepare("PRAGMA data_version")
@@ -269,11 +290,11 @@ final class IPTVCatalog {
 
     func records(
         where predicate: String, values: [String], order: String = "title COLLATE NOCASE, id",
-        start: Int = 0, limit: Int = 200
+        start: Int = 0, limit: Int = 200, in table: Table = .entries
     ) throws -> [IPTVRecord] {
         guard start >= 0, limit > 0 else { throw AppError.invalidResponse }
         let statement = try prepare(
-            "SELECT payload FROM entries WHERE \(predicate) ORDER BY \(order) LIMIT ? OFFSET ?"
+            "SELECT payload FROM \(table.rawValue) WHERE \(predicate) ORDER BY \(order) LIMIT ? OFFSET ?"
         )
         defer { sqlite3_finalize(statement) }
         try bind(values + [String(min(limit, 2_000)), String(start)], to: statement)

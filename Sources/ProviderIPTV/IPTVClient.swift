@@ -662,11 +662,24 @@ actor IPTVClient: ApplicationStorageParticipant {
             IPTVHTTP.performanceMetrics?.record(items: count, bytes: parser.byteCount)
         }
         progress(IPTVImportProgress(stage: .playlist, entries: 0))
+        var collidedLiveIDs = Set<String>()
+        var identitySecrets = Set(artworkSecrets + [credential.username, credential.password])
+        if let authorization = credential.headers.first(where: { $0.key.lowercased() == "authorization" })?.value,
+           authorization.lowercased().hasPrefix("basic "),
+           let bytes = Data(base64Encoded: String(authorization.dropFirst(6))),
+           let pair = String(data: bytes, encoding: .utf8), let colon = pair.firstIndex(of: ":") {
+            identitySecrets.insert(String(pair[..<colon]))
+            identitySecrets.insert(String(pair[pair.index(after: colon)...]))
+        }
         func persist(_ entries: [M3UPlaylistParser.CatalogEntry]) throws {
             try catalog.checkImport(importID)
             for entry in entries {
                 for record in IPTVMapping.playlistEntry(entry) {
-                    try store(record, overwrite: record.item.kind != .series && record.item.kind != .season, into: .incoming)
+                    if record.isLive, entry.hasExplicitName {
+                        try catalog.insertPlaylistLive(sanitizedArtwork(record), secrets: identitySecrets, collidedIDs: &collidedLiveIDs)
+                    } else {
+                        try store(record, overwrite: record.item.kind != .series && record.item.kind != .season, into: .incoming)
+                    }
                 }
                 count += 1
                 if count.isMultiple(of: 10_000) {

@@ -1,4 +1,5 @@
 import CoreModels
+import CoreNetworking
 import Foundation
 import XCTest
 @testable import ProviderIPTV
@@ -36,6 +37,70 @@ final class IPTVLineupTests: XCTestCase {
         defer { catalog.discardImport() }
         for record in records { try catalog.insert(record, into: .incoming) }
         try catalog.commitImport(library: library, scope: library)
+    }
+
+    private func playlistRows(_ urls: [String]) throws -> [IPTVRecord] {
+        var parser = M3UPlaylistParser().makeCatalogStream()
+        let text = "#EXTM3U\n" + urls.map { "#EXTINF:-1 group-title=\"News\",Aurora News\n\($0)\n" }.joined()
+        try parser.append(Data(text.utf8))
+        _ = try parser.finish()
+        return parser.takeCatalogEntries().flatMap(IPTVMapping.playlistEntry)
+    }
+
+    private func imported(_ urls: [String], secrets: Set<String> = []) throws -> [IPTVRecord] {
+        let catalog = try IPTVCatalog(url: location(), key: key)
+        try catalog.beginImport()
+        defer { catalog.discardImport() }
+        var collisions = Set<String>()
+        for row in try playlistRows(urls) { try catalog.insertPlaylistLive(row, secrets: secrets, collidedIDs: &collisions) }
+        try catalog.commitImport(library: nil, scope: "playlist")
+        return try catalog.records(where: "live = 1", values: [], order: "id")
+    }
+
+    func testPlaylistEndpointCollisionsAreOrderIndependentAndKeepEveryEndpoint() throws {
+        let urls = ["https://tv.example.test/london/index.m3u8", "https://tv.example.test/manchester/index.m3u8",
+                    "https://tv.example.test/glasgow/index.m3u8"]
+        for count in [2, 3] {
+            let forward = try imported(Array(urls.prefix(count)))
+            let reverse = try imported(Array(urls.prefix(count).reversed()))
+            XCTAssertEqual(forward.count, count)
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: forward.map { ($0.streamURL, $0.item.id) }),
+                           Dictionary(uniqueKeysWithValues: reverse.map { ($0.streamURL, $0.item.id) }))
+            XCTAssertTrue(forward.allSatisfy { $0.item.id.count == "live:".count + 64 + 1 + 24 })
+        }
+    }
+
+    func testPlaylistEndpointFingerprintKeepsChannelQueryButNotCredentialsOrExpiry() throws {
+        let separate = try imported(["https://tv.example.test/play/index.m3u8?id=1", "https://tv.example.test/play/index.m3u8?id=2"])
+        XCTAssertEqual(separate.count, 2)
+        let rotated = try imported(["https://tv.example.test/play/index.m3u8?id=1&token=first&exp=1",
+                                    "http://TV.example.test/play/index.m3u8?exp=2&token=second&id=1"])
+        XCTAssertEqual(rotated.count, 1)
+        let old = try imported(["https://tv.example.test/user/old-secret/london/index.m3u8?route=old-secret",
+                                "https://tv.example.test/user/old-secret/manchester/index.m3u8?route=old-secret"],
+                               secrets: ["user", "old-secret"])
+        let new = try imported(["https://tv.example.test/user/new-secret/london/index.m3u8?route=new-secret",
+                                "https://tv.example.test/user/new-secret/manchester/index.m3u8?route=new-secret"],
+                               secrets: ["user", "new-secret"])
+        XCTAssertEqual(old.map(\.item.id), new.map(\.item.id))
+        XCTAssertEqual(try imported(["https://tv.example.test/london/index.m3u8"]).map(\.item.id),
+            ["live:8a4d20c7d8a897d8d23488c884ae6b969c123296cc909a52df0e75c3aaeffd6c"])
+    }
+
+    func testDiscardedPlaylistCollisionCannotLeakIntoRetriedImport() throws {
+        let catalog = try IPTVCatalog(url: location(), key: key)
+        var collisions = Set<String>()
+        let rows = try playlistRows(["https://tv.example.test/london/index.m3u8", "https://tv.example.test/manchester/index.m3u8"])
+        let first = try catalog.beginImport()
+        for row in rows { try catalog.insertPlaylistLive(row, secrets: [], collidedIDs: &collisions) }
+        catalog.discardImport(first)
+        let second = try catalog.beginImport()
+        defer { catalog.discardImport(second) }
+        collisions = []
+        XCTAssertTrue(try catalog.records(where: "1 = 1", values: [], in: .incoming).isEmpty)
+        try catalog.insertPlaylistLive(rows[0], secrets: [], collidedIDs: &collisions)
+        try catalog.commitImport(library: nil, scope: "playlist")
+        XCTAssertEqual(try catalog.records(where: "1 = 1", values: []).map(\.item.id), [rows[0].item.id])
     }
 
     func testLineupSurvivesEncodingWithAbsentAndEmptyFields() throws {
