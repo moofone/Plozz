@@ -751,6 +751,44 @@ final class LiveTVConfiguredImportTests: XCTestCase {
     }
     #endif
 
+    func testRemovedSourcePrunesLineupNamesAndCounts() async throws {
+        let first = source(id: "one")
+        let second = source(id: "two")
+        let imports = LiveTVPrototypeImportModel(configuration: .init(playlists: [first, second]),
+            loader: ConfiguredImportLoader(playlists: [first.playlistURL: m3u, second.playlistURL: "#EXTM3U\n#EXTINF:-1 tvg-country=\"FR\",Cobalt News\nhttps://example.test/cobalt\n"]))
+        let lineup = LiveTVLineupState(store: nil)
+        imports.lineupState = lineup
+        let model = LiveTVPrototypeModel(channels: [])
+        await imports.reload(into: model)
+        XCTAssertEqual(lineup.inventory.total, 2)
+        XCTAssertEqual(lineup.leftOut.map(\.name), ["Cobalt News"])
+        try imports.applyConfiguration(.init(playlists: [first]), into: model)
+        XCTAssertEqual(lineup.inventory.total, 1)
+        XCTAssertTrue(lineup.leftOut.isEmpty)
+        try imports.applyConfiguration(.empty, into: model)
+        XCTAssertEqual(lineup.inventory.total, 0)
+        XCTAssertTrue(lineup.leftOut.isEmpty)
+    }
+
+    func testSupersededPlaylistDoesNotRecordLineupInventory() async throws {
+        let playlist = source()
+        let entered = expectation(description: "Playlist suspended")
+        let loader = ConfiguredImportLoader(playlists: [playlist.playlistURL: m3u],
+            suspendedPlaylist: playlist.playlistURL, started: entered)
+        let imports = LiveTVPrototypeImportModel(configuration: .init(playlists: [playlist]), loader: loader)
+        let lineup = LiveTVLineupState(store: nil)
+        imports.lineupState = lineup
+        let model = LiveTVPrototypeModel(channels: [])
+        let task = Task { await imports.reload(into: model) }
+        await fulfillment(of: [entered], timeout: 2)
+        try imports.applyConfiguration(.empty, into: model)
+        await loader.resume()
+        await task.value
+        XCTAssertTrue(model.channels.isEmpty)
+        XCTAssertEqual(lineup.inventory.total, 0)
+        XCTAssertTrue(lineup.leftOut.isEmpty)
+    }
+
     private func source(id: String = "custom", guides: [URL] = [], isEnabled: Bool = true) -> LiveTVPlaylistSource {
         LiveTVPlaylistSource(
             id: id, name: id, playlistURL: URL(string: "https://example.test/\(id).m3u?token=sample-only")!,

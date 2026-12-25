@@ -470,6 +470,10 @@ public final class LiveTVPrototypeImportModel {
             configuration.playlists.filter(\.isEnabled).map(\.id)
                 + configuration.servers.filter(\.isEnabled).map(\.id)
         )
+        let lineupSourceIDs = Set(configuration.playlists.filter(\.isEnabled).map(\.id)
+            + configuration.servers.filter(\.isEnabled).map { "server:" + $0.id })
+        lineupResults = lineupResults.filter { lineupSourceIDs.contains($0.key) }
+        publishLineupInventory()
         if let selected = model.configuredSourceID, !enabledConfiguredIDs.contains(selected) {
             model.configuredSourceID = nil
         }
@@ -769,6 +773,11 @@ public final class LiveTVPrototypeImportModel {
                     cachedPlaylists[source.id] = previous
                     throw error
                 }
+                if let result = cut.result {
+                    recordLineup(sourceID: source.id, inventory: result.inventory, leftOut: result.leftOut,
+                                 summary: result.summary, kind: "playlist")
+                    result.audit?.finishInBackground()
+                }
                 playlistSources[index].entryCount = playlist.entryCount
                 playlistSources[index].skippedEntryCount = playlist.skippedEntryCount
                 playlistSources[index].channelCount = playlist.channels.count
@@ -917,9 +926,6 @@ public final class LiveTVPrototypeImportModel {
                 return existing[scoped] ?? (preserves ? $0.id : scoped)
             },
             audit: LiveTVLineupAudit(source: "playlist"))
-        recordLineup(sourceID: source.id, inventory: result.inventory, leftOut: result.leftOut,
-                     summary: result.summary, kind: "playlist")
-        result.audit?.finishInBackground()
         return (playlist.replacingChannels(result.kept), result)
     }
 
@@ -939,12 +945,16 @@ public final class LiveTVPrototypeImportModel {
         sourceID: String, inventory: LiveTVLineupInventory, leftOut: [LiveTVLeftOutChannel],
         summary: LiveTVLineupSummary, kind: String
     ) {
-        guard let lineupState else { return }
+        guard lineupState != nil else { return }
         lineupResults[sourceID] = (inventory, leftOut)
-        lineupState.record(
+        publishLineupInventory()
+        HandoffDiagnostics.emit("LIVE_TV event=lineupApplied " + summary.logFields(source: kind))
+    }
+
+    private func publishLineupInventory() {
+        lineupState?.record(
             inventory: lineupResults.values.reduce(.empty) { $0.merging($1.inventory) },
             leftOut: lineupResults.values.flatMap(\.leftOut))
-        HandoffDiagnostics.emit("LIVE_TV event=lineupApplied " + summary.logFields(source: kind))
     }
 
     private func lineupKeepIDs(_ model: LiveTVPrototypeModel) -> Set<String> {
@@ -1945,6 +1955,8 @@ public final class LiveTVPrototypeImportModel {
         serverRevision &+= 1
         cancelServerGuideRequests()
         configuration = .empty
+        lineupResults = [:]
+        publishLineupInventory()
         playlistSources = []
         guideSources = []
         serverSources = []
