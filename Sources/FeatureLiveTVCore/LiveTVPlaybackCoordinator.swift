@@ -107,8 +107,9 @@ public final class LiveTVPlaybackCoordinator {
     @discardableResult
     public func preparePreview(_ request: LiveTVPreviewRequest) async -> Bool {
         guard canAutoPreview, !Task.isCancelled,
-              preview.pendingRequest == request, !guideOnly(request.channelID),
-              let channel = model.channel(id: request.channelID) else { return false }
+              preview.pendingRequest == request,
+              let channel = model.playbackChannels(for: request.channelID).first,
+              !guideOnly(channel.id) else { return false }
         cancelPreviewPreparation()
         let serverReference = reference(channel.id)
         let boundary = lifecycle
@@ -166,7 +167,7 @@ public final class LiveTVPlaybackCoordinator {
         }
         cancelPreviewPreparation()
         suppressedPreviewChannelID = nil
-        var candidates = model.backingChannels(for: channelID)
+        var candidates = model.playbackChannels(for: channelID)
         // A recording belongs to the source that listed it; another source may not have it.
         if let archiveProgram { candidates.removeAll { $0.id != archiveProgram.channelID } }
         if candidates.isEmpty { candidates = [channel] }
@@ -408,12 +409,14 @@ public final class LiveTVPlaybackCoordinator {
             var lastWasGuideOnly = false
             var lastAuthorized = false
             var lastCandidateRef: LiveTVServerChannelReference?
+            var lastCandidate = target.channel
             let candidates = target.candidates.isEmpty ? [target.channel] : target.candidates
 
             for (candidateIndex, candidate) in candidates.enumerated() {
                 guard self.watchID == id, self.isActive, self.isInteractionActive,
                       self.interactionRevision == interaction, !Task.isCancelled else { return false }
-                let candidateRef = candidateIndex == 0 ? target.reference : self.reference(candidate.id)
+                let candidateRef = self.reference(candidate.id)
+                lastCandidate = candidate
                 let authorized = self.authorization(
                     for: candidate, reference: candidateRef, boundary: boundary,
                     requiresReplay: target.archiveProgram != nil
@@ -481,8 +484,8 @@ public final class LiveTVPlaybackCoordinator {
                self.interactionRevision == interaction, lastAuthorized {
                 let error = lastWasGuideOnly ? .unsupportedPlaybackMode : (lastError ?? .preparationFailed)
                 let failed = Target(
-                    channel: target.channel, reference: lastCandidateRef ?? target.reference,
-                    candidates: candidates, origin: target.origin, expandsPlayer: target.expandsPlayer,
+                    channel: lastCandidate, reference: lastCandidateRef,
+                    candidates: [lastCandidate], origin: target.origin, expandsPlayer: target.expandsPlayer,
                     archiveProgram: target.archiveProgram
                 )
                 self.failedTarget = failed

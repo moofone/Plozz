@@ -50,12 +50,12 @@ public struct LiveTVPlaylistImport: Codable, Sendable {
         }
     }
 
-    func replacingChannels(_ replacements: [LiveTVPrototypeChannel]) -> Self {
+    func replacingChannels(_ replacements: [LiveTVPrototypeChannel], originalIDs: [String]? = nil) -> Self {
         var result = Self(channels: replacements, entryCount: entryCount, skippedEntryCount: skippedEntryCount,
                           declaredGuideURLs: declaredGuideURLs, permitsPersistence: permitsPersistence, originURL: originURL)
         if !replayTemplates.isEmpty {
-            for (original, replacement) in zip(channels, replacements) {
-                if let template = replayTemplates[original.id] { result.replayTemplates[replacement.id] = template }
+            for (originalID, replacement) in zip(originalIDs ?? replacements.map(\.id), replacements) {
+                if let template = replayTemplates[originalID] { result.replayTemplates[replacement.id] = template }
             }
         }
         return result

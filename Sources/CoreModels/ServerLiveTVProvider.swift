@@ -292,6 +292,7 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
     public let guideID: String?
     public let guideName: String?
     public let guideCountry: String?
+    public let guideLanguage: String?
     /// Credential-free channel icon declared by the matched guide, when the provider supplies one.
     public let guideLogoURL: URL?
 
@@ -307,11 +308,13 @@ public struct ServerLiveTVChannel: Hashable, Identifiable, Sendable {
         guideID: String? = nil,
         guideName: String? = nil,
         guideCountry: String? = nil,
+        guideLanguage: String? = nil,
         guideLogoURL: URL? = nil
     ) {
         self.guideID = guideID
         self.guideName = guideName
         self.guideCountry = guideCountry
+        self.guideLanguage = guideLanguage
         self.guideLogoURL = guideLogoURL
         self.id = id
         self.name = name

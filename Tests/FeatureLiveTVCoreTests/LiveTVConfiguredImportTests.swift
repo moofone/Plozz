@@ -666,6 +666,130 @@ final class LiveTVConfiguredImportTests: XCTestCase {
         XCTAssertTrue(model.visibleChannels.allSatisfy { $0.playlistSourceID == first.id })
     }
 
+    #if DEBUG
+    func testLineupKeepsKnownFavoriteAndRecentIdentitiesButNeverAdultOrUnseenRows() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let playlist = source()
+        let text = """
+        #EXTM3U
+        #EXTINF:-1 tvg-id="aurora.ca" tvg-country="CA",Aurora News
+        https://example.test/aurora/live.m3u8
+        #EXTINF:-1 tvg-id="boreal.fr" tvg-country="FR",Boreal News
+        https://example.test/boreal/live.m3u8
+        #EXTINF:-1 tvg-id="cobalt.de" tvg-country="DE",Cobalt News
+        https://example.test/cobalt/live.m3u8
+        #EXTINF:-1 tvg-id="dusk.fr" group-title="Adult",Dusk Pictures
+        https://example.test/dusk/live.m3u8
+        #EXTINF:-1 tvg-id="ember.fr" tvg-country="FR",Ember News
+        https://example.test/ember/live.m3u8
+        """
+        let loader = ConfiguredImportLoader(playlists: [playlist.playlistURL: text])
+        let imports = LiveTVPrototypeImportModel(configuration: .init(playlists: [playlist]), loader: loader, cache: fixture.cache)
+        let model = LiveTVPrototypeModel(channels: [])
+        await imports.reload(into: model)
+        let favorite = try XCTUnwrap(model.channels.first { $0.guideID == "boreal.fr" })
+        let recent = try XCTUnwrap(model.channels.first { $0.guideID == "cobalt.de" })
+        let adult = try XCTUnwrap(model.channels.first { $0.guideID == "dusk.fr" })
+        model.toggleFavorite(favorite.id)
+        model.toggleFavorite(adult.id)
+        model.tune(recent.id)
+        XCTAssertTrue(model.recordWatched(recent.id))
+        imports.lineupState = LiveTVLineupState(store: nil)
+        await imports.reload(into: model)
+        XCTAssertNil(imports.playlistFailure)
+        XCTAssertEqual(Set(model.channels.compactMap(\.guideID)), ["aurora.ca", "boreal.fr", "cobalt.de"])
+        XCTAssertTrue(model.channels.contains { $0.id == favorite.id })
+        XCTAssertTrue(model.channels.contains { $0.id == recent.id })
+
+        let unseen = try LiveTVPlaylistParser().parse("#EXTM3U\n#EXTINF:-1,Unseen Aurora\nhttps://example.test/unseen\n")
+        let firstLookup = try await fixture.cache.existingChannelIDs(unseen, sourceID: playlist.id)
+        let secondLookup = try await fixture.cache.existingChannelIDs(unseen, sourceID: playlist.id)
+        XCTAssertTrue(firstLookup.isEmpty)
+        XCTAssertTrue(secondLookup.isEmpty, "a keep lookup must not create an identity")
+    }
+
+    func testReplayMetadataAndPrivateTemplateSurviveLineupScopeIdentityAndNumbering() async throws {
+        let fixture = try CacheFixture()
+        defer { fixture.removeOwnedFiles() }
+        let playlist = source()
+        let text = """
+        #EXTM3U
+        #EXTINF:-1 tvg-id="excluded.fr" tvg-country="FR",Excluded Aurora
+        https://example.test/excluded
+        #EXTINF:-1 tvg-id="aurora.ca" tvg-country="CA" catchup="append" catchup-days="3" catchup-source="?start={utc}&duration={duration}&private=fixture-only",Aurora News
+        https://example.test/aurora
+        """
+        let parsed = try LiveTVPlaylistParser().parse(text)
+        let kept = parsed.replacingChannels([parsed.channels[1]])
+        XCTAssertEqual(kept.replayTemplates.count, 1)
+        let scoped = LiveTVConfiguredSources.scope(kept, to: playlist.id)
+        let scopedRow = try XCTUnwrap(scoped.channels.first)
+        XCTAssertNotNil(scoped.replayTemplates[scopedRow.id])
+        XCTAssertEqual(scopedRow.replayAvailability?.retentionDays, 3)
+        let numbered = LiveTVPrototypeChannel(id: "numbered", number: 1, name: "Aurora News", category: "News",
+            symbol: "tv", accent: 0, source: .iptv, tagline: "", replayAvailability: scopedRow.replayAvailability, providerNumber: "7.2")
+        XCTAssertEqual(numbered.withNumber(99).replayAvailability, numbered.replayAvailability)
+        XCTAssertEqual(numbered.withNumber(99).providerNumber, "7.2")
+        let decoded = try JSONDecoder().decode(LiveTVPrototypeChannel.self, from: JSONEncoder().encode(numbered))
+        XCTAssertEqual(decoded.replayAvailability, numbered.replayAvailability)
+        XCTAssertEqual(decoded.providerNumber, "7.2")
+        let encoded = String(decoding: try JSONEncoder().encode(scoped), as: UTF8.self)
+        XCTAssertFalse(encoded.contains("fixture-only"), "ordinary Codable caches must not contain the replay template")
+
+        let imports = LiveTVPrototypeImportModel(configuration: .init(playlists: [playlist]),
+            loader: ConfiguredImportLoader(playlists: [playlist.playlistURL: text]), cache: fixture.cache)
+        imports.lineupState = LiveTVLineupState(store: nil)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let model = LiveTVPrototypeModel(now: now, channels: [])
+        await imports.reload(into: model)
+        let row = try XCTUnwrap(model.channels.first)
+        XCTAssertEqual(row.replayAvailability?.retentionDays, 3)
+        XCTAssertEqual(model.channels.count, 1)
+        let program = LiveTVPrototypeProgram(id: "archive", channelID: row.id, title: "Earlier bulletin", subtitle: "",
+            start: now.addingTimeInterval(-3_600), end: now.addingTimeInterval(-1_800))
+        XCTAssertNoThrow(try imports.playlistReplayInput(channel: row, program: program, at: now))
+    }
+    #endif
+
+    func testRemovedSourcePrunesLineupNamesAndCounts() async throws {
+        let first = source(id: "one")
+        let second = source(id: "two")
+        let imports = LiveTVPrototypeImportModel(configuration: .init(playlists: [first, second]),
+            loader: ConfiguredImportLoader(playlists: [first.playlistURL: m3u, second.playlistURL: "#EXTM3U\n#EXTINF:-1 tvg-country=\"FR\",Cobalt News\nhttps://example.test/cobalt\n"]))
+        let lineup = LiveTVLineupState(store: nil)
+        imports.lineupState = lineup
+        let model = LiveTVPrototypeModel(channels: [])
+        await imports.reload(into: model)
+        XCTAssertEqual(lineup.inventory.total, 2)
+        XCTAssertEqual(lineup.leftOut.map(\.name), ["Cobalt News"])
+        try imports.applyConfiguration(.init(playlists: [first]), into: model)
+        XCTAssertEqual(lineup.inventory.total, 1)
+        XCTAssertTrue(lineup.leftOut.isEmpty)
+        try imports.applyConfiguration(.empty, into: model)
+        XCTAssertEqual(lineup.inventory.total, 0)
+        XCTAssertTrue(lineup.leftOut.isEmpty)
+    }
+
+    func testSupersededPlaylistDoesNotRecordLineupInventory() async throws {
+        let playlist = source()
+        let entered = expectation(description: "Playlist suspended")
+        let loader = ConfiguredImportLoader(playlists: [playlist.playlistURL: m3u],
+            suspendedPlaylist: playlist.playlistURL, started: entered)
+        let imports = LiveTVPrototypeImportModel(configuration: .init(playlists: [playlist]), loader: loader)
+        let lineup = LiveTVLineupState(store: nil)
+        imports.lineupState = lineup
+        let model = LiveTVPrototypeModel(channels: [])
+        let task = Task { await imports.reload(into: model) }
+        await fulfillment(of: [entered], timeout: 2)
+        try imports.applyConfiguration(.empty, into: model)
+        await loader.resume()
+        await task.value
+        XCTAssertTrue(model.channels.isEmpty)
+        XCTAssertEqual(lineup.inventory.total, 0)
+        XCTAssertTrue(lineup.leftOut.isEmpty)
+    }
+
     private func source(id: String = "custom", guides: [URL] = [], isEnabled: Bool = true) -> LiveTVPlaylistSource {
         LiveTVPlaylistSource(
             id: id, name: id, playlistURL: URL(string: "https://example.test/\(id).m3u?token=sample-only")!,

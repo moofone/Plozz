@@ -69,6 +69,158 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         )
     }
 
+    /// Every list writes a language its own way; only a different language keeps two feeds apart.
+    func testTheSameLanguageWrittenDifferentlyStillCombines() {
+        func count(_ left: String?, _ right: String?) -> Int {
+            LiveTVChannelDeduplicator.deduplicate(channels: [("a", left), ("b", right)].map { source, language in
+                makeChannel(id: source, name: "Aurora News", sourceID: source, groups: ["CA| News"], language: language)
+            }).logicalChannels.count
+        }
+        for language in ["English", "eng", "en-CA", "ENGLISH", "en", "und", "English;French", "Main audio", nil] {
+            XCTAssertEqual(count("EN", language), 1, language ?? "none")
+            XCTAssertEqual(count(language, nil), 1, language ?? "none")
+        }
+        for language in ["French", "fre", "fra", "Français", "fr_CA"] {
+            XCTAssertEqual(count("FR", language), 1, language)
+            XCTAssertEqual(count("English", language), 2, language)
+        }
+    }
+
+    func testExplicitLanguagesContradictEvenWhenCountriesComeOnlyFromStationIDs() {
+        let channels = [
+            makeChannel(id: "a", name: "Aurora News", sourceID: "a", groups: [], guideID: "aurora.us", language: "EN"),
+            makeChannel(id: "b", name: "Aurora News", sourceID: "b", groups: [], guideID: "aurora.fr", language: "FR")
+        ]
+        XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: channels, now: now).logicalChannels.count, 2)
+        let sameLanguage = [channels[0], makeChannel(id: "c", name: "Aurora News", sourceID: "c", groups: [],
+                                                    guideID: "aurora.fr", language: "EN")]
+        XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: sameLanguage, now: now).logicalChannels.count, 1)
+    }
+
+    func testSpellingToleranceCountsCharactersAndDoesNotCorrectIdeographs() {
+        for names in [["星湖南卫视", "星湖北卫视"],
+                      ["星光晨间地方文化湖南卫视", "星光晨间地方文化湖北卫视"]] {
+            let channels = names.enumerated().map {
+                makeChannel(id: String($0.offset), name: $0.element, sourceID: String($0.offset), groups: [])
+            }
+            XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: channels, now: now).logicalChannels.count, 2)
+        }
+        let typo = [
+            makeChannel(id: "a", name: "Aurora Adventure", sourceID: "a", groups: []),
+            makeChannel(id: "b", name: "Aurora Adveture", sourceID: "b", groups: [])
+        ]
+        XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: typo, now: now).logicalChannels.count, 1)
+    }
+
+    func testGuideDonorMustOverlapRequestedWindowIncludingPastAndFuture() throws {
+        let model = LiveTVPrototypeModel(now: now, channels: [
+            makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+            makeChannel(id: "b", name: "Aurora News", sourceID: "b")])
+        model.providerPriority = ["a", "b"]
+        try model.replacePrograms([
+            makeProgram(id: "evening", channelID: "a", title: "Evening", offsetHours: 6),
+            makeProgram(id: "current", channelID: "b", title: "Midday", offsetHours: -0.5),
+            makeProgram(id: "past", channelID: "b", title: "Earlier", offsetHours: -4),
+            makeProgram(id: "future", channelID: "b", title: "Tomorrow", offsetHours: 24)])
+        XCTAssertEqual(model.programs(for: "a", from: now, hours: 1).map(\.id), ["current"])
+        XCTAssertEqual(model.programs(for: "a", from: now.addingTimeInterval(-4 * 3_600), hours: 1).map(\.id), ["past"])
+        XCTAssertEqual(model.programs(for: "a", from: now.addingTimeInterval(24 * 3_600), hours: 1).map(\.id), ["future"])
+        XCTAssertEqual(model.programs(for: "a", from: now.addingTimeInterval(6 * 3_600), hours: 1).map(\.id), ["evening"])
+    }
+
+    func testDiscontinuedPrimaryDoesNotHideWorkingBackingAndHealthNeverOverridesUserHiddenState() throws {
+        let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+                    makeChannel(id: "b", name: "Aurora News", sourceID: "b")]
+        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        model.providerPriority = ["a", "b"]
+        try model.replacePrograms([makeProgram(id: "closed", channelID: "a", title: "Channel closed"),
+                                   makeProgram(id: "open", channelID: "b", title: "Morning bulletin")])
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
+        XCTAssertEqual(model.playbackChannels(for: "a").map(\.id), ["b"])
+        XCTAssertEqual(model.programs(for: "a", from: now).map(\.id), ["open"])
+        model.setIndexedDiscontinuedChannelIDs(["a", "b"])
+        // Loaded real listings supersede stale indexed notices.
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
+        try model.replacePrograms([])
+        XCTAssertTrue(model.visibleChannels.isEmpty)
+        model.setIndexedDiscontinuedChannelIDs([])
+        model.setScanHiddenChannelIDs(["a"])
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
+        XCTAssertEqual(model.playbackChannels(for: "a").map(\.id), ["b"])
+        model.setScanHiddenChannelIDs(["a", "b"])
+        XCTAssertTrue(model.visibleChannels.isEmpty)
+        model.setScanHiddenChannelIDs([])
+        model.hideChannel(try XCTUnwrap(model.channel(id: "a")))
+        XCTAssertTrue(model.visibleChannels.isEmpty)
+    }
+
+    func testSourceFilterMatchesBackingMembershipInGuideSearchAndAccountPage() async throws {
+        let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+                    makeChannel(id: "b", name: "Aurora News", sourceID: "b")]
+        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        model.providerPriority = ["a", "b"]
+        model.configuredSourceID = "b"
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
+        XCTAssertEqual(model.programmeSearchChannelIDs, ["a"])
+        XCTAssertEqual(model.playbackChannels(for: "a").map(\.id), ["b", "a"])
+        let accountIDs = try await model.channelIDs(sourceID: "b", list: .all, query: "")
+        XCTAssertEqual(accountIDs, ["a"])
+    }
+
+    func testFavoriteOrderAndRecentsFollowNewShownSourceWithoutRewritingIDs() throws {
+        let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+                    makeChannel(id: "b", name: "Aurora News", sourceID: "b"),
+                    makeChannel(id: "c", name: "Boreal Weather", sourceID: "a", number: 2)]
+        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        model.providerPriority = ["a", "b"]
+        model.toggleFavorite("a")
+        model.toggleFavorite("c")
+        model.tune("a")
+        XCTAssertTrue(model.recordWatched("a"))
+        let order = model.favoriteOrder
+        let recent = model.recentChannelIDs
+        model.providerPriority = ["b", "a"]
+        XCTAssertEqual(model.favoriteOrder, order)
+        XCTAssertEqual(model.recentChannelIDs, recent)
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .favorites }.map { $0.channel.id }, ["b", "c"])
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
+        model.tune("b")
+        XCTAssertTrue(model.recordWatched("b"))
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
+    }
+
+    func testMultipleBackingFavoritesAndRecentsOnlyAppearOnce() {
+        let model = LiveTVPrototypeModel(now: now, channels: [
+            makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+            makeChannel(id: "b", name: "Aurora News", sourceID: "b")])
+        model.deduplicateChannels = false
+        model.toggleFavorite("a")
+        model.toggleFavorite("b")
+        model.tune("a")
+        XCTAssertTrue(model.recordWatched("a"))
+        model.tune("b")
+        XCTAssertTrue(model.recordWatched("b"))
+        model.providerPriority = ["b", "a"]
+        model.deduplicateChannels = true
+        XCTAssertEqual(model.favoriteOrder, ["a", "b"])
+        XCTAssertEqual(model.recentChannelIDs, ["b", "a"])
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .favorites }.map { $0.channel.id }, ["b"])
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
+    }
+
+    func testGroupOnlyLoopHintsNeverReplaceRealListingsButExplicitNameDoes() throws {
+        for group in ["24/7 News", "CINEMA TV SHOWS", "NETFLIX ON AIR", "LUXPLAY"] {
+            let model = LiveTVPrototypeModel(now: now, channels: [
+                makeChannel(id: "implicit", name: "Aurora News", sourceID: "a", groups: [group]),
+                makeChannel(id: "explicit", name: "24/7: Boreal Stories", sourceID: "a", groups: [group])])
+            try model.replacePrograms([
+                makeProgram(id: "real", channelID: "implicit", title: "News bulletin"),
+                makeProgram(id: "ignored", channelID: "explicit", title: "Provider listing")])
+            XCTAssertEqual(model.programs(for: "implicit", from: now).map(\.id), ["real"], group)
+            XCTAssertEqual(model.programs(for: "explicit", from: now).map(\.isContinuousLoop), [true], group)
+        }
+    }
+
     // MARK: - Settings Contract (Default ON / Toggle OFF)
 
     func testDeduplicateDefaultsToEnabledAndToggleOffRestoresEveryBackingRow() {
