@@ -25,6 +25,12 @@ public enum IPTVChannelName {
         guard leading == trailing, let groupTitle else { return false }
         let label = groupTitle.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "|" || $0 == ":" }).last.map(String.init) ?? groupTitle
         let group = normalizedForMarker(label), text = normalizedForMarker(inner)
+        if leading == 1 {
+            // One symbol each side also dresses up channels (`★ Sky Sports News ★`), so the row must say no more than its group.
+            let bare = inner.replacingOccurrences(of: #"\s*[\[(][^\])]*[\])]$"#, with: "", options: .regularExpression)
+            let said = normalizedForMarker(bare)
+            return !said.isEmpty && (group.contains(said) || normalizedForMarker(groupTitle).contains(said))
+        }
         if !group.isEmpty && !text.isEmpty && (text.contains(group) || group.contains(text)) { return true }
         // "## DISNEY+ ORIGINAL RAW ##" under "US| DISNEY+ NETWORK RAW": it opens with the group's own first word, a label for the run.
         let firstWord = { (text: String) in text.split(separator: " ").first.map { normalizedForMarker(String($0)) } ?? "" }

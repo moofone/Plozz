@@ -198,7 +198,8 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
             tagline: tagline, logoURL: logoURL, streamURL: streamURL, logoNeedsDarkBackground: logoNeedsDarkBackground,
             guideID: guideID, guideName: guideName, httpHeaders: httpHeaders, playlistSourceID: playlistSourceID,
             language: language, country: country, groups: groups, plozzChannelMood: plozzChannelMood, tags: tags,
-            eventSlot: eventSlot, guideLogoURL: guideLogoURL, loopTitle: loopTitle
+            eventSlot: eventSlot, guideLogoURL: guideLogoURL, loopTitle: loopTitle,
+            replayAvailability: replayAvailability, providerNumber: providerNumber
         )
     }
 
@@ -221,7 +222,9 @@ public struct LiveTVPrototypeChannel: Codable, Identifiable, Equatable, Sendable
             country: try values.decodeIfPresent(String.self, forKey: .country),
             groups: try values.decodeIfPresent([String].self, forKey: .groups),
             plozzChannelMood: try values.decodeIfPresent(LibraryChannelArtworkMood.self, forKey: .plozzChannelMood),
-            guideLogoURL: try values.decodeIfPresent(URL.self, forKey: .guideLogoURL)
+            guideLogoURL: try values.decodeIfPresent(URL.self, forKey: .guideLogoURL),
+            replayAvailability: try values.decodeIfPresent(LiveTVReplayAvailability.self, forKey: .replayAvailability),
+            providerNumber: try values.decodeIfPresent(String.self, forKey: .providerNumber)
         )
     }
 
@@ -804,16 +807,16 @@ public final class LiveTVPrototypeModel {
         let favoritesOnly = self.favoritesOnly
         let favoriteIDs = favoritesOnly ? self.favoriteIDs : []
         let guideOnly = self.guideOnly
-        return Set(channels.lazy.filter {
-            !hidden.contains($0.id)
-                && ($0.eventSlot != nil) == showsEvents
-                && (selectedCategory == nil || showsEvents || $0.categories.contains { Self.normalized($0) == selectedCategory })
-                && (source == nil || $0.source == source)
-                && (playlistSourceID == nil || $0.playlistSourceID == playlistSourceID)
-                && (language == nil || $0.languages.contains { Self.normalized($0) == language })
-                && (country == nil || $0.countries.contains { Self.normalized($0) == country })
-                && (!favoritesOnly || favoriteIDs.contains($0.id))
-                && (!guideOnly || self.hasGuide(for: $0))
+        return Set(channels.lazy.filter { channel in
+            !hidden.contains(channel.id)
+                && (channel.eventSlot != nil) == showsEvents
+                && (selectedCategory == nil || showsEvents || channel.categories.contains { Self.normalized($0) == selectedCategory })
+                && Self.matchesSource(channel, logical: self.logicalByChannelID[channel.id],
+                                      kind: source, configuredID: playlistSourceID)
+                && (language == nil || channel.languages.contains { Self.normalized($0) == language })
+                && (country == nil || channel.countries.contains { Self.normalized($0) == country })
+                && (!favoritesOnly || favoriteIDs.contains(channel.id))
+                && (!guideOnly || self.hasGuide(for: channel))
         }.map(\.id))
     }
     public private(set) var languages: [String] = []
@@ -832,7 +835,20 @@ public final class LiveTVPrototypeModel {
     }
     @ObservationIgnored private var indexedDiscontinuedChannelIDs: Set<String> = []
     public var effectiveHiddenChannelIDs: Set<String> {
-        hiddenChannelIDs.union(scanHiddenChannelIDs).union(guideDiscontinuedChannelIDs).union(organizationHiddenChannelIDs)
+        hiddenChannelIDs.union(Self.healthHiddenIDs(
+            scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs), logical: logicalByChannelID
+        )).union(organizationHiddenChannelIDs)
+    }
+
+    /// A combined channel is hidden only when none of its sources works. Rows ask for this one by one, so only the unhealthy are visited.
+    private nonisolated static func healthHiddenIDs(_ unhealthy: Set<String>, logical: [String: LiveTVLogicalChannel]) -> Set<String> {
+        var hidden = unhealthy
+        for id in unhealthy {
+            guard let group = logical[id], group.isCollapsed else { continue }
+            if group.backingChannels.allSatisfy({ unhealthy.contains($0.id) }) { hidden.insert(group.primary.id) }
+            else { hidden.remove(group.primary.id) }
+        }
+        return hidden
     }
 
     public func setScanHiddenChannelIDs(_ ids: Set<String>) {
@@ -870,7 +886,7 @@ public final class LiveTVPrototypeModel {
 
     @discardableResult
     private func updateGuideDiscontinuedChannelIDs() -> Bool {
-        let derived = derivedGuideDiscontinuedChannelIDs(contains: { channelsByID[$0] != nil })
+        let derived = derivedGuideDiscontinuedChannelIDs(contains: { rawChannelsByID[$0] != nil || channelsByID[$0] != nil })
         guard derived != guideDiscontinuedChannelIDs else { return false }
         guideDiscontinuedChannelIDs = derived
         return true
@@ -891,20 +907,20 @@ public final class LiveTVPrototypeModel {
         let filter = BrowseFilter(query: query, playlistSourceID: sourceID, favoritesOnly: list == .favorites,
                                   guideOnly: false, sort: sort)
         let hidden = effectiveHiddenChannelIDs
-        let work = Task.detached(priority: .userInitiated) { [channels, favoriteIDs, favoriteOrder, recentChannelIDs] in
+        let work = Task.detached(priority: .userInitiated) { [channels, favoriteIDs, favoriteOrder, recentChannelIDs, logicalByChannelID] in
             try Task.checkCancellation()
             let candidates = list == .hidden ? channels.filter { hidden.contains($0.id) } : channels
             let matches = Self.filteredCatalog(
                 channels: candidates, searchIndex: nil, filter: filter, hidden: list == .hidden ? [] : hidden,
                 favoriteIDs: favoriteIDs, tagMembers: nil, categories: [], categoryIndices: [:],
-                previous: .init(channels: [], categories: []), refreshCategoryCounts: false, hasGuide: { _ in false }
+                previous: .init(channels: [], categories: []), refreshCategoryCounts: false, hasGuide: { _ in false }, logicalByChannelID: logicalByChannelID
             ).channels
             try Task.checkCancellation()
             switch list {
             case .all, .hidden: return matches.map(\.id)
             case .favorites, .recent:
                 let ordered = Self.orderedSections(visible: matches, recentIDs: recentChannelIDs,
-                                                   favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs)
+                                                   favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs, logicalByChannelID: logicalByChannelID)
                 return (list == .favorites ? ordered.favorites : ordered.recent).map(\.id)
             }
         }
@@ -1218,6 +1234,18 @@ public final class LiveTVPrototypeModel {
     public func backingChannels(for channelID: String) -> [LiveTVPrototypeChannel] {
         if let logical = logicalByChannelID[channelID] { return logical.backingChannels }
         return channelsByID[channelID].map { [$0] } ?? []
+    }
+
+    /// Playback prefers the selected source, then working sources, without changing the stored or displayed identity.
+    func playbackChannels(for channelID: String) -> [LiveTVPrototypeChannel] {
+        let backing = backingChannels(for: channelID)
+        let unhealthy = scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs)
+        let eligible = backing.filter { !unhealthy.contains($0.id) }
+        let candidates = eligible.isEmpty ? backing : eligible
+        guard configuredSourceID != nil || source != nil else { return candidates }
+        let preferred = candidates.filter { Self.matchesSource($0, logical: nil, kind: source, configuredID: configuredSourceID) }
+        let preferredIDs = Set(preferred.map(\.id))
+        return preferred + candidates.filter { !preferredIDs.contains($0.id) }
     }
 
     /// The channels whose listings the guide row `channelID` can show, itself first: a combined channel borrows from its sources.
@@ -2073,12 +2101,18 @@ public final class LiveTVPrototypeModel {
         hours: Int = 3
     ) -> [LiveTVPrototypeProgram] {
         guard hours > 0, let channel = channelsByID[channelID] else { return [] }
-        // An active event slot's programme is its title from its start, 3 hours by default; an idle slot has none.
+        // An active event slot's programme is its title from its start to its stated end, or 3 hours; an idle slot has none.
         if let slot = channel.eventSlot {
             guard case let .active(title, start?) = slot.state else { return [] }
-            let end = start.addingTimeInterval(LiveTVEventSlot.defaultDuration)
+            let end = slot.end ?? start.addingTimeInterval(LiveTVEventSlot.defaultDuration)
             guard start < date.addingTimeInterval(TimeInterval(min(hours, 7 * 24)) * 3_600), end > date else { return [] }
             return [LiveTVPrototypeProgram(id: "event-\(channelID)", channelID: channelID, title: title, subtitle: "", start: start, end: end)]
+        }
+        let requestedEnd = date.addingTimeInterval(TimeInterval(min(hours, 7 * 24)) * 3_600)
+        // A group is only a hint: real listings win unless the channel's own name explicitly declares a loop.
+        if channel.loopTitle != nil, !LiveTVChannelKind.hasExplicitLoopName(channel.name),
+           let donor = guideDonorChannelID(for: channelID, from: date, to: requestedEnd) {
+            return (importedPrograms[donor] ?? []).filter { $0.start < requestedEnd && $0.end > date }
         }
         // A 24/7 single-show channel has no XMLTV: one cell, titled with its show, across the whole window.
         if let title = channel.loopTitle {
@@ -2091,10 +2125,8 @@ public final class LiveTVPrototypeModel {
         guard hasGuide(for: channel) else { return [] }
 
         // A week matches the guide cache's lookahead; the browsable guide grows past a day.
-        let boundedHours = min(hours, 7 * 24)
-        let requestedEnd = date.addingTimeInterval(TimeInterval(boundedHours) * 3_600)
         if usesPublicStreams {
-            let donorID = guideDonorChannelID(for: channelID) ?? channelID
+            let donorID = guideDonorChannelID(for: channelID, from: date, to: requestedEnd) ?? channelID
             return (importedPrograms[donorID] ?? []).filter {
                 $0.start < requestedEnd && $0.end > date
             }
@@ -2790,12 +2822,13 @@ public final class LiveTVPrototypeModel {
         timing.mark("catalogIndex")
         guard !Task.isCancelled else { return nil }
         let manuallyHidden = Set(inputs.hiddenChannels.map(\.id))
+        let healthHidden = healthHiddenIDs(inputs.scanHidden.union(inputs.guideDiscontinued), logical: dedup.byChannelID)
         let organization = organizationResult(
             channels: channels, index: index, organization: inputs.organization,
-            manuallyHidden: manuallyHidden, scanHidden: inputs.scanHidden,
-            guideDiscontinued: inputs.guideDiscontinued, hiddenChannels: inputs.hiddenChannels
+            manuallyHidden: manuallyHidden, scanHidden: healthHidden,
+            guideDiscontinued: [], hiddenChannels: inputs.hiddenChannels
         )
-        let hidden = manuallyHidden.union(inputs.scanHidden).union(inputs.guideDiscontinued).union(organization.hidden)
+        let hidden = manuallyHidden.union(healthHidden).union(organization.hidden)
         timing.mark("organization")
         guard !Task.isCancelled else { return nil }
         let categories = categoryResult(channels: channels, hidden: hidden)
@@ -2817,12 +2850,12 @@ public final class LiveTVPrototypeModel {
             channels: channels, searchIndex: searchIndex, filter: inputs.filter, hidden: hidden, favoriteIDs: favoriteIDs, tagMembers: tagMembers,
             categories: categories.categories, categoryIndices: categories.indices,
             previous: FilteredCatalog(channels: [], categories: []), refreshCategoryCounts: true,
-            hasGuide: { _ in true }
+            hasGuide: { _ in true }, logicalByChannelID: dedup.byChannelID
         )
         timing.mark("filtered")
         let rows = guideRows(
             visible: filtered.channels, recentIDs: inputs.recentIDs,
-            favoriteOrder: inputs.favoriteOrder, favoriteIDs: favoriteIDs
+            favoriteOrder: inputs.favoriteOrder, favoriteIDs: favoriteIDs, logicalByChannelID: dedup.byChannelID
         )
         timing.mark("guideRows")
         timing.emit(stage: "build", count: inputs.supplied.count)
@@ -3006,21 +3039,32 @@ public final class LiveTVPrototypeModel {
             tagMembers: searchesMyChannels ? nil : favoriteFilters.selectedMembers(
                 channels: channels, live: LiveTVLiveTagMembers(favouriteIDs: favoriteIDs, recentIDs: Set(recentChannelIDs))),
             categories: categories, categoryIndices: categoryChannelIndices, previous: filteredCatalog,
-            refreshCategoryCounts: refreshCategoryCounts, hasGuide: { hasGuide(for: $0) }
+            refreshCategoryCounts: refreshCategoryCounts, hasGuide: { hasGuide(for: $0) }, logicalByChannelID: logicalByChannelID
         )
         refreshGuideChannels()
+    }
+
+    private nonisolated static func matchesSource(
+        _ channel: LiveTVPrototypeChannel, logical: LiveTVLogicalChannel?,
+        kind: LiveTVPrototypeSource?, configuredID: String?
+    ) -> Bool {
+        guard kind != nil || configuredID != nil else { return true }
+        return (logical?.backingChannels ?? [channel]).contains {
+            (kind == nil || $0.source == kind) && (configuredID == nil || $0.configuredSourceID == configuredID)
+        }
     }
 
     /// The query's most specific reading that lists any channel; the counts come from the first pass.
     private nonisolated static func filteredCatalog(
         channels: [LiveTVPrototypeChannel], searchIndex: SearchIndex?, filter: BrowseFilter, hidden: Set<String>, favoriteIDs: Set<String>,
         tagMembers: Set<String>?, categories: [String], categoryIndices: [String: [Int]], previous: FilteredCatalog,
-        refreshCategoryCounts: Bool, hasGuide: (LiveTVPrototypeChannel) -> Bool
+        refreshCategoryCounts: Bool, hasGuide: (LiveTVPrototypeChannel) -> Bool,
+        logicalByChannelID: [String: LiveTVLogicalChannel]
     ) -> FilteredCatalog {
         let first = filteredCatalogReading(
             channels: channels, searchIndex: searchIndex, filter: filter, hidden: hidden, favoriteIDs: favoriteIDs,
             tagMembers: tagMembers, categories: categories, categoryIndices: categoryIndices, previous: previous,
-            refreshCategoryCounts: refreshCategoryCounts, hasGuide: hasGuide
+            refreshCategoryCounts: refreshCategoryCounts, hasGuide: hasGuide, logicalByChannelID: logicalByChannelID
         )
         guard first.channels.isEmpty, !filter.fallbackQueries.isEmpty else { return first }
         var examined = first.candidatesExamined
@@ -3031,7 +3075,7 @@ public final class LiveTVPrototypeModel {
             var result = filteredCatalogReading(
                 channels: channels, searchIndex: searchIndex, filter: reading, hidden: hidden, favoriteIDs: favoriteIDs,
                 tagMembers: tagMembers, categories: categories, categoryIndices: categoryIndices, previous: first,
-                refreshCategoryCounts: false, hasGuide: hasGuide
+                refreshCategoryCounts: false, hasGuide: hasGuide, logicalByChannelID: logicalByChannelID
             )
             examined += result.candidatesExamined
             result.candidatesExamined = examined
@@ -3043,7 +3087,8 @@ public final class LiveTVPrototypeModel {
     private nonisolated static func filteredCatalogReading(
         channels: [LiveTVPrototypeChannel], searchIndex: SearchIndex?, filter: BrowseFilter, hidden: Set<String>, favoriteIDs: Set<String>,
         tagMembers: Set<String>?, categories: [String], categoryIndices: [String: [Int]], previous: FilteredCatalog,
-        refreshCategoryCounts: Bool, hasGuide: (LiveTVPrototypeChannel) -> Bool
+        refreshCategoryCounts: Bool, hasGuide: (LiveTVPrototypeChannel) -> Bool,
+        logicalByChannelID: [String: LiveTVLogicalChannel]
     ) -> FilteredCatalog {
         let normalizedQuery = Self.normalized(filter.query)
         let queryBytes = Array(normalizedQuery.utf8)
@@ -3072,10 +3117,9 @@ public final class LiveTVPrototypeModel {
         func isEligibleIgnoringEvents(_ channel: LiveTVPrototypeChannel) -> Bool {
             !hiddenChannelIDs.contains(channel.id)
                 && (tagMembers == nil || tagMembers?.contains(channel.id) == true)
-                && (source == nil || channel.source == source)
+                && matchesSource(channel, logical: logicalByChannelID[channel.id], kind: source, configuredID: playlistSourceID)
                 && (language == nil || channel.languages.contains(where: { Self.normalized($0) == language }))
                 && (country == nil || channel.countries.contains(where: { Self.normalized($0) == country }))
-                && (playlistSourceID == nil || channel.playlistSourceID == playlistSourceID)
                 && (!favoritesOnly || favoriteIDs.contains(channel.id))
                 && (!guideOnly || hasGuide(channel))
         }
@@ -3292,8 +3336,9 @@ public final class LiveTVPrototypeModel {
     private func refreshOrganization() {
         install(Self.organizationResult(
             channels: channels, index: channelsByID, organization: organization,
-            manuallyHidden: hiddenChannelIDs, scanHidden: scanHiddenChannelIDs,
-            guideDiscontinued: guideDiscontinuedChannelIDs, hiddenChannels: hiddenChannels
+            manuallyHidden: hiddenChannelIDs, scanHidden: Self.healthHiddenIDs(
+                scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs), logical: logicalByChannelID),
+            guideDiscontinued: [], hiddenChannels: hiddenChannels
         ))
     }
 
@@ -3395,7 +3440,7 @@ public final class LiveTVPrototypeModel {
         }
         install(Self.guideRows(
             visible: visibleChannels, recentIDs: showsRecentChannels ? recentChannelIDs : [],
-            favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs
+            favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs, logicalByChannelID: logicalByChannelID
         ))
     }
 
@@ -3481,8 +3526,11 @@ public final class LiveTVPrototypeModel {
     /// ordering without altering visible channels or favorites, avoiding rebuilding a 14k-row index.
     private func refreshRecentGuideRows() {
         guard showsRecentChannels, searchGuide == nil else { return }
+        var seen = Set<String>()
         let newRecentChannels = recentChannelIDs.compactMap {
-            guideEntries[LiveTVGuideRowID(channelID: $0, section: .channels)]?.channel
+            let id = listedChannelID(for: $0)
+            guard seen.insert(id).inserted else { return nil as LiveTVPrototypeChannel? }
+            return guideEntries[LiveTVGuideRowID(channelID: id, section: .channels)]?.channel
         }
         var oldRecentCount = 0
         while oldRecentCount < guideChannels.count, guideChannels[oldRecentCount].section == .recent {
@@ -3525,8 +3573,14 @@ public final class LiveTVPrototypeModel {
 
     private nonisolated static func orderedSections(
         visible visibleChannels: [LiveTVPrototypeChannel], recentIDs: [String],
-        favoriteOrder: [String], favoriteIDs: Set<String>
+        favoriteOrder: [String], favoriteIDs: Set<String>, logicalByChannelID: [String: LiveTVLogicalChannel]
     ) -> (recent: [LiveTVPrototypeChannel], favorites: [LiveTVPrototypeChannel]) {
+        func listedIDs(_ ids: [String]) -> [String] {
+            var seen = Set<String>()
+            return ids.map { logicalByChannelID[$0]?.primary.id ?? $0 }.filter { seen.insert($0).inserted }
+        }
+        let recentIDs = listedIDs(recentIDs)
+        let favoriteOrder = listedIDs(favoriteOrder)
         let retainedIDs = Set(recentIDs).union(favoriteOrder)
         let visibleByID = retainedIDs.isEmpty ? [:] : Dictionary(
             uniqueKeysWithValues: visibleChannels.lazy.filter { retainedIDs.contains($0.id) }.map { ($0.id, $0) }
@@ -3542,10 +3596,10 @@ public final class LiveTVPrototypeModel {
 
     private nonisolated static func guideRows(
         visible visibleChannels: [LiveTVPrototypeChannel], recentIDs: [String],
-        favoriteOrder: [String], favoriteIDs: Set<String>
+        favoriteOrder: [String], favoriteIDs: Set<String>, logicalByChannelID: [String: LiveTVLogicalChannel]
     ) -> GuideRows {
         let (recent, favorites) = orderedSections(visible: visibleChannels, recentIDs: recentIDs,
-                                                 favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs)
+                                                 favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs, logicalByChannelID: logicalByChannelID)
         let groups: [(LiveTVGuideSection, [LiveTVPrototypeChannel])] = [
             (.recent, recent), (.favorites, favorites), (.channels, visibleChannels)
         ]
@@ -3560,21 +3614,11 @@ public final class LiveTVPrototypeModel {
     }
 
     /// Picks one single EPG donor across a merged logical channel's backing feeds (never interleaving feeds).
-    private func guideDonorChannelID(for channelID: String) -> String? {
-        if importedPrograms[channelID]?.contains(where: { $0.end > now }) == true {
-            return channelID
+    private func guideDonorChannelID(for channelID: String, from start: Date, to end: Date) -> String? {
+        let unhealthy = scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs)
+        return listingChannelIDs(for: channelID).first { id in
+            !unhealthy.contains(id) && importedPrograms[id]?.contains(where: { $0.start < end && $0.end > start }) == true
         }
-        if let logical = logicalByChannelID[channelID], logical.isCollapsed {
-            let candidates = logical.backingChannels.compactMap { backing -> (id: String, programs: [LiveTVPrototypeProgram])? in
-                guard let programs = importedPrograms[backing.id], !programs.isEmpty else { return nil }
-                return (backing.id, programs)
-            }
-            if let current = candidates.first(where: { $0.programs.contains(where: { $0.end > now }) }) {
-                return current.id
-            }
-            if let fallback = candidates.first { return fallback.id }
-        }
-        return importedPrograms[channelID]?.isEmpty == false ? channelID : nil
     }
 
     private func hasGuide(for channel: LiveTVPrototypeChannel) -> Bool {

@@ -84,12 +84,18 @@ public enum LiveTVLineupPlace {
 
     static func isISOCountry(_ code: String) -> Bool { isoCountryCodes.contains(code) }
 
+    /// ISO codes the tables above read as something else (`AR|` Arabic or Argentina, `SR|` Serbia or Suriname). Providers disagree,
+    /// so `LiveTVCountryConvention` settles each from the list; the tables are only the reading of a row seen alone.
+    static let reusedISOCodes: Set<String> = isoCountryCodes.filter {
+        $0 != "TV" && (countryPrefixAliases[$0] != nil || packagePrefixes.contains($0) || region(forPrefix: $0) != nil)
+    }
+
     static func region(forPrefix prefix: String) -> Region? { regions.first { $0.prefixes.contains(prefix) } }
 
     /// 2-letter prefixes providers commonly reuse for another country's first two letters (`CH| CHINA`, `MA| MALTA`,
     /// `MA| MALAYSIA`, `TN| TAIWAN`, `UK| UKRAINE`, `VI| VIETNAM`, `AG| AFGHANISTAN`). When the group text after `|`
     /// explicitly names a country, that named country wins over the 2-letter prefix.
-    static let collidingCountryPrefixes: Set<String> = ["AG", "CH", "MA", "TN", "UK", "VI"]
+    static let collidingCountryPrefixes: Set<String> = Set(["AG", "CH", "MA", "TN", "UK", "VI"]).union(reusedISOCodes)
 
     /// Removes diaspora timezone markers such as `+6H USA` or `+6H NA` before reading a country name from a group suffix.
     static func strippingDiasporaTimezone(_ text: String) -> String {
@@ -123,6 +129,8 @@ public enum LiveTVLineupPlace {
         if let alias = countryPrefixAliases[prefix] {
             return (alias, nil, false)
         }
+        // `de| Nachrichten`: a separated code counts in either case.
+        if !packagePrefixes.contains(prefix), isISOCountry(prefix) { return (prefix, nil, false) }
         if !packagePrefixes.contains(prefix),
            let raw = IPTVChannelName.split(fullGroup).tags.lazy.compactMap(\.country).first {
             let key = raw.uppercased()
@@ -135,19 +143,53 @@ public enum LiveTVLineupPlace {
         return (nil, named.isEmpty ? LiveTVCountryConvention.regionNamed(in: fullGroup) : nil, false)
     }
 
-    /// A country the text names ("24/7 INDIA", "BANGLADESH"), read as whole words; the first one in the text.
+    /// A country the text names ("24/7 INDIA", "BANGLADESH"), read as whole words; `nil` when it names several (`INDIA & PAKISTAN`).
     static func countryNamed(in text: String) -> String? {
+        var found: String?
         let words = IPTVChannelName.foldingSuperscripts(strippingDiasporaTimezone(text))
             .folding(options: [.diacriticInsensitive], locale: nil).uppercased()
             .split(whereSeparator: { !$0.isLetter }).map(String.init)
-        guard !words.isEmpty else { return nil }
-        for start in words.indices {
-            for length in stride(from: min(3, words.count - start), through: 1, by: -1) {
-                if let code = countryByName[words[start..<(start + length)].joined(separator: " ")] { return code }
+        var start = 0
+        while start < words.count {
+            var length = min(3, words.count - start)
+            while length > 0 {
+                if let code = country(named: words[start..<(start + length)].joined(separator: " ")) {
+                    if let found, found != code { return nil }
+                    found = code
+                    break
+                }
+                length -= 1
             }
+            start += max(length, 1)
         }
-        return nil
+        return found
     }
+
+    /// The country a folded, upper-case name spells, in English or in another language lists are written in (`DEUTSCHLAND`).
+    static func country(named name: String) -> String? { countryByName[name] ?? countryByLocalName[name] }
+
+    /// Country names in the country's own languages and the most common list languages, from the system's data. Names that mean two
+    /// countries, or are too short to be safe, are left out.
+    private static let countryByLocalName: [String: String] = {
+        var found: [String: Set<String>] = [:]
+        func add(_ code: String, in locale: Locale) {
+            guard let name = locale.localizedString(forRegionCode: code) else { return }
+            let key = name.folding(options: [.diacriticInsensitive], locale: nil).uppercased()
+                .split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+            guard key.utf8.contains(where: { $0 >= 0x80 }) ? key.count >= 2 : key.count >= 5,
+                  key.split(separator: " ").count <= 3 else { return }
+            found[key, default: []].insert(code)
+        }
+        for identifier in Locale.availableIdentifiers {
+            let parts = identifier.split(separator: "_")
+            if parts.count > 1, let code = parts.last.map(String.init), isISOCountry(code) { add(code, in: Locale(identifier: identifier)) }
+        }
+        for language in ["ar", "de", "es", "fr", "it", "nl", "pl", "pt", "ru", "tr"] {
+            let locale = Locale(identifier: language)
+            for code in isoCountryCodes { add(code, in: locale) }
+        }
+        return found.compactMapValues { $0.count == 1 ? $0.first : nil }
+    }()
 
     static let countryByName: [String: String] = {
         var table: [String: String] = [:]
@@ -163,7 +205,7 @@ public enum LiveTVLineupPlace {
             "CZECHIA": "CZ", "UAE": "AE", "EMIRATES": "AE", "IVORY COAST": "CI", "BOSNIA": "BA", "MACEDONIA": "MK",
             "CABO VERDE": "CV", "CAPE VERDE": "CV", "ETHOPIA": "ET", "SOUTH KOREA": "KR", "KOREA": "KR", "RUSSIA": "RU",
             "IRAN": "IR", "VIETNAM": "VN", "CHINA": "CN", "ALGERIE": "DZ", "SAUDI": "SA", "PALESTINE": "PS",
-            "DOMINICANA": "DO", "VENEZULA": "VE", "PHILIPINES": "PH"
+            "DOMINICANA": "DO", "VENEZULA": "VE", "PHILIPINES": "PH", "السعودية": "SA", "الامارات": "AE", "فلسطين": "PS"
         ]
         table.merge(aliases) { _, alias in alias }
         return table
@@ -313,6 +355,12 @@ struct LiveTVLineupClassifier {
         return .group(groups.first ?? "")
     }
 
+    /// The country the row's group files it under, which may differ from the country the row itself states.
+    mutating func groupCountry(of channel: some LiveTVLineupRow) -> String? {
+        for group in channel.lineupGroups { if let code = information(group).code { return code } }
+        return nil
+    }
+
     /// The class of the row's first group, for the `prefixes` log: the prefix text and "country", "region" or "none".
     mutating func prefixClass(of channel: some LiveTVLineupRow, placement: Placement) -> (prefix: String, kind: String) {
         var prefix = channel.lineupGroups.first.map { information($0).prefix } ?? ""
@@ -364,7 +412,7 @@ struct LiveTVLineupClassifier {
         if let known = groupInfo[group] { return known }
         let tokens = IPTVChannelName.foldingSuperscripts(group).uppercased()
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "+" })
-        let isAdult = tokens.contains { $0 == "XXX" || $0 == "ADULT" || $0 == "ADULTS" || $0 == "18+" || $0 == "PORN" }
+        let isAdult = Self.isAdult(tokens.map(String.init))
         let prefix = Self.prefix(of: group)
         let suffix = group.firstIndex(of: "|").map { String(group[group.index(after: $0)...]) } ?? group
         let placed = LiveTVLineupPlace.groupPlacement(prefix: prefix, suffix: suffix, fullGroup: group)
@@ -386,7 +434,26 @@ struct LiveTVLineupClassifier {
 
     private static func isoCode(_ value: String) -> String? {
         let key = value.uppercased()
-        return LiveTVChannelTagging.countryCodes[key] ?? (key.count == 2 ? key : nil)
+        return LiveTVChannelTagging.countryCodes[key] ?? LiveTVCountryConvention.country(of: key)
+    }
+
+    /// Groups marked for adults, in the languages lists are written in.
+    private static let adultWords: Set<String> = [
+        "XXX", "18+", "+18", "PORN", "PORNO", "HENTAI", "EROTIC", "EROTICA", "EROTIK", "EROTIQUE", "EROTICO", "EROTICOS",
+        "ADULT", "ADULTS", "ADULTE", "ADULTES", "ADULTO", "ADULTOS", "ADULTI", "ERWACHSENE", "VOLWASSENEN", "DOROSLYCH", "YETISKIN",
+        "ВЗРОСЛЫЕ", "ВЗРОСЛЫХ", "للكبار"
+    ]
+    /// `ADULT` is also an ordinary word: `ADULT SWIM`, `ADULT CONTEMPORARY`, `YOUNG ADULT`.
+    private static let harmlessAfterAdult: Set<String> = ["SWIM", "CONTEMPORARY", "HITS", "EDUCATION", "LEARNING"]
+
+    private static func isAdult(_ tokens: [String]) -> Bool {
+        let words = tokens.map { $0.folding(options: [.diacriticInsensitive], locale: nil).replacingOccurrences(of: "Ł", with: "L") }
+        return words.indices.contains { index in
+            guard adultWords.contains(words[index]) || adultWords.contains(tokens[index]) else { return false }
+            guard words[index] == "ADULT" else { return true }
+            if index > 0, words[index - 1] == "YOUNG" { return false }
+            return index + 1 == words.count || !harmlessAfterAdult.contains(words[index + 1])
+        }
     }
 
     private static func nameIsAdult(_ name: String) -> Bool {
@@ -528,11 +595,14 @@ enum LiveTVLineupFilter {
         let keepsAny = lineup.keepsFavouritesAndRecents && !keepIDs.isEmpty
         kept.reserveCapacity(channels.count)
         let cutTime = Date()
+        // The catalogue reads a source's stamps in the zone its names give; the cut must not drop tonight's game before that.
+        let stampZone = LiveTVEventTimeZoneInference.infer(
+            from: channels.lazy.map(\.lineupName).filter(LiveTVEventSlotClassifier.mentionsStamp))?.timeZone ?? .current
         for channel in channels {
             // Placeholders (headers, idle or ended event slots) are dropped first: no count, chip, audit row or later stage sees them.
             if LiveTVPlaceholder.isPlaceholder(
                 name: channel.lineupName, groups: channel.lineupGroups, eventGroups: channel.lineupEventGroups,
-                now: cutTime, isEventGroup: isEventGroup) {
+                now: cutTime, timeZone: stampZone, isEventGroup: isEventGroup) {
                 summary.placeholders += 1
                 continue
             }
@@ -543,7 +613,8 @@ enum LiveTVLineupFilter {
             switch placement {
             case .country(let code):
                 codeCounts[code, default: 0] += 1
-                inLineup = lineup.keeps(code: code)
+                // `Premier Sports 1 IE` under `United Kingdom` is the Irish feed of a channel the list offers UK viewers.
+                inLineup = lineup.keeps(code: code) || classifier.groupCountry(of: channel).map(lineup.keeps) == true
                 if inLineup { summary.keptByCountry[code, default: 0] += 1 }
             case .region(let id):
                 regionCounts[id, default: 0] += 1

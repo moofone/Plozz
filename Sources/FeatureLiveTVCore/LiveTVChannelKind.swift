@@ -181,6 +181,10 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
         return loopTitle(name: name, groups: groups, includingActors: true, inGroup: inGroup)
     }
 
+    static func hasExplicitLoopName(_ name: String) -> Bool {
+        namePrefix(name) == "24/7" || startsWithLoopMarker(IPTVChannelName.split(name).name)
+    }
+
     private static func loopTitle(name: String, groups: [String], includingActors: Bool, inGroup: Bool) -> String? {
         let splitName = IPTVChannelName.split(name).name
         let hasPrefix = namePrefix(name) == "24/7" || startsWithLoopMarker(splitName)

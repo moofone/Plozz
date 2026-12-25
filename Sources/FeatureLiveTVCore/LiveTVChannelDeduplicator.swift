@@ -515,7 +515,8 @@ public enum LiveTVChannelDeduplicator {
             let resolvedLanguage: String? = {
                 if let lang = reading.language ?? facts.language { return lang.uppercased() }
                 if let lang = tags.compactMap(\.language).first { return lang.uppercased() }
-                if let lang = channel.languages.first, !lang.isEmpty { return lang.uppercased() }
+                // `English`, `eng` and `EN` are one language; a field naming several says nothing about this feed.
+                if let lang = LiveTVRegionMetadata.singleLanguageCode(channel.languages) { return lang.uppercased() }
                 for group in groups {
                     if let groupLang = IPTVChannelName.split(group).tags.compactMap(\.language).first {
                         return groupLang.uppercased()
@@ -761,7 +762,9 @@ public enum LiveTVChannelDeduplicator {
         struct Spelling { var rows = 0; var sources = Set<String>() }
         struct Name: Hashable { let scope: String; let text: String }
         func name(_ item: ChannelDescriptor) -> Name? {
-            guard item.isMergeable, item.market == nil, item.callSign == nil, item.compactName.utf8.count >= minimumLength else { return nil }
+            guard item.isMergeable, item.market == nil, item.callSign == nil,
+                  item.compactName.count >= minimumLength,
+                  item.compactName.range(of: #"^[\p{Latin}\p{N}]+$"#, options: .regularExpression) != nil else { return nil }
             let scope = item.kind == .showLoop ? "loop" : "\(item.country ?? "?")|\(item.feedToken)"
             return Name(scope: scope, text: item.compactName)
         }
@@ -893,6 +896,7 @@ public enum LiveTVChannelDeduplicator {
     ) -> Bool {
         if !collapseWithinProvider && lhs.sourceKey == rhs.sourceKey { return true }
         if lhs.isAdult != rhs.isAdult { return true }
+        if let left = lhs.language, let right = rhs.language, left != right { return true }
         if lhs.kind == .showLoop, rhs.kind == .showLoop { return lhs.loopMergeKey == nil || lhs.loopMergeKey != rhs.loopMergeKey }
         if lhs.kind == .showLoop || rhs.kind == .showLoop {
             // A one-show FAST channel is a loop too. A linear channel is one only if just the group called it a loop:

@@ -1,4 +1,5 @@
 import CoreModels
+import CoreNetworking
 import Foundation
 import XCTest
 @testable import ProviderIPTV
@@ -27,6 +28,7 @@ final class IPTVLineupTests: XCTestCase {
         full.guideID = "news.se"
         full.guideName = "Nyheter"
         full.guideCountry = "SE"
+        full.guideLanguage = "SV"
         return [IPTVLineupEntry(full), IPTVLineupEntry(live("live:2", title: ""))]
     }
 
@@ -37,11 +39,91 @@ final class IPTVLineupTests: XCTestCase {
         try catalog.commitImport(library: library, scope: library)
     }
 
+    private func playlistRows(_ urls: [String]) throws -> [IPTVRecord] {
+        var parser = M3UPlaylistParser().makeCatalogStream()
+        let text = "#EXTM3U\n" + urls.map { "#EXTINF:-1 group-title=\"News\",Aurora News\n\($0)\n" }.joined()
+        try parser.append(Data(text.utf8))
+        _ = try parser.finish()
+        return parser.takeCatalogEntries().flatMap(IPTVMapping.playlistEntry)
+    }
+
+    private func imported(_ urls: [String], secrets: Set<String> = []) throws -> [IPTVRecord] {
+        let catalog = try IPTVCatalog(url: location(), key: key)
+        try catalog.beginImport()
+        defer { catalog.discardImport() }
+        var collisions = Set<String>()
+        for row in try playlistRows(urls) { try catalog.insertPlaylistLive(row, secrets: secrets, collidedIDs: &collisions) }
+        try catalog.commitImport(library: nil, scope: "playlist")
+        return try catalog.records(where: "live = 1", values: [], order: "id")
+    }
+
+    func testPlaylistEndpointCollisionsAreOrderIndependentAndKeepEveryEndpoint() throws {
+        let urls = ["https://tv.example.test/london/index.m3u8", "https://tv.example.test/manchester/index.m3u8",
+                    "https://tv.example.test/glasgow/index.m3u8"]
+        for count in [2, 3] {
+            let forward = try imported(Array(urls.prefix(count)))
+            let reverse = try imported(Array(urls.prefix(count).reversed()))
+            XCTAssertEqual(forward.count, count)
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: forward.map { ($0.streamURL, $0.item.id) }),
+                           Dictionary(uniqueKeysWithValues: reverse.map { ($0.streamURL, $0.item.id) }))
+            XCTAssertTrue(forward.allSatisfy { $0.item.id.count == "live:".count + 64 + 1 + 24 })
+        }
+    }
+
+    func testPlaylistEndpointFingerprintKeepsChannelQueryButNotCredentialsOrExpiry() throws {
+        let separate = try imported(["https://tv.example.test/play/index.m3u8?id=1", "https://tv.example.test/play/index.m3u8?id=2"])
+        XCTAssertEqual(separate.count, 2)
+        let rotated = try imported(["https://tv.example.test/play/index.m3u8?id=1&token=first&exp=1",
+                                    "http://TV.example.test/play/index.m3u8?exp=2&token=second&id=1"])
+        XCTAssertEqual(rotated.count, 1)
+        let old = try imported(["https://tv.example.test/user/old-secret/london/index.m3u8?route=old-secret",
+                                "https://tv.example.test/user/old-secret/manchester/index.m3u8?route=old-secret"],
+                               secrets: ["user", "old-secret"])
+        let new = try imported(["https://tv.example.test/user/new-secret/london/index.m3u8?route=new-secret",
+                                "https://tv.example.test/user/new-secret/manchester/index.m3u8?route=new-secret"],
+                               secrets: ["user", "new-secret"])
+        XCTAssertEqual(old.map(\.item.id), new.map(\.item.id))
+        XCTAssertEqual(try imported(["https://tv.example.test/london/index.m3u8"]).map(\.item.id),
+            ["live:8a4d20c7d8a897d8d23488c884ae6b969c123296cc909a52df0e75c3aaeffd6c"])
+    }
+
+    func testDiscardedPlaylistCollisionCannotLeakIntoRetriedImport() throws {
+        let catalog = try IPTVCatalog(url: location(), key: key)
+        var collisions = Set<String>()
+        let rows = try playlistRows(["https://tv.example.test/london/index.m3u8", "https://tv.example.test/manchester/index.m3u8"])
+        let first = try catalog.beginImport()
+        for row in rows { try catalog.insertPlaylistLive(row, secrets: [], collidedIDs: &collisions) }
+        catalog.discardImport(first)
+        let second = try catalog.beginImport()
+        defer { catalog.discardImport(second) }
+        collisions = []
+        XCTAssertTrue(try catalog.records(where: "1 = 1", values: [], in: .incoming).isEmpty)
+        try catalog.insertPlaylistLive(rows[0], secrets: [], collidedIDs: &collisions)
+        try catalog.commitImport(library: nil, scope: "playlist")
+        XCTAssertEqual(try catalog.records(where: "1 = 1", values: []).map(\.item.id), [rows[0].item.id])
+    }
+
     func testLineupSurvivesEncodingWithAbsentAndEmptyFields() throws {
         let entries = entries()
         let data = try XCTUnwrap(IPTVLineupEntry.encode(entries))
         XCTAssertEqual(IPTVLineupEntry.decode(data), entries)
         XCTAssertEqual(IPTVLineupEntry.decode(try XCTUnwrap(IPTVLineupEntry.encode([]))), [])
+    }
+
+    func testOldLineupAndRecordWithoutLanguageStillDecode() throws {
+        var data = Data([1, 1, 0, 0, 0])
+        for value in ["old", "Aurora News"] {
+            var length = UInt32(value.utf8.count).littleEndian
+            withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+            data.append(contentsOf: value.utf8)
+        }
+        for _ in 0..<5 { data.append(contentsOf: [255, 255, 255, 255]) }
+        data.append(contentsOf: [0, 0, 0, 0])
+        let decoded = try XCTUnwrap(IPTVLineupEntry.decode(data))
+        XCTAssertEqual(decoded.map(\.title), ["Aurora News"])
+        XCTAssertNil(decoded.first?.guideLanguage)
+        let oldRecord = try JSONEncoder().encode(live("old", title: "Aurora News"))
+        XCTAssertNil(try JSONDecoder().decode(IPTVRecord.self, from: oldRecord).guideLanguage)
     }
 
     func testDamagedLineupIsRejectedRatherThanPartlyRead() throws {
@@ -50,7 +132,7 @@ final class IPTVLineupTests: XCTestCase {
         XCTAssertNil(IPTVLineupEntry.decode(data.dropLast()))
         XCTAssertNil(IPTVLineupEntry.decode(data + [0]))
         var otherVersion = data
-        otherVersion[otherVersion.startIndex] = 2
+        otherVersion[otherVersion.startIndex] = 3
         XCTAssertNil(IPTVLineupEntry.decode(otherVersion))
         var inflatedCount = data
         inflatedCount.replaceSubrange(1..<5, with: [0xFE, 0xFF, 0xFF, 0xFF])

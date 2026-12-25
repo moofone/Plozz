@@ -488,9 +488,11 @@ public final class IPTVProvider: MediaProvider, CapabilityReporting, MediaSortFi
                 isRadio: channel.isRadio,
                 groups: channel.groups,
                 currentProgramme: channel.currentProgramme,
+                replayAvailability: channel.replayAvailability,
                 guideID: channel.guideID,
                 guideName: channel.guideName,
                 guideCountry: channel.guideCountry,
+                guideLanguage: channel.guideLanguage,
                 guideLogoURL: icon
             )
         }

@@ -295,7 +295,26 @@ enum IPTVMapping {
         )
         return [IPTVRecord(item: item, streamURL: url, headers: channel.httpHeaders,
                            guideID: channel.guideID, guideName: channel.guideName, guideCountry: channel.country,
+                           guideLanguage: channel.language,
                            channelNumber: channel.number, isLive: live)]
+    }
+
+    static func playlistEndpointFingerprint(_ url: URL, secrets: Set<String>) -> String {
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let rotatingNames: Set<String> = ["exp", "expire", "expires", "expiry", "hdnts", "hdnea", "hdntl"]
+        func stable(_ value: String) -> String {
+            secrets.contains(value) && !value.isEmpty ? "<credential>" : value
+        }
+        var endpoint = URLComponents()
+        endpoint.host = parts?.host?.lowercased()
+        endpoint.port = parts?.port
+        endpoint.path = url.path.components(separatedBy: "/").map(stable).joined(separator: "/")
+        let query = parts?.queryItems?.filter {
+            !SensitiveQueryPolicy.isSensitive($0.name) && !rotatingNames.contains($0.name.lowercased())
+        }.map { URLQueryItem(name: $0.name, value: $0.value.map(stable)) }
+            .sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
+        endpoint.queryItems = query?.isEmpty == true ? nil : query
+        return digest(endpoint.string ?? "")
     }
 
     private static func episodeIdentity(_ name: String, attributes: [String: String])

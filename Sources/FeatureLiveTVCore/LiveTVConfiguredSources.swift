@@ -18,23 +18,11 @@ enum LiveTVConfiguredSources {
     static func scope(
         _ playlist: LiveTVPlaylistImport, to sourceID: String, preservesChannelIDs: Bool = false
     ) -> LiveTVPlaylistImport {
-        LiveTVPlaylistImport(
-            channels: playlist.channels.map { channel in
-                LiveTVPrototypeChannel(
-                    id: preservesChannelIDs ? channel.id : "iptv-source-\(digest(sourceID + "\u{1F}" + channel.id))",
-                    number: channel.number, name: channel.name, category: channel.category,
-                    symbol: channel.symbol, accent: channel.accent, source: channel.source,
-                    tagline: channel.tagline, logoURL: channel.logoURL, streamURL: channel.streamURL,
-                    logoNeedsDarkBackground: channel.logoNeedsDarkBackground,
-                    guideID: channel.guideID, guideName: channel.guideName, httpHeaders: channel.httpHeaders,
-                    playlistSourceID: sourceID, language: channel.language, country: channel.country, groups: channel.groups,
-                    guideLogoURL: channel.guideLogoURL
-                )
-            },
-            entryCount: playlist.entryCount, skippedEntryCount: playlist.skippedEntryCount,
-            declaredGuideURLs: playlist.declaredGuideURLs, permitsPersistence: playlist.permitsPersistence,
-            originURL: playlist.originURL
-        )
+        playlist.replacingChannels(playlist.channels.map { channel in
+            channel.replacingIdentity(
+                id: preservesChannelIDs ? channel.id : scopedChannelID(sourceID: sourceID, channelID: channel.id),
+                sourceID: sourceID)
+        }, originalIDs: playlist.channels.map(\.id))
     }
 
     static func scope(_ guide: LiveTVGuideImport, to sourceID: String) -> LiveTVGuideImport {

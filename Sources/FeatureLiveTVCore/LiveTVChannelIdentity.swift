@@ -87,7 +87,8 @@ struct LiveTVChannelIdentity {
     func reconcile(
         _ playlist: LiveTVPlaylistImport, sourceID: String,
         records: inout [LiveTVChannelIdentityRecord],
-        preferredIDsByNativeKey: [String: [String]] = [:]
+        preferredIDsByNativeKey: [String: [String]] = [:],
+        createsIdentities: Bool = true
     ) throws -> LiveTVIdentityResolution {
         let evidence = playlist.channels.map { channel -> (native: String?, exact: String?, endpoint: String?, variant: String?) in
             let providerIdentity = LiveTVStreamIdentity(url: channel.streamURL)
@@ -136,6 +137,7 @@ struct LiveTVChannelIdentity {
         }
         var used = Set<String>()
         var channels: [LiveTVPrototypeChannel] = []
+        var originalIDs: [String] = []
         var migrated: [String: String] = [:]
         var reviews: [LiveTVIdentityReview] = []
         let scopedLegacy = LiveTVConfiguredSources.scope(playlist, to: sourceID)
@@ -194,6 +196,7 @@ struct LiveTVChannelIdentity {
                     reviews.append(LiveTVIdentityReview(channelID: id, name: channel.name, candidateIDs: candidates))
                 }
             } else {
+                guard createsIdentities else { continue }
                 let preferred = value.native.flatMap { nativeCounts[$0] == 1 ? preferredIDsByNativeKey[$0] : nil } ?? []
                 guard preferred.allSatisfy({ ownerByID[$0] == nil }) else {
                     throw LiveTVCacheError.invalidRecord
@@ -218,16 +221,13 @@ struct LiveTVChannelIdentity {
             migrated[scopedLegacy.channels[index].id] = id
             if sourceID == "free-us" { migrated[channel.id] = id }
             channels.append(channel.replacingIdentity(id: id, sourceID: sourceID))
+            originalIDs.append(channel.id)
         }
         for record in records where used.contains(record.id) {
             for old in record.legacyIDs { migrated[old] = record.id }
         }
         return LiveTVIdentityResolution(
-            playlist: LiveTVPlaylistImport(
-                channels: channels, entryCount: playlist.entryCount, skippedEntryCount: playlist.skippedEntryCount,
-                declaredGuideURLs: playlist.declaredGuideURLs, permitsPersistence: playlist.permitsPersistence,
-                originURL: playlist.originURL
-            ),
+            playlist: playlist.replacingChannels(channels, originalIDs: originalIDs),
             migratedIDs: migrated, reviews: reviews.map {
                 LiveTVIdentityReview(
                     channelID: $0.channelID, name: $0.name,
@@ -251,7 +251,9 @@ extension LiveTVPrototypeChannel {
             source: source, tagline: tagline, logoURL: logoURL, streamURL: streamURL,
             logoNeedsDarkBackground: logoNeedsDarkBackground, guideID: guideID, guideName: guideName,
             httpHeaders: httpHeaders, playlistSourceID: sourceID, language: language, country: country, groups: groups,
-            guideLogoURL: guideLogoURL
+            plozzChannelMood: plozzChannelMood, tags: tags, eventSlot: eventSlot,
+            guideLogoURL: guideLogoURL, loopTitle: loopTitle,
+            replayAvailability: replayAvailability, providerNumber: providerNumber
         )
     }
 }

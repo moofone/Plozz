@@ -662,11 +662,24 @@ actor IPTVClient: ApplicationStorageParticipant {
             IPTVHTTP.performanceMetrics?.record(items: count, bytes: parser.byteCount)
         }
         progress(IPTVImportProgress(stage: .playlist, entries: 0))
+        var collidedLiveIDs = Set<String>()
+        var identitySecrets = Set(artworkSecrets + [credential.username, credential.password])
+        if let authorization = credential.headers.first(where: { $0.key.lowercased() == "authorization" })?.value,
+           authorization.lowercased().hasPrefix("basic "),
+           let bytes = Data(base64Encoded: String(authorization.dropFirst(6))),
+           let pair = String(data: bytes, encoding: .utf8), let colon = pair.firstIndex(of: ":") {
+            identitySecrets.insert(String(pair[..<colon]))
+            identitySecrets.insert(String(pair[pair.index(after: colon)...]))
+        }
         func persist(_ entries: [M3UPlaylistParser.CatalogEntry]) throws {
             try catalog.checkImport(importID)
             for entry in entries {
                 for record in IPTVMapping.playlistEntry(entry) {
-                    try store(record, overwrite: record.item.kind != .series && record.item.kind != .season, into: .incoming)
+                    if record.isLive, entry.hasExplicitName {
+                        try catalog.insertPlaylistLive(sanitizedArtwork(record), secrets: identitySecrets, collidedIDs: &collidedLiveIDs)
+                    } else {
+                        try store(record, overwrite: record.item.kind != .series && record.item.kind != .season, into: .incoming)
+                    }
                 }
                 count += 1
                 if count.isMultiple(of: 10_000) {
@@ -966,7 +979,7 @@ actor IPTVClient: ApplicationStorageParticipant {
             channels[entry.id] = IPTVMapping.digest([
                 entry.title, entry.channelNumber.map(String.init) ?? "", entry.posterURL?.absoluteString ?? "",
                 entry.tags.joined(separator: "\u{1E}"), entry.guideID ?? "", entry.guideName ?? "",
-                entry.guideCountry ?? ""
+                entry.guideCountry ?? "", entry.guideLanguage ?? ""
             ].joined(separator: "\u{1F}"))
         }
         return (revision, channels)
@@ -1182,7 +1195,8 @@ actor IPTVClient: ApplicationStorageParticipant {
                 id: entry.id, name: entry.title,
                 number: entry.channelNumber.map(String.init) ?? String(index + 1),
                 imageURL: entry.posterURL, groups: entry.tags,
-                guideID: entry.guideID, guideName: entry.guideName, guideCountry: entry.guideCountry
+                guideID: entry.guideID, guideName: entry.guideName, guideCountry: entry.guideCountry,
+                guideLanguage: entry.guideLanguage
             )
         }
         cachedLineup?.channels = channels
