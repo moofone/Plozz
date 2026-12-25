@@ -966,7 +966,7 @@ actor IPTVClient: ApplicationStorageParticipant {
             channels[entry.id] = IPTVMapping.digest([
                 entry.title, entry.channelNumber.map(String.init) ?? "", entry.posterURL?.absoluteString ?? "",
                 entry.tags.joined(separator: "\u{1E}"), entry.guideID ?? "", entry.guideName ?? "",
-                entry.guideCountry ?? ""
+                entry.guideCountry ?? "", entry.guideLanguage ?? ""
             ].joined(separator: "\u{1F}"))
         }
         return (revision, channels)
@@ -1182,7 +1182,8 @@ actor IPTVClient: ApplicationStorageParticipant {
                 id: entry.id, name: entry.title,
                 number: entry.channelNumber.map(String.init) ?? String(index + 1),
                 imageURL: entry.posterURL, groups: entry.tags,
-                guideID: entry.guideID, guideName: entry.guideName, guideCountry: entry.guideCountry
+                guideID: entry.guideID, guideName: entry.guideName, guideCountry: entry.guideCountry,
+                guideLanguage: entry.guideLanguage
             )
         }
         cachedLineup?.channels = channels

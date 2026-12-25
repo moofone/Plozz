@@ -14,6 +14,7 @@ struct IPTVRecord: Codable, Sendable {
     var guideID: String?
     var guideName: String?
     var guideCountry: String?
+    var guideLanguage: String?
     var channelNumber: Int?
     var isLive = false
     /// Fingerprint of the provider's listing entry this record was derived from. A refreshed

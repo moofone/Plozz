@@ -27,6 +27,7 @@ final class IPTVLineupTests: XCTestCase {
         full.guideID = "news.se"
         full.guideName = "Nyheter"
         full.guideCountry = "SE"
+        full.guideLanguage = "SV"
         return [IPTVLineupEntry(full), IPTVLineupEntry(live("live:2", title: ""))]
     }
 
@@ -44,13 +45,29 @@ final class IPTVLineupTests: XCTestCase {
         XCTAssertEqual(IPTVLineupEntry.decode(try XCTUnwrap(IPTVLineupEntry.encode([]))), [])
     }
 
+    func testOldLineupAndRecordWithoutLanguageStillDecode() throws {
+        var data = Data([1, 1, 0, 0, 0])
+        for value in ["old", "Aurora News"] {
+            var length = UInt32(value.utf8.count).littleEndian
+            withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+            data.append(contentsOf: value.utf8)
+        }
+        for _ in 0..<5 { data.append(contentsOf: [255, 255, 255, 255]) }
+        data.append(contentsOf: [0, 0, 0, 0])
+        let decoded = try XCTUnwrap(IPTVLineupEntry.decode(data))
+        XCTAssertEqual(decoded.map(\.title), ["Aurora News"])
+        XCTAssertNil(decoded.first?.guideLanguage)
+        let oldRecord = try JSONEncoder().encode(live("old", title: "Aurora News"))
+        XCTAssertNil(try JSONDecoder().decode(IPTVRecord.self, from: oldRecord).guideLanguage)
+    }
+
     func testDamagedLineupIsRejectedRatherThanPartlyRead() throws {
         let data = try XCTUnwrap(IPTVLineupEntry.encode(entries()))
         XCTAssertNil(IPTVLineupEntry.decode(Data()))
         XCTAssertNil(IPTVLineupEntry.decode(data.dropLast()))
         XCTAssertNil(IPTVLineupEntry.decode(data + [0]))
         var otherVersion = data
-        otherVersion[otherVersion.startIndex] = 2
+        otherVersion[otherVersion.startIndex] = 3
         XCTAssertNil(IPTVLineupEntry.decode(otherVersion))
         var inflatedCount = data
         inflatedCount.replaceSubrange(1..<5, with: [0xFE, 0xFF, 0xFF, 0xFF])

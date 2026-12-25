@@ -295,6 +295,7 @@ enum IPTVMapping {
         )
         return [IPTVRecord(item: item, streamURL: url, headers: channel.httpHeaders,
                            guideID: channel.guideID, guideName: channel.guideName, guideCountry: channel.country,
+                           guideLanguage: channel.language,
                            channelNumber: channel.number, isLive: live)]
     }
 

@@ -288,7 +288,7 @@ struct LiveTVServerCatalog: Sendable {
                     name: channel.name, category: channel.groups.first ?? (channel.isRadio ? "Radio" : "Live TV"),
                     symbol: channel.isRadio ? "radio" : "tv", accent: index % 6, source: context.kind,
                     tagline: "", guideID: channel.guideID, guideName: channel.guideName,
-                    configuredSourceID: source.id, country: channel.guideCountry, groups: channel.groups,
+                    configuredSourceID: source.id, language: channel.guideLanguage, country: channel.guideCountry, groups: channel.groups,
                     guideLogoURL: channel.guideLogoURL,
                     replayAvailability: context.kind == .iptv ? channel.replayAvailability : nil,
                     providerNumber: label.flatMap { $0.isEmpty || $0 == String(number) ? nil : $0 }

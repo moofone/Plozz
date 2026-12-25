@@ -11,6 +11,7 @@ struct IPTVLineupEntry: Equatable, Sendable {
     var guideID: String?
     var guideName: String?
     var guideCountry: String?
+    var guideLanguage: String?
 
     init(_ record: IPTVRecord) {
         id = record.item.id
@@ -21,11 +22,12 @@ struct IPTVLineupEntry: Equatable, Sendable {
         guideID = record.guideID
         guideName = record.guideName
         guideCountry = record.guideCountry
+        guideLanguage = record.guideLanguage
     }
 
     private init(
         id: String, title: String, channelNumber: Int?, posterURL: URL?, tags: [String],
-        guideID: String?, guideName: String?, guideCountry: String?
+        guideID: String?, guideName: String?, guideCountry: String?, guideLanguage: String?
     ) {
         self.id = id
         self.title = title
@@ -35,9 +37,10 @@ struct IPTVLineupEntry: Equatable, Sendable {
         self.guideID = guideID
         self.guideName = guideName
         self.guideCountry = guideCountry
+        self.guideLanguage = guideLanguage
     }
 
-    private static let version: UInt8 = 1
+    private static let version: UInt8 = 2
     private static let absent = UInt32.max
 
     /// Length-prefixed UTF-8 fields; `nil` when a lineup cannot be represented.
@@ -58,7 +61,8 @@ struct IPTVLineupEntry: Equatable, Sendable {
         for entry in entries {
             guard entry.tags.count < Int(absent), append(entry.id), append(entry.title),
                   append(entry.channelNumber.map(String.init)), append(entry.posterURL?.absoluteString),
-                  append(entry.guideID), append(entry.guideName), append(entry.guideCountry) else { return nil }
+                  append(entry.guideID), append(entry.guideName), append(entry.guideCountry),
+                  append(entry.guideLanguage) else { return nil }
             append(UInt32(entry.tags.count))
             for tag in entry.tags { guard append(tag) else { return nil } }
         }
@@ -83,7 +87,7 @@ struct IPTVLineupEntry: Equatable, Sendable {
                 let slice = UnsafeRawBufferPointer(rebasing: buffer[offset..<offset + Int(length)])
                 return .some(String(decoding: slice, as: UTF8.self))
             }
-            guard buffer.first == version else { return nil }
+            guard let storedVersion = buffer.first, storedVersion == 1 || storedVersion == version else { return nil }
             offset = 1
             guard let count = integer() else { return nil }
             var entries: [IPTVLineupEntry] = []
@@ -93,7 +97,13 @@ struct IPTVLineupEntry: Equatable, Sendable {
             for _ in 0..<count {
                 guard case .some(.some(let id)) = text(), case .some(.some(let title)) = text(),
                       let number = text(), let poster = text(), let guideID = text(),
-                      let guideName = text(), let guideCountry = text(), let tagCount = integer(),
+                      let guideName = text(), let guideCountry = text() else { return nil }
+                let guideLanguage: String?
+                if storedVersion >= 2 {
+                    guard let language = text() else { return nil }
+                    guideLanguage = language
+                } else { guideLanguage = nil }
+                guard let tagCount = integer(),
                       Int(tagCount) <= (buffer.count - offset) / 4 else { return nil }
                 var tags: [String] = []
                 tags.reserveCapacity(Int(tagCount))
@@ -113,7 +123,7 @@ struct IPTVLineupEntry: Equatable, Sendable {
                 }
                 entries.append(IPTVLineupEntry(
                     id: id, title: title, channelNumber: channelNumber, posterURL: posterURL, tags: tags,
-                    guideID: guideID, guideName: guideName, guideCountry: guideCountry
+                    guideID: guideID, guideName: guideName, guideCountry: guideCountry, guideLanguage: guideLanguage
                 ))
             }
             return offset == buffer.count ? entries : nil

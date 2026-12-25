@@ -6,6 +6,38 @@ import XCTest
 
 @MainActor
 final class IPTVLiveTVImportTests: XCTestCase {
+    func testAccountPlaylistLanguagesSurviveCatalogCacheAndServerImport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { IPTVFixture.state.reset(); try? FileManager.default.removeItem(at: root) }
+        let text = """
+        #EXTM3U
+        #EXTINF:-1 tvg-country="CA" tvg-language="EN",Aurora News
+        https://provider.test/english
+        #EXTINF:-1 tvg-country="CA" tvg-language="FR",Aurora News
+        https://provider.test/french
+        """
+        IPTVFixture.state.handler = { _ in (200, [:], Data(text.utf8)) }
+        let credential = try IPTVCredential(mode: .playlist, address: XCTUnwrap(URL(string: "https://provider.test/list")),
+                                            discoversPlaylistGuides: false)
+        let session = try await IPTVProvider.signIn(credential: credential, name: "Fixture", deviceID: "fixture",
+            cacheDirectory: root, configuration: IPTVFixture.configuration())
+        let provider = try IPTVProvider(context: .init(session: session, accountID: "account", credentialRevision: .init()),
+            cacheDirectory: root, configuration: IPTVFixture.configuration())
+        addTeardownBlock { await provider.teardown() }
+        let fresh = try await provider.liveTVChannels()
+        XCTAssertEqual(Set(fresh.compactMap(\.guideLanguage)), ["EN", "FR"])
+        let saved = try await provider.cachedLiveTVCatalog()
+        XCTAssertEqual(Set(saved?.channels.compactMap(\.guideLanguage) ?? []), ["EN", "FR"])
+        let imports = LiveTVPrototypeImportModel(configuration: .init(servers: [
+            .init(id: "source", name: "Fixture", accountID: "account")]), serverProviderResolver: { _ in
+                .init(accountID: "account", authorizationID: "profile", kind: .iptv, provider: provider)
+            })
+        let model = LiveTVPrototypeModel(channels: [])
+        await imports.reload(into: model, forceServerRefresh: false)
+        XCTAssertEqual(model.channels.count, 2)
+        XCTAssertEqual(Set(model.channels.compactMap(\.language)), ["EN", "FR"])
+    }
+
     func testLegacyDiscoveryUpdatesTheActiveGuideWithoutReloadAndRespectsFailuresAndAuthorization() async throws {
         for outcome in ["guide", "empty", "failed", "revoked", "cancelled"] {
             IPTVFixture.state.reset()
