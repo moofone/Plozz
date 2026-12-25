@@ -95,6 +95,22 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(LiveTVDedupSpec.deduplicate(channels: typo, now: now).logicalChannels.count, 1)
     }
 
+    func testGuideDonorMustOverlapRequestedWindowIncludingPastAndFuture() throws {
+        let model = LiveTVPrototypeModel(now: now, channels: [
+            makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+            makeChannel(id: "b", name: "Aurora News", sourceID: "b")])
+        model.providerPriority = ["a", "b"]
+        try model.replacePrograms([
+            makeProgram(id: "evening", channelID: "a", title: "Evening", offsetHours: 6),
+            makeProgram(id: "current", channelID: "b", title: "Midday", offsetHours: -0.5),
+            makeProgram(id: "past", channelID: "b", title: "Earlier", offsetHours: -4),
+            makeProgram(id: "future", channelID: "b", title: "Tomorrow", offsetHours: 24)])
+        XCTAssertEqual(model.programs(for: "a", from: now, hours: 1).map(\.id), ["current"])
+        XCTAssertEqual(model.programs(for: "a", from: now.addingTimeInterval(-4 * 3_600), hours: 1).map(\.id), ["past"])
+        XCTAssertEqual(model.programs(for: "a", from: now.addingTimeInterval(24 * 3_600), hours: 1).map(\.id), ["future"])
+        XCTAssertEqual(model.programs(for: "a", from: now.addingTimeInterval(6 * 3_600), hours: 1).map(\.id), ["evening"])
+    }
+
     // MARK: - Settings Contract (Default ON / Toggle OFF)
 
     func testDeduplicateDefaultsToEnabledAndToggleOffRestoresEveryBackingRow() {

@@ -2097,7 +2097,7 @@ public final class LiveTVPrototypeModel {
         let boundedHours = min(hours, 7 * 24)
         let requestedEnd = date.addingTimeInterval(TimeInterval(boundedHours) * 3_600)
         if usesPublicStreams {
-            let donorID = guideDonorChannelID(for: channelID) ?? channelID
+            let donorID = guideDonorChannelID(for: channelID, from: date, to: requestedEnd) ?? channelID
             return (importedPrograms[donorID] ?? []).filter {
                 $0.start < requestedEnd && $0.end > date
             }
@@ -3563,21 +3563,11 @@ public final class LiveTVPrototypeModel {
     }
 
     /// Picks one single EPG donor across a merged logical channel's backing feeds (never interleaving feeds).
-    private func guideDonorChannelID(for channelID: String) -> String? {
-        if importedPrograms[channelID]?.contains(where: { $0.end > now }) == true {
-            return channelID
+    private func guideDonorChannelID(for channelID: String, from start: Date, to end: Date) -> String? {
+        let unhealthy = scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs)
+        return listingChannelIDs(for: channelID).first { id in
+            !unhealthy.contains(id) && importedPrograms[id]?.contains(where: { $0.start < end && $0.end > start }) == true
         }
-        if let logical = logicalByChannelID[channelID], logical.isCollapsed {
-            let candidates = logical.backingChannels.compactMap { backing -> (id: String, programs: [LiveTVPrototypeProgram])? in
-                guard let programs = importedPrograms[backing.id], !programs.isEmpty else { return nil }
-                return (backing.id, programs)
-            }
-            if let current = candidates.first(where: { $0.programs.contains(where: { $0.end > now }) }) {
-                return current.id
-            }
-            if let fallback = candidates.first { return fallback.id }
-        }
-        return importedPrograms[channelID]?.isEmpty == false ? channelID : nil
     }
 
     private func hasGuide(for channel: LiveTVPrototypeChannel) -> Bool {
