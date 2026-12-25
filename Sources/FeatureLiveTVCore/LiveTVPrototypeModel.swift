@@ -372,6 +372,7 @@ private final class LiveTVPrototypeGuideState {
     var programs: [String: [LiveTVPrototypeProgram]] = [:]
     var knownChannelIDs: Set<String> = []
     var pendingChannelIDs: Set<String> = []
+    var discontinuedChannelIDs: Set<String> = []
 }
 
 @MainActor
@@ -823,8 +824,15 @@ public final class LiveTVPrototypeModel {
     }
     public var hiddenChannelIDs: Set<String> { Set(hiddenChannels.map(\.id)) }
     public private(set) var scanHiddenChannelIDs: Set<String> = []
+    /// Channels hidden automatically because their EPG listings consist solely of explicit
+    /// discontinued-channel notices (non-persistent: cleared automatically if real listings return).
+    public private(set) var guideDiscontinuedChannelIDs: Set<String> {
+        get { guideState.discontinuedChannelIDs }
+        set { guideState.discontinuedChannelIDs = newValue }
+    }
+    @ObservationIgnored private var indexedDiscontinuedChannelIDs: Set<String> = []
     public var effectiveHiddenChannelIDs: Set<String> {
-        hiddenChannelIDs.union(scanHiddenChannelIDs).union(organizationHiddenChannelIDs)
+        hiddenChannelIDs.union(scanHiddenChannelIDs).union(guideDiscontinuedChannelIDs).union(organizationHiddenChannelIDs)
     }
 
     public func setScanHiddenChannelIDs(_ ids: Set<String>) {
@@ -834,6 +842,38 @@ public final class LiveTVPrototypeModel {
         refreshOrganization()
         refreshCategories()
         refreshVisibleChannels()
+    }
+
+    public func setIndexedDiscontinuedChannelIDs(_ ids: Set<String>) {
+        guard indexedDiscontinuedChannelIDs != ids else { return }
+        indexedDiscontinuedChannelIDs = ids
+        guard updateGuideDiscontinuedChannelIDs() else { return }
+        catalogRevision &+= 1
+        refreshOrganization()
+        refreshCategories()
+        refreshVisibleChannels()
+    }
+
+    private func derivedGuideDiscontinuedChannelIDs(contains: (String) -> Bool) -> Set<String> {
+        var derived = indexedDiscontinuedChannelIDs.filter(contains)
+        for (channelID, programs) in importedPrograms where !programs.isEmpty && contains(channelID) {
+            if programs.allSatisfy({
+                LiveTVDiscontinuedChannel.isDiscontinuedProgramme(title: $0.title, description: $0.details?.description)
+            }) {
+                derived.insert(channelID)
+            } else {
+                derived.remove(channelID)
+            }
+        }
+        return derived
+    }
+
+    @discardableResult
+    private func updateGuideDiscontinuedChannelIDs() -> Bool {
+        let derived = derivedGuideDiscontinuedChannelIDs(contains: { channelsByID[$0] != nil })
+        guard derived != guideDiscontinuedChannelIDs else { return false }
+        guideDiscontinuedChannelIDs = derived
+        return true
     }
     /// Source authorization is enforced when admitting the catalog. Picker results
     /// exclude hidden channels but never depend on the main guide's browse filters.
@@ -1051,6 +1091,7 @@ public final class LiveTVPrototypeModel {
         suppliedChannels = channels
         suppliedLineupIsComplete = isCompleteLineup
         if !importedPrograms.isEmpty { importedPrograms = importedPrograms.filter { ids.contains($0.key) } }
+        guideDiscontinuedChannelIDs = derivedGuideDiscontinuedChannelIDs(contains: { ids.contains($0) })
         rebuildCatalog()
         if changed || (isCompleteLineup && !logoLineupIsComplete) { resolveLogos(isCompleteLineup: isCompleteLineup) }
     }
@@ -1074,9 +1115,16 @@ public final class LiveTVPrototypeModel {
             }
         guard importedPrograms != updatedPrograms else { return }
         importedPrograms = updatedPrograms
+        let discontinuedChanged = updateGuideDiscontinuedChannelIDs()
         catalogRevision &+= 1
         let genresChanged = refreshGuideGenres()
-        if guideOnly || genresChanged { refreshVisibleChannels() }
+        if discontinuedChanged {
+            refreshOrganization()
+            refreshCategories()
+            refreshVisibleChannels()
+        } else if guideOnly || genresChanged {
+            refreshVisibleChannels()
+        }
     }
 
     /// Adds the loaded listings' programme categories to the genre tags (a channel keeps its vote while its row is not loaded).
@@ -1118,6 +1166,7 @@ public final class LiveTVPrototypeModel {
         importedPrograms = Dictionary(grouping: programs, by: \.channelID).mapValues {
             $0.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
         }
+        guideDiscontinuedChannelIDs = derivedGuideDiscontinuedChannelIDs(contains: { ids.contains($0) })
         favoriteFilters.setGuideGenres(LiveTVChannelTagging.guideGenreVotes(importedPrograms), channels: [])
         rebuildCatalog()
         resolveLogos(isCompleteLineup: isCompleteLineup)
@@ -1730,7 +1779,7 @@ public final class LiveTVPrototypeModel {
 
     @discardableResult
     public func showChannel(_ id: String) -> Bool {
-        guard !scanHiddenChannelIDs.contains(id) else { return false }
+        guard !scanHiddenChannelIDs.contains(id), !guideDiscontinuedChannelIDs.contains(id) else { return false }
         var updated = currentPreferences.restoringChannel(id: id)
         if channelsByID[id]?.source == .iptv {
             updated.organization.shownChannelIDs.insert(id)
@@ -2409,6 +2458,7 @@ public final class LiveTVPrototypeModel {
         var organization: LiveTVChannelOrganization
         var hiddenChannels: [LiveTVHiddenChannel]
         var scanHidden: Set<String>
+        var guideDiscontinued: Set<String>
         var explicitFavorites: Set<String>
         var filter: BrowseFilter
         var recentIDs: [String]
@@ -2517,7 +2567,7 @@ public final class LiveTVPrototypeModel {
         return CatalogInputs(
             supplied: supplied, overrides: channelOverrides,
             organization: organization, hiddenChannels: hiddenChannels, scanHidden: scanHiddenChannelIDs,
-            explicitFavorites: preferences.favoriteIDs, filter: browseFilter,
+            guideDiscontinued: guideDiscontinuedChannelIDs, explicitFavorites: preferences.favoriteIDs, filter: browseFilter,
             recentIDs: showsRecentChannels ? recentChannelIDs : [], favoriteOrder: favoriteOrder,
             playingChannelID: playingChannelID, watchedIDs: recentChannelIDs,
             deduplicateChannels: deduplicateChannels, providerPriority: providerPriority
@@ -2742,9 +2792,10 @@ public final class LiveTVPrototypeModel {
         let manuallyHidden = Set(inputs.hiddenChannels.map(\.id))
         let organization = organizationResult(
             channels: channels, index: index, organization: inputs.organization,
-            manuallyHidden: manuallyHidden, scanHidden: inputs.scanHidden, hiddenChannels: inputs.hiddenChannels
+            manuallyHidden: manuallyHidden, scanHidden: inputs.scanHidden,
+            guideDiscontinued: inputs.guideDiscontinued, hiddenChannels: inputs.hiddenChannels
         )
-        let hidden = manuallyHidden.union(inputs.scanHidden).union(organization.hidden)
+        let hidden = manuallyHidden.union(inputs.scanHidden).union(inputs.guideDiscontinued).union(organization.hidden)
         timing.mark("organization")
         guard !Task.isCancelled else { return nil }
         let categories = categoryResult(channels: channels, hidden: hidden)
@@ -2882,6 +2933,12 @@ public final class LiveTVPrototypeModel {
             }
             // An idle or ended event slot is a placeholder (`LiveTVPlaceholder`): never part of the catalog.
             if let slot = eventSlot, LiveTVPlaceholder.isPlaceholder(slot, now: builtAt) { return nil }
+            if value?.name == nil,
+               channel.source == .iptv
+                   ? LiveTVDiscontinuedChannel.isDiscontinuedNoticeText(name)
+                   : LiveTVDiscontinuedChannel.isDiscontinuedChannelName(name) {
+                return nil
+            }
             if channel.source != .iptv || value?.parseName != true { name = value?.name ?? name }
             if value == nil, name == channel.name, tags == channel.tags,
                language == channel.language, country == channel.country, eventSlot == channel.eventSlot,
@@ -3234,7 +3291,8 @@ public final class LiveTVPrototypeModel {
     private func refreshOrganization() {
         install(Self.organizationResult(
             channels: channels, index: channelsByID, organization: organization,
-            manuallyHidden: hiddenChannelIDs, scanHidden: scanHiddenChannelIDs, hiddenChannels: hiddenChannels
+            manuallyHidden: hiddenChannelIDs, scanHidden: scanHiddenChannelIDs,
+            guideDiscontinued: guideDiscontinuedChannelIDs, hiddenChannels: hiddenChannels
         ))
     }
 
@@ -3250,7 +3308,7 @@ public final class LiveTVPrototypeModel {
     private nonisolated static func organizationResult(
         channels: [LiveTVPrototypeChannel], index channelsByID: LiveTVCatalogIndex<LiveTVPrototypeChannel>,
         organization: LiveTVChannelOrganization, manuallyHidden: Set<String>, scanHidden scanHiddenChannelIDs: Set<String>,
-        hiddenChannels: [LiveTVHiddenChannel]
+        guideDiscontinued: Set<String>, hiddenChannels: [LiveTVHiddenChannel]
     ) -> OrganizationResult {
         var summaries = organization.categories.mapValues { (rule: $0, total: 0, visible: 0) }
         var favorites = Set<String>()
@@ -3300,7 +3358,7 @@ public final class LiveTVPrototypeModel {
                     summaries[id] = (.init(sourceID: metadata.sourceID, name: name), 0, 0)
                 }
                 summaries[id]?.total += 1
-                if reason == nil { summaries[id]?.visible += 1 }
+                if reason == nil && !guideDiscontinued.contains(channel.id) { summaries[id]?.visible += 1 }
             }
         }
         for channel in hiddenChannels where channelsByID[channel.id] == nil {

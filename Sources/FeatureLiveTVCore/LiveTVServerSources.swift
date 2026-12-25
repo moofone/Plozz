@@ -172,6 +172,7 @@ struct LiveTVServerCatalog: Sendable {
     var programs: [LiveTVPrototypeProgram]
     var inlineGuideFailure: LiveTVServerImportError?
     var pendingGuideChannelIDs: Set<String> = []
+    var discontinuedChannelIDs: Set<String> = []
     /// Holds only the rows last on screen, shown until the lineup itself has been read.
     let isProvisional: Bool
 

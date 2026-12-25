@@ -183,7 +183,7 @@ struct LiveTVChannelSettingsPage: View {
                     )) {
                         Label("Show in guide", systemImage: "eye")
                     }
-                    .disabled(model.scanHiddenChannelIDs.contains(channelID))
+                    .disabled(model.scanHiddenChannelIDs.contains(channelID) || model.guideDiscontinuedChannelIDs.contains(channelID))
                     .accessibilityIdentifier("live-tv-channel-shown")
                 } footer: {
                     Text("Hidden Channels are in Set Up My Channels.")

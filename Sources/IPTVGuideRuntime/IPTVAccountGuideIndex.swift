@@ -104,6 +104,14 @@ public struct IPTVAccountGuideIndex: IPTVGuideIndexLoading {
         }
     }
 
+    public func cachedDiscontinuedChannelIDs(
+        url: URL, channels: [IPTVProvider.IPTVGuideChannel], trustsGuideIDs: Bool
+    ) async throws -> Set<String> {
+        try await index.cachedDiscontinuedChannelIDs(from: url, trustsGuideIDs: trustsGuideIDs) {
+            try Self.catalogChannels(channels)
+        }
+    }
+
     public func searchProgrammes(
         url: URL, channels: [IPTVProvider.IPTVGuideChannel], query: String, from: Date, to: Date, limit: Int,
         trustsGuideIDs: Bool, catalogRevision: String?,

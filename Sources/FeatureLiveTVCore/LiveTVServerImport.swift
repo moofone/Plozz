@@ -109,6 +109,13 @@ extension LiveTVPrototypeImportModel {
                     )
                     $0.guideFailure = restored.inlineGuideFailure
                 }
+                if snapshot.supportsGuide {
+                    Task { @MainActor [weak self] in
+                        await self?.refreshServerDiscontinuedChannels(
+                            for: source, context: context, request: request, sourceRevision: sourceRevision, into: model
+                        )
+                    }
+                }
                 if replacement != nil { return true }
             } catch {
                 guard currentServerRequest(source, request: request, sourceRevision: sourceRevision),
@@ -380,6 +387,7 @@ extension LiveTVPrototypeImportModel {
                         catalog.pendingGuideChannelIDs.subtract(previous.references.keys.filter {
                             !previous.pendingGuideChannelIDs.contains($0)
                         })
+                        catalog.discontinuedChannelIDs = previous.discontinuedChannelIDs.intersection(known)
                     }
                 }
                 cachedServerCatalogs[source.id] = catalog
@@ -463,7 +471,12 @@ extension LiveTVPrototypeImportModel {
                     guard supportsGuide else { continue }
                 }
                 await pending.savedRows?.value
-                guard warmGuides else { continue }
+                guard warmGuides else {
+                    await refreshServerDiscontinuedChannels(
+                        for: source, context: context, request: request, sourceRevision: pending.revision, into: model
+                    )
+                    continue
+                }
                 guard request == serverRevision, !Task.isCancelled else { return .cancelled }
                 guard acceptServerResult(
                     source, context: context, request: request, sourceRevision: pending.revision, into: model

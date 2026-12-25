@@ -102,6 +102,9 @@ extension LiveTVPrototypeImportModel {
                     }
                 }
             }
+            await refreshServerDiscontinuedChannels(
+                for: source, context: context, request: request, sourceRevision: sourceRevision, into: model
+            )
         }
     }
 
@@ -283,6 +286,7 @@ extension LiveTVPrototypeImportModel {
                         if accessDenied {
                             cachedServerCatalogs[source.id]?.programs = []
                             cachedServerCatalogs[source.id]?.pendingGuideChannelIDs = []
+                            cachedServerCatalogs[source.id]?.discontinuedChannelIDs = []
                             try? publishPlaylists(into: model)
                             removeServerGuideWindows(source.id)
                             serverGuideWindows.append(window)
@@ -296,6 +300,9 @@ extension LiveTVPrototypeImportModel {
                     }
                 }
             }
+            await refreshServerDiscontinuedChannels(
+                for: source, context: context, request: request, sourceRevision: sourceRevision, into: model
+            )
         }
         captureServerGuideSnapshot(now: from)
         return result
@@ -333,6 +340,33 @@ extension LiveTVPrototypeImportModel {
             throw LiveTVServerImportError.invalidGuide
         }
         openTrace("guide.previewPublished")
+    }
+
+    func syncIndexedDiscontinuedChannels(into model: LiveTVPrototypeModel) {
+        let serverDiscontinued = serverSources.filter(\.source.isEnabled)
+            .compactMap { cachedServerCatalogs[$0.id] }
+            .flatMap(\.discontinuedChannelIDs)
+        model.setIndexedDiscontinuedChannelIDs(standaloneDiscontinuedChannelIDs.union(serverDiscontinued))
+    }
+
+    func refreshServerDiscontinuedChannels(
+        for source: LiveTVServerSource, context: LiveTVAuthorizedServerProvider,
+        request: Int, sourceRevision: Int, into model: LiveTVPrototypeModel
+    ) async {
+        guard currentServerRequest(source, request: request, sourceRevision: sourceRevision),
+              !Task.isCancelled else { return }
+        guard let nativeIDs = try? await context.provider.cachedDiscontinuedLiveTVChannelIDs(at: model.now) else { return }
+        guard !Task.isCancelled,
+              acceptServerResult(source, context: context, request: request, sourceRevision: sourceRevision, into: model),
+              var catalog = cachedServerCatalogs[source.id] else { return }
+        let globalIDs = Set(nativeIDs.compactMap { nativeID -> String? in
+            let id = LiveTVServerCatalog.channelID(source: source, nativeID: nativeID)
+            return catalog.references[id] != nil ? id : nil
+        })
+        guard catalog.discontinuedChannelIDs != globalIDs else { return }
+        catalog.discontinuedChannelIDs = globalIDs
+        cachedServerCatalogs[source.id] = catalog
+        syncIndexedDiscontinuedChannels(into: model)
     }
 
     /// DEBUG, only with `-PlozzLiveTVMetadataAudit`: writes `guide.jsonl` from the provider's saved guide (its stations and the

@@ -890,7 +890,7 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
                 programs: [], matchedChannelCount: parsed.matchedChannelCount, guideChannelCount: parsed.guideChannelCount,
                 programCount: insertedProgramCount, coverageStart: parsed.coverageStart, coverageEnd: parsed.coverageEnd,
                 matches: parsed.matches, guideChannels: parsed.guideChannels, sourceProgramCount: parsed.sourceProgramCount,
-                guideIcons: parsed.guideIcons
+                guideIcons: parsed.guideIcons, discontinuedGuideChannelIDs: parsed.discontinuedGuideChannelIDs
             )
             result = summary
             for (id, names) in summary.guideChannels where indexState == nil {

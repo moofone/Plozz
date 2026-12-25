@@ -310,6 +310,7 @@ public final class LiveTVPrototypeImportModel {
     @ObservationIgnored var serverRevision = 0
     @ObservationIgnored var serverSourceRevisions: [String: Int] = [:]
     @ObservationIgnored var cachedServerCatalogs: [String: LiveTVServerCatalog] = [:]
+    @ObservationIgnored var standaloneDiscontinuedChannelIDs: Set<String> = []
     @ObservationIgnored var serverProviderResolver: LiveTVServerProviderResolver = { _ in nil }
     @ObservationIgnored var activeServerGuideRequests: Set<UUID> = []
 
@@ -1312,9 +1313,13 @@ public final class LiveTVPrototypeImportModel {
                 }
                 let method = guide.matches[channelID]?.method ?? .displayName
                 let programs = grouped[channelID] ?? []
-                let upcoming = programs.contains { $0.end > model.now }
+                let upcoming = programs.contains {
+                    $0.end > model.now && !LiveTVDiscontinuedChannel.isDiscontinuedProgramme(
+                        title: $0.title, description: $0.details?.description
+                    )
+                }
                 // Explicit guide order is priority; a lower priority feed fills only an
-                // entirely empty interval. Never interleave two feeds' programme intervals.
+                // entirely empty (or discontinued-only) interval. Never interleave two feeds' programme intervals.
                 if let existing = chosen[channelID] {
                     if existing.method == .userConfirmed || (method != .userConfirmed
                         && (existing.hasUpcomingListings || !upcoming)) { continue }
@@ -1358,6 +1363,20 @@ public final class LiveTVPrototypeImportModel {
             Set(chosen.keys).union(nativePrograms.map(\.channelID)).union(generatedChannels.map(\.id)),
             pending: Set(pendingNativeChannels)
         )
+        var standaloneDiscontinued = Set<String>()
+        for (channelID, entry) in chosen {
+            guard let guide = cachedGuides[entry.sourceID],
+                  let guideChannelID = guide.matches[channelID]?.guideChannelID,
+                  guide.discontinuedGuideChannelIDs.contains(guideChannelID),
+                  !entry.programs.contains(where: {
+                      !LiveTVDiscontinuedChannel.isDiscontinuedProgramme(
+                          title: $0.title, description: $0.details?.description
+                      )
+                  }) else { continue }
+            standaloneDiscontinued.insert(channelID)
+        }
+        standaloneDiscontinuedChannelIDs = standaloneDiscontinued
+        syncIndexedDiscontinuedChannels(into: model)
         selectedSourceByChannel = chosen.mapValues(\.sourceID)
         guideChannelCount = channelCount
         matchedChannelCount = chosen.count + Set(nativePrograms.map(\.channelID)).count
@@ -1959,7 +1978,9 @@ public final class LiveTVPrototypeImportModel {
         coverageEnd = nil
         lastGuideRefresh = nil
         beforeCatalogPublication?(.empty, [])
+        standaloneDiscontinuedChannelIDs = []
         model.setScanHiddenChannelIDs([])
+        model.setIndexedDiscontinuedChannelIDs([])
         do {
             try model.replaceCatalog(channels: [], programs: [])
             model.setKnownGuideChannels([])
