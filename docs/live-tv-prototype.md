@@ -645,6 +645,10 @@ Standalone duplicate rows retain additional category memberships when their
 full stream address and accepted headers match. Their existing ID, first-entry
 metadata and skipped-row accounting remain unchanged; headers are never combined.
 Account category rows and distinct-delivery identity rules are unchanged.
+When account playlist rows share a name, group and file name but not an address,
+each gets an ID from its own address, whatever the order of the list. Logins,
+tokens and expiry values the app recognises are left out of it. Other rows keep
+their ID; a favourite saved on a row that already clashed is lost once.
 
 Playlist `user-agent`/`referrer` attributes (including HTTP-prefixed aliases),
 `#EXTVLCOPT`, and URL pipe headers share the same bounded header validation.
@@ -1620,16 +1624,27 @@ is no prior in-memory history to migrate on the first updated launch.
   Legacy source imports accept up to 100,000 entries and 128 MiB, with a 64 KiB
   line bound. New IPTV account imports use the disk-backed path described above.
   Films and episodes in a legacy source are not channels: they are left out and
-  do not count toward the entry limit. The list's own type wins, then a
-  `/live/`, `/movie/` or `/series/` path; a stored file needs a running time.
+  do not count toward the entry limit. The list's own type wins, then `/live/`.
+  Under `/movie/` or `/series/` only a file or a numbered item is a film, so a
+  channel streaming from such a folder stays; elsewhere a stored file needs a
+  running time.
   A list's layout is learned from the whole list, never from a provider name.
   `LiveTVCountryConvention` reads a country written before or after the name, in
   brackets, as a flag, a two or three letter code or a full name, and trusts a
   position only when groups, stated countries or guide IDs agree. US states are
-  not read as countries where the list says otherwise. `LiveTVGuideIDTrust`
+  not read as countries where the list says otherwise, and one code repeated on
+  every name proves nothing by itself (`SMOOTH FM`). A country the provider
+  states is never overruled. Lists disagree about some codes (`AR` is Arabic or
+  Argentina, `SR` Serbia or Suriname): group names and guide IDs in the list
+  settle each one. Country names are also read in other languages. A channel
+  whose own country differs from its group's (an Irish feed in a UK group)
+  loads when either is in the lineup. `LiveTVGuideIDTrust`
   drops a guide ID written on several unrelated channels from the channels it
   does not name. Playlists and IPTV accounts share this step; channel IDs, and
-  so favourites, do not change. An IPTV account's own guide lookup still uses
+  so favourites, do not change here. In an event group, a name with a number, a
+  separator or an event is a slot; any other name is an ordinary channel. An
+  event lasts until its stated end, else three hours, read in the time zone the
+  list's own names give. An IPTV account's own guide lookup still uses
   the names and guide IDs the provider sent.
   An exact 100,000-entry network fixture exceeds the previous 20 MiB ceiling
   without truncation. Parsed response caching has a separate 64 MiB budget;
