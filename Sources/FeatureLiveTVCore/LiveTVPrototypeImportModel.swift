@@ -738,7 +738,8 @@ public final class LiveTVPrototypeImportModel {
                     read = try await loader.loadPlaylist(from: source.playlistURL)
                 }
                 // Your Lineup: the list is cut here, before identity, storage, guides, logos or tags see a row.
-                let imported = applyingLineup(to: read, source: source, model: model)
+                let cut = try await applyingLineup(to: read, source: source, model: model)
+                let imported = cut.playlist
                 try Task.checkCancellation()
                 guard revision == request, ensureCatalogAuthorization(into: model) else { return .cancelled }
                 let playlist: LiveTVPlaylistImport
@@ -901,20 +902,25 @@ public final class LiveTVPrototypeImportModel {
     /// of what was left out (for Search). Without a lineup state every row is loaded.
     private func applyingLineup(
         to playlist: LiveTVPlaylistImport, source: LiveTVPlaylistSource, model: LiveTVPrototypeModel
-    ) -> LiveTVPlaylistImport {
+    ) async throws -> (playlist: LiveTVPlaylistImport, result: LiveTVLineupFilter.Result<LiveTVPrototypeChannel>?) {
         let playlist = playlist.replacingChannels(LiveTVCountryConvention.normalizing(playlist.channels))
-        guard let lineupState else { return playlist }
+        guard let lineupState else { return (playlist, nil) }
         let keeps = lineupKeepIDs(model)
         let preserves = preservesChannelIDs(for: source.id)
+        let existing = if let cache, source.id != legacySourceID, !keeps.isEmpty {
+            try await cache.existingChannelIDs(playlist, sourceID: source.id)
+        } else { [String: String]() }
         let result = LiveTVLineupFilter.apply(
             lineupState.applied, to: playlist.channels, keepIDs: keeps,
-            scopedID: { preserves ? $0.id : LiveTVConfiguredSources.scopedChannelID(sourceID: source.id, channelID: $0.id) },
+            scopedID: {
+                let scoped = LiveTVConfiguredSources.scopedChannelID(sourceID: source.id, channelID: $0.id)
+                return existing[scoped] ?? (preserves ? $0.id : scoped)
+            },
             audit: LiveTVLineupAudit(source: "playlist"))
-        recordLineup(
-            sourceID: source.id, inventory: result.inventory, leftOut: result.leftOut,
-            summary: result.summary, kind: "playlist")
+        recordLineup(sourceID: source.id, inventory: result.inventory, leftOut: result.leftOut,
+                     summary: result.summary, kind: "playlist")
         result.audit?.finishInBackground()
-        return playlist.replacingChannels(result.kept)
+        return (playlist.replacingChannels(result.kept), result)
     }
 
     /// Rows saved under an earlier lineup are cut to the current one before they are shown.

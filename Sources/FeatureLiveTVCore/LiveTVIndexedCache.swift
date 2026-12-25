@@ -479,6 +479,14 @@ public actor LiveTVIndexedCache: ApplicationStorageParticipant {
         }
     }
 
+    /// Resolves only known rows for the lineup keep lookup, without allocating or persisting identities for excluded rows.
+    func existingChannelIDs(_ playlist: LiveTVPlaylistImport, sourceID: String) throws -> [String: String] {
+        var records: [LiveTVChannelIdentityRecord] = try readPartitioned("identity." + sourceID)
+        return try LiveTVChannelIdentity(key: identityKey()).reconcile(
+            playlist, sourceID: sourceID, records: &records, createsIdentities: false
+        ).migratedIDs
+    }
+
     public func reconcile(
         _ playlist: LiveTVPlaylistImport, sourceID: String
     ) throws -> LiveTVIdentityResolution {
