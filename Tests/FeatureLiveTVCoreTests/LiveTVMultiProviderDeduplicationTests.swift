@@ -158,7 +158,8 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         model.providerPriority = ["a", "b"]
         model.toggleFavorite("a")
         model.toggleFavorite("c")
-        model.recordWatched("a")
+        model.tune("a")
+        XCTAssertTrue(model.recordWatched("a"))
         let order = model.favoriteOrder
         let recent = model.recentChannelIDs
         model.providerPriority = ["b", "a"]
@@ -166,7 +167,8 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(model.recentChannelIDs, recent)
         XCTAssertEqual(model.guideChannels.filter { $0.section == .favorites }.map { $0.channel.id }, ["b", "c"])
         XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
-        model.recordWatched("b")
+        model.tune("b")
+        XCTAssertTrue(model.recordWatched("b"))
         XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
     }
 
@@ -177,8 +179,10 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         model.deduplicateChannels = false
         model.toggleFavorite("a")
         model.toggleFavorite("b")
-        model.recordWatched("a")
-        model.recordWatched("b")
+        model.tune("a")
+        XCTAssertTrue(model.recordWatched("a"))
+        model.tune("b")
+        XCTAssertTrue(model.recordWatched("b"))
         model.providerPriority = ["b", "a"]
         model.deduplicateChannels = true
         XCTAssertEqual(model.favoriteOrder, ["a", "b"])
