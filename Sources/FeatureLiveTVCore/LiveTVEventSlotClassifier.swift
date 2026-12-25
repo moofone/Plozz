@@ -11,20 +11,23 @@ public struct LiveTVEventSlot: Hashable, Sendable {
     }
 
     public let state: State
-    public init(state: State) { self.state = state }
+    /// When the event ends, where the provider says so.
+    public let end: Date?
+    public init(state: State, end: Date? = nil) { self.state = state; self.end = end }
 
     public var isIdle: Bool { state == .idle }
     public var title: String? { if case let .active(title, _) = state { title } else { nil } }
     public var start: Date? { if case let .active(_, start) = state { start } else { nil } }
 
-    /// A slot's synthetic programme lasts this long: the name carries a start but no end.
+    /// A slot's synthetic programme lasts this long when the name carries a start but no end.
     public static let defaultDuration: TimeInterval = 3 * 3_600
 }
 
 /// Decides which playlist entries are event slots, once per catalog build. The rules:
 ///
 /// **Event slot** (never a regular channel):
-/// - a provider group with the token `PPV` (case-insensitive, superscripts folded), or
+/// - a provider group with the token `PPV` (case-insensitive, superscripts folded), except a name there that reads as an ordinary
+///   channel (`NFL NETWORK`), or
 /// - a group naming an event pack: the phrases `SUPER SPORTS PACK` or `LIVE EVENTS`, or the token `EVENT`/`EVENTS`, or
 /// - a name starting with `- NO EVENT STREAMING -`.
 /// The channel's own name is never searched for `PPV`: `PPV Movies` in a normal group stays a channel.
@@ -52,7 +55,19 @@ public enum LiveTVEventSlotClassifier {
         if idlePhrase.matches(text) || hasEndedStatusPrefix(text) { return LiveTVEventSlot(state: .idle) }
         let parsed = title(in: text, timeZone: timeZone, reference: reference)
         guard let title = parsed.title, !title.isEmpty, !bareSlotTitle.matches(title) else { return LiveTVEventSlot(state: .idle) }
-        return LiveTVEventSlot(state: .active(title: title, start: parsed.start))
+        let end = parsed.start.flatMap { start in
+            statedEnd(in: text, timeZone: timeZone).flatMap { $0 > start && $0.timeIntervalSince(start) <= longestEvent ? $0 : nil }
+        }
+        return LiveTVEventSlot(state: .active(title: title, start: parsed.start), end: end)
+    }
+
+    /// A stated end further off than this is a mistake or a filler date.
+    private static let longestEvent: TimeInterval = 4 * 24 * 3_600
+
+    private static func statedEnd(in text: String, timeZone: TimeZone) -> Date? {
+        guard let range = text.range(
+            of: #"\b(?:stop|end):\s*\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return date(from: String(text[range]), timeZone: timeZone)
     }
 
     private static let endedStatusPrefixes: Set<String> = [
@@ -89,8 +104,21 @@ public enum LiveTVEventSlotClassifier {
     /// so no logo is matched for it). A provider group that names events, or a name that is `NO EVENT STREAMING`, a `PPV EVENT`,
     /// a `SPORTS PACK` bundle, a numbered `LIVE EVENTS 3` slot (`isNumberedLiveEventSlot`) or carries a `(YYYY-MM-DD HH:MM)` stamp.
     public static func isEventSlot(name: String, groups: [String]) -> Bool {
-        groups.contains(where: isEventGroup) || eventName.matches(name) || numberedSlot.matches(name)
+        eventName.matches(name) || numberedSlot.matches(name) || groups.contains(where: isEventGroup) && !isPlainChannelName(name)
     }
+
+    /// Whether a name in an event group reads as an ordinary channel: `NFL NETWORK` in `NFL PPV`. A slot has a number, a
+    /// separator, an event or a word that says slot; this has none of them.
+    private static func isPlainChannelName(_ name: String) -> Bool {
+        let text = IPTVChannelName.foldingSuperscripts(name).trimmingCharacters(in: .whitespaces)
+        guard !text.hasPrefix(":"), !text.hasSuffix(":"), !text.contains("|"), !text.contains(" : "),
+              !slotSign.matches(text), !IPTVChannelName.looksLikeEvent(text), !idlePhrase.matches(text) else { return false }
+        return IPTVChannelName.split(text).name.count(where: \.isLetter) >= 2
+    }
+
+    /// `24/7` is the only bare number an ordinary channel carries.
+    private static let slotSign = LiveTVNameRegex(
+        #"(?<![\w/])#?\d{1,3}(?![\w/])|\b(?:EVENTS?|PPV|MATCH|GAME|SLOT|STREAM|TBD|TBA|START:|STOP:)(?!\w)|\d{4}-\d{2}"#, caseInsensitive: true)
 
     private static let eventName = LiveTVNameRegex(
         #"\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?\)|NO EVENT STREAMING|\bPPV EVENT\b|\bSPORTS PACK\b"#, caseInsensitive: true
@@ -109,7 +137,7 @@ public enum LiveTVEventSlotClassifier {
     }
 
     /// `(2098-12-31`: a dated slot need not say EVENT anywhere.
-    private static func mentionsStamp(_ name: String) -> Bool {
+    static func mentionsStamp(_ name: String) -> Bool {
         var matched = 0
         for byte in name.utf8 {
             let fits = switch matched {
@@ -141,14 +169,20 @@ public enum LiveTVEventSlotClassifier {
     static func isEventGroup(_ group: String) -> Bool {
         let tokens = IPTVChannelName.foldingSuperscripts(group).uppercased()
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
-        if tokens.contains("PPV") || tokens.contains("EVENT") || tokens.contains("EVENTS") { return true }
+        if tokens.contains("PPV") { return true }
+        // `Sports & Events` holds ordinary channels too, so there each name speaks for itself.
+        if tokens.contains("EVENT") || tokens.contains("EVENTS") {
+            let label = group.split(separator: "|").last.map(String.init) ?? group
+            let parts = label.uppercased().replacingOccurrences(of: " AND ", with: "&").split(whereSeparator: { "&/,+".contains($0) })
+            return parts.allSatisfy { $0.contains("EVENT") }
+        }
         let phrase = tokens.joined(separator: " ")
         return eventPackPhrases.contains { phrase.contains($0) }
     }
 
     private static let eventPackPhrases = ["SUPER SPORTS PACK", "LIVE EVENTS", "MARCH MADNESS"]
 
-    private static let stampPattern = #"\s*\((\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\)\s*$"#
+    private static let stampPattern = #"\s*\((\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?\)\s*$"#
     private static let trailingSlotPattern = #"\s+:[^:|]*?\s+\d{1,3}\s*$"#
     private static let brandPrefixPattern = #"^[A-Za-z0-9+]{2,16}:\s+"#
 
@@ -212,6 +246,16 @@ public enum LiveTVEventSlotClassifier {
                 return (nil, start)
             }
         }
+        let untimed = title.replacingOccurrences(
+            of: #"\s*\b(?:start|stop|end):\s*\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespaces)
+        // `Endurance Race | start:… stop:…`: only times follow the bar, so the event is named before it.
+        if untimed.isEmpty, !title.isEmpty, let bar = text.firstIndex(of: "|") {
+            let head = text[..<bar].trimmingCharacters(in: .whitespaces)
+            title = slotSign.matches(head) ? "" : head
+        } else {
+            title = untimed
+        }
         if let range = title.range(of: brandPrefixPattern, options: .regularExpression) { title.removeSubrange(range) }
         title = withoutDuplicateParenthetical(title)
         return (title.isEmpty ? nil : title, start)
@@ -267,7 +311,7 @@ public enum LiveTVEventSlotClassifier {
         return head == inner ? head : title
     }
 
-    private static let isoAtStartPattern = #"\s+@\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\b"#
+    private static let isoAtStartPattern = #"\s+@\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)\b"#
     private static let pipeNumericDateRegex = try! NSRegularExpression(
         pattern: #"\|\s*(\d{2}-\d{2}-\d{4}|\d{4}-\d{2}-\d{2})\s*\|\s*(\d{1,2}):(\d{2})\s*\(([A-Z]{2,5})\)"#
     )
@@ -288,7 +332,7 @@ public enum LiveTVEventSlotClassifier {
         options: [.caseInsensitive]
     )
     private static let startStopISORegex = try! NSRegularExpression(
-        pattern: #"\bstart:(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\b"#,
+        pattern: #"\bstart:\s*(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(?::\d{2})?\b"#,
         options: [.caseInsensitive]
     )
     private static let parenDotMDRegex = try! NSRegularExpression(
@@ -457,12 +501,12 @@ public enum LiveTVEventSlotClassifier {
 
     private static func date(from stamp: String, timeZone: TimeZone) -> Date? {
         let numbers = stamp.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-        guard numbers.count == 6, numbers[0] < 2090 else { return nil }
+        guard numbers.count == 5 || numbers.count == 6, numbers[0] < 2090 else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         return calendar.date(from: DateComponents(
             year: numbers[0], month: numbers[1], day: numbers[2],
-            hour: numbers[3], minute: numbers[4], second: numbers[5]))
+            hour: numbers[3], minute: numbers[4], second: numbers.count == 6 ? numbers[5] : 0))
     }
 }
 
@@ -508,14 +552,14 @@ public enum LiveTVEventTimeZoneInference {
         "AST": "America/Halifax", "GMT": "UTC", "UTC": "UTC"
     ]
 
-    private static let stampPattern = #"\((\d{4})-\d{2}-\d{2} (\d{2}):(\d{2}):\d{2}\)\s*$"#
+    private static let stampPattern = #"\((\d{4})-\d{2}-\d{2} (\d{2}):(\d{2})(?::\d{2})?\)\s*$"#
     private static let namedTimePattern = #"\b(\d{1,2})(?::(\d{2}))?\s?([AaPp][Mm])?\s+(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|AST|GMT|UTC)\b"#
 
     /// The named zone (as `ET`, `PT`…, one tally per spelling family) and whether the stamp equals the named time.
     private static func sample(in name: String) -> (zone: String, matches: Bool)? {
         guard let stampRange = name.range(of: stampPattern, options: .regularExpression) else { return nil }
         let stamp = name[stampRange].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-        guard stamp.count == 6, stamp[0] < 2090 else { return nil }
+        guard stamp.count >= 5, stamp[0] < 2090 else { return nil }
         let title = name[..<stampRange.lowerBound]
         guard let namedRange = title.range(of: namedTimePattern, options: .regularExpression) else { return nil }
         let words = title[namedRange].split(whereSeparator: { $0 == " " })

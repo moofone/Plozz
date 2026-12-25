@@ -2073,10 +2073,10 @@ public final class LiveTVPrototypeModel {
         hours: Int = 3
     ) -> [LiveTVPrototypeProgram] {
         guard hours > 0, let channel = channelsByID[channelID] else { return [] }
-        // An active event slot's programme is its title from its start, 3 hours by default; an idle slot has none.
+        // An active event slot's programme is its title from its start to its stated end, or 3 hours; an idle slot has none.
         if let slot = channel.eventSlot {
             guard case let .active(title, start?) = slot.state else { return [] }
-            let end = start.addingTimeInterval(LiveTVEventSlot.defaultDuration)
+            let end = slot.end ?? start.addingTimeInterval(LiveTVEventSlot.defaultDuration)
             guard start < date.addingTimeInterval(TimeInterval(min(hours, 7 * 24)) * 3_600), end > date else { return [] }
             return [LiveTVPrototypeProgram(id: "event-\(channelID)", channelID: channelID, title: title, subtitle: "", start: start, end: end)]
         }

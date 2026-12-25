@@ -372,6 +372,7 @@ public struct M3UPlaylistParser: Sendable {
                 onDemandCount += 1
                 return
             }
+            try checkLimit(M3UPlaylistParser.maximumEntries)
             fallbackNumber += 1
             let tvgID = parser.clean(entry.attributes["tvg-id"])
             let logoURL = !parser.readsLogos ? nil : (parser.clean(entry.attributes["tvg-logo"]) ?? parser.clean(entry.attributes["logo"]))
@@ -435,7 +436,12 @@ public struct M3UPlaylistParser: Sendable {
 
         private mutating func countEntry() throws {
             entryCount += 1
-            guard indexesCatalog || entryCount - onDemandCount <= M3UPlaylistParser.maximumEntries else {
+            // This entry may still prove to be a film, so it alone may pass the limit until it is read.
+            try checkLimit(M3UPlaylistParser.maximumEntries + 1)
+        }
+
+        private func checkLimit(_ maximum: Int) throws {
+            guard indexesCatalog || entryCount - onDemandCount <= maximum else {
                 throw parser.limitExceeded(.entries, observed: entryCount, maximum: M3UPlaylistParser.maximumEntries)
             }
         }
@@ -446,15 +452,21 @@ public struct M3UPlaylistParser: Sendable {
     /// Whether an entry is a film or episode. What the list states wins; a stored file counts only with a running time, since a
     /// channel can loop a file.
     static func isOnDemand(attributes: [String: String], url: URL, duration: TimeInterval?) -> Bool {
-        switch (attributes["tvg-type"] ?? attributes["type"] ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
-        case "live", "channel", "radio": return false
-        case "movie", "movies", "vod", "series", "episode": return true
-        default: break
+        for key in ["tvg-type", "type"] {
+            switch (attributes[key] ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+            case "live", "channel", "radio": return false
+            case "movie", "movies", "vod", "series", "episode": return true
+            default: continue
+            }
         }
         let path = url.path.lowercased()
         if path.contains("/live/") { return false }
-        if path.contains("/movie/") || path.contains("/series/") { return true }
-        return (duration ?? 0) > 0 && fileContainers.contains(url.pathExtension.lowercased())
+        let isFile = fileContainers.contains(url.pathExtension.lowercased())
+        // A channel can stream from a folder named for its genre (`/movie/cinema-one/index.m3u8`); a stored title is a file or a number.
+        if path.contains("/movie/") || path.contains("/series/") {
+            return isFile || url.deletingPathExtension().lastPathComponent.allSatisfy(\.isNumber)
+        }
+        return (duration ?? 0) > 0 && isFile
     }
 
     private func limitExceeded(
@@ -512,13 +524,16 @@ public struct M3UPlaylistParser: Sendable {
 
     private func firstUnquotedComma(in text: Substring) -> String.Index? {
         var quote: Character?
+        var previous: Character?
         var escaped = false
         for index in text.indices {
             let character = text[index]
             if (character == "\"" || character == "'") && !escaped {
                 if quote == character { quote = nil }
-                else if quote == nil { quote = character }
+                // Only a value opens a quote; the apostrophe of `group-title=Children's` is text.
+                else if quote == nil, previous == "=" { quote = character }
             }
+            if !character.isWhitespace { previous = character }
             if character == "," && quote == nil {
                 return index
             }

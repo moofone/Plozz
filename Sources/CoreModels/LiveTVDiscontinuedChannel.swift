@@ -225,5 +225,6 @@ public enum LiveTVDiscontinuedChannel {
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: posixLocale)
         let stripped = folded.trimmingCharacters(in: trimCharacters)
         return stripped.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .replacingOccurrences(of: "closed caption", with: "caption") // `CHANNEL CLOSED CAPTIONS` is a subtitled feed.
     }
 }

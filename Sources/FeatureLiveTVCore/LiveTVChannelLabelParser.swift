@@ -98,7 +98,10 @@ struct LiveTVChannelLabelParser {
             if place.country == nil { place.country = found.country }
             if place.language == nil { place.language = found.language }
         }
-        var reading = Self.removingPlaces(from: channel.name, knownCountry: place.country)
+        let stated = LiveTVPrototypeChannel.metadataValues(channel.country).lazy.compactMap { LiveTVCountryConvention.country(of: $0.uppercased()) }.first
+        // `AR|` reads as Arabic by itself; on a row known to be Argentine it is the country's code.
+        if let stated, place.language == stated, LiveTVLineupPlace.region(forPrefix: stated) != nil { place.language = nil }
+        var reading = Self.removingPlaces(from: channel.name, knownCountry: place.country ?? stated)
         if let packages = packagesBySource[Self.sourceKey(channel)],
            let segment = Self.leadingSegment(of: reading.name), packages.contains(Self.labelKey(segment.label)),
            Self.isDistinctive(segment.rest) {
@@ -134,7 +137,7 @@ struct LiveTVChannelLabelParser {
             var matched = 0
             if place.country == nil {
                 for length in stride(from: min(3, words.count - index), through: 1, by: -1) {
-                    if let code = LiveTVLineupPlace.countryByName[words[index..<(index + length)].joined(separator: " ")] {
+                    if let code = LiveTVLineupPlace.country(named: words[index..<(index + length)].joined(separator: " ")) {
                         place.country = code
                         matched = length
                         break

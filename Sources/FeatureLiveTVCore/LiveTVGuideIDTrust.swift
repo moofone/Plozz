@@ -14,7 +14,9 @@ struct LiveTVGuideIDTrust {
         var namesByID: [String: Set<String>] = [:]
         for row in rows {
             guard let id = row.guideID, !id.isEmpty else { continue }
-            namesByID[id.lowercased(), default: []].insert(row.name)
+            // `tvg-name` names the station where the display names are only its versions (`English`, `Français`).
+            let guideName = row.guideName.flatMap { $0.isEmpty ? nil : $0 }
+            namesByID[id.lowercased(), default: []].insert(guideName ?? row.name)
         }
         for (id, names) in namesByID where names.count >= Self.unrelatedNames {
             let station = Self.pieces(Self.station(id))
