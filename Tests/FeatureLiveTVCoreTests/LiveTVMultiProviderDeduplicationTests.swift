@@ -150,6 +150,43 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(accountIDs, ["a"])
     }
 
+    func testFavoriteOrderAndRecentsFollowNewShownSourceWithoutRewritingIDs() throws {
+        let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+                    makeChannel(id: "b", name: "Aurora News", sourceID: "b"),
+                    makeChannel(id: "c", name: "Boreal Weather", sourceID: "a", number: 2)]
+        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        model.providerPriority = ["a", "b"]
+        model.toggleFavorite("a")
+        model.toggleFavorite("c")
+        model.recordWatched("a")
+        let order = model.favoriteOrder
+        let recent = model.recentChannelIDs
+        model.providerPriority = ["b", "a"]
+        XCTAssertEqual(model.favoriteOrder, order)
+        XCTAssertEqual(model.recentChannelIDs, recent)
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .favorites }.map { $0.channel.id }, ["b", "c"])
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
+        model.recordWatched("b")
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
+    }
+
+    func testMultipleBackingFavoritesAndRecentsOnlyAppearOnce() {
+        let model = LiveTVPrototypeModel(now: now, channels: [
+            makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+            makeChannel(id: "b", name: "Aurora News", sourceID: "b")])
+        model.deduplicateChannels = false
+        model.toggleFavorite("a")
+        model.toggleFavorite("b")
+        model.recordWatched("a")
+        model.recordWatched("b")
+        model.providerPriority = ["b", "a"]
+        model.deduplicateChannels = true
+        XCTAssertEqual(model.favoriteOrder, ["a", "b"])
+        XCTAssertEqual(model.recentChannelIDs, ["b", "a"])
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .favorites }.map { $0.channel.id }, ["b"])
+        XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
+    }
+
     // MARK: - Settings Contract (Default ON / Toggle OFF)
 
     func testDeduplicateDefaultsToEnabledAndToggleOffRestoresEveryBackingRow() {

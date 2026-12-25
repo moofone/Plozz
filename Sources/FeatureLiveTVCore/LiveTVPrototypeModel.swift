@@ -918,7 +918,7 @@ public final class LiveTVPrototypeModel {
             case .all, .hidden: return matches.map(\.id)
             case .favorites, .recent:
                 let ordered = Self.orderedSections(visible: matches, recentIDs: recentChannelIDs,
-                                                   favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs)
+                                                   favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs, logicalByChannelID: logicalByChannelID)
                 return (list == .favorites ? ordered.favorites : ordered.recent).map(\.id)
             }
         }
@@ -2849,7 +2849,7 @@ public final class LiveTVPrototypeModel {
         timing.mark("filtered")
         let rows = guideRows(
             visible: filtered.channels, recentIDs: inputs.recentIDs,
-            favoriteOrder: inputs.favoriteOrder, favoriteIDs: favoriteIDs
+            favoriteOrder: inputs.favoriteOrder, favoriteIDs: favoriteIDs, logicalByChannelID: dedup.byChannelID
         )
         timing.mark("guideRows")
         timing.emit(stage: "build", count: inputs.supplied.count)
@@ -3434,7 +3434,7 @@ public final class LiveTVPrototypeModel {
         }
         install(Self.guideRows(
             visible: visibleChannels, recentIDs: showsRecentChannels ? recentChannelIDs : [],
-            favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs
+            favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs, logicalByChannelID: logicalByChannelID
         ))
     }
 
@@ -3520,8 +3520,11 @@ public final class LiveTVPrototypeModel {
     /// ordering without altering visible channels or favorites, avoiding rebuilding a 14k-row index.
     private func refreshRecentGuideRows() {
         guard showsRecentChannels, searchGuide == nil else { return }
+        var seen = Set<String>()
         let newRecentChannels = recentChannelIDs.compactMap {
-            guideEntries[LiveTVGuideRowID(channelID: $0, section: .channels)]?.channel
+            let id = listedChannelID(for: $0)
+            guard seen.insert(id).inserted else { return nil as LiveTVPrototypeChannel? }
+            return guideEntries[LiveTVGuideRowID(channelID: id, section: .channels)]?.channel
         }
         var oldRecentCount = 0
         while oldRecentCount < guideChannels.count, guideChannels[oldRecentCount].section == .recent {
@@ -3564,8 +3567,14 @@ public final class LiveTVPrototypeModel {
 
     private nonisolated static func orderedSections(
         visible visibleChannels: [LiveTVPrototypeChannel], recentIDs: [String],
-        favoriteOrder: [String], favoriteIDs: Set<String>
+        favoriteOrder: [String], favoriteIDs: Set<String>, logicalByChannelID: [String: LiveTVLogicalChannel]
     ) -> (recent: [LiveTVPrototypeChannel], favorites: [LiveTVPrototypeChannel]) {
+        func listedIDs(_ ids: [String]) -> [String] {
+            var seen = Set<String>()
+            return ids.map { logicalByChannelID[$0]?.primary.id ?? $0 }.filter { seen.insert($0).inserted }
+        }
+        let recentIDs = listedIDs(recentIDs)
+        let favoriteOrder = listedIDs(favoriteOrder)
         let retainedIDs = Set(recentIDs).union(favoriteOrder)
         let visibleByID = retainedIDs.isEmpty ? [:] : Dictionary(
             uniqueKeysWithValues: visibleChannels.lazy.filter { retainedIDs.contains($0.id) }.map { ($0.id, $0) }
@@ -3581,10 +3590,10 @@ public final class LiveTVPrototypeModel {
 
     private nonisolated static func guideRows(
         visible visibleChannels: [LiveTVPrototypeChannel], recentIDs: [String],
-        favoriteOrder: [String], favoriteIDs: Set<String>
+        favoriteOrder: [String], favoriteIDs: Set<String>, logicalByChannelID: [String: LiveTVLogicalChannel]
     ) -> GuideRows {
         let (recent, favorites) = orderedSections(visible: visibleChannels, recentIDs: recentIDs,
-                                                 favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs)
+                                                 favoriteOrder: favoriteOrder, favoriteIDs: favoriteIDs, logicalByChannelID: logicalByChannelID)
         let groups: [(LiveTVGuideSection, [LiveTVPrototypeChannel])] = [
             (.recent, recent), (.favorites, favorites), (.channels, visibleChannels)
         ]
