@@ -144,14 +144,16 @@ struct LiveTVCountryConvention {
             facts.listed = listedCountries(for: row)
             facts.evidence = facts.listed.isEmpty
                 ? LiveTVCountryConvention.guideCountry(row.guideID).map { [$0] } ?? [] : facts.listed
-            let text = LiveTVCountryConvention.spellingFlags(row.name).trimmingCharacters(in: .whitespaces)
-            let (body, quality) = settingAsideQuality(text)
-            if let ending = LiveTVCountryConvention.lastCode(of: body) {
+            let plain = LiveTVCountryConvention.isPlain(row.name)
+            let text = plain && row.name.utf8.first != 0x20 && row.name.utf8.last != 0x20
+                ? row.name : LiveTVCountryConvention.spellingFlags(row.name).trimmingCharacters(in: .whitespaces)
+            let (body, quality) = settingAsideQuality(text, plain: plain)
+            if let ending = LiveTVCountryConvention.lastCode(of: body, plain: plain) {
                 facts.endsInState = LiveTVCountryConvention.stateCodes.contains(ending)
                     && LiveTVCountryConvention.country(of: ending) == nil
             }
             // `UK: ITV 3` is the form every later stage reads already, whatever else the name ends in.
-            if !opensWithUnderstoodPrefix(text) {
+            if !opensWithUnderstoodPrefix(text, plain: plain) {
                 facts.candidates = LiveTVCountryConvention.candidates(in: text, body: body, quality: quality)
             }
             if row.country?.isEmpty != false, facts.listed.count == 1 {
@@ -166,25 +168,29 @@ struct LiveTVCountryConvention {
                 let codes = LiveTVPrototypeChannel.metadataValues(stated).compactMap { LiveTVCountryConvention.country(of: $0.uppercased()) }
                 if !codes.isEmpty { return Set(codes) }
             }
-            var found: Set<String> = []
-            for group in row.groups {
-                if let known = countriesByGroup[group] { found.formUnion(known); continue }
-                let named = LiveTVCountryConvention.countriesNamed(in: group)
-                countriesByGroup[group] = named
-                found.formUnion(named)
-            }
-            return found
+            guard let first = row.groups.first else { return [] }
+            return row.groups.dropFirst().reduce(into: countriesNamed(in: first)) { $0.formUnion(countriesNamed(in: $1)) }
+        }
+
+        private mutating func countriesNamed(in group: String) -> Set<String> {
+            if let known = countriesByGroup[group] { return known }
+            let named = LiveTVCountryConvention.countriesNamed(in: group)
+            countriesByGroup[group] = named
+            return named
         }
 
         private mutating func isPrefixedGroup(_ group: String) -> Bool {
             if let known = prefixedGroups[group] { return known }
-            let value = opensWithUnderstoodPrefix(group)
+            let value = opensWithUnderstoodPrefix(group, plain: LiveTVCountryConvention.isPlain(group))
             prefixedGroups[group] = value
             return value
         }
 
-        private mutating func opensWithUnderstoodPrefix(_ text: String) -> Bool {
-            guard let end = text.prefix(14).firstIndex(where: { $0 == ":" || $0 == "|" }), end != text.startIndex,
+        private mutating func opensWithUnderstoodPrefix(_ text: String, plain: Bool) -> Bool {
+            let mark = plain
+                ? text.utf8.prefix(14).firstIndex { $0 == 0x3A || $0 == 0x7C }
+                : text.prefix(14).firstIndex { $0 == ":" || $0 == "|" }
+            guard let end = mark, end != text.startIndex,
                   let token = text[..<end].split(separator: " ", maxSplits: 1).first else { return false }
             if let known = understoodTokens[token] { return known }
             let value = LiveTVCountryConvention.isUnderstood(String(token))
@@ -193,14 +199,16 @@ struct LiveTVCountryConvention {
         }
 
         /// `ITV 3 UK HD` and `ITV 3 HD UK` say the same, so quality words are set aside while the end is read.
-        private mutating func settingAsideQuality(_ text: String) -> (body: Substring, quality: Substring) {
+        private mutating func settingAsideQuality(_ text: String, plain: Bool) -> (body: Substring, quality: Substring) {
             var end = text.endIndex
-            while let space = text[..<end].lastIndex(where: \.isWhitespace), isQuality(text[text.index(after: space)..<end]) {
+            while let space = plain
+                    ? text.utf8[..<end].lastIndex(of: 0x20) : text[..<end].lastIndex(where: \.isWhitespace),
+                  isQuality(text[text.index(after: space)..<end]) {
                 let before = LiveTVCountryConvention.trimmedEnd(text[..<space])
                 if before.isEmpty { break }
                 end = before.endIndex
             }
-            return (text[..<end], LiveTVCountryConvention.trimmedStart(text[end...]))
+            return end == text.endIndex ? (text[...], "") : (text[..<end], LiveTVCountryConvention.trimmedStart(text[end...]))
         }
 
         private mutating func isQuality(_ word: Substring) -> Bool {
@@ -346,7 +354,15 @@ struct LiveTVCountryConvention {
     }
 
     /// The last run of letters and digits when it is written like a code.
-    private static func lastCode(of text: Substring) -> String? {
+    private static func lastCode(of text: Substring, plain: Bool) -> String? {
+        if plain {
+            let isWord = { (byte: UInt8) in byte >= 0x30 && byte <= 0x39 || byte >= 0x41 && byte <= 0x5A || byte >= 0x61 && byte <= 0x7A }
+            guard let last = text.utf8.lastIndex(where: isWord) else { return nil }
+            let word = text[...last].utf8.suffix(4).reversed().prefix(while: isWord)
+            guard word.count <= 3 else { return nil }
+            let code = String(decoding: word.reversed(), as: UTF8.self)
+            return isCode(code) ? code : nil
+        }
         var end = text.endIndex
         while end > text.startIndex, !isWordCharacter(text[text.index(before: end)]) { end = text.index(before: end) }
         var start = end
@@ -357,6 +373,9 @@ struct LiveTVCountryConvention {
         let word = String(text[start..<end])
         return isCode(word) ? word : nil
     }
+
+    /// Printable ASCII, where a byte is a character and a space the only whitespace: nearly every name, read without Unicode's rules.
+    private static func isPlain(_ text: String) -> Bool { text.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7F } }
 
     private static func isWordCharacter(_ character: Character) -> Bool { character.isLetter || character.isNumber }
 
@@ -427,7 +446,7 @@ struct LiveTVCountryConvention {
     /// `🇬🇧 ITV` reads as `[GB] ITV`.
     private static func spellingFlags(_ text: String) -> String {
         let base: UInt32 = 0x1F1E6
-        guard text.unicodeScalars.contains(where: { (base...(base + 25)).contains($0.value) }) else { return text }
+        guard !isPlain(text), text.unicodeScalars.contains(where: { (base...(base + 25)).contains($0.value) }) else { return text }
         return text.map { character -> String in
             let letters = character.unicodeScalars.compactMap { scalar in
                 (base...(base + 25)).contains(scalar.value) ? Unicode.Scalar(scalar.value - base + 65) : nil

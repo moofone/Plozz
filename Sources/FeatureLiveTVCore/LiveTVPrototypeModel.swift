@@ -2932,7 +2932,8 @@ public final class LiveTVPrototypeModel {
                 if country == nil { country = tags.lazy.compactMap(\.country).first }
             }
             // An idle or ended event slot is a placeholder (`LiveTVPlaceholder`): never part of the catalog.
-            if let slot = eventSlot, LiveTVPlaceholder.isPlaceholder(slot, now: builtAt) { return nil }
+            if let slot = eventSlot, LiveTVPlaceholder.isPlaceholder(
+                slot, inEventGroup: channel.categories.contains(where: LiveTVEventSlotClassifier.isEventGroup), now: builtAt) { return nil }
             if value?.name == nil,
                channel.source == .iptv
                    ? LiveTVDiscontinuedChannel.isDiscontinuedNoticeText(name)

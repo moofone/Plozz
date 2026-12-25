@@ -146,6 +146,24 @@ final class LiveTVPlaylistFormatTests: XCTestCase {
         print("COUNTRY_CONVENTION rows=60000 seconds=\(elapsed)")
     }
 
+    /// Plain names are read byte by byte; one character of another script anywhere sends a name down the general path.
+    func testPlainAndOtherNamesAreReadTheSameWay() {
+        let endings = ["", " HD", " UK", " UK HD", " HD UK", " [UK]", " (UK) FHD", " - UK", " | UK", " TX", " USA", " 4K UHD", " UKTV", " 24", "  UK "]
+        let openings = ["", "UK: ", "UK| ", "[UK] ", "UK - ", "UK ", " UK: ", "GERMANY: ", "BRAND: "]
+        for opening in openings {
+            for ending in endings {
+                func read(_ word: String) -> [LiveTVPrototypeChannel] {
+                    LiveTVCountryConvention.normalizing((0..<24).map {
+                        channel($0, "\(opening)\(word) \($0)\(ending)", groups: ["Live: United Kingdom"])
+                    })
+                }
+                let plain = read("Savanna"), other = read("Savännä")
+                XCTAssertEqual(plain.map(\.country), other.map(\.country), "\(opening)…\(ending)")
+                XCTAssertEqual(plain.map(\.name), other.map { $0.name.replacingOccurrences(of: "ä", with: "a") }, "\(opening)…\(ending)")
+            }
+        }
+    }
+
     func testSectionTitlesInAnySymbol() {
         for title in ["▬ Albania [AL] ▬", "=== SPORTS ===", "--- KIDS ---", "★★★ MOVIES ★★★", "━━ NEWS ━━", "##### NEWS #####"] {
             let group = "Live: " + title.filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " AL", with: "")
@@ -158,6 +176,20 @@ final class LiveTVPlaylistFormatTests: XCTestCase {
 
     func testDatedPlaceholdersAreNotChannels() {
         XCTAssertTrue(LiveTVPlaceholder.isPlaceholder(name: "(US) (PRIME 089) |  (2098-12-31 08:00:55)", groups: ["USA"], eventGroups: ["USA"]))
+        // Only the date decides: the same slot is a channel while its event is ahead, and nothing once it is long over.
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let now = Date()
+        func isHidden(startingIn hours: Double, group: String) -> Bool {
+            let stamp = format.string(from: now.addingTimeInterval(hours * 3_600))
+            return LiveTVPlaceholder.isPlaceholder(
+                name: "US (WestTV+ 344) | Wrestling: Winter Duals (Mat 2) (\(stamp))", groups: [group], eventGroups: [group], now: now)
+        }
+        XCTAssertFalse(isHidden(startingIn: 48, group: "ENGLISH US | WESTTV+"))
+        XCTAssertFalse(isHidden(startingIn: -8, group: "ENGLISH US | WESTTV+"), "a stamp gives no end: an all-day meet is still on")
+        XCTAssertTrue(isHidden(startingIn: -72, group: "ENGLISH US | WESTTV+"))
+        XCTAssertTrue(isHidden(startingIn: -8, group: "US| WESTTV PPV"))
         XCTAssertFalse(LiveTVPlaceholder.isPlaceholder(name: "Channel (2160p)", groups: ["USA"], eventGroups: ["USA"]))
     }
 
