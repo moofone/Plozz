@@ -187,6 +187,19 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(model.guideChannels.filter { $0.section == .recent }.map { $0.channel.id }, ["b"])
     }
 
+    func testGroupOnlyLoopHintsNeverReplaceRealListingsButExplicitNameDoes() throws {
+        for group in ["24/7 News", "CINEMA TV SHOWS", "NETFLIX ON AIR", "LUXPLAY"] {
+            let model = LiveTVPrototypeModel(now: now, channels: [
+                makeChannel(id: "implicit", name: "Aurora News", sourceID: "a", groups: [group]),
+                makeChannel(id: "explicit", name: "24/7: Boreal Stories", sourceID: "a", groups: [group])])
+            try model.replacePrograms([
+                makeProgram(id: "real", channelID: "implicit", title: "News bulletin"),
+                makeProgram(id: "ignored", channelID: "explicit", title: "Provider listing")])
+            XCTAssertEqual(model.programs(for: "implicit", from: now).map(\.id), ["real"], group)
+            XCTAssertEqual(model.programs(for: "explicit", from: now).map(\.isContinuousLoop), [true], group)
+        }
+    }
+
     // MARK: - Settings Contract (Default ON / Toggle OFF)
 
     func testDeduplicateDefaultsToEnabledAndToggleOffRestoresEveryBackingRow() {

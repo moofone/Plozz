@@ -2106,6 +2106,12 @@ public final class LiveTVPrototypeModel {
             guard start < date.addingTimeInterval(TimeInterval(min(hours, 7 * 24)) * 3_600), end > date else { return [] }
             return [LiveTVPrototypeProgram(id: "event-\(channelID)", channelID: channelID, title: title, subtitle: "", start: start, end: end)]
         }
+        let requestedEnd = date.addingTimeInterval(TimeInterval(min(hours, 7 * 24)) * 3_600)
+        // A group is only a hint: real listings win unless the channel's own name explicitly declares a loop.
+        if channel.loopTitle != nil, !LiveTVChannelKind.hasExplicitLoopName(channel.name),
+           let donor = guideDonorChannelID(for: channelID, from: date, to: requestedEnd) {
+            return (importedPrograms[donor] ?? []).filter { $0.start < requestedEnd && $0.end > date }
+        }
         // A 24/7 single-show channel has no XMLTV: one cell, titled with its show, across the whole window.
         if let title = channel.loopTitle {
             let start = min(date, now)
@@ -2117,8 +2123,6 @@ public final class LiveTVPrototypeModel {
         guard hasGuide(for: channel) else { return [] }
 
         // A week matches the guide cache's lookahead; the browsable guide grows past a day.
-        let boundedHours = min(hours, 7 * 24)
-        let requestedEnd = date.addingTimeInterval(TimeInterval(boundedHours) * 3_600)
         if usesPublicStreams {
             let donorID = guideDonorChannelID(for: channelID, from: date, to: requestedEnd) ?? channelID
             return (importedPrograms[donorID] ?? []).filter {
