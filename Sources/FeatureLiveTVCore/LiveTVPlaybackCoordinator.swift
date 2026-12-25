@@ -107,8 +107,9 @@ public final class LiveTVPlaybackCoordinator {
     @discardableResult
     public func preparePreview(_ request: LiveTVPreviewRequest) async -> Bool {
         guard canAutoPreview, !Task.isCancelled,
-              preview.pendingRequest == request, !guideOnly(request.channelID),
-              let channel = model.channel(id: request.channelID) else { return false }
+              preview.pendingRequest == request,
+              let channel = model.playbackChannels(for: request.channelID).first,
+              !guideOnly(channel.id) else { return false }
         cancelPreviewPreparation()
         let serverReference = reference(channel.id)
         let boundary = lifecycle
@@ -166,7 +167,7 @@ public final class LiveTVPlaybackCoordinator {
         }
         cancelPreviewPreparation()
         suppressedPreviewChannelID = nil
-        var candidates = model.backingChannels(for: channelID)
+        var candidates = model.playbackChannels(for: channelID)
         // A recording belongs to the source that listed it; another source may not have it.
         if let archiveProgram { candidates.removeAll { $0.id != archiveProgram.channelID } }
         if candidates.isEmpty { candidates = [channel] }

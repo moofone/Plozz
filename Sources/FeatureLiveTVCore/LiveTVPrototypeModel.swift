@@ -835,7 +835,18 @@ public final class LiveTVPrototypeModel {
     }
     @ObservationIgnored private var indexedDiscontinuedChannelIDs: Set<String> = []
     public var effectiveHiddenChannelIDs: Set<String> {
-        hiddenChannelIDs.union(scanHiddenChannelIDs).union(guideDiscontinuedChannelIDs).union(organizationHiddenChannelIDs)
+        hiddenChannelIDs.union(Self.healthHiddenIDs(
+            scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs), logical: logicalChannels
+        )).union(organizationHiddenChannelIDs)
+    }
+
+    private nonisolated static func healthHiddenIDs(_ unhealthy: Set<String>, logical: [LiveTVLogicalChannel]) -> Set<String> {
+        var hidden = unhealthy
+        for group in logical where group.isCollapsed {
+            if group.backingChannels.allSatisfy({ unhealthy.contains($0.id) }) { hidden.insert(group.primary.id) }
+            else { hidden.remove(group.primary.id) }
+        }
+        return hidden
     }
 
     public func setScanHiddenChannelIDs(_ ids: Set<String>) {
@@ -873,7 +884,7 @@ public final class LiveTVPrototypeModel {
 
     @discardableResult
     private func updateGuideDiscontinuedChannelIDs() -> Bool {
-        let derived = derivedGuideDiscontinuedChannelIDs(contains: { channelsByID[$0] != nil })
+        let derived = derivedGuideDiscontinuedChannelIDs(contains: { rawChannelsByID[$0] != nil || channelsByID[$0] != nil })
         guard derived != guideDiscontinuedChannelIDs else { return false }
         guideDiscontinuedChannelIDs = derived
         return true
@@ -1221,6 +1232,14 @@ public final class LiveTVPrototypeModel {
     public func backingChannels(for channelID: String) -> [LiveTVPrototypeChannel] {
         if let logical = logicalByChannelID[channelID] { return logical.backingChannels }
         return channelsByID[channelID].map { [$0] } ?? []
+    }
+
+    /// Playback prefers working sources, without changing the stored or displayed identity.
+    func playbackChannels(for channelID: String) -> [LiveTVPrototypeChannel] {
+        let backing = backingChannels(for: channelID)
+        let unhealthy = scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs)
+        let eligible = backing.filter { !unhealthy.contains($0.id) }
+        return eligible.isEmpty ? backing : eligible
     }
 
     /// The channels whose listings the guide row `channelID` can show, itself first: a combined channel borrows from its sources.
@@ -2793,12 +2812,13 @@ public final class LiveTVPrototypeModel {
         timing.mark("catalogIndex")
         guard !Task.isCancelled else { return nil }
         let manuallyHidden = Set(inputs.hiddenChannels.map(\.id))
+        let healthHidden = healthHiddenIDs(inputs.scanHidden.union(inputs.guideDiscontinued), logical: dedup.logical)
         let organization = organizationResult(
             channels: channels, index: index, organization: inputs.organization,
-            manuallyHidden: manuallyHidden, scanHidden: inputs.scanHidden,
-            guideDiscontinued: inputs.guideDiscontinued, hiddenChannels: inputs.hiddenChannels
+            manuallyHidden: manuallyHidden, scanHidden: healthHidden,
+            guideDiscontinued: [], hiddenChannels: inputs.hiddenChannels
         )
-        let hidden = manuallyHidden.union(inputs.scanHidden).union(inputs.guideDiscontinued).union(organization.hidden)
+        let hidden = manuallyHidden.union(healthHidden).union(organization.hidden)
         timing.mark("organization")
         guard !Task.isCancelled else { return nil }
         let categories = categoryResult(channels: channels, hidden: hidden)
@@ -3295,8 +3315,9 @@ public final class LiveTVPrototypeModel {
     private func refreshOrganization() {
         install(Self.organizationResult(
             channels: channels, index: channelsByID, organization: organization,
-            manuallyHidden: hiddenChannelIDs, scanHidden: scanHiddenChannelIDs,
-            guideDiscontinued: guideDiscontinuedChannelIDs, hiddenChannels: hiddenChannels
+            manuallyHidden: hiddenChannelIDs, scanHidden: Self.healthHiddenIDs(
+                scanHiddenChannelIDs.union(guideDiscontinuedChannelIDs), logical: logicalChannels),
+            guideDiscontinued: [], hiddenChannels: hiddenChannels
         ))
     }
 

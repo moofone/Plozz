@@ -111,6 +111,32 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertEqual(model.programs(for: "a", from: now.addingTimeInterval(6 * 3_600), hours: 1).map(\.id), ["evening"])
     }
 
+    func testDiscontinuedPrimaryDoesNotHideWorkingBackingAndHealthNeverOverridesUserHiddenState() throws {
+        let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+                    makeChannel(id: "b", name: "Aurora News", sourceID: "b")]
+        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        model.providerPriority = ["a", "b"]
+        try model.replacePrograms([makeProgram(id: "closed", channelID: "a", title: "Channel closed"),
+                                   makeProgram(id: "open", channelID: "b", title: "Morning bulletin")])
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
+        XCTAssertEqual(model.playbackChannels(for: "a").map(\.id), ["b"])
+        XCTAssertEqual(model.programs(for: "a", from: now).map(\.id), ["open"])
+        model.setIndexedDiscontinuedChannelIDs(["a", "b"])
+        // Loaded real listings supersede stale indexed notices.
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
+        try model.replacePrograms([])
+        XCTAssertTrue(model.visibleChannels.isEmpty)
+        model.setIndexedDiscontinuedChannelIDs([])
+        model.setScanHiddenChannelIDs(["a"])
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
+        XCTAssertEqual(model.playbackChannels(for: "a").map(\.id), ["b"])
+        model.setScanHiddenChannelIDs(["a", "b"])
+        XCTAssertTrue(model.visibleChannels.isEmpty)
+        model.setScanHiddenChannelIDs([])
+        model.hideChannel(try XCTUnwrap(model.channel(id: "a")))
+        XCTAssertTrue(model.visibleChannels.isEmpty)
+    }
+
     // MARK: - Settings Contract (Default ON / Toggle OFF)
 
     func testDeduplicateDefaultsToEnabledAndToggleOffRestoresEveryBackingRow() {
