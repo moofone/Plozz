@@ -722,6 +722,56 @@ final class LiveTVPlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(opens, ["one"])
     }
 
+    func testFailedAlternateRetriesItsOwnChannelAndServerAndStillRequiresAuthorization() async throws {
+        for revokes in [false, true] {
+            let primary = CoordinatorFixtureProvider(["primary": [.init(error: .noCompatibleStream)]], channels: [
+                .init(id: "primary", name: "Aurora News", guideID: "aurora.ca", guideCountry: "CA")])
+            let alternate = CoordinatorFixtureProvider([
+                "current": [.init(lease: try CoordinatorFixtureLease("current"))],
+                "alternate": [.init(error: .tunerUnavailable), .init(lease: try CoordinatorFixtureLease("alternate"))]
+            ], channels: [
+                .init(id: "alternate", name: "Aurora News", guideID: "aurora.ca", guideCountry: "CA"),
+                .init(id: "current", name: "Boreal Weather", guideID: "boreal.ca", guideCountry: "CA")])
+            let contexts: [String: LiveTVAuthorizedServerProvider] = [
+                "a": .init(accountID: "a", authorizationID: "profile", kind: .jellyfin, provider: primary),
+                "b": .init(accountID: "b", authorizationID: "profile", kind: .jellyfin, provider: alternate)]
+            let configuration = LiveTVSourcesConfiguration(servers: [
+                .init(id: "a", name: "A", accountID: "a"), .init(id: "b", name: "B", accountID: "b")])
+            let imports = LiveTVPrototypeImportModel(configuration: configuration, serverProviderResolver: { contexts[$0] })
+            let model = LiveTVPrototypeModel(channels: [])
+            model.providerPriority = ["a", "b"]
+            await imports.reload(into: model)
+            let current = try XCTUnwrap(imports.serverChannelReferences.first { $0.value.channelID == "current" }?.key)
+            let row = try XCTUnwrap(model.channels.first { $0.guideID == "aurora.ca" })
+            var authorized = true
+            let preparation = LiveTVPlaybackPreparation(serverProviderResolver: { authorized ? contexts[$0] : nil })
+            let coordinator = LiveTVPlaybackCoordinator(model: model, preview: LiveTVPreviewController(model: model),
+                preparation: preparation, reference: { imports.serverChannelReferences[$0] }, isAuthorized: { channel, ref in
+                    authorized && LiveTVPlaybackCatalogAuthorization.allows(channel, reference: ref, model: model,
+                        imports: imports, configuration: configuration)
+                })
+            let seeded = await coordinator.watch(current).value
+            XCTAssertTrue(seeded)
+            let currentID = try XCTUnwrap(preparation.current?.id)
+            let failed = await coordinator.watch(row.id).value
+            XCTAssertFalse(failed)
+            let failure = try XCTUnwrap(coordinator.watchFailure)
+            XCTAssertEqual(failure.currentToStop, currentID)
+            if revokes { authorized = false }
+            let retried = await coordinator.stopCurrentAndRetry(failure).value
+            XCTAssertEqual(retried, !revokes)
+            let opened = await alternate.opens
+            XCTAssertEqual(opened, revokes ? ["current", "alternate"] : ["current", "alternate", "alternate"])
+            if revokes { XCTAssertEqual(preparation.current?.id, currentID) }
+            else {
+                XCTAssertEqual(preparation.current?.serverReference?.channelID, "alternate")
+                XCTAssertEqual(preparation.current?.channel.configuredSourceID, "b")
+            }
+            coordinator.stop()
+            await preparation.close()
+        }
+    }
+
     func testTunerRecoveryRequiresExplicitConsentAndAwaitsCurrentCleanup() async throws {
         let closing = expectation(description: "Old tuner starts closing")
         let closeGate = CoordinatorFixtureGate()
@@ -1082,13 +1132,17 @@ private actor CoordinatorFixtureProvider: ServerLiveTVProviding {
     }
 
     private var replies: [String: [Reply]]
+    private let channels: [ServerLiveTVChannel]
     private(set) var opens: [String] = []
 
-    init(_ replies: [String: [Reply]]) { self.replies = replies }
+    init(_ replies: [String: [Reply]], channels: [ServerLiveTVChannel] = []) {
+        self.replies = replies
+        self.channels = channels
+    }
     func liveTVAvailability() -> ServerLiveTVAvailability {
         .init(status: .available, channelCount: replies.count)
     }
-    func liveTVChannels() -> [ServerLiveTVChannel] { [] }
+    func liveTVChannels() -> [ServerLiveTVChannel] { channels }
     func liveTVGuide(channelIDs: [String], from: Date, to: Date) -> [ServerLiveTVProgramme] { [] }
 
     func openLiveTVChannel(id: String) async throws -> any LiveTVStreamLease {
