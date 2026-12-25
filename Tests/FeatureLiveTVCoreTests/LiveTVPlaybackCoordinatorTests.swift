@@ -772,6 +772,45 @@ final class LiveTVPlaybackCoordinatorTests: XCTestCase {
         }
     }
 
+    func testSourceFilterUsesSelectedBackingForWatchAndPreview() async throws {
+        let a = CoordinatorFixtureProvider([:], channels: [
+            .init(id: "a", name: "Aurora News", guideID: "aurora.ca", guideCountry: "CA")])
+        let b = CoordinatorFixtureProvider(["b": [.init(lease: try CoordinatorFixtureLease("b")),
+                                                 .init(lease: try CoordinatorFixtureLease("b"))]], channels: [
+            .init(id: "b", name: "Aurora News", guideID: "aurora.ca", guideCountry: "CA")])
+        let contexts: [String: LiveTVAuthorizedServerProvider] = [
+            "a": .init(accountID: "a", authorizationID: "profile", kind: .jellyfin, provider: a),
+            "b": .init(accountID: "b", authorizationID: "profile", kind: .jellyfin, provider: b)]
+        let configuration = LiveTVSourcesConfiguration(servers: [
+            .init(id: "a", name: "A", accountID: "a"), .init(id: "b", name: "B", accountID: "b")])
+        let imports = LiveTVPrototypeImportModel(configuration: configuration, serverProviderResolver: { contexts[$0] })
+        let model = LiveTVPrototypeModel(channels: [])
+        model.providerPriority = ["a", "b"]
+        await imports.reload(into: model)
+        let row = try XCTUnwrap(model.channels.first)
+        model.configuredSourceID = "b"
+        let preview = LiveTVPreviewController(model: model)
+        let preparation = LiveTVPlaybackPreparation(serverProviderResolver: { contexts[$0] })
+        let coordinator = LiveTVPlaybackCoordinator(model: model, preview: preview, preparation: preparation,
+            reference: { imports.serverChannelReferences[$0] }, isAuthorized: { channel, ref in
+                LiveTVPlaybackCatalogAuthorization.allows(channel, reference: ref, model: model, imports: imports,
+                                                         configuration: configuration)
+            })
+        coordinator.focus(row.id)
+        let request = try XCTUnwrap(preview.pendingRequest)
+        let previewed = await coordinator.preparePreview(request)
+        XCTAssertTrue(previewed)
+        XCTAssertEqual(preparation.current?.channel.configuredSourceID, "b")
+        coordinator.stop()
+        let watched = await coordinator.watch(row.id).value
+        XCTAssertTrue(watched)
+        XCTAssertEqual(preparation.current?.channel.configuredSourceID, "b")
+        let wrongProviderOpens = await a.opens
+        XCTAssertTrue(wrongProviderOpens.isEmpty)
+        coordinator.stop()
+        await preparation.close()
+    }
+
     func testTunerRecoveryRequiresExplicitConsentAndAwaitsCurrentCleanup() async throws {
         let closing = expectation(description: "Old tuner starts closing")
         let closeGate = CoordinatorFixtureGate()

@@ -137,6 +137,19 @@ final class LiveTVMultiProviderDeduplicationTests: XCTestCase {
         XCTAssertTrue(model.visibleChannels.isEmpty)
     }
 
+    func testSourceFilterMatchesBackingMembershipInGuideSearchAndAccountPage() async throws {
+        let rows = [makeChannel(id: "a", name: "Aurora News", sourceID: "a"),
+                    makeChannel(id: "b", name: "Aurora News", sourceID: "b")]
+        let model = LiveTVPrototypeModel(now: now, channels: rows)
+        model.providerPriority = ["a", "b"]
+        model.configuredSourceID = "b"
+        XCTAssertEqual(model.visibleChannels.map(\.id), ["a"])
+        XCTAssertEqual(model.programmeSearchChannelIDs, ["a"])
+        XCTAssertEqual(model.playbackChannels(for: "a").map(\.id), ["b", "a"])
+        let accountIDs = try await model.channelIDs(sourceID: "b", list: .all, query: "")
+        XCTAssertEqual(accountIDs, ["a"])
+    }
+
     // MARK: - Settings Contract (Default ON / Toggle OFF)
 
     func testDeduplicateDefaultsToEnabledAndToggleOffRestoresEveryBackingRow() {
