@@ -347,8 +347,9 @@ public struct LiveTVGuideMatcher: Sendable {
         func artworkKey(_ title: String) -> String? {
             let primary = LiveTVTMDbLogoMatcher.primaryKey(title)
             let key = LiveTVGuideStationIndex.words(of: primary.replacingOccurrences(of: "+", with: " plus ")).joined()
-            guard key.count >= 3, key.contains(where: \.isLetter),
-                  !LiveTVGuideStationData.genericCategoryWords.contains(key) else { return nil }
+            guard key.count >= 2, key.contains(where: \.isLetter),
+                  !LiveTVGuideStationData.genericCategoryWords.contains(key),
+                  !(key.count == 2 && LiveTVGuideStationData.ambiguousShortArtworkKeys.contains(key)) else { return nil }
             return key
         }
         var titles: [String: Set<URL>] = [:]

@@ -1163,6 +1163,13 @@ enum LiveTVGuideStationData {
     /// Generic single-word categories that must not be used alone after stripping a repeated group word (`TABII SPORT` → `sport`).
     static let genericCategoryWords: Set<String> = ["sport", "sports", "news", "movies", "cinema", "kids", "music", "tv", "live"]
 
+    /// Two-character country, language, and quality codes that must not match as standalone artwork keys.
+    static let ambiguousShortArtworkKeys: Set<String> = [
+        "ca", "us", "uk", "gb", "en", "fr", "de", "es", "it", "pt", "au", "ie", "nl", "be",
+        "at", "ch", "se", "dk", "no", "mx", "br", "in", "jp", "kr", "nz", "za", "pl", "ro",
+        "gr", "tr", "ru", "ar", "zh", "ja", "ko", "hd", "sd", "4k", "8k"
+    ]
+
     /// Suffixes an all-lower-case guide id may end with (`reelzchannel`, `100nltv`, `novelastv`); the loose key leaves them out.
     static let trailingGenericWords: [String] = ["channel", "tv"]
 
