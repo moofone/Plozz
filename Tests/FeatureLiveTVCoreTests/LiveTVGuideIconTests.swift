@@ -177,6 +177,41 @@ final class LiveTVGuideIconTests: XCTestCase {
         XCTAssertEqual(LiveTVGuideMatcher.channels(channels) { _ in nil }, channels)
     }
 
+    func testTwoCharacterArtworkKeysMatchUnambiguousBrandsAndRejectAmbiguousCodes() throws {
+        let btIcon = try XCTUnwrap(URL(string: "https://img.example/bt.png"))
+        let f1Icon = try XCTUnwrap(URL(string: "https://img.example/f1.png"))
+        let otherIcon = try XCTUnwrap(URL(string: "https://img.example/other.png"))
+        let names: [String: [String]] = [
+            "BreakfastTelevision.ca@Art": ["BT", "Breakfast Television"],
+            "Formula1.us@Art": ["F1"],
+            "CodeCA.ca@Art": ["CA"],
+            "CodeHD.ca@Art": ["HD"],
+            "DupOne.ca@Art": ["FX"],
+            "DupTwo.ca@Art": ["FX"]
+        ]
+        let icons: [String: URL] = [
+            "BreakfastTelevision.ca@Art": btIcon,
+            "Formula1.us@Art": f1Icon,
+            "CodeCA.ca@Art": otherIcon,
+            "CodeHD.ca@Art": otherIcon,
+            "DupOne.ca@Art": btIcon,
+            "DupTwo.ca@Art": f1Icon
+        ]
+        let rows: [LiveTVPrototypeChannel] = [
+            LiveTVPrototypeChannel(id: "bt", number: 1, name: "CA EN: BT HD", category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| GENERAL EN"]),
+            LiveTVPrototypeChannel(id: "f1", number: 2, name: "TV: F1 ᴿᴬᵂ", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVPrototypeChannel(id: "code-ca", number: 3, name: "CA EN: CA", category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| GENERAL EN"]),
+            LiveTVPrototypeChannel(id: "code-hd", number: 4, name: "CA EN: HD", category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| GENERAL EN"]),
+            LiveTVPrototypeChannel(id: "dup-fx", number: 5, name: "CA EN: FX HD", category: "CA| GENERAL EN", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "CA", groups: ["CA| GENERAL EN"])
+        ]
+        let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
+        XCTAssertEqual(matched["bt"], btIcon)
+        XCTAssertEqual(matched["f1"], f1Icon)
+        XCTAssertNil(matched["code-ca"])
+        XCTAssertNil(matched["code-hd"])
+        XCTAssertNil(matched["dup-fx"])
+    }
+
     // MARK: Choice
 
     func testWithoutAModelAPlaylistChannelDrawsItsNameNotTheProviderLogoOrAnUnmeasuredIcon() throws {
