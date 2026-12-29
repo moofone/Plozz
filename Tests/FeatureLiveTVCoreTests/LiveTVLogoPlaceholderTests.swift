@@ -244,6 +244,75 @@ final class LiveTVLogoPlaceholderTests: XCTestCase {
         XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: markers).isEmpty)
     }
 
+    // MARK: R1 — Single-network affiliate recognition & call-sign transitive equivalence
+
+    func testSingleNetworkAffiliatesCollapseAcrossCityFirstFusedDialLocalNewsAndDiacritics() {
+        let groups: [[String]] = [
+            // City-first affiliates + call-sign-first + fused dial + noise tokens
+            ["US: METROVILLE, ST KXYZ FOX 12 LOCAL HD", "US: KXYZ FOX12 A3", "US: FOX NEWS VIRTUAL"],
+            // Diacritic network with dial + local news
+            ["US: UNIMÁS 33 LOCAL", "US: UNIMAS (KABC) CITY", "US: UNIMAS NEWS"],
+            // Fused dial + call-sign transitive equivalence (order-independent)
+            ["US: KQRS LOCAL", "US: KQRS NEWS", "US: CBS (KQRS) HARBOR"],
+            ["US: CBS (KQRS) HARBOR", "US: KQRS TV", "US: KQRS"]
+        ]
+        for names in groups {
+            let channels = names.enumerated().map { channel("r1-\($0.offset)", $0.element, guide: "https://x/aff.png") }
+            XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: channels).isEmpty, "\(names)")
+        }
+    }
+
+    func testAffiliateAndCallSignRulesStillRejectPlaceholdersAndConflicts() {
+        let rejectedGroups: [[String]] = [
+            // Mixed network affiliate + unrelated brands
+            ["US: FOX 12 LOCAL", "US: KXYZ FOX (KXYZ)", "US: ALPHA", "US: BETA"],
+            // Three distinct networks sharing one placeholder
+            ["US: ABC NEWS", "US: NBC NEWS", "US: CBS NEWS"],
+            // Non-news sub-brands do not collapse into the parent network
+            ["US: FOX", "US: FOX SPORTS", "US: FOX MOVIES"],
+            // Conflicting networks sharing one call sign stay separate
+            ["US: ABC (WXYZ)", "US: CBS (WXYZ)", "US: WXYZ"],
+            // Common K/W English words do not act as standalone call signs
+            ["US: WILD FOX", "US: ALPHA", "US: BETA"]
+        ]
+        for names in rejectedGroups {
+            let channels = names.enumerated().map { channel("r1n-\($0.offset)", $0.element, guide: "https://x/bad.png") }
+            XCTAssertEqual(LiveTVLogoPlaceholders.placeholders(in: channels).count, 1, "\(names)")
+        }
+    }
+
+    // MARK: R2 — Same-brand naming grammar
+
+    func testSameBrandGrammarCollapsesLeadingCanalOwnerAttributionAndPrefixInitials() {
+        let keptGroups: [[String]] = [
+            // Leading "canal" drops when a non-generic brand follows
+            ["CANAL ZORRO", "ZORRO", "THE CANAL ZORRO HD"],
+            // "BY <BRAND>" / "PRESENTED BY <BRAND>" owner attribution
+            ["MOVIES BY ZORRO", "PRESENTED BY ZORRO", "ZORRO TV"],
+            // Brand-prefix + initials even across sub-brand words (and with order reversed)
+            ["QX MOVIES", "QX MOVIE CHANNEL", "ALPHA", "QXM"],
+            ["QXM", "QX MOVIES", "QX MOVIE CHANNEL"]
+        ]
+        for names in keptGroups {
+            let channels = names.enumerated().map { channel("r2-\($0.offset)", $0.element, guide: "https://x/brand.png") }
+            XCTAssertTrue(LiveTVLogoPlaceholders.placeholders(in: channels).isEmpty, "\(names)")
+        }
+    }
+
+    func testSameBrandGrammarRejectsUnrelatedCanalByShortStemAndCollisions() {
+        let rejectedGroups: [[String]] = [
+            ["CANAL ALPHA", "CANAL BRAVO", "CANAL CHARLIE"],
+            ["MOVIES BY ALPHA", "SHOWS BY BRAVO", "DRAMA BY CHARLIE"],
+            ["ABC", "ABCX", "XYZ"],
+            ["Q! TV", "A&Q", "ZORRO"],
+            ["E!", "A&E", "BRAVO"]
+        ]
+        for names in rejectedGroups {
+            let channels = names.enumerated().map { channel("r2n-\($0.offset)", $0.element, guide: "https://x/bad2.png") }
+            XCTAssertEqual(LiveTVLogoPlaceholders.placeholders(in: channels).count, 1, "\(names)")
+        }
+    }
+
     private final class MeasuredURLs: @unchecked Sendable {
         private let lock = NSLock()
         private var stored: [URL] = []

@@ -646,6 +646,61 @@ final class LiveTVServerImportTests: XCTestCase {
         XCTAssertEqual(candidates.map(\.url), [expected])
     }
 
+    func testResolveLogosOnRawSuppliedChannelsFeedsSyncArtworkPlannerOnSplitDisplayRows() async throws {
+        let server = source()
+        let channels = [
+            ServerLiveTVChannel(id: "northwind-r", name: "CA EN: NORTHWIND 2 HARBOR HD(R)", groups: ["CA| ENGLISH"]),
+            ServerLiveTVChannel(id: "apex-d", name: "US: APEX (KXYZ) RIVERTON, MN (D) ᴿᴬᵂ", groups: ["US| LOCAL"])
+        ]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("resolve-to-plan-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let wikidataBody = Data(#"""
+        {"results":{"bindings":[
+          {"item":{"value":"http://www.wikidata.org/entity/Q101"},"itemLabel":{"value":"NORTHWIND 2 HARBOR"},
+           "logoFile":{"value":"http://commons.wikimedia.org/wiki/Special:FilePath/Northwind%202%20Harbor.svg"},"alts":{"value":""}},
+          {"item":{"value":"http://www.wikidata.org/entity/Q102"},"itemLabel":{"value":"APEX RIVERTON"},
+           "logoFile":{"value":"http://commons.wikimedia.org/wiki/Special:FilePath/Apex%20Riverton.svg"},"alts":{"value":""}}
+        ]}}
+        """#.utf8)
+        let store = LiveTVChannelLogoStore(fileURL: directory.appendingPathComponent("logos.json"))
+        let logoService = LiveTVChannelLogoService(
+            store: store,
+            directory: .init(fileURL: directory.appendingPathComponent("networks.json"), fetch: { _ in Data() }),
+            wikidata: .init(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (wikidataBody, 200) }, sleep: { _ in }),
+            accessProvider: { .disabled }
+        )
+        let context = authorized(server, ServerImportProvider(channels: channels), kind: .iptv)
+        let imports = LiveTVPrototypeImportModel(
+            configuration: LiveTVSourcesConfiguration(servers: [server]),
+            serverProviderResolver: { $0 == server.accountID ? context : nil }
+        )
+        let model = LiveTVPrototypeModel(now: now, channels: [], logoService: logoService)
+        let resolved = expectation(description: "model.resolveLogos finished")
+        let observer = NotificationCenter.default.addObserver(
+            forName: LiveTVChannelLogoStore.didResolveArtworkChoices, object: store, queue: .main
+        ) { _ in resolved.fulfill() }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        await imports.reload(into: model)
+        await fulfillment(of: [resolved], timeout: 5)
+
+        let plans = LiveTVSyncArtworkPlanner.channelPlans(
+            channels: channels, sources: [server], accountID: server.accountID, kind: .iptv, logoService: logoService
+        )
+        let expectedURLs: Set<String> = [
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Northwind%202%20Harbor.svg?width=704",
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Apex%20Riverton.svg?width=704"
+        ]
+        XCTAssertEqual(plans.count, 2)
+        XCTAssertEqual(Set(plans.compactMap { $0.candidate?.url.absoluteString }), expectedURLs)
+        let candidates = LiveTVSyncArtworkPlanner.candidates(
+            channels: channels, onlyChannelIDs: nil, sources: [server], accountID: server.accountID, kind: .iptv,
+            logoService: logoService, limit: 10
+        )
+        XCTAssertEqual(Set(candidates.map(\.url.absoluteString)), expectedURLs)
+    }
+
     func testUnchangedLineupUnderNewAuthorizationRepublishesChannelReferences() async throws {
         let server = source()
         let provider = ServerImportProvider(channels: [channel()])

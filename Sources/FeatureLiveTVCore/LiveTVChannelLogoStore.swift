@@ -47,7 +47,52 @@ public struct LiveTVChannelLogoIdentity: Hashable, Codable, Sendable {
                 return "event:" + LiveTVTMDbLogoMatcher.normalized(broadcaster.displayName)
             }
         }
-        return LiveTVTMDbLogoMatcher.normalized(LiveTVTMDbLogoMatcher.primaryKey(channel.name))
+        guard channel.source == .iptv else {
+            return LiveTVTMDbLogoMatcher.normalized(LiveTVTMDbLogoMatcher.primaryKey(channel.name))
+        }
+        return canonicalNameKeyMemo.nameKey(name: channel.name, groups: channel.categories)
+    }
+
+    /// Pre-v5 raw `nameKey` computed before canonicalizing `.iptv` names through `IPTVChannelName.split`.
+    /// Used only while migrating a loaded store whose `matcherVersion < 5`.
+    static func legacyNameKey(for channel: LiveTVPrototypeChannel) -> String {
+        LiveTVTMDbLogoMatcher.normalized(LiveTVTMDbLogoMatcher.primaryKey(channel.name))
+    }
+
+    private static let canonicalNameKeyMemo = CanonicalNameKeyMemo()
+}
+
+/// Bounded thread-safe memo for canonical `.iptv` `nameKey` computation so scrolling lookups avoid repeated
+/// `IPTVChannelName.split` calls.
+private final class CanonicalNameKeyMemo: @unchecked Sendable {
+    private struct Input: Hashable {
+        let name: String
+        let groups: [String]
+    }
+
+    static let capacity = 16_384
+    private let lock = NSLock()
+    private var table: [Input: String] = [:]
+
+    func nameKey(name: String, groups: [String]) -> String {
+        let input = Input(name: name, groups: groups)
+        lock.lock()
+        if let hit = table[input] { lock.unlock(); return hit }
+        lock.unlock()
+        // Split to a bounded fixed point so double- or state-prefixed raw names and already-split display names
+        // always yield the same canonical nameKey.
+        var canonical = name
+        for _ in 0..<3 {
+            let next = IPTVChannelName.split(canonical, groups: groups).name
+            if next == canonical { break }
+            canonical = next
+        }
+        let key = LiveTVTMDbLogoMatcher.normalized(LiveTVTMDbLogoMatcher.primaryKey(canonical))
+        lock.lock()
+        if table.count >= Self.capacity { table.removeAll(keepingCapacity: true) }
+        table[input] = key
+        lock.unlock()
+        return key
     }
 }
 
@@ -87,7 +132,8 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
     static let version = 2
     /// Bumped whenever matcher/curated/Wikidata query improvements should re-evaluate previously negative matches
     /// (and purge legacy bad QIDs) while keeping user overrides and valid matches.
-    static let matcherVersion = 4
+    /// Version 5 canonicalizes `.iptv` `nameKey`s through `IPTVChannelName.split` and migrates v4 raw keys lazily in place.
+    static let matcherVersion = 5
     private static let invalidatedLegacyQIDs: Set<String> = [
         "Q15995586", // WHUT-TV building photo wrongly matched to PBS affiliates
         "Q1032175",  // CFL 2006 Grey Cup photo instead of a logo
@@ -276,6 +322,7 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
     private var matches: [LiveTVChannelLogoKey: StoredMatch] = [:]
     private var networks: [Int: TMDbNetworkLogo] = [:]
     private var accessWasEnabled = false
+    private var migratingNameKeys = false
     private var modified: [LiveTVChannelLogoKey: Int64] = [:]
     private var wikidataMatches: [LiveTVChannelLogoKey: StoredWikidataMatch] = [:]
     private var lastSeen: [LiveTVChannelLogoKey: Int] = [:]
@@ -367,6 +414,7 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
             }
             networks = Dictionary(document.networks.map { ($0.networkID, $0) }, uniquingKeysWith: { $1 })
             accessWasEnabled = document.accessWasEnabled
+            migratingNameKeys = staleMatcher
             return true
         }
         if version == 1, let document = try? JSONDecoder().decode(Document.self, from: data) {
@@ -378,6 +426,7 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
             matches = Dictionary(document.matches.map { ($0.key, StoredMatch(nameKey: $0.nameKey, value: $0.value)) }, uniquingKeysWith: { $1 })
             networks = Dictionary(document.networks.map { ($0.networkID, $0) }, uniquingKeysWith: { $1 })
             accessWasEnabled = document.accessWasEnabled
+            migratingNameKeys = true
             return true
         }
         return false
@@ -426,12 +475,26 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
         }
     }
 
+    /// Whether the store was loaded from a `matcherVersion < 5` file whose `.iptv` `nameKey`s may still use the pre-v5 raw form.
+    var needsNameKeyMigration: Bool { lock.withLock { migratingNameKeys } }
+
     /// The stored automatic result for a channel, if it was made under the same name.
     /// With no `nameKey` the name is not checked, for a channel already on screen.
     public func match(for key: LiveTVChannelLogoKey, nameKey: String?) -> LiveTVChannelLogoMatch? {
+        match(for: key, nameKey: nameKey, legacyNameKey: nil)
+    }
+
+    func match(for key: LiveTVChannelLogoKey, nameKey: String?, legacyNameKey: String?) -> LiveTVChannelLogoMatch? {
         lock.withLock {
-            guard let stored = matches[key], nameKey == nil || stored.nameKey == nameKey else { return nil }
-            return stored.value
+            guard let stored = matches[key] else { return nil }
+            guard let nameKey else { return stored.value }
+            if stored.nameKey == nameKey { return stored.value }
+            if migratingNameKeys, let legacyNameKey, stored.nameKey == legacyNameKey {
+                matches[key] = StoredMatch(nameKey: nameKey, value: stored.value)
+                markDirty()
+                return stored.value
+            }
+            return nil
         }
     }
 
@@ -441,9 +504,20 @@ public final class LiveTVChannelLogoStore: @unchecked Sendable {
 
     /// The stored Wikidata result for a channel, if it was made under the same name.
     public func wikidataMatch(for key: LiveTVChannelLogoKey, nameKey: String?) -> LiveTVWikidataLogoMatch? {
+        wikidataMatch(for: key, nameKey: nameKey, legacyNameKey: nil)
+    }
+
+    func wikidataMatch(for key: LiveTVChannelLogoKey, nameKey: String?, legacyNameKey: String?) -> LiveTVWikidataLogoMatch? {
         lock.withLock {
-            guard let stored = wikidataMatches[key], nameKey == nil || stored.nameKey == nameKey else { return nil }
-            return stored.value
+            guard let stored = wikidataMatches[key] else { return nil }
+            guard let nameKey else { return stored.value }
+            if stored.nameKey == nameKey { return stored.value }
+            if migratingNameKeys, let legacyNameKey, stored.nameKey == legacyNameKey {
+                wikidataMatches[key] = StoredWikidataMatch(nameKey: nameKey, value: stored.value)
+                markDirty()
+                return stored.value
+            }
+            return nil
         }
     }
 

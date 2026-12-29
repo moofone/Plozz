@@ -714,7 +714,7 @@ public struct LiveTVGuideStationIndex: Sendable {
 
     /// Names the rules that decide which stations of a guide a lineup retains (this index and `LiveTVGuideCallSignTable`). Change it
     /// with any change to them: a saved guide indexed under another value is read again once.
-    static let rulesFingerprint = "stations-r4-global-v2"
+    static let rulesFingerprint = "stations-r4-global-v3"
 
     struct CallSign: Equatable {
         /// Lower-case with the subchannel (`wztvdt2`), and without it (`wztv`).
@@ -1031,6 +1031,18 @@ public struct LiveTVGuideStationIndex: Sendable {
         return key.count < LiveTVGuideStationData.minimumLooseKeyLength ? nil : key
     }
 
+    /// The upper-case ISO HQ country from an id's `.xx` suffix before any `@feed` remapping (`uk` is `GB`); nil when absent.
+    static func hqCountry(of id: String) -> String? {
+        var text = Substring(id.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let at = text.firstIndex(of: "@") { text = text[..<at] }
+        guard let dot = text.lastIndex(of: "."), text.distance(from: dot, to: text.endIndex) >= 3 else { return nil }
+        let suffix = text[text.index(after: dot)...]
+        let letters = suffix.prefix { $0.isLetter }
+        guard letters.count == 2, suffix.dropFirst(2).allSatisfy(\.isNumber) else { return nil }
+        let code = String(letters).uppercased()
+        return code == "UK" ? "GB" : code
+    }
+
     /// The name without a trailing `.xx`, `.xx2` region suffix or `@SD` feed marker, and that region —
     /// routing explicit `@<Country>` / supranational export feeds to their target market rather than the HQ TLD.
     static func stem(of id: String) -> (name: String, country: String?) {
@@ -1198,7 +1210,8 @@ enum LiveTVGuideStationData {
         (["nord", "pdc"], ["nord", "pas", "de", "calais"]), (["paris", "idf"], ["paris", "ile", "de", "france"]),
         (["poitouchar"], ["poitou", "charentes"]), (["prov", "alpes"], ["provence", "alpes"]),
         (["france", "3", "centre"], ["france", "3", "centre", "val", "de", "loire"]),
-        (["channel", "island"], ["channel", "television"]), (["yk", "li"], ["east", "yorkshire", "lincolnshire"])
+        (["channel", "island"], ["channel", "television"]), (["yk", "and", "li"], ["yorkshire", "lincolnshire"]),
+        (["yk", "li"], ["yorkshire", "lincolnshire"])
     ]
 
     /// Provider package labels that are also ISO country codes (`TV: ESPN`), so never a foreign-country prefix.

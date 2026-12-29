@@ -359,6 +359,35 @@ final class LiveTVGuideMatcherTests: XCTestCase {
         XCTAssertNotEqual(matched["refused"]?.method, .iptvOrg, "a refused own id stays refused")
     }
 
+    func testStemOnlyGuideIDMatchesUniqueGenericNonArtFeedInTrustedMatching() {
+        let guide: [String: [String]] = [
+            "QuasarTV.us@SD": ["Quasar TV"],
+            "Nebula.us@Art": ["Nebula"],
+            "Orion.us@West": ["Orion West"],
+            "Lyra.us@SD": ["Lyra"]
+        ]
+        let rows = [
+            channel(id: "quasar", name: "US: Broadcast Feed A", guideID: "quasartv.us"),
+            channel(id: "nebula", name: "US: Broadcast Feed B", guideID: "Nebula.us"),
+            channel(id: "orion", name: "US: Broadcast Feed C", guideID: "Orion.us"),
+            channel(id: "sibling", name: "US: Lyra 2 HD", guideID: "Lyra.us")
+        ]
+        let matched = LiveTVGuideMatcher().matching(channels: rows, guideChannels: guide, trustsGuideIDs: true).assignments
+        XCTAssertEqual(matched["quasar"]?.guideChannelID, "QuasarTV.us@SD")
+        XCTAssertEqual(matched["quasar"]?.method, .idCase)
+        XCTAssertNil(matched["nebula"], "@Art feeds never serve programme listings")
+        XCTAssertNil(matched["orion"], "time-shifted @West feed never matches a non-shifted row")
+        XCTAssertNil(matched["sibling"], "sibling safeguard still blocks mismatched number")
+    }
+
+    func testUKYorkshireLincolnshirePhraseRewritesHandleAmpersandAndSpace() {
+        let index = LiveTVGuideStationIndex(guideChannels: [
+            "AcmeOne.uk@YorkshireLincolnshire": ["Acme One Yorkshire & Lincolnshire"]
+        ])
+        XCTAssertEqual(index.resolve(name: "UK: ACME ONE YK LI", country: "GB"), "AcmeOne.uk@YorkshireLincolnshire")
+        XCTAssertEqual(index.resolve(name: "UK: ACME ONE Yk&Li", country: "GB"), "AcmeOne.uk@YorkshireLincolnshire")
+    }
+
     private func channel(
         id: String,
         name: String,

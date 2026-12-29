@@ -1,3 +1,4 @@
+import CoreModels
 import Foundation
 import MetadataKit
 import XCTest
@@ -387,5 +388,225 @@ final class LiveTVChannelLogoServiceTests: XCTestCase {
         )
         let urls = await resolve(service, [other])
         XCTAssertTrue(urls.isEmpty)
+    }
+
+    func testCanonicalNameKeyMatchesRawStoreAndSplitLookupAcrossDivergenceClasses() throws {
+        let cases: [(name: String, groups: [String], expectedKey: String, diverges: Bool)] = [
+            ("CA EN: NORTHWIND 2 HARBOR HD(R)", ["CA| ENGLISH"], "northwind2harbor", true),
+            ("US: APEX (KXYZ) RIVERTON, MN (D) ᴿᴬᵂ", ["US| LOCAL"], "apexkxyzrivertonmn", true),
+            ("TV: A3 RIVERTON 04 WXYZ APEX RIVERTON ᶜᶦᵗʸ ᴿᴬᵂ", ["US| TV"], "a3riverton04wxyzapexrivertoncity", false),
+            ("VIP: HORIZON SPORTS 1 ⁴ᵏ & ³⁸⁴⁰ᴾ", ["US| VIP SPORTS"], "horizonsports1", true),
+            ("NBA: RIVERTON KINGS (RVK) SD", ["US| NBA"], "rivertonkingsrvk", true),
+            ("AR: OAKTOWN: SOLTV 14 KZZZ-CD ᴿᴬᵂ", ["US| LOCAL"], "oaktownsoltv14kzzzcd", true),
+            ("US: BEACON 10 HD [MOBILE]", ["US| LOCAL"], "beacon10", true)
+        ]
+        let service = makeService(access: AccessBox(.userToken("t")), counter: Counter())
+        for (index, item) in cases.enumerated() {
+            let id = "div-\(index)"
+            let raw = LiveTVPrototypeChannel(
+                id: id, number: index + 1, name: item.name, category: "Live TV", symbol: "tv", accent: 0,
+                source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: item.groups
+            )
+            let splitName = IPTVChannelName.split(item.name, groups: item.groups).name
+            let split = LiveTVPrototypeChannel(
+                id: id, number: index + 1, name: splitName, category: "Live TV", symbol: "tv", accent: 0,
+                source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: item.groups
+            )
+            let splitTwiceName = IPTVChannelName.split(splitName, groups: item.groups).name
+            let splitTwice = LiveTVPrototypeChannel(
+                id: id, number: index + 1, name: splitTwiceName, category: "Live TV", symbol: "tv", accent: 0,
+                source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: item.groups
+            )
+            let rawKey = LiveTVChannelLogoIdentity.nameKey(for: raw)
+            XCTAssertEqual(rawKey, item.expectedKey, item.name)
+            if item.diverges {
+                XCTAssertNotEqual(LiveTVChannelLogoIdentity.legacyNameKey(for: raw), rawKey, "fixture should diverge from pre-v5 key: \(item.name)")
+            }
+            XCTAssertEqual(rawKey, LiveTVChannelLogoIdentity.nameKey(for: split), "raw vs split mismatch: \(item.name)")
+            XCTAssertEqual(rawKey, LiveTVChannelLogoIdentity.nameKey(for: splitTwice), "split vs splitTwice mismatch: \(item.name)")
+            XCTAssertEqual(LiveTVLogoRequest(channel: raw).query.name, item.name, "query must retain raw name for matching")
+
+            service.store.recordMatches([LiveTVChannelLogoIdentity(channel: raw): .network(id: 110, filePath: "/ctv.png")])
+            XCTAssertEqual(
+                service.displayedLogoURL(for: split, tmdbEnabled: true)?.absoluteString,
+                "https://image.tmdb.org/t/p/original/ctv.png",
+                "split display row must hit match stored under raw row for \(item.name)"
+            )
+            XCTAssertTrue(
+                service.pendingRequests([LiveTVLogoRequest(channel: raw), LiveTVLogoRequest(channel: split)]).isEmpty,
+                "neither raw nor split row should be re-requested for \(item.name)"
+            )
+            let renamed = LiveTVPrototypeChannel(
+                id: id, number: index + 1, name: "CA EN: WESTBANK TV", category: "Live TV", symbol: "tv", accent: 0,
+                source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: item.groups
+            )
+            XCTAssertNil(service.displayedLogoURL(for: renamed, tmdbEnabled: true), "renamed row must not reuse previous logo")
+        }
+
+        // Double-prefixed and group-matching nested prefixes remain idempotent.
+        for (name, groups) in [
+            ("CA: US: NORTHWIND HD", ["CA| TEST"]),
+            ("AR: OAKTOWN: SOLTV 14 KZZZ-CD ᴿᴬᵂ", ["US| OAKTOWN"]),
+            ("AR: CL: NORTHWIND HD", ["US| LOCAL"])
+        ] {
+            let raw = LiveTVPrototypeChannel(
+                id: "idem", number: 1, name: name, category: "Live TV", symbol: "tv", accent: 0,
+                source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: groups
+            )
+            let once = IPTVChannelName.split(name, groups: groups).name
+            let twice = IPTVChannelName.split(once, groups: groups).name
+            let split1 = LiveTVPrototypeChannel(
+                id: "idem", number: 1, name: once, category: "Live TV", symbol: "tv", accent: 0,
+                source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: groups
+            )
+            let split2 = LiveTVPrototypeChannel(
+                id: "idem", number: 1, name: twice, category: "Live TV", symbol: "tv", accent: 0,
+                source: .iptv, tagline: "", logoURL: nil, playlistSourceID: "playlist-1", groups: groups
+            )
+            XCTAssertEqual(LiveTVChannelLogoIdentity.nameKey(for: raw), LiveTVChannelLogoIdentity.nameKey(for: split1), name)
+            XCTAssertEqual(LiveTVChannelLogoIdentity.nameKey(for: split1), LiveTVChannelLogoIdentity.nameKey(for: split2), name)
+        }
+    }
+
+    func testDomesticWikidataBeatsForeignExactTMDbWhileInternationalFeedFallsBack() async throws {
+        let foreignExport = Data(base64Encoded: "H4sIAAAAAAAC/6tWykxRsrI0NDDUUcpLzE1VslJySk1Mzs9T8EstL1aq5aqGKTBCKMgvSk3MUTAyAUoDAGRbRdVAAAAA")!
+        let wikidataBody = Data(#"""
+        {"results":{"bindings":[
+          {"item":{"value":"http://www.wikidata.org/entity/Q999001"},"itemLabel":{"value":"Beacon News"},
+           "logoFile":{"value":"http://commons.wikimedia.org/wiki/Special:FilePath/Beacon%20News%20US.svg"},"alts":{"value":""}}
+        ]}}
+        """#.utf8)
+        let store = LiveTVChannelLogoStore(fileURL: directory.appendingPathComponent("foreign-order.json"))
+        let networks = TMDbNetworkDirectory(
+            fileURL: directory.appendingPathComponent("foreign-networks.json"),
+            fetch: { _ in foreignExport },
+            now: { Date(timeIntervalSince1970: 1_794_050_400) }
+        )
+        let http = MetadataDiscoveryHTTPClient(send: { request in
+            let url = request.url!
+            let body: String
+            switch url.path {
+            case "/3/network/9101": body = #"{"id":9101,"name":"Beacon News","origin_country":"AU"}"#
+            case "/3/network/9101/images": body = #"{"id":9101,"logos":[{"file_path":"/beacon-au.png","width":1000,"height":500,"file_type":".png","vote_average":1}]}"#
+            case "/3/network/9102": body = #"{"id":9102,"name":"Boreal 24","origin_country":"FR"}"#
+            case "/3/network/9102/images": body = #"{"id":9102,"logos":[{"file_path":"/boreal-fr.png","width":1000,"height":500,"file_type":".png","vote_average":1}]}"#
+            default: body = "{}"
+            }
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        let service = LiveTVChannelLogoService(
+            store: store, directory: networks,
+            wikidata: WikidataLogoDirectory(
+                fileURL: directory.appendingPathComponent("foreign-wd.json"),
+                fetch: { _ in (wikidataBody, 200) },
+                now: { Date(timeIntervalSince1970: 1_794_050_400) }, sleep: { _ in }
+            ),
+            accessProvider: { .directToken("offline") }, http: http
+        )
+        let beacon = LiveTVPrototypeChannel(
+            id: "beacon", number: 1, name: "US: BEACON NEWS", category: "US| NEWS", symbol: "tv", accent: 0,
+            source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["US| NEWS"]
+        )
+        let boreal = LiveTVPrototypeChannel(
+            id: "boreal", number: 2, name: "US: BOREAL 24", category: "US| WORLD", symbol: "tv", accent: 0,
+            source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["US| WORLD"]
+        )
+        let urls = await resolve(service, [beacon, boreal])
+        XCTAssertEqual(
+            urls[LiveTVChannelLogoKey(channel: beacon)]?.absoluteString,
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Beacon%20News%20US.svg?width=704",
+            "domestic Wikidata must beat a foreign-origin exact TMDB match"
+        )
+        XCTAssertEqual(
+            service.displayedLogoURL(for: beacon, tmdbEnabled: true)?.absoluteString,
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Beacon%20News%20US.svg?width=704"
+        )
+        if case .none? = service.store.match(for: LiveTVChannelLogoIdentity(channel: beacon)) {
+            // Expected: deferred foreign TMDB committed as .none once domestic Wikidata matched.
+        } else {
+            XCTFail("expected TMDB match for beacon to be .none when domestic Wikidata won")
+        }
+        XCTAssertEqual(
+            urls[LiveTVChannelLogoKey(channel: boreal)]?.absoluteString,
+            "https://image.tmdb.org/t/p/original/boreal-fr.png",
+            "genuine international feed with no domestic TMDB or Wikidata match still resolves via foreign exact TMDB"
+        )
+    }
+
+    func testLeaguePackagePrefixAndTeamPPVChannelsDoNotMatchBareLeagueBadge() async throws {
+        let leaguesBody = Data(#"""
+        {"results":{"bindings":[
+          {"item":{"value":"http://www.wikidata.org/entity/Q155223"},"itemLabel":{"value":"NBA"},
+           "logoFile":{"value":"http://commons.wikimedia.org/wiki/Special:FilePath/NBA%20logo.svg"},"alts":{"value":""}},
+          {"item":{"value":"http://www.wikidata.org/entity/Q1215884"},"itemLabel":{"value":"NFL"},
+           "logoFile":{"value":"http://commons.wikimedia.org/wiki/Special:FilePath/NFL%20logo.svg"},"alts":{"value":""}},
+          {"item":{"value":"http://www.wikidata.org/entity/Q1163715"},"itemLabel":{"value":"MLB"},
+           "logoFile":{"value":"http://commons.wikimedia.org/wiki/Special:FilePath/MLB%20logo.svg"},"alts":{"value":""}}
+        ]}}
+        """#.utf8)
+        let teamIcon = try XCTUnwrap(URL(string: "https://guide.example/rvk.png"))
+        let tvIcon = try XCTUnwrap(URL(string: "https://guide.example/nbatv.png"))
+        let store = LiveTVChannelLogoStore(fileURL: directory.appendingPathComponent("league-guard.json"))
+        let service = LiveTVChannelLogoService(
+            store: store,
+            directory: TMDbNetworkDirectory(
+                fileURL: directory.appendingPathComponent("league-networks.json"),
+                fetch: { _ in Self.networkExport },
+                now: { Date(timeIntervalSince1970: 1_794_050_400) }
+            ),
+            wikidata: WikidataLogoDirectory(
+                fileURL: directory.appendingPathComponent("league-wd.json"),
+                fetch: { _ in (leaguesBody, 200) },
+                now: { Date(timeIntervalSince1970: 1_794_050_400) }, sleep: { _ in }
+            ),
+            accessProvider: { .disabled },
+            measureGuideIcon: { _ in .raster(width: 512, height: 512) }
+        )
+        _ = await service.guideIconSizes(for: [teamIcon, tvIcon])
+        let teamNoIcon = LiveTVPrototypeChannel(
+            id: "rvk-hd", number: 1, name: "NBA: RIVERTON KINGS (RVK) HD", category: "US| NBA TEAM PPV",
+            symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
+            groups: ["US| NBA TEAM PPV"]
+        )
+        let teamWithIcon = LiveTVPrototypeChannel(
+            id: "rvk-sd", number: 2, name: "NBA: RIVERTON KINGS (RVK) SD", category: "US| NBA TEAM PPV",
+            symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
+            groups: ["US| NBA TEAM PPV"], guideLogoURL: teamIcon
+        )
+        let leagueTV = LiveTVPrototypeChannel(
+            id: "nba-tv", number: 3, name: "NBA: NBA TV HD", category: "US| NBA PPV",
+            symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
+            groups: ["US| NBA PPV"], guideLogoURL: tvIcon
+        )
+        let nflTeam = LiveTVPrototypeChannel(
+            id: "nfl-team", number: 4, name: "NFL: HARBOR BEARS HD", category: "US| NFL TEAM PPV",
+            symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
+            groups: ["US| NFL TEAM PPV"]
+        )
+        let bareLeague = LiveTVPrototypeChannel(
+            id: "prime-mlb", number: 5, name: "US: PRIME MLB HD", category: "US| MLB TEAM PPV",
+            symbol: "tv", accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1",
+            groups: ["US| MLB TEAM PPV"]
+        )
+        let realEvent = LiveTVPrototypeChannel(
+            id: "nba-event", number: 6, name: "(ESPN+) (NBA) 12 | Riverton vs. Harbor (2026-11-19 19:00:00)",
+            category: "US| NBA EVENTS PPV", symbol: "tv", accent: 0, source: .iptv, tagline: "",
+            playlistSourceID: "playlist-1", groups: ["US| NBA EVENTS PPV"]
+        )
+        let urls = await resolve(service, [teamNoIcon, teamWithIcon, leagueTV, nflTeam, bareLeague, realEvent])
+        XCTAssertNil(urls[LiveTVChannelLogoKey(channel: teamNoIcon)], "team PPV without icon must not get bare league badge")
+        XCTAssertEqual(service.displayedLogoURL(for: teamWithIcon), teamIcon, "team PPV must keep its team XMLTV icon")
+        XCTAssertEqual(service.displayedLogoURL(for: leagueTV), tvIcon, "distinct NBA TV channel must keep its XMLTV icon")
+        XCTAssertNil(urls[LiveTVChannelLogoKey(channel: nflTeam)], "NFL team PPV must not get bare league badge")
+        XCTAssertEqual(
+            urls[LiveTVChannelLogoKey(channel: bareLeague)]?.absoluteString,
+            "https://commons.wikimedia.org/wiki/Special:FilePath/MLB%20logo.svg?width=704",
+            "channel whose cleaned name is literally the bare league name still gets its league badge"
+        )
+        XCTAssertEqual(
+            urls[LiveTVChannelLogoKey(channel: realEvent)]?.absoluteString,
+            "https://commons.wikimedia.org/wiki/Special:FilePath/NBA%20logo.svg?width=704",
+            "actual sports event slot still gets its league badge"
+        )
     }
 }

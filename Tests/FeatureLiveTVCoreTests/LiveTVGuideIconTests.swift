@@ -212,6 +212,159 @@ final class LiveTVGuideIconTests: XCTestCase {
         XCTAssertNil(matched["dup-fx"])
     }
 
+    func testHQCountryRemappedFeedServesHQArtworkWithoutOverridingDomesticIcon() throws {
+        let exportIcon = try XCTUnwrap(URL(string: "https://img.example/export.png"))
+        let caIcon = try XCTUnwrap(URL(string: "https://img.example/ca.png"))
+        let domesticIcon = try XCTUnwrap(URL(string: "https://img.example/domestic.png"))
+        let names: [String: [String]] = [
+            "ZorroOne.us@UK": ["Zorro One"],
+            "ZorroOne.ca@SD": ["Zorro One"],
+            "ZorroTwo.us@UK": ["Zorro Two"],
+            "ZorroTwo.us@SD": ["Zorro Two"]
+        ]
+        let icons: [String: URL] = [
+            "ZorroOne.us@UK": exportIcon,
+            "ZorroOne.ca@SD": caIcon,
+            "ZorroTwo.us@UK": exportIcon,
+            "ZorroTwo.us@SD": domesticIcon
+        ]
+        let rows = [
+            LiveTVPrototypeChannel(id: "one", number: 1, name: "US: Zorro One HD", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVPrototypeChannel(id: "two", number: 2, name: "US: Zorro Two HD", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
+        ]
+        let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
+        XCTAssertEqual(matched["one"], exportIcon, "HQ country resolves even when globalTitles has two URLs")
+        XCTAssertEqual(matched["two"], domesticIcon, "domestic icon wins untouched")
+    }
+
+    func testStemOnlyGuideIDMatchesUniqueArtFeedForArtworkOnly() throws {
+        let artIcon = try XCTUnwrap(URL(string: "https://img.example/art.png"))
+        let sdIcon = try XCTUnwrap(URL(string: "https://img.example/sd.png"))
+        let names: [String: [String]] = [
+            "QuasarTV.us@Art": ["Quasar TV"],
+            "Ambiguous.us@Art": ["Ambiguous"],
+            "Ambiguous.us@SD": ["Ambiguous"]
+        ]
+        let icons: [String: URL] = [
+            "QuasarTV.us@Art": artIcon,
+            "Ambiguous.us@Art": artIcon,
+            "Ambiguous.us@SD": sdIcon
+        ]
+        let rows = [
+            LiveTVPrototypeChannel(id: "quasar", number: 1, name: "US: Different Label", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: "quasartv.us", country: "US"),
+            LiveTVPrototypeChannel(id: "ambig", number: 2, name: "US: Other Label", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", guideID: "Ambiguous.us", country: "US")
+        ]
+        XCTAssertNil(LiveTVGuideMatcher().matching(channels: rows, guideChannels: names, trustsGuideIDs: true).assignments["quasar"],
+                     "programmes are never inferred from @Art")
+        let trustedMatched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: true)
+        XCTAssertEqual(trustedMatched["quasar"], artIcon)
+        XCTAssertEqual(trustedMatched["ambig"], sdIcon, "non-@Art unique programme match supplies its own icon")
+        let untrustedMatched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
+        XCTAssertEqual(untrustedMatched["quasar"], artIcon)
+        XCTAssertNil(untrustedMatched["ambig"], "two icons sharing one base ID stay ambiguous without a programme match")
+    }
+
+    func testCrossCountryExactTitleFallbackRequiresLengthAndUniqueness() throws {
+        let oneIcon = try XCTUnwrap(URL(string: "https://img.example/onetv.png"))
+        let altIcon = try XCTUnwrap(URL(string: "https://img.example/alt.png"))
+        let shortIcon = try XCTUnwrap(URL(string: "https://img.example/short.png"))
+        let names: [String: [String]] = [
+            "VelvetTV.ca@SD": ["Velvet TV"],
+            "CobaltOne.ca@SD": ["Cobalt TV"],
+            "CobaltTwo.de@SD": ["Cobalt TV"],
+            "Zed.ca@SD": ["Zed"]
+        ]
+        let icons: [String: URL] = [
+            "VelvetTV.ca@SD": oneIcon,
+            "CobaltOne.ca@SD": oneIcon,
+            "CobaltTwo.de@SD": altIcon,
+            "Zed.ca@SD": shortIcon
+        ]
+        let rows = [
+            LiveTVPrototypeChannel(id: "velvet", number: 1, name: "AT&T: VELVET TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVPrototypeChannel(id: "cobalt", number: 2, name: "US: COBALT TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVPrototypeChannel(id: "zed", number: 3, name: "US: ZED", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
+        ]
+        let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
+        XCTAssertEqual(matched["velvet"], oneIcon)
+        XCTAssertNil(matched["cobalt"], "two different global icons stay ambiguous")
+        XCTAssertNil(matched["zed"], "keys shorter than 4 characters never match cross-country")
+        XCTAssertNil(LiveTVGuideMatcher().matching(channels: rows, guideChannels: names, trustsGuideIDs: true).assignments["velvet"],
+                     "cross-country artwork fallback never affects programme matching")
+    }
+
+    func testCrossCountryExactTitleFallbackRejectsShortAndGenericCollapsedBrands() throws {
+        let foreignHard = try XCTUnwrap(URL(string: "https://img.example/hard.png"))
+        let foreignOne = try XCTUnwrap(URL(string: "https://img.example/one.png"))
+        let foreignNow = try XCTUnwrap(URL(string: "https://img.example/now.png"))
+        let foreignHarbor = try XCTUnwrap(URL(string: "https://img.example/harbor.png"))
+        let names: [String: [String]] = [
+            "AdultBox.ca@SD": ["Hard"],
+            "OneWell.ca@SD": ["One TV"],
+            "NowAsia.hk@SD": ["Now TV"],
+            "HarborCinema.ca@SD": ["Harbor Cinema"]
+        ]
+        let icons: [String: URL] = [
+            "AdultBox.ca@SD": foreignHard,
+            "OneWell.ca@SD": foreignOne,
+            "NowAsia.hk@SD": foreignNow,
+            "HarborCinema.ca@SD": foreignHarbor
+        ]
+        let rows = [
+            LiveTVPrototypeChannel(id: "hard", number: 1, name: "24/7: HARD", category: "US| 24/7 COMEDY", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| 24/7 COMEDY"]),
+            LiveTVPrototypeChannel(id: "one", number: 2, name: "AT&T: ONE TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVPrototypeChannel(id: "now", number: 3, name: "AT&T: NOW TV", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"]),
+            LiveTVPrototypeChannel(id: "harbor", number: 4, name: "US: HARBOR CINEMA", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
+        ]
+        let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
+        XCTAssertNil(matched["hard"], "4-char single word must not cross-match a foreign station")
+        XCTAssertNil(matched["one"], "generic collapsed brand 'one' must not cross-match")
+        XCTAssertNil(matched["now"], "generic collapsed brand 'now' must not cross-match")
+        XCTAssertEqual(matched["harbor"], foreignHarbor, "distinct multi-word title still matches cross-country")
+    }
+
+    func testCrossCountryExactTitleFallbackRejectsWhenDestinationHasSubBrandPrefix() throws {
+        let foreignFlare = try XCTUnwrap(URL(string: "https://img.example/flare-uk.png"))
+        let usFlareSub = try XCTUnwrap(URL(string: "https://img.example/flare-us-sub.png"))
+        let foreignHarbor = try XCTUnwrap(URL(string: "https://img.example/harbor-ca.png"))
+        let names: [String: [String]] = [
+            "FlareTV.uk@SD": ["Flare TV"],
+            "FlareTVLight.us@SD": ["Flare TV Light & Love"],
+            "HarborCinema.ca@SD": ["Harbor Cinema"]
+        ]
+        let icons: [String: URL] = [
+            "FlareTV.uk@SD": foreignFlare,
+            "FlareTVLight.us@SD": usFlareSub,
+            "HarborCinema.ca@SD": foreignHarbor
+        ]
+        let rows = [
+            LiveTVPrototypeChannel(id: "flare", number: 1, name: "RK: FLARE TV", category: "US| ROKU", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| ROKU"]),
+            LiveTVPrototypeChannel(id: "harbor", number: 2, name: "US: HARBOR CINEMA", category: "US| TV", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "US", groups: ["US| TV"])
+        ]
+        let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
+        XCTAssertNil(matched["flare"], "must not cross-match foreign Flare TV when US already has Flare TV sub-brands")
+        XCTAssertEqual(matched["harbor"], foreignHarbor, "unaffected cross-country title still matches")
+    }
+
+    func testUKRegionalPlusOneFallbackStripsRegionalDescriptor() throws {
+        let plus1Icon = try XCTUnwrap(URL(string: "https://img.example/beacon4-plus1.png"))
+        let names: [String: [String]] = [
+            "Beacon4.uk@UKPlus1": ["Beacon 4 +1"],
+            "Beacon4.uk@SD": ["Beacon 4"]
+        ]
+        let icons: [String: URL] = [
+            "Beacon4.uk@UKPlus1": plus1Icon,
+            "Beacon4.uk@SD": try XCTUnwrap(URL(string: "https://img.example/beacon4.png"))
+        ]
+        let rows = [
+            LiveTVPrototypeChannel(id: "regional-plus1", number: 1, name: "UK: BEACON 4 SOUTH & EAST +1", category: "UK| GENERAL", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "GB", groups: ["UK| GENERAL"]),
+            LiveTVPrototypeChannel(id: "regional-base", number: 2, name: "UK: BEACON 4 SOUTH & EAST", category: "UK| GENERAL", symbol: "tv", accent: 0, source: .iptv, tagline: "", country: "GB", groups: ["UK| GENERAL"])
+        ]
+        let matched = try LiveTVGuideMatcher().channelIcons(channels: rows, names: names, icons: icons, trustsGuideIDs: false)
+        XCTAssertEqual(matched["regional-plus1"], plus1Icon)
+        XCTAssertNil(matched["regional-base"], "non-+1 row does not use the +1 fallback")
+    }
+
     // MARK: Choice
 
     func testWithoutAModelAPlaylistChannelDrawsItsNameNotTheProviderLogoOrAnUnmeasuredIcon() throws {

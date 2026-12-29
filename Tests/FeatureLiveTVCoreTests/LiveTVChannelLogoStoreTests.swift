@@ -182,6 +182,103 @@ final class LiveTVChannelLogoStoreTests: XCTestCase {
         XCTAssertTrue(path.contains("Application Support"), path)
     }
 
+    func testMatcherVersion4MigrationReKeysRawNameKeysInPlaceAndPreservesRenameProtection() throws {
+        let northwindKey = LiveTVChannelLogoKey(sourceID: "playlist-1", channelID: "nw-1")
+        let apexKey = LiveTVChannelLogoKey(sourceID: "playlist-1", channelID: "ap-1")
+        let renamedKey = LiveTVChannelLogoKey(sourceID: "playlist-1", channelID: "rn-1")
+        let writer = LiveTVChannelLogoStore(fileURL: fileURL)
+        writer.recordMatches([
+            .init(key: northwindKey, nameKey: "northwind2harborr"): .network(id: 110, filePath: "/northwind.png"),
+            .init(key: renamedKey, nameKey: "oldstationr"): .network(id: 110, filePath: "/old.png")
+        ])
+        writer.recordWikidataMatches([
+            .init(key: apexKey, nameKey: "apexkxyzrivertonmnd"): .logo(qid: "Q102", file: "Apex Logo.svg")
+        ])
+        writer.flush()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
+        object["matcherVersion"] = 4
+        try JSONSerialization.data(withJSONObject: object).write(to: fileURL)
+
+        let migrated = LiveTVChannelLogoStore(fileURL: fileURL, writeDelay: 3, batchDelay: 30)
+        XCTAssertTrue(migrated.needsNameKeyMigration)
+        let service = LiveTVChannelLogoService(
+            store: migrated,
+            directory: TMDbNetworkDirectory(fileURL: directory.appendingPathComponent("networks.json"), fetch: { _ in Data() }),
+            wikidata: WikidataLogoDirectory(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (Data(), 500) }),
+            accessProvider: { .userToken("t") }
+        )
+        let northwind = LiveTVPrototypeChannel(
+            id: "nw-1", number: 1, name: "CA EN: NORTHWIND 2 HARBOR HD(R)", category: "Live TV", symbol: "tv",
+            accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["CA| ENGLISH"]
+        )
+        let apex = LiveTVPrototypeChannel(
+            id: "ap-1", number: 2, name: "US: APEX (KXYZ) RIVERTON, MN (D) ᴿᴬᵂ", category: "Live TV", symbol: "tv",
+            accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["US| LOCAL"]
+        )
+        let renamed = LiveTVPrototypeChannel(
+            id: "rn-1", number: 3, name: "CA EN: WESTBANK TV", category: "Live TV", symbol: "tv",
+            accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["CA| ENGLISH"]
+        )
+        XCTAssertEqual(
+            service.displayedLogoURL(for: northwind, tmdbEnabled: true)?.absoluteString,
+            "https://image.tmdb.org/t/p/original/northwind.png"
+        )
+        XCTAssertEqual(
+            service.displayedLogoURL(for: apex, tmdbEnabled: true)?.absoluteString,
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Apex%20Logo.svg?width=704"
+        )
+        let keylessService = LiveTVChannelLogoService(
+            store: migrated,
+            directory: TMDbNetworkDirectory(fileURL: directory.appendingPathComponent("networks.json"), fetch: { _ in Data() }),
+            wikidata: WikidataLogoDirectory(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (Data(), 500) }),
+            accessProvider: { .disabled }
+        )
+        XCTAssertTrue(service.pendingRequests([LiveTVLogoRequest(channel: northwind)]).isEmpty)
+        XCTAssertTrue(keylessService.pendingRequests([LiveTVLogoRequest(channel: apex)]).isEmpty)
+        XCTAssertNil(service.displayedLogoURL(for: renamed, tmdbEnabled: true))
+        XCTAssertEqual(migrated.writeCount, 0, "migration re-keys via batched markDirty, never an urgent write")
+
+        migrated.flush()
+        let savedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
+        XCTAssertEqual(savedObject["matcherVersion"] as? Int, LiveTVChannelLogoStore.matcherVersion)
+
+        let reopened = LiveTVChannelLogoStore(fileURL: fileURL)
+        XCTAssertFalse(reopened.needsNameKeyMigration)
+        XCTAssertEqual(reopened.match(for: northwindKey, nameKey: "northwind2harbor"), .network(id: 110, filePath: "/northwind.png"))
+        XCTAssertNil(reopened.match(for: northwindKey, nameKey: "northwind2harborr"))
+        XCTAssertEqual(reopened.wikidataMatch(for: apexKey, nameKey: "apexkxyzrivertonmn"), .logo(qid: "Q102", file: "Apex Logo.svg"))
+        XCTAssertNil(reopened.wikidataMatch(for: apexKey, nameKey: "apexkxyzrivertonmnd"))
+        XCTAssertNil(reopened.match(for: renamedKey, nameKey: "westbanktv"))
+    }
+
+    func testMatcherVersion4PendingRequestsAloneMigratesWithoutRefetch() throws {
+        let northwindKey = LiveTVChannelLogoKey(sourceID: "playlist-1", channelID: "nw-1")
+        let writer = LiveTVChannelLogoStore(fileURL: fileURL)
+        writer.recordMatches([
+            .init(key: northwindKey, nameKey: "northwind2harborr"): .network(id: 110, filePath: "/northwind.png")
+        ])
+        writer.flush()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
+        object["matcherVersion"] = 4
+        try JSONSerialization.data(withJSONObject: object).write(to: fileURL)
+
+        let migrated = LiveTVChannelLogoStore(fileURL: fileURL)
+        let service = LiveTVChannelLogoService(
+            store: migrated,
+            directory: TMDbNetworkDirectory(fileURL: directory.appendingPathComponent("networks.json"), fetch: { _ in Data() }),
+            wikidata: WikidataLogoDirectory(fileURL: directory.appendingPathComponent("wikidata.json"), fetch: { _ in (Data(), 500) }),
+            accessProvider: { .userToken("t") }
+        )
+        let northwind = LiveTVPrototypeChannel(
+            id: "nw-1", number: 1, name: "CA EN: NORTHWIND 2 HARBOR HD(R)", category: "Live TV", symbol: "tv",
+            accent: 0, source: .iptv, tagline: "", playlistSourceID: "playlist-1", groups: ["CA| ENGLISH"]
+        )
+        XCTAssertTrue(service.pendingRequests([LiveTVLogoRequest(channel: northwind)]).isEmpty)
+        migrated.flush()
+        let reopened = LiveTVChannelLogoStore(fileURL: fileURL)
+        XCTAssertEqual(reopened.match(for: northwindKey, nameKey: "northwind2harbor"), .network(id: 110, filePath: "/northwind.png"))
+    }
+
     private struct AnyDecodable: Decodable {
         init(from decoder: Decoder) throws {}
     }
