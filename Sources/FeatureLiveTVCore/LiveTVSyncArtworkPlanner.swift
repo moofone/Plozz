@@ -80,8 +80,8 @@ public enum LiveTVSyncArtworkPlanner {
     }
 
     /// The row display builds for a provider channel of `source`, so the plan reads the same logo authority display does.
-    /// An IPTV name is cleaned as the guide catalog cleans it (`IPTVChannelName.split`): logo matches are stored under that name, and a
-    /// tag the split drops, such as the `(R)` of "CA EN: CTV2 LONDON HD(R)", would otherwise give the plan another name and no logo.
+    /// An IPTV name is cleaned as the guide catalog cleans it (`IPTVChannelName.split`); `LiveTVChannelLogoIdentity.nameKey(for:)`
+    /// canonicalizes both raw and split names the same way so planner lookups match stored logos and region labels stay consistent.
     private static func displayChannel(
         _ channel: ServerLiveTVChannel, index: Int, source: LiveTVServerSource, kind: LiveTVPrototypeSource,
         splitter: inout IPTVChannelName.BatchSplitter

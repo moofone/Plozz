@@ -104,10 +104,23 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         normalized("ITV 3"): ["ITV3"],
         normalized("DAVE"): ["U&Dave"],
         normalized("YESTERDAY"): ["U&Yesterday"],
+        normalized("WATCH"): ["U&W"],
+        normalized("DRAMA"): ["U&Drama"],
+        normalized("ALIBI"): ["U&Alibi"],
+        normalized("GOLD"): ["U&Gold"],
+        normalized("EDEN"): ["U&Eden"],
         normalized("BFM"): ["BFM TV"],
         normalized("BFMTV"): ["BFM TV"],
         normalized("EURO SPORT"): ["Eurosport"],
         normalized("BEIN SPORT"): ["BeIN Sports"]
+    ]
+
+    /// Country-scoped aliases for regional rebrands that must never apply outside their own market.
+    static let countryAliases: [String: [String: [String]]] = [
+        "GB": [
+            normalized("HISTORY"): ["Sky History"],
+            normalized("HISTORY CHANNEL"): ["Sky History"]
+        ]
     ]
 
     public static let collapsedConfidence = 0.85
@@ -147,11 +160,12 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
             return local.isEmpty ? directoryCandidates("Fox Sports Networks", rule: .family) : local
         }
         let alternate = Self.alternateKey(query.name)
+        let channelCountry = Self.country(for: query)
         var found = curatedCandidates(Self.curatedEntry(for: query))
-        if found.isEmpty { found = nameCandidates(primary: primary, alternate: alternate) }
+        if found.isEmpty { found = nameCandidates(primary: primary, alternate: alternate, country: channelCountry) }
         if found.isEmpty { found = familyCandidates(alternate) }
         if found.isEmpty, let rest = Self.removingCarrier(alternate) {
-            found = nameCandidates(primary: rest, alternate: rest)
+            found = nameCandidates(primary: rest, alternate: rest, country: channelCountry)
             if found.isEmpty { found = familyCandidates(rest) }
         }
         if found.isEmpty { found = affiliateCandidates(primary: primary) }
@@ -321,7 +335,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         return [LiveTVTMDbCandidate(networkID: id, networkName: network.name, confidence: 1.0, rule: .curated)]
     }
 
-    private func nameCandidates(primary: String, alternate: String) -> [LiveTVTMDbCandidate] {
+    private func nameCandidates(primary: String, alternate: String, country: String? = nil) -> [LiveTVTMDbCandidate] {
         let primaryNorm = Self.normalized(primary)
         let alternateNorm = Self.normalized(alternate)
         var best: [Int: LiveTVTMDbCandidate] = [:]
@@ -337,18 +351,49 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
             for network in networksByKey[alternateNorm] ?? [] { add(network, Self.alternateConfidence, .alternateName) }
         }
         for key in Set([primaryNorm, alternateNorm]) {
-            for name in Self.aliases[key] ?? [] {
+            let scoped = country.flatMap { Self.countryAliases[$0]?[key] } ?? []
+            for name in (Self.aliases[key] ?? []) + scoped {
                 for network in networksByKey[Self.normalized(name)] ?? [] {
                     add(network, Self.aliasConfidence, .alias)
                 }
             }
         }
         if best.isEmpty {
-            for key in Set([Self.collapsedKey(primary), Self.collapsedKey(alternate)]) {
+            // A trailing "central" is often part of a brand ("Game Show Central"), not a timezone feed; never let
+            // stripping it collapse "X Central" onto a different parent network ("X Network" / "X Channel").
+            let primaryEndsWithCentral = primary.split(whereSeparator: \.isWhitespace).last?.lowercased() == "central"
+            let collapsedKeys = primaryEndsWithCentral
+                ? Set([Self.collapsedKey(primary)])
+                : Set([Self.collapsedKey(primary), Self.collapsedKey(alternate)])
+            for key in collapsedKeys {
                 for network in networksByCollapsedKey[key] ?? [] { add(network, Self.collapsedConfidence, .collapsedName) }
             }
         }
+        if best.isEmpty {
+            for candidate in [primary, alternate] {
+                if let singular = Self.singularized(candidate) {
+                    for network in networksByKey[Self.normalized(singular)] ?? [] {
+                        add(network, Self.alternateConfidence, .alternateName)
+                    }
+                }
+            }
+        }
         return Array(best.values)
+    }
+
+    /// Drops a regular plural trailing `"s"` from the last word of a multi-word name (`"Sky Sports Main Events"` ->
+    /// `"Sky Sports Main Event"`) for a domestic-only exact fallback. Never touches single words, `"news"`, or
+    /// words ending in `"ss"`/`"us"`/`"is"`/`"as"`.
+    private static func singularized(_ text: String) -> String? {
+        var words = text.split(separator: " ").map(String.init)
+        guard words.count >= 2, let last = words.last, last.count >= 4 else { return nil }
+        let lower = last.lowercased()
+        guard lower.hasSuffix("s"),
+              lower != "news",
+              !lower.hasSuffix("ss"), !lower.hasSuffix("us"),
+              !lower.hasSuffix("is"), !lower.hasSuffix("as") else { return nil }
+        words[words.count - 1] = String(last.dropLast())
+        return words.joined(separator: " ")
     }
 
     // MARK: Family fallback
@@ -379,10 +424,12 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     }
 
     /// Networks known under this brand name: by collapsed name, by alias or by the curated table.
+    /// Country-scoped aliases intentionally apply only to exact matches in `nameCandidates`, never as family bases.
     private func brandNetworks(_ name: String) -> [TMDbNetworkEntry] {
         var result: [Int: TMDbNetworkEntry] = [:]
         for network in networksByCollapsedKey[Self.collapsedKey(name)] ?? [] { result[network.id] = network }
-        for aliasName in Self.aliases[Self.normalized(name)] ?? [] {
+        let key = Self.normalized(name)
+        for aliasName in Self.aliases[key] ?? [] {
             for network in networksByKey[Self.normalized(aliasName)] ?? [] { result[network.id] = network }
         }
         if usesCuratedTMDbIDs, let id = LiveTVCuratedBrands.entries[Self.collapsedKey(name)]?.tmdbNetworkID, let network = networksByID[id] {
@@ -392,7 +439,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     }
 
     /// Brands whose own name is a bare generic word are never a family parent ("News 3" is not a brand called "News").
-    private static let genericBrandWords: Set<String> = [
+    static let genericBrandWords: Set<String> = [
         "tv", "live", "movie", "movies", "sports", "sport", "news", "kids", "music", "comedy", "drama", "action", "family",
         "world", "free", "now", "plus", "go", "max", "one", "super", "classic", "channel", "network", "television", "city",
         "local", "national", "america", "american", "the", "new", "home", "life", "cinema", "film", "radio", "video"
@@ -476,14 +523,23 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
 
     // MARK: Carrier prefixes
 
-    /// Owners and carriers that a provider writes before a brand ("ROGERS SPORTSNET ONE"). Evidence: the export's
-    /// `ROGERS SPORTSNET …` and `SPECTRUM NEWS …` rows. The word is removed only when something else follows.
-    static let carrierWords: Set<String> = ["rogers", "bell", "shaw", "at&t", "att", "spectrum", "telus", "cogeco", "cox", "xfinity"]
+    /// Owners, carriers and distributors that a provider writes before a brand ("ROGERS SPORTSNET ONE", "SLING MLB NETWORK").
+    /// The word (and any immediately following 2-letter country tag such as "PRIME CA MLB NETWORK") is removed only when
+    /// something else follows.
+    static let carrierWords: Set<String> = [
+        "rogers", "bell", "shaw", "at&t", "att", "spectrum", "telus", "cogeco", "cox", "xfinity", "prime", "sling"
+    ]
+
+    private static let carrierCountryTags: Set<String> = ["CA", "US", "UK", "GB"]
 
     static func removingCarrier(_ text: String) -> String? {
         let words = text.split(separator: " ").map(String.init)
         guard words.count >= 2, carrierWords.contains(words[0].lowercased()) else { return nil }
-        return words.dropFirst().joined(separator: " ")
+        var rest = words.dropFirst()
+        if rest.count >= 2, let tag = rest.first, carrierCountryTags.contains(tag.uppercased()) {
+            rest = rest.dropFirst()
+        }
+        return rest.joined(separator: " ")
     }
 
     // MARK: Local stations
@@ -582,7 +638,8 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     public static func select(
         from candidates: [LiveTVTMDbCandidate],
         originCountries: [Int: String?],
-        channelCountry: String?
+        channelCountry: String?,
+        allowForeignExact: Bool = true
     ) -> LiveTVTMDbCandidate? {
         if let curated = candidates.filter({ $0.rule == .curated && curatedAppliesToCountry($0, originCountries, channelCountry) })
             .min(by: { $0.networkID < $1.networkID }) { return curated }
@@ -619,9 +676,35 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
             }
         }
         representatives.sort { ($0.score, $1.candidate.networkID) > ($1.score, $0.candidate.networkID) }
-        guard let top = representatives.first else { return nil }
+        guard let top = representatives.first else {
+            guard allowForeignExact else { return nil }
+            return uniqueForeignExact(from: candidates, originCountries: originCountries, channelCountry: channelCountry)
+        }
         if representatives.count > 1, top.score - representatives[1].score < minimumLead - 1e-9 { return nil }
         return top.candidate
+    }
+
+    /// Strict last-resort fallback for international networks carried unchanged outside their origin country
+    /// (e.g. `NHK WORLD-JAPAN`, `FRANCE 24`, `TVBS`). Runs only when no domestic, unknown-origin or cross-border
+    /// candidate matched, requires a single unambiguous `.exactName` network, and never crosses generic or short names.
+    private static func uniqueForeignExact(
+        from candidates: [LiveTVTMDbCandidate],
+        originCountries: [Int: String?],
+        channelCountry: String?
+    ) -> LiveTVTMDbCandidate? {
+        guard let channelCountry else { return nil }
+        let exact = candidates.filter { $0.rule == .exactName }
+        let uniqueIDs = Set(exact.map(\.networkID))
+        guard uniqueIDs.count == 1, let candidate = exact.first else { return nil }
+        guard candidate.confidence >= acceptanceThreshold - 1e-9 else { return nil }
+        guard let known = (originCountries[candidate.networkID] ?? nil)?.uppercased(),
+              !known.isEmpty, known != channelCountry else { return nil }
+        // US lineups must not inherit Canadian domestic stations (e.g. Yes TV).
+        if channelCountry == "US", known == "CA" { return nil }
+        let key = normalized(candidate.networkName)
+        guard key.count >= 4 || key == "cnn" else { return nil }
+        guard !genericBrandWords.contains(key), !genericBrandWords.contains(collapsedKey(candidate.networkName)) else { return nil }
+        return candidate
     }
 
     /// US networks that Canadian lineups carry under their own name. A Canadian channel may use one only
@@ -703,7 +786,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     // MARK: Normalisation
 
     private static let qualityWords = try! NSRegularExpression(
-        pattern: #"\b(UHD|FHD|HD|SD|RAW|HEVC|H264|H265|HDR10?|60\s?FPS|50\s?FPS|1080P|720P|4K|8K|VIP|BACKUP|BK\d?|LQ)\b"#, options: [.caseInsensitive]
+        pattern: #"\b(UHD|FHD|HD|SD|RAW|HEVC|H264|H265|HDR10?|60\s?FPS|50\s?FPS|3840P|2160P|1080P|720P|4K|8K|VIP|BACKUP|BK\d?|LQ)\b"#, options: [.caseInsensitive]
     )
 
     /// Quality tag stuck to the name ("MONTREALHD"): needs a space before the tag to be recognised.
@@ -729,12 +812,13 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     }
 
     private static let sourcePrefix = LiveTVNameRegex(
-        #"^\s*(?:CA|US|GB|UK|FR|DE|AT|ES|IT|NL|MX|BR|PL|AU|NZ|IE|BE|CH|SE|NO|DK|FI|PT|TR|IN|UA|AF|RK|AT&T|PRIME|VIP|NOW|TV|24/7)\s*(?:EN|FR)?\s*(?::+|;|\|)\s*"#,
+        #"^\s*(?:CA|US|GB|UK|FR|DE|AT|ES|IT|NL|MX|BR|PL|AU|NZ|IE|BE|CH|SE|NO|DK|FI|PT|TR|IN|UA|AF|RK|AT&T|PRIME|TUBI|VIP|NOW|TV|24/7)\s*(?:EN|FR)?\s*(?::+|;|\|)\s*"#,
         caseInsensitive: true
     )
     private static let footballEmojiBetweenLetters = LiveTVNameRegex(#"(?<=[A-Za-z])⚽(?=[A-Za-z])"#)
     private static let trailingTimeshift = LiveTVNameRegex(#"\s*\+[1-4]\s*$"#)
     private static let hashAndSpace = CharacterSet(charactersIn: "#◉").union(.whitespacesAndNewlines)
+    private static let adFreeTag = LiveTVNameRegex(#"\(\s*AD[\s-]?FREE\s*\)"#, caseInsensitive: true)
     private static let emptyParens = LiveTVNameRegex(#"\(\s*\)"#)
     private static let slashBetweenLetters = LiveTVNameRegex(#"([A-Za-z])/([A-Za-z])"#)
 
@@ -762,7 +846,7 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
     /// superscript letters, so `ᴴᴰ/ᴿᴬᵂ ⁶⁰ᶠᵖˢ` becomes `HD/RAW 60fps`.
     static func cleaned(_ raw: String) -> String {
         // Cheap string tests guard each pass: most names need only a few of them.
-        var text = raw.utf8.allSatisfy { $0 < 0x80 } ? raw : raw.decomposedStringWithCompatibilityMapping
+        var text = raw.utf8.allSatisfy { $0 < 0x80 } ? raw : IPTVChannelName.foldingSuperscripts(raw).decomposedStringWithCompatibilityMapping
         if Self.hasByte(text, ":") || Self.hasByte(text, "|") || Self.hasByte(text, ";") {
             let once = sourcePrefix.replacing(text)
             text = (Self.hasByte(once, ":") || Self.hasByte(once, "|")) ? sourcePrefix.replacing(once) : once
@@ -792,7 +876,10 @@ public struct LiveTVTMDbLogoMatcher: Sendable {
         text = qualityWords.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " "
         )
-        if Self.hasByte(text, "(") { text = emptyParens.replacing(text, with: " ") }
+        if Self.hasByte(text, "(") {
+            text = adFreeTag.replacing(text, with: " ")
+            text = emptyParens.replacing(text, with: " ")
+        }
         if Self.hasByte(text, "/") { text = strayLeadingSlash.replacing(text, with: " ") }
         // "MUCH_MUSIC" and "TSN/RDS EXTRA": a separator between two words is a space. "24/7" keeps its slash.
         if Self.hasByte(text, "_") { text = text.replacingOccurrences(of: "_", with: " ") }

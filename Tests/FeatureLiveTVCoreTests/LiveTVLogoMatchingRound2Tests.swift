@@ -263,4 +263,71 @@ final class LiveTVLogoMatchingRound2Tests: XCTestCase {
         XCTAssertEqual(LiveTVTMDbLogoMatcher.select(from: [big10], originCountries: origins, channelCountry: nil)?.networkID, 917)
         XCTAssertEqual(LiveTVTMDbLogoMatcher.select(from: [big10], originCountries: [917: String?.none], channelCountry: "RW")?.networkID, 917, "unknown origin stays")
     }
+
+    func testWikidataRebrandSameFileDisambiguationAndCountryAliases() {
+        // Domestic rebrands matched via altLabel accept a Commons file named after the entity's canonical label.
+        let rebrands = [
+            WikidataLogoEntry(qid: "Q9001", label: "Summit Sports Lakes",
+                              altLabels: ["Vanguard Sports Lakes"], file: "Summit Sports Lakes logo.svg"),
+            WikidataLogoEntry(qid: "Q9002", label: "U&S", altLabels: ["Signal"], file: "U&S.svg"),
+            WikidataLogoEntry(qid: "Q9003", label: "Apex+", altLabels: ["Prism"], file: "Apex+ logo.svg"),
+            WikidataLogoEntry(qid: "Q9004", label: "True Crime Network",
+                              altLabels: ["Justice Network"], file: "True Crime Network.svg"),
+            WikidataLogoEntry(qid: "Q9005", label: "Sky History", altLabels: [], file: "Sky History.svg")
+        ]
+        let rebrandMatcher = LiveTVWikidataLogoMatcher(entries: rebrands)
+        XCTAssertEqual(rebrandMatcher.match(.init(name: "US: Vanguard Sports Lakes"), country: "US")?.qid, "Q9001")
+        XCTAssertEqual(rebrandMatcher.match(.init(name: "GB: Signal"), country: "GB")?.qid, "Q9002")
+        XCTAssertEqual(rebrandMatcher.match(.init(name: "US: Prism"), country: "US")?.qid, "Q9003")
+        XCTAssertNil(rebrandMatcher.match(.init(name: "US: JUSTICE CENTRAL"), country: "US"))
+        // GB-scoped History alias works even when query.country is omitted, and never leaks to US or numbered spin-offs.
+        XCTAssertEqual(rebrandMatcher.match(.init(name: "History"), country: "GB")?.qid, "Q9005")
+        XCTAssertNil(rebrandMatcher.match(.init(name: "History"), country: "US"))
+        XCTAssertNil(rebrandMatcher.match(.init(name: "UK: HISTORY 2 HD"), country: "GB"))
+
+        // Local broadcast call-sign Wikidata entities must not claim a channel row via rebrand exemption unless
+        // the row itself carries that exact call sign.
+        let callSigns = [
+            WikidataLogoEntry(qid: "Q9010", label: "KZZZ", altLabels: ["Solar Plus"], file: "KZZZ 2023 Logo.svg"),
+            WikidataLogoEntry(qid: "Q9011", label: "WXXX", altLabels: ["7 News"], file: "WXXX 7 Logo.svg"),
+            WikidataLogoEntry(qid: "Q9012", label: "CZZZ-TV", altLabels: ["Harbor News"], file: "CZZZ Logo.svg"),
+            WikidataLogoEntry(qid: "Q9013", label: "CVZZ-DT", altLabels: ["Maple Two Barrie"], file: "Maple Two 2020.svg")
+        ]
+        let callSignMatcher = LiveTVWikidataLogoMatcher(entries: callSigns)
+        XCTAssertNil(callSignMatcher.match(.init(name: "US: SOLAR PLUS"), country: "US"))
+        XCTAssertEqual(callSignMatcher.match(.init(name: "US: SOLAR PLUS (KZZZ)"), country: "US")?.qid, "Q9010")
+        XCTAssertEqual(callSignMatcher.match(.init(name: "US: KZZZ"), country: "US")?.qid, "Q9010")
+        XCTAssertNil(callSignMatcher.match(.init(name: "US: 7NEWS HARBOR (WYYY) HD"), country: "US"))
+        XCTAssertEqual(callSignMatcher.match(.init(name: "US: 7NEWS DENVER (WXXX) HD"), country: "US")?.qid, "Q9011")
+        XCTAssertNil(callSignMatcher.match(.init(name: "CA: HARBOR NEWS"), country: "CA"))
+        XCTAssertEqual(callSignMatcher.match(.init(name: "CA: HARBOR NEWS (CZZZ)"), country: "CA")?.qid, "Q9012")
+        XCTAssertEqual(callSignMatcher.match(.init(name: "CA: MAPLE TWO BARRIE HD"), country: "CA")?.qid, "Q9013")
+
+        // Multiple tied Wikidata items sharing the exact same Commons filename pick deterministically by lowest QID.
+        let first = WikidataLogoEntry(qid: "Q200", label: "Nickelodeon", altLabels: [], file: "Nickelodeon_2023_logo.svg")
+        let second = WikidataLogoEntry(qid: "Q100", label: "Nickelodeon", altLabels: [], file: "Nickelodeon 2023 logo.svg")
+        for order in [[first, second], [second, first]] {
+            let shared = LiveTVWikidataLogoMatcher(entries: order)
+            XCTAssertEqual(shared.match(.init(name: "UK: Nickelodeon"), country: "GB")?.qid, "Q100")
+        }
+        // Tied items with different Commons filenames stay unmatched.
+        let distinct = WikidataLogoEntry(qid: "Q300", label: "Nickelodeon", altLabels: [], file: "Other_logo.svg")
+        XCTAssertNil(LiveTVWikidataLogoMatcher(entries: [first, distinct]).match(.init(name: "UK: Nickelodeon"), country: "GB"))
+    }
+
+    func testTwentyFourHLoopTitlesAndLinearGuards() {
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: MAPLE STREET 24H HD", groups: []), "MAPLE STREET")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "US: 24H: CEDAR LANE 4K", groups: []), "CEDAR LANE")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "24H: CEDAR LANE", groups: []), "CEDAR LANE")
+        XCTAssertEqual(LiveTVChannelKind.showLoopTitle(name: "MAPLE STREET 24H", groups: ["US| 24/7 COMEDY"]), "MAPLE STREET")
+        XCTAssertTrue(LiveTVChannelKind.hasExplicitLoopName("US: MAPLE STREET 24H HD"))
+        XCTAssertFalse(LiveTVChannelKind.hasExplicitLoopName("FR: FRANCE 24"))
+        XCTAssertFalse(LiveTVChannelKind.hasExplicitLoopName("US: 24H NEWS"))
+        // Real linear channels must not be treated as show loops.
+        for linear in ["FR: FRANCE 24", "US: 24H NEWS", "US: NEWS 24H", "ES: CANAL 24H", "ES: TVE 24H", "US: HEADLINES 24/7"] {
+            XCTAssertNil(LiveTVChannelKind.showLoopTitle(name: linear, groups: []), linear)
+        }
+        // BBC iPlayer rows with a guide ID remain non-replay slots.
+        XCTAssertFalse(LiveTVChannelKind.isReplaySlot(name: "UK: BBC One", groups: ["UK| BBC IPLAYER"], hasGuideID: true))
+    }
 }

@@ -140,6 +140,9 @@ public struct LiveTVGuideMatcher: Sendable {
             // The station snapshot only after every provider-id and name/call-sign decision, under the same safeguards.
             assignStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
                            identities: [:], spellings: spellings, result: &result, assignments: &assignments)
+            // Stem-only fallback when the playlist omits `@feed` and the guide has one non-`@Art`, non-shifted generic feed.
+            assignUniqueBaseStations(channels: channels, guideChannels: guideChannels, overrides: overrides,
+                                     result: &result, assignments: &assignments)
             return (result.filter { !$0.value.isEmpty }, assignments)
         }
         let identities = channels.reduce(into: [String: LiveTVStreamIdentity]()) {
@@ -335,6 +338,41 @@ public struct LiveTVGuideMatcher: Sendable {
         }
     }
 
+    /// Strictly after every existing rule: when a row's `guideID` omits `@feed` and exact lookup missed, match a unique
+    /// non-`@Art` guide station whose base ID before `@` equals `guideID` case-insensitively with a generic, matching-shift
+    /// feed qualifier and passing the matcher's ID safeguards.
+    private func assignUniqueBaseStations(
+        channels: [LiveTVPrototypeChannel], guideChannels: [String: [String]], overrides: [String: String],
+        result: inout [String: [LiveTVPrototypeChannel]], assignments: inout [String: LiveTVGuideMatch]
+    ) {
+        let pending = channels.filter {
+            guard assignments[$0.id] == nil, overrides[$0.id] == nil,
+                  let guideID = $0.guideID, !Self.foldedGuideID(guideID).isEmpty,
+                  !guideID.contains("@"), !LiveTVGuideStationIndex.isPlaceholderID(guideID) else { return false }
+            return true
+        }
+        guard !pending.isEmpty else { return }
+        var byBaseID: [String: [String]] = [:]
+        for id in guideChannels.keys.sorted() where id.contains("@") && !Self.isArtFeedID(id) {
+            byBaseID[Self.baseGuideID(id), default: []].append(id)
+        }
+        guard !byBaseID.isEmpty else { return }
+        for channel in pending {
+            guard let guideID = channel.guideID else { continue }
+            let candidates = byBaseID[Self.foldedGuideID(guideID)] ?? []
+            guard candidates.count == 1, let targetID = candidates.first else { continue }
+            guard let feed = LiveTVGuideStationIndex.feedWord(of: targetID),
+                  LiveTVGuideStationData.genericFeedWords.contains(feed) else { continue }
+            let facts = LiveTVGuideStationIndex.RowFacts(name: channel.guideName ?? channel.name, groups: channel.categories)
+            guard !LiveTVGuideStationIndex.idContradictsName(id: targetID, facts: facts),
+                  !LiveTVGuideStationIndex.idCallSignDiffers(id: targetID, facts: facts),
+                  !LiveTVGuideStationIndex.idIsSiblingOfName(id: targetID, facts: facts),
+                  facts.shifted == LiveTVGuideStationIndex.isTimeShiftedStation(targetID) else { continue }
+            result[targetID, default: []].append(channel)
+            assignments[channel.id] = LiveTVGuideMatch(guideChannelID: targetID, method: .idCase)
+        }
+    }
+
     /// Artwork only: a numbered affiliate can share the network's own logo but never its listings.
     /// Require the guide to supply the same image for the network and at least two distinct affiliates.
     func channelIcons(
@@ -353,17 +391,34 @@ public struct LiveTVGuideMatcher: Sendable {
             return key
         }
         var titles: [String: Set<URL>] = [:]
+        var titleKeysByCountry: [String: Set<String>] = [:]
+        var hqTitles: [String: Set<URL>] = [:]
+        var globalTitles: [String: Set<URL>] = [:]
+        var iconsByBaseID: [String: [String]] = [:]
         var brands: [String: Set<URL>] = [:]
         var affiliates: [String: [URL: Set<String>]] = [:]
         var regional = LiveTVRegionalArtwork()
         var markets = LiveTVMarketAffiliate.Index()
         var declaredBrands: [URL: Set<String>] = [:]
         for (id, url) in icons {
+            if id.contains("@") {
+                iconsByBaseID[Self.baseGuideID(id), default: []].append(id)
+            }
             let stem = LiveTVGuideStationIndex.stem(of: id)
             guard let country = stem.country, let key = LiveTVGuideStationIndex.key(of: stem.name) else { continue }
+            let hqCountry = LiveTVGuideStationIndex.hqCountry(of: id)
             if country == "US" { markets.add(stem: stem.name, names: names[id] ?? [], icon: url) }
             for label in [stem.name] + (names[id] ?? []) {
-                if let title = artworkKey(label) { titles[country + title, default: []].insert(url) }
+                if let title = artworkKey(label) {
+                    titles[country + title, default: []].insert(url)
+                    titleKeysByCountry[country, default: []].insert(title)
+                    if let hqCountry, hqCountry != country {
+                        hqTitles[hqCountry + title, default: []].insert(url)
+                    }
+                    if Self.isEligibleForGlobalTitle(label, artworkKey: title) {
+                        globalTitles[title, default: []].insert(url)
+                    }
+                }
             }
             // Count identifiable brands, not opaque station identifiers or the individual
             // call signs sharing a national logo. Local station IDs often include dial numbers.
@@ -388,9 +443,13 @@ public struct LiveTVGuideMatcher: Sendable {
             }
         }
         var classifier = LiveTVLineupClassifier()
+        var marketAffiliates = Set<String>()
+        var ambiguousDomestic = Set<String>()
+        var resolvedCountry: [String: String] = [:]
         for row in channels where result[row.id] == nil {
             try Task.checkCancellation()
             if let affiliate = LiveTVMarketAffiliate(row.name) {
+                marketAffiliates.insert(row.id)
                 if row.eventSlot == nil, let icon = markets.icon(for: affiliate),
                    (declaredBrands[icon] ?? []).isSubset(of: [affiliate.network]) {
                     result[row.id] = icon
@@ -398,9 +457,10 @@ public struct LiveTVGuideMatcher: Sendable {
                 continue
             }
             guard let country = LiveTVGuideStationIndex.country(of: row, classifier: &classifier) else { continue }
+            resolvedCountry[row.id] = country
             let label = row.name
             if let title = artworkKey(label), let candidates = titles[country + title] {
-                if candidates.count == 1 { result[row.id] = candidates.first }
+                if candidates.count == 1 { result[row.id] = candidates.first } else { ambiguousDomestic.insert(row.id) }
                 continue
             }
             guard row.eventSlot == nil, row.symbol != "radio", !label.contains("#") else { continue }
@@ -428,7 +488,75 @@ public struct LiveTVGuideMatcher: Sendable {
             }
             result[row.id] = icon
         }
+        // Secondary artwork-only fallbacks run strictly after every domestic match and never alter an existing result.
+        for row in channels where result[row.id] == nil && !marketAffiliates.contains(row.id) {
+            try Task.checkCancellation()
+            // A2: stem-only guide ID when playlist omits `@feed` (including `@Art` for artwork only).
+            if let guideID = row.guideID, !Self.foldedGuideID(guideID).isEmpty,
+               !guideID.contains("@"), !LiveTVGuideStationIndex.isPlaceholderID(guideID),
+               let candidates = iconsByBaseID[Self.foldedGuideID(guideID)], candidates.count == 1,
+               let targetID = candidates.first {
+                let facts = LiveTVGuideStationIndex.RowFacts(name: row.guideName ?? row.name, groups: row.categories)
+                if !LiveTVGuideStationIndex.idContradictsName(id: targetID, facts: facts),
+                   !LiveTVGuideStationIndex.idCallSignDiffers(id: targetID, facts: facts),
+                   !LiveTVGuideStationIndex.idIsSiblingOfName(id: targetID, facts: facts),
+                   facts.shifted == LiveTVGuideStationIndex.isTimeShiftedStation(targetID),
+                   let icon = icons[targetID] {
+                    result[row.id] = icon
+                    continue
+                }
+            }
+            guard !ambiguousDomestic.contains(row.id),
+                  row.eventSlot == nil, row.symbol != "radio", !row.name.contains("#") else { continue }
+            let title = artworkKey(row.name)
+            // A1: HQ country before `@feed` remapping (e.g. `.us@UK` remains eligible for `US` artwork).
+            if let country = resolvedCountry[row.id], let title,
+               let candidates = hqTitles[country + title], candidates.count == 1 {
+                result[row.id] = candidates.first
+                continue
+            }
+            // A6: UK regional `+1` fallback stripping UK regional descriptors before `+1`.
+            if resolvedCountry[row.id] == "GB", let plus1Key = Self.ukRegionalPlus1ArtworkKey(row.name),
+               let candidates = titles["GB" + plus1Key], candidates.count == 1 {
+                result[row.id] = candidates.first
+                continue
+            }
+            // A3: cross-country exact-title fallback for unambiguous non-generic titles when the destination country
+            // has no prefix-related sub-brand station (e.g. UK `Spark TV` must not cross into US beside `Spark TV Light & Love`).
+            if let title, Self.isEligibleForGlobalTitle(row.name, artworkKey: title),
+               !(resolvedCountry[row.id].flatMap { titleKeysByCountry[$0]?.contains { $0.hasPrefix(title) && $0 != title } } ?? false),
+               let candidates = globalTitles[title], candidates.count == 1 {
+                result[row.id] = candidates.first
+            }
+        }
         return result.filter { (declaredBrands[$0.value]?.count ?? 0) < LiveTVLogoPlaceholders.minimumBrandKeys }
+    }
+
+    /// Rejects short and generic collapsed brand keys (e.g. `"HARD"`, `"ONE TV"`) from cross-country exact-title fallback.
+    private static func isEligibleForGlobalTitle(_ label: String, artworkKey: String) -> Bool {
+        guard artworkKey.count >= 4 else { return false }
+        let collapsed = LiveTVTMDbLogoMatcher.collapsedKey(LiveTVTMDbLogoMatcher.primaryKey(label))
+        return collapsed.count >= 5 && !LiveTVTMDbLogoMatcher.genericBrandWords.contains(collapsed)
+    }
+
+    private static let ukRegionalPlus1Words: Set<String> = [
+        "south", "east", "north", "west", "london", "midlands", "scotland", "ulster", "wales", "and"
+    ]
+
+    private static func ukRegionalPlus1ArtworkKey(_ label: String) -> String? {
+        let primary = LiveTVTMDbLogoMatcher.primaryKey(label)
+        let words = LiveTVGuideStationIndex.words(of: primary.replacingOccurrences(of: "+", with: " plus "))
+        guard words.count >= 4, words.suffix(2) == ["plus", "1"] else { return nil }
+        var base = Array(words.dropLast(2))
+        var strippedRegion = false
+        while base.count > 1, let last = base.last, ukRegionalPlus1Words.contains(last) {
+            if last != "and" { strippedRegion = true }
+            base.removeLast()
+        }
+        guard strippedRegion, !base.isEmpty else { return nil }
+        let key = (base + ["plus", "1"]).joined()
+        guard key.count >= 5, key.contains(where: \.isLetter) else { return nil }
+        return key
     }
 
     /// Gives each matched channel the icon its guide declares for the matched guide channel.
@@ -551,6 +679,17 @@ public struct LiveTVGuideMatcher: Sendable {
 
     static func foldedGuideID(_ id: String) -> String {
         id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func baseGuideID(_ id: String) -> String {
+        let folded = foldedGuideID(id)
+        guard let at = folded.firstIndex(of: "@") else { return folded }
+        return String(folded[..<at])
+    }
+
+    static func isArtFeedID(_ id: String) -> Bool {
+        guard let at = id.lastIndex(of: "@") else { return false }
+        return id[id.index(after: at)...].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "art"
     }
 
     /// The same station names are normalised on every guide lookup; remember the answers.

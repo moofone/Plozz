@@ -28,7 +28,7 @@ enum LiveTVGazetteer {
     }()
 
     static let ukRegions: Set<String> = [
-        "london", "scotland", "wales", "northern ireland", "ni", "england", "channel islands", "channel island",
+        "london", "scotland", "wales", "northern ireland", "ireland", "ni", "england", "channel islands", "channel island",
         "east midlands", "west midlands", "midlands", "north east", "north west", "south east", "south west",
         "cumbria", "lincolnshire", "yorkshire", "yorks", "oxford", "granada", "meridian", "anglia",
         "tyne tees", "border", "ulster", "westcountry", "west country"

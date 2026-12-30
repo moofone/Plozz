@@ -175,30 +175,84 @@ public enum LiveTVChannelKind: String, Equatable, Sendable {
             loopGroups[group] = value
             return value
         }
-        // Neither ASCII name cleanup nor prefix removal can introduce the slash in 24/7.
-        guard inGroup || name.utf8.contains(where: { $0 == UInt8(ascii: "/") || $0 >= 128 }),
+        // Neither ASCII name cleanup nor prefix removal can introduce the slash in 24/7 or the 24H loop marker.
+        guard inGroup
+                || name.utf8.contains(where: { $0 == UInt8(ascii: "/") || $0 >= 128 })
+                || contains24H(name),
               !isSectionMarker(name: name, groups: groups) else { return nil }
         return loopTitle(name: name, groups: groups, includingActors: true, inGroup: inGroup)
     }
 
     static func hasExplicitLoopName(_ name: String) -> Bool {
-        namePrefix(name) == "24/7" || startsWithLoopMarker(IPTVChannelName.split(name).name)
+        let prefix = namePrefix(name)
+        if prefix == "24/7" || prefix == "24H" { return true }
+        let split = IPTVChannelName.split(name).name
+        if startsWithLoopMarker(split) || startsWith24HColonMarker(split) { return true }
+        return trailing24HTitle(from: LiveTVTMDbLogoMatcher.primaryKey(split)) != nil
+    }
+
+    private static func startsWith24HColonMarker(_ text: String) -> Bool {
+        guard text.count > 4, text.uppercased().hasPrefix("24H:") else { return false }
+        return !text.dropFirst(4).trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private static let linear24HStemWords: Set<String> = [
+        "news", "info", "infos", "sport", "sports", "tv", "canal", "channel", "radio",
+        "music", "musique", "cinema", "film", "films", "weather", "meteo", "haber", "noticias", "tele", "tve"
+    ]
+
+    private static func contains24H(_ text: String) -> Bool {
+        let bytes = text.utf8
+        guard bytes.count >= 3 else { return false }
+        var i = bytes.startIndex
+        let limit = bytes.index(bytes.endIndex, offsetBy: -2)
+        while i < limit {
+            if bytes[i] == UInt8(ascii: "2") {
+                let i1 = bytes.index(after: i)
+                let i2 = bytes.index(after: i1)
+                if bytes[i1] == UInt8(ascii: "4"), (bytes[i2] | 0x20) == UInt8(ascii: "h") {
+                    return true
+                }
+            }
+            i = bytes.index(after: i)
+        }
+        return false
+    }
+
+    private static func trailing24HTitle(from primary: String) -> String? {
+        let upper = primary.uppercased()
+        guard upper.hasSuffix(" 24H") else { return nil }
+        let stem = String(primary.dropLast(4)).trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ":-")))
+        guard !stem.isEmpty else { return nil }
+        let words = stem.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty, !words.allSatisfy(linear24HStemWords.contains) else { return nil }
+        if let last = words.last, ["news", "info", "infos", "haber", "noticias"].contains(last) { return nil }
+        return stem
     }
 
     private static func loopTitle(name: String, groups: [String], includingActors: Bool, inGroup: Bool) -> String? {
         let splitName = IPTVChannelName.split(name).name
-        let hasPrefix = namePrefix(name) == "24/7" || startsWithLoopMarker(splitName)
-        guard hasPrefix || inGroup else { return nil }
+        let prefix = namePrefix(name)
+        let hasPrefix = prefix == "24/7" || prefix == "24H" || startsWithLoopMarker(splitName) || startsWith24HColonMarker(splitName)
+        let primary = LiveTVTMDbLogoMatcher.primaryKey(splitName)
+        let trailing24H = trailing24HTitle(from: primary)
+        guard hasPrefix || inGroup || trailing24H != nil else { return nil }
         // "24/7 MOVIES/ACTORS" (171 rows) names actors and film genres, not shows: a TV search finds 1% of them.
         if !includingActors, groups.contains(where: { $0.uppercased().contains("MOVIES/ACTORS") }) { return nil }
         // Group labels such as "24/7 PPV" or "24/7 DISNEY+" name a theme, not a show; the row's own title is used.
         // "ONEPLAY Paw Patrol" (120 rows in `24/7 ONEPLAY`): the leading word is the playlist's own brand, not part of the title.
-        var title = oneplayPrefix.replacing(LiveTVTMDbLogoMatcher.primaryKey(splitName))
+        var title = oneplayPrefix.replacing(primary)
         // "UK: 24/7 24/7 LAW AND ORDER": the provider repeats the loop marker inside the name; the show is what follows it.
         while title.uppercased().hasPrefix("24/7"), let rest = Optional(String(title.dropFirst(4)).trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ":-")))),
               !rest.isEmpty {
             title = rest
         }
+        while title.uppercased().hasPrefix("24H:") || title.uppercased().hasPrefix("24H "),
+              let rest = Optional(String(title.dropFirst(4)).trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ":-")))),
+              !rest.isEmpty {
+            title = rest
+        }
+        if let stripped = trailing24HTitle(from: title) { title = stripped }
         return title.isEmpty ? nil : title
     }
 

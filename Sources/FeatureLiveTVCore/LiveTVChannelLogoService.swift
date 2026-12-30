@@ -226,7 +226,8 @@ public actor LiveTVChannelLogoService {
     }
 
     private nonisolated func storedLogoCandidate(
-        for key: LiveTVChannelLogoKey, nameKey: @autoclosure () -> String?, tmdbEnabled: Bool
+        for key: LiveTVChannelLogoKey, nameKey: @autoclosure () -> String?,
+        legacyNameKey: @autoclosure () -> String? = nil, tmdbEnabled: Bool
     ) -> LiveTVLogoCandidate? {
         if let override = store.override(for: key) {
             switch override {
@@ -239,10 +240,11 @@ public actor LiveTVChannelLogoService {
             }
         }
         guard let nameKey = nameKey() else { return nil }
-        let match = tmdbEnabled ? store.match(for: key, nameKey: nameKey) : nil
+        let legacy = store.needsNameKeyMigration ? legacyNameKey() : nil
+        let match = tmdbEnabled ? store.match(for: key, nameKey: nameKey, legacyNameKey: legacy) : nil
         var candidates: [LiveTVLogoCandidate] = []
         if let match, let candidate = tmdbCandidate(for: match) { candidates.append(candidate) }
-        if case .logo(_, let file)? = store.wikidataMatch(for: key, nameKey: nameKey),
+        if case .logo(_, let file)? = store.wikidataMatch(for: key, nameKey: nameKey, legacyNameKey: legacy),
            let url = WikidataLogoDirectory.imageURL(file: file) {
             candidates.append(LiveTVLogoCandidate(source: .wikidata, url: url, size: Self.isVectorFile(file) ? .vector : nil))
         }
@@ -357,9 +359,12 @@ public actor LiveTVChannelLogoService {
         // A provider may reuse a row ID before the next matching pass. Check the same
         // name as pendingRequests; a manual choice is still keyed to the row alone.
         let key = LiveTVChannelLogoKey(channel: channel)
+        let hasAutomatic = store.hasAutomaticLogo(for: key, tmdbEnabled: tmdbEnabled)
         if let stored = storedLogoCandidate(
-            for: key, nameKey: store.hasAutomaticLogo(for: key, tmdbEnabled: tmdbEnabled)
-                ? LiveTVChannelLogoIdentity.nameKey(for: channel) : nil, tmdbEnabled: tmdbEnabled
+            for: key,
+            nameKey: hasAutomatic ? LiveTVChannelLogoIdentity.nameKey(for: channel) : nil,
+            legacyNameKey: hasAutomatic ? LiveTVChannelLogoIdentity.legacyNameKey(for: channel) : nil,
+            tmdbEnabled: tmdbEnabled
         ) {
             return stored
         }
@@ -492,14 +497,21 @@ public actor LiveTVChannelLogoService {
     /// whose last attempt was cleared by a refreshed TMDB catalogue. Matching is never repeated for the others, so a lineup that
     /// has not changed, and every launch, filter change, focus change or remote iCloud change, costs no matching at all. Reads the
     /// store only (no network, no parsing beyond the identities already derived), in the order given.
+    private nonisolated func legacyNameKey(for request: LiveTVLogoRequest) -> String? {
+        guard store.needsNameKeyMigration, !request.identity.nameKey.hasPrefix("event:") else { return nil }
+        return LiveTVTMDbLogoMatcher.normalized(LiveTVTMDbLogoMatcher.primaryKey(request.query.name))
+    }
+
     public nonisolated func pendingRequests(_ requests: [LiveTVLogoRequest]) -> [LiveTVLogoRequest] {
         let tmdbEnabled = isTMDbEnabled
+        let migrate = store.needsNameKeyMigration
         return requests.filter { request in
             guard request.matchesAutomatically, !store.hasOverride(request.key) else { return false }
-            let match = store.match(for: request.identity)
+            let legacy = migrate ? legacyNameKey(for: request) : nil
+            let match = store.match(for: request.key, nameKey: request.identity.nameKey, legacyNameKey: legacy)
             if tmdbEnabled, match == nil { return true }
             if tmdbEnabled, let match, !Self.isNoMatch(match) { return false }
-            let wikidataMatch = store.wikidataMatch(for: request.identity)
+            let wikidataMatch = store.wikidataMatch(for: request.key, nameKey: request.identity.nameKey, legacyNameKey: legacy)
             if case .logo? = wikidataMatch { return false }
             // A league badge is stored once the league's list answers; until then the event is asked again.
             if Self.eventLeague(of: request.identity) != nil { return true }
@@ -541,7 +553,22 @@ public actor LiveTVChannelLogoService {
         publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
     ) async {
         guard !requests.isEmpty, !Task.isCancelled else { return }
-        let published = storedLogoURLs(for: requests.map(\.identity))
+        let published: [LiveTVChannelLogoKey: URL]
+        if store.needsNameKeyMigration {
+            let enabled = isTMDbEnabled
+            var urls: [LiveTVChannelLogoKey: URL] = [:]
+            for request in requests {
+                if let url = storedLogoCandidate(
+                    for: request.key, nameKey: request.identity.nameKey,
+                    legacyNameKey: legacyNameKey(for: request), tmdbEnabled: enabled
+                )?.url {
+                    urls[request.key] = url
+                }
+            }
+            published = urls
+        } else {
+            published = storedLogoURLs(for: requests.map(\.identity))
+        }
         if !published.isEmpty { await publish(published) }
         let access = accessProvider()
         noteAccess(access)
@@ -559,8 +586,8 @@ public actor LiveTVChannelLogoService {
                     prefetchedQIDs.insert(qid)
                 }
             }
-            if let event = LiveTVSportsEventParser.parse(request.query.name, groups: request.query.groups) {
-                prefetchedQIDs.insert(event.league.wikidataItem)
+            if let league = Self.sportsLeagueBadge(for: request.query) {
+                prefetchedQIDs.insert(league.wikidataItem)
             }
         }
         if !prefetchedQIDs.isEmpty, !Task.isCancelled {
@@ -574,10 +601,18 @@ public actor LiveTVChannelLogoService {
         while index < automatic.count, !Task.isCancelled {
             let chunk = Array(automatic[index..<min(index + Self.batchSize, automatic.count)])
             index += Self.batchSize
-            if access.isEnabled { await matchTMDb(chunk, access: access, lookup: &tmdbLookup, publish: publish) }
+            var deferredForeign: [DeferredForeignMatch] = []
+            if access.isEnabled {
+                deferredForeign = await matchTMDb(chunk, access: access, lookup: &tmdbLookup, publish: publish)
+            }
             guard !Task.isCancelled else { return }
             let wdFiles = await matchWikidata(chunk, tmdbEnabled: access.isEnabled, lookup: &wikiLookup, publish: publish)
             matchedFiles.formUnion(wdFiles)
+            guard !Task.isCancelled else { return }
+            // Foreign-origin exact TMDB is only a fallback after domestic TMDB and domestic Wikidata both miss.
+            if access.isEnabled, !deferredForeign.isEmpty {
+                await resolveDeferredForeign(deferredForeign, publish: publish)
+            }
             guard !Task.isCancelled else { return }
             let leagueFiles = await matchSportsLeagues(chunk, tmdbEnabled: access.isEnabled, publish: publish)
             matchedFiles.formUnion(leagueFiles)
@@ -585,6 +620,34 @@ public actor LiveTVChannelLogoService {
         if !matchedFiles.isEmpty, !Task.isCancelled {
             await wikidata.prefetchLicences(forFiles: Array(matchedFiles))
         }
+    }
+
+    private struct DeferredForeignMatch {
+        let request: LiveTVLogoRequest
+        let networkID: Int
+        let filePath: String
+        let directoryDate: Date
+    }
+
+    /// Commits deferred foreign-origin exact TMDB matches only when domestic Wikidata did not match a logo.
+    private func resolveDeferredForeign(
+        _ deferred: [DeferredForeignMatch],
+        publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
+    ) async {
+        var matches: [LiveTVChannelLogoIdentity: LiveTVChannelLogoMatch] = [:]
+        var urls: [LiveTVChannelLogoKey: URL] = [:]
+        for item in deferred {
+            if case .logo? = store.wikidataMatch(for: item.request.identity) {
+                matches[item.request.identity] = .none(directoryDate: item.directoryDate)
+            } else {
+                matches[item.request.identity] = .network(id: item.networkID, filePath: item.filePath)
+                if let url = TMDbNetworkLogoClient.imageURL(filePath: item.filePath) {
+                    urls[item.request.key] = url
+                }
+            }
+        }
+        store.recordMatches(matches)
+        if !urls.isEmpty, !Task.isCancelled { await publish(urls) }
     }
 
     /// A league-tagged event channel with no better logo gets its league's Wikidata badge. Nothing is
@@ -605,8 +668,8 @@ public actor LiveTVChannelLogoService {
                 urls[request.key] = url
                 continue
             }
-            guard let event = LiveTVSportsEventParser.parse(request.query.name, groups: request.query.groups) else { continue }
-            byLeague[event.league, default: []].append(request)
+            guard let league = Self.sportsLeagueBadge(for: request.query) else { continue }
+            byLeague[league, default: []].append(request)
         }
         guard !byLeague.isEmpty || !updates.isEmpty else { return [] }
         let entries = byLeague.isEmpty ? [] : await wikidata.items(byLeague.keys.map(\.wikidataItem))
@@ -623,6 +686,18 @@ public actor LiveTVChannelLogoService {
         return Set(updates.values.compactMap { if case .logo(_, let f) = $0 { f } else { nil } })
     }
 
+    /// Returns the league badge for an actual sports event slot, or for a channel whose cleaned name (after removing
+    /// any distributor prefix such as `PRIME`) is literally the bare league name (e.g. `"US: PRIME MLB"` -> `.mlb`).
+    /// Team PPV rows (`"NBA: ATLANTA HAWKS"`) and named networks (`"NBA: NBA TV HD"`) never match a bare league badge.
+    private static func sportsLeagueBadge(for query: LiveTVTMDbChannelQuery) -> LiveTVSportsLeague? {
+        if LiveTVChannelKind.isEvent(name: query.name, groups: query.groups) {
+            return LiveTVSportsEventParser.parse(query.name, groups: query.groups)?.league
+        }
+        let alternate = LiveTVTMDbLogoMatcher.alternateKey(query.name)
+        let bare = LiveTVTMDbLogoMatcher.removingCarrier(alternate) ?? alternate
+        return LiveTVSportsLeague.league(forTag: bare)
+    }
+
     private static func isNoMatch(_ match: LiveTVChannelLogoMatch) -> Bool {
         if case .none = match { return true }
         return false
@@ -631,14 +706,15 @@ public actor LiveTVChannelLogoService {
     private func matchTMDb(
         _ automatic: [LiveTVLogoRequest], access: TMDbAccess, lookup: inout LiveTVArtworkLookup<Outcome>,
         publish: @Sendable ([LiveTVChannelLogoKey: URL]) async -> Void
-    ) async {
+    ) async -> [DeferredForeignMatch] {
         let client = TMDbNetworkLogoClient(access: access, http: http, limiter: limiter, breaker: breaker)
         // A refreshed network list is a reason to try unmatched channels again.
         if await directory.refreshIfNeeded() == .refreshed { store.clearNegativeMatches() }
         let networks = await directory.networks()
-        guard !networks.isEmpty, let refreshedAt = await directory.refreshedAt() else { return }
+        guard !networks.isEmpty, let refreshedAt = await directory.refreshedAt() else { return [] }
         let matcher = self.matcher(for: networks, refreshedAt: refreshedAt)
         let stillPending = automatic.filter { store.match(for: $0.identity) == nil }
+        var deferred: [DeferredForeignMatch] = []
 
         var index = 0
         while index < stillPending.count, !Task.isCancelled {
@@ -657,6 +733,14 @@ public actor LiveTVChannelLogoService {
                 case .matchedShow(let id, let path):
                     matches[request.identity] = .show(id: id, filePath: path)
                     if let url = TMDbNetworkLogoClient.imageURL(filePath: path) { urls[request.key] = url }
+                case .deferredForeign(let id, let path):
+                    if case .logo? = store.wikidataMatch(for: request.identity) {
+                        matches[request.identity] = .none(directoryDate: refreshedAt)
+                    } else {
+                        deferred.append(DeferredForeignMatch(
+                            request: request, networkID: id, filePath: path, directoryDate: refreshedAt
+                        ))
+                    }
                 case .unmatched:
                     matches[request.identity] = .none(directoryDate: refreshedAt)
                 }
@@ -664,6 +748,7 @@ public actor LiveTVChannelLogoService {
             store.recordMatches(matches)
             if !urls.isEmpty, !Task.isCancelled { await publish(urls) }
         }
+        return deferred
     }
 
     // MARK: Wikidata
@@ -813,6 +898,7 @@ public actor LiveTVChannelLogoService {
     private enum Outcome {
         case matched(id: Int, filePath: String)
         case matchedShow(id: Int, filePath: String)
+        case deferredForeign(id: Int, filePath: String)
         case unmatched
     }
 
@@ -848,11 +934,21 @@ public actor LiveTVChannelLogoService {
             countries[candidate.networkID] = logo.originCountry
             paths[candidate.networkID] = path
         }
-        guard let selected = LiveTVTMDbLogoMatcher.select(
+        let channelCountry = LiveTVTMDbLogoMatcher.country(for: request.query)
+        let result: Outcome
+        if let selected = LiveTVTMDbLogoMatcher.select(
             from: confirmed, originCountries: countries,
-            channelCountry: LiveTVTMDbLogoMatcher.country(for: request.query)
-        ), let path = paths[selected.networkID] else { return .unmatched }
-        let result = Outcome.matched(id: selected.networkID, filePath: path)
+            channelCountry: channelCountry, allowForeignExact: false
+        ), let path = paths[selected.networkID] {
+            result = .matched(id: selected.networkID, filePath: path)
+        } else if let foreign = LiveTVTMDbLogoMatcher.select(
+            from: confirmed, originCountries: countries,
+            channelCountry: channelCountry, allowForeignExact: true
+        ), let path = paths[foreign.networkID] {
+            result = .deferredForeign(id: foreign.networkID, filePath: path)
+        } else {
+            return .unmatched
+        }
         lookup.record(result, for: key, date: date, candidates: candidates)
         return result
     }

@@ -30,21 +30,26 @@ struct LiveTVWikidataLogoMatcher: Sendable {
     }
 
     func match(_ query: LiveTVTMDbChannelQuery, country: String) -> WikidataLogoEntry? {
-        select(names.candidates(for: query), country: country)
+        select(names.candidates(for: candidateQuery(for: query, country: country)), country: country, queryName: query.name)
     }
 
     func match(_ request: LiveTVLogoRequest, country: String, date: Date,
                lookup: inout LiveTVArtworkLookup<WikidataLogoEntry>) -> WikidataLogoEntry? {
-        let candidates = names.candidates(for: request.query)
+        let candidates = names.candidates(for: candidateQuery(for: request.query, country: country))
         guard !candidates.isEmpty else { return nil }
         let key = request.artworkIdentity.flatMap { $0.country == country ? $0 : nil }
         if let hit = lookup.result(for: key, date: date, snapshot: snapshot, candidates: candidates) { return hit }
-        guard let entry = select(candidates, country: country) else { return nil }
+        guard let entry = select(candidates, country: country, queryName: request.query.name) else { return nil }
         lookup.record(entry, for: key, date: date, snapshot: snapshot, candidates: candidates)
         return entry
     }
 
-    private func select(_ candidates: [LiveTVTMDbCandidate], country: String) -> WikidataLogoEntry? {
+    private func candidateQuery(for query: LiveTVTMDbChannelQuery, country: String) -> LiveTVTMDbChannelQuery {
+        guard LiveTVTMDbLogoMatcher.country(for: query) == nil else { return query }
+        return LiveTVTMDbChannelQuery(name: query.name, groups: query.groups, country: country)
+    }
+
+    private func select(_ candidates: [LiveTVTMDbCandidate], country: String, queryName: String) -> WikidataLogoEntry? {
         var best: [Int: (candidate: LiveTVTMDbCandidate, matchedName: String, isPrimary: Bool)] = [:]
         for candidate in candidates {
             guard let owner = owners[candidate.networkID] else { continue }
@@ -86,13 +91,79 @@ struct LiveTVWikidataLogoMatcher: Sendable {
         guard let selected, let matched = best[selected.networkID] else { return nil }
         let entry = entries[selected.networkID]
         // TMDB can break a same-brand tie by network ID. Here IDs are just array
-        // positions: equally strong claims by distinct items must not depend on order.
-        for (index, other) in best where entries[index].qid != entry.qid {
-            if other.candidate.confidence == selected.confidence,
-               other.isPrimary == matched.isPrimary { return nil }
+        // positions: equally strong claims by distinct items stay unmatched unless
+        // every tied item points to the exact same Commons logo file.
+        let tied = best.filter {
+            $0.value.candidate.confidence == selected.confidence && $0.value.isPrimary == matched.isPrimary
         }
-        // A match through an alias whose logo file names the item's own, different brand is another channel's logo.
-        return Self.fileNamesAnotherBrand(file: entry.file, label: entry.label, matchedName: matched.matchedName) ? nil : entry
+        let sharedFile = Self.normalizedFile(entry.file)
+        if tied.contains(where: { Self.normalizedFile(entries[$0.key].file) != sharedFile }) {
+            return nil
+        }
+        let winner = tied.min { entries[$0.key].qid < entries[$1.key].qid }
+        let winningIndex = winner?.key ?? selected.networkID
+        let winningEntry = entries[winningIndex]
+        let winningMatched = winner?.value ?? matched
+        // When an alias match's Commons file names the entity's own current label (e.g. a legitimate rebrand such as
+        // `Epix` -> `MGM+` or `Watch` -> `U&W`), accept the rebranded logo only for direct name/alias matches (not lossy
+        // collapsed/family/group matches such as `JUSTICE CENTRAL` -> `Justice Network`). Keep rejecting cross-border US
+        // brands in Canadian lineups (e.g. `CA: Animal Planet` on `CTV Wild Channel`) so the US directory logo can be used.
+        // Never apply the rebrand exemption when the entity's canonical label is a North American broadcast call sign
+        // whose Commons file names that call sign (even without `-TV`/`-DT`/`-CD`/`-LD`), unless the channel row carries
+        // that exact call sign. A call-sign entity whose file actually names the matched brand (e.g. `CKVR-DT` carrying
+        // `CTV 2 2018.svg`) is not rejected.
+        let unmatchedCallSignFile: Bool
+        if country == "US" || country == "CA",
+           let callSign = Self.northAmericanCallSign(of: winningEntry.label),
+           !Self.queryContainsCallSign(queryName, callSign: callSign) {
+            unmatchedCallSignFile = Self.fileNamesAnotherBrand(
+                file: winningEntry.file, label: callSign, matchedName: winningMatched.matchedName
+            )
+        } else {
+            unmatchedCallSignFile = false
+        }
+        if unmatchedCallSignFile { return nil }
+        if Self.fileNamesAnotherBrand(file: winningEntry.file, label: winningEntry.label, matchedName: winningMatched.matchedName) {
+            let isCrossBorderCA = country == "CA" && LiveTVTMDbLogoMatcher.isCrossBorderNetwork(winningMatched.matchedName)
+            let isDirectMatch: Bool
+            switch winningMatched.candidate.rule {
+            case .exactName, .alternateName, .alias: isDirectMatch = true
+            case .collapsedName, .family, .groupBrand, .affiliate, .curated: isDirectMatch = false
+            }
+            if isCrossBorderCA || !isDirectMatch {
+                return nil
+            }
+        }
+        return winningEntry
+    }
+
+    private static let callSignSuffixes = ["-TV", "-DT", "-CD", "-LD"]
+
+    /// Extracts the 4-letter base of a North American broadcast call sign label (`[KW][A-Z]{3}` or `C[A-Z]{3}`,
+    /// with optional `-TV`/`-DT`/`-CD`/`-LD`), excluding non-call-sign words.
+    static func northAmericanCallSign(of label: String) -> String? {
+        var upper = label.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        for suffix in callSignSuffixes where upper.hasSuffix(suffix) {
+            upper.removeLast(suffix.count)
+            break
+        }
+        let bytes = Array(upper.utf8)
+        guard bytes.count == 4,
+              bytes[0] == 0x4B || bytes[0] == 0x57 || bytes[0] == 0x43,
+              bytes.allSatisfy({ $0 >= 0x41 && $0 <= 0x5A }),
+              !LiveTVGuideStationData.unbracketedNotCallSigns.contains(upper) else { return nil }
+        return upper
+    }
+
+    private static func queryContainsCallSign(_ queryName: String, callSign: String) -> Bool {
+        queryName.uppercased()
+            .split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber)) })
+            .contains { $0 == callSign }
+    }
+
+    private static func normalizedFile(_ file: String) -> String {
+        file.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "_")
     }
 
     /// True when the item was matched through a name other than its label (a former name or alias: "Animal Planet" on the item

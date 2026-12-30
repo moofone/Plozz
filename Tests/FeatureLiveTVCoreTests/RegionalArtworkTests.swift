@@ -84,4 +84,10 @@ final class RegionalArtworkTests: XCTestCase {
         XCTAssertEqual(icons, [rows[0].id: first])
         XCTAssertNil(matcher.matching(channels: rows, guideChannels: names).assignments[rows[0].id])
     }
+
+    func testIrelandIsRecognisedAsARegionalFamilyTail() {
+        XCTAssertTrue(LiveTVGazetteer.places.contains("ireland"))
+        XCTAssertTrue(LiveTVTMDbLogoMatcher.isVariantTail(["1", "Ireland"], allowBareCallSigns: false))
+        XCTAssertEqual(LiveTVTMDbLogoMatcher.alternateKey("UK: Atlas Sports 1 Ireland HD"), "Atlas Sports 1")
+    }
 }
