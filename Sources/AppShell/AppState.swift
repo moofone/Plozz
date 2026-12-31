@@ -12,6 +12,7 @@ import FeatureDiscovery
 import FeatureDiscoveryCore
 import FeatureMusic
 import FeatureLiveTV
+import FeaturePlayback
 import FeatureLiveTVCore
 import FeatureProfiles
 import FeatureSyncSetup
@@ -2776,6 +2777,8 @@ public final class AppState {
         }
         profileFlow.clearSetupAfterReset(for: resetProfileIDs)
         resetLiveTVPortableSync()
+        SonosSoundProfilesStore.clearAll(profileIDs: resetProfileIDs)
+        SonosPlaybackStart.forgetKnownPlayers()
         appAdmission.resetForDebugging()
         var recents = lastServerStore
         recents.recentServers = []
