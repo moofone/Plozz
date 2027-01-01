@@ -154,6 +154,17 @@ enum NativePosterArtworkBitmap {
             )
         }
 
+        var drawsOnPoster: Bool {
+            guard case .playback(let inputs) = inputs else { return true }
+            if inputs.rendersBottom, inputs.progressBarEnabled, showsProgressBars,
+               MediaPlaybackIndicatorPresentation.showsProgress(for: inputs.playback) { return true }
+            switch status {
+            case .unwatched, .episodeCount: return true
+            case .library: return inputs.rendersScrim
+            case .watched, nil: return false
+            }
+        }
+
         var overlayPlacement: NativePosterOverlayPlacement? {
             switch status {
             case .episodeCount:
@@ -888,7 +899,8 @@ enum NativePosterArtworkBitmap {
     static func composeOffMain(
         source: UIImage?, overlay: UIImage?, size: CGSize, scale: CGFloat,
         backgroundColor: UIColor?, clipsToArtwork: Bool, dimming: CGFloat = 0, gradient: CGGradient? = nil,
-        aspectFit: Bool = false, extended: Bool = false, roundFittedCover: Bool = false
+        aspectFit: Bool = false, extended: Bool = false, roundFittedCover: Bool = false,
+        makeOverlay: (@Sendable () -> UIImage)? = nil
     ) async -> UIImage? {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
@@ -897,7 +909,7 @@ enum NativePosterArtworkBitmap {
                     guard !cancelled.withLock({ $0 }) else { return continuation.resume(returning: nil) }
                     let image = autoreleasepool {
                         compose(
-                            source: source, overlay: overlay, size: size, scale: scale,
+                            source: source, overlay: makeOverlay?() ?? overlay, size: size, scale: scale,
                             backgroundColor: backgroundColor, clipsToArtwork: clipsToArtwork,
                             dimming: dimming, gradient: gradient, aspectFit: aspectFit, extended: extended,
                             roundFittedCover: roundFittedCover
@@ -1089,7 +1101,7 @@ enum NativePosterBitmapCache {
 enum NativeLibraryPosterBitmap {
     struct Presentation: Equatable {
         let preservesArtwork: Bool
-        let playback: MediaPlaybackIndicatorState?
+        private(set) var playback: MediaPlaybackIndicatorState?
         let symbol: MediaArtworkPlaceholder.Symbol
         let title: String? // l10n:content — resolved provider title or spoiler-safe caption
         let hidesStatus: Bool
@@ -1108,18 +1120,10 @@ enum NativeLibraryPosterBitmap {
         let dynamicTypeSize: DynamicTypeSize
         let legibilityWeight: LegibilityWeight?
 
-        var drawsIndicatorsOnArtwork: Bool {
-            guard let playback else { return false }
-            if playback.kind == .folder
-                || showsProgressBars && MediaPlaybackIndicatorPresentation.showsProgress(for: playback) { return true }
-            return switch MediaPlaybackIndicatorPresentation.status(
-                for: playback, hidesStatus: hidesStatus, indicator: watchIndicator,
-                showsEpisodeCount: showsEpisodeCount, seerConnected: seerConnected
-            ) {
-            case .library, .unwatched: true
-            case .episodeCount: episodeCountStyle == .attached
-            case .watched, nil: false
-            }
+        var unmarked: Presentation {
+            var plain = self
+            plain.playback = nil
+            return plain
         }
 
         var indicators: MediaCardPlaybackIndicators? {
@@ -1192,9 +1196,6 @@ enum NativeLibraryPosterBitmap {
     static var countLimit: Int { NativePosterBitmapCache.countLimit }
     static var retainedBytes: Int { NativePosterBitmapCache.retainedBytes }
     static var renderCount: Int { NativePosterBitmapCache.renderCount }
-    #if DEBUG
-    private(set) static var mainIndicatorRenders = 0
-    #endif
 
     private struct Content: View {
         let presentation: Presentation
@@ -1235,8 +1236,7 @@ enum NativeLibraryPosterBitmap {
 
     static func image(source: UIImage?, key: Key, environment: EnvironmentValues) -> UIImage? {
         if let cached = cachedImage(source: source, key: key) { return cached }
-        guard canComposite(source: source, key: key),
-              let overlay = indicatorLayer(source: source, key: key, environment: environment) else { return nil }
+        guard let overlay = indicatorLayer(source: source, key: key, environment: environment) else { return nil }
         let image = NativePosterArtworkBitmap.compose(
             source: source, overlay: overlay, size: key.size, scale: key.scale,
             backgroundColor: key.presentation.symbol == .folder ? nil : .darkGray,
@@ -1249,43 +1249,56 @@ enum NativeLibraryPosterBitmap {
 
     static func composite(source: UIImage?, key: Key, environment: EnvironmentValues) async -> UIImage? {
         if let cached = cachedImage(source: source, key: key) { return cached }
-        guard !Task.isCancelled, canComposite(source: source, key: key) else { return nil }
-        var overlay: UIImage?
-        if source == nil || key.presentation.drawsIndicatorsOnArtwork {
-            overlay = indicatorLayer(source: source, key: key, environment: environment)
-            guard overlay != nil else { return nil }
+        guard !Task.isCancelled else { return nil }
+        var source = source, overlay: UIImage?
+        let original = source
+        var makeOverlay: (@Sendable () -> UIImage)?
+        let presentation = key.presentation
+        if source == nil, presentation.title == nil, presentation.playback?.kind != .folder {
+            let plain = Key(image: nil, presentation: presentation.unmarked, size: key.size, scale: key.scale)
+            guard let tile = image(source: nil, key: plain, environment: environment) else { return nil }
+            if plain == key { return tile }
+            source = tile
+        }
+        if source != nil, presentation.playback?.kind != .folder {
+            if let indicators = presentation.indicators {
+                let layer = NativePosterArtworkBitmap.IndicatorKey(
+                    .media(indicators), environment: environment, layer: .background
+                )
+                if layer.drawsOnPoster {
+                    let inputs = layer.renderInputs, palette = layer.palette, size = key.size, scale = key.scale
+                    makeOverlay = { NativePosterArtworkBitmap.renderIndicator(inputs, size: size, scale: scale, palette: palette) }
+                }
+            }
+        } else {
+            guard let layer = indicatorLayer(source: source, key: key, environment: environment) else { return nil }
+            overlay = layer
         }
         let purgesBefore = NativePosterBitmapCache.observePurges()
         guard let image = await NativePosterArtworkBitmap.composeOffMain(
             source: source, overlay: overlay, size: key.size, scale: key.scale,
             backgroundColor: key.presentation.symbol == .folder ? nil : .darkGray,
             clipsToArtwork: LegacyTVFocusShape.needsExplicitCorners,
-            aspectFit: key.presentation.preservesArtwork, roundFittedCover: key.presentation.symbol == .folder
+            aspectFit: key.presentation.preservesArtwork, roundFittedCover: key.presentation.symbol == .folder,
+            makeOverlay: makeOverlay
         ),
               !Task.isCancelled else { return nil }
         if NativePosterBitmapCache.purges == purgesBefore {
-            NativePosterBitmapCache.store(image, source: source, key: key)
+            NativePosterBitmapCache.store(image, source: original, key: key)
         }
         return image
     }
 
-    private static func canComposite(source: UIImage?, key: Key) -> Bool {
+    private static func indicatorLayer(source: UIImage?, key: Key, environment: EnvironmentValues) -> UIImage? {
         let size = key.size
         guard size.width.isFinite, size.height.isFinite, key.scale.isFinite,
               size.width > 0, size.height > 0, key.scale > 0,
               source.map({ $0.size.width > 0 && $0.size.height > 0 }) ?? true else {
             PlozzLog.app.error("Unable to composite library artwork with invalid dimensions")
-            return false
+            return nil
         }
-        return true
-    }
-
-    private static func indicatorLayer(source: UIImage?, key: Key, environment: EnvironmentValues) -> UIImage? {
-        let size = key.size
-        #if DEBUG
-        mainIndicatorRenders += 1
-        #endif
-        // Keep the renderer out of the shared cache: its environment can retain library providers.
+        // The inherited environment can retain library providers, so keep the renderer and
+        // its view graph out of the shared cache.
         let active = ImageRenderer(content: Content(
             presentation: key.presentation, hasArtwork: source != nil, size: size, environment: environment
         ))
