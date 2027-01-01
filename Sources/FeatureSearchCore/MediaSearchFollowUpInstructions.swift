@@ -33,7 +33,7 @@ enum MediaSearchFollowUpInstructions {
         "minutes": [shortest, longest], null for an open end. "Under 90 minutes" is [null, 90]
         "language": original language, two-letter code: "ko"
         "kids": true for titles suitable for children
-        "watched": false for titles they have not watched, true for titles they have watched, "in_progress" for titles partially watched, null for watched or not
+        "watched": false for titles they have not watched, true for titles they have watched, "in_progress" for titles partially watched or started, null for watched or not
         "library": "owned" | "not owned"
         "sort": "popular" | "top rated" | "newest" | "oldest" | "best known" | "most similar"
 

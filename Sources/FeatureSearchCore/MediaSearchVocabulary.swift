@@ -253,14 +253,16 @@ enum MediaSearchVocabulary {
         add(["4k", "four k", "4 k", "uhd", "ultra hd", "ultra high definition", "in 4k", "2160p"], .fourK)
 
         for who in ["i", "we"] {
-            add(["havent \(who) watched", "havent \(who) seen", "have \(who) not watched", "have \(who) not seen"], .watch(.unwatched))
-            for verb in ["watched", "seen", "watch", "see"] {
+            add(["havent \(who) watched", "havent \(who) seen", "havent \(who) started",
+                 "have \(who) not watched", "have \(who) not seen", "have \(who) not started"], .watch(.unwatched))
+            for verb in ["watched", "seen", "watch", "see", "started"] {
                 add(["\(who) havent \(verb)", "\(who) have not \(verb)", "\(who) havent yet \(verb)",
                      "\(who) have not yet \(verb)", "\(who) havent already \(verb)", "\(who) have not already \(verb)",
                      "\(who) never \(verb)", "\(who) have never \(verb)", "\(who)ve never \(verb)",
                      "\(who)ve not \(verb)", "\(who) didnt \(verb)", "\(who) did not \(verb)", "\(who) hadnt \(verb)"],
                     .watch(.unwatched))
             }
+            add(["\(who) didnt start", "\(who) did not start"], .watch(.unwatched))
             for verb in ["watched", "seen"] {
                 add(["\(who) have \(verb)", "\(who)ve \(verb)", "\(who) already \(verb)", "\(who) have already \(verb)",
                      "\(who)ve already \(verb)", "ones \(who) have \(verb)", "ones \(who)ve \(verb)"], .watch(.watched))
@@ -270,15 +272,34 @@ enum MediaSearchVocabulary {
             add(["\(who) dont own", "\(who) dont have", "\(who) do not own", "\(who) do not have", "\(who) dont already own",
                  "\(who) dont already have", "\(who) havent got", "dont \(who) have", "dont \(who) own"], .ownership(.notOwned))
         }
+        for who in ["i", "we", "you"] {
+            for verb in ["started", "started watching", "began", "began watching"] {
+                add(["\(who) \(verb)", "\(who) have \(verb)", "\(who)ve \(verb)",
+                     "\(who) already \(verb)", "\(who) have already \(verb)", "\(who)ve already \(verb)",
+                     "\(who) just \(verb)", "\(who) have just \(verb)", "\(who)ve just \(verb)",
+                     "ones \(who) \(verb)", "ones \(who) have \(verb)", "ones \(who)ve \(verb)"], .watch(.inProgress))
+            }
+            for verb in ["finished", "finished watching"] {
+                add(["\(who) havent \(verb)", "\(who) have not \(verb)", "\(who) havent yet \(verb)",
+                     "\(who) have not yet \(verb)", "\(who)ve not \(verb)", "\(who) hadnt \(verb)"], .watch(.inProgress))
+            }
+            add(["\(who) didnt finish", "\(who) did not finish",
+                 "\(who) didnt finish watching", "\(who) did not finish watching"], .watch(.inProgress))
+        }
         add(["unwatched", "unseen", "not watched", "not seen", "never watched", "never seen", "havent watched", "havent seen",
              "not yet watched", "not yet seen", "not already watched", "not already seen",
              "havent already watched", "havent already seen", "havent yet watched", "havent yet seen",
              "have not watched", "have not seen", "have not yet watched", "have not yet seen",
-             "have not already watched", "have not already seen"], .watch(.unwatched))
+             "have not already watched", "have not already seen",
+             "not started", "never started", "havent started", "have not started", "not yet started"], .watch(.unwatched))
         add(["watched", "already watched", "already seen", "watched only", "rewatch"], .watch(.watched))
         add(["watched or not", "include watched", "including watched"], .watch(.any))
         add(["in progress", "halfway through", "im halfway through", "were halfway through",
-             "started watching", "unfinished", "continue watching"], .watch(.inProgress))
+             "started", "already started", "just started", "started watching", "already started watching",
+             "partially watched", "partially seen", "half watched", "midway through",
+             "not finished", "havent finished", "have not finished", "not finished watching", "havent finished watching",
+             "currently watching", "still watching", "im watching", "were watching", "ive been watching", "weve been watching",
+             "unfinished", "continue watching"], .watch(.inProgress))
         add(["owned", "already owned"], .ownership(.owned))
         add(["i can request", "we can request", "to request"], .ownership(.notOwned))
         add(["not owned", "unowned"], .ownership(.notOwned))
@@ -323,7 +344,7 @@ enum MediaSearchVocabulary {
     static let holidays = ["holiday", "holidays"]
 
     /// Everyday words that are as often part of a name: "The Old Man & the Sea", "The Big Short".
-    static let adjectives: Set<String> = ["old", "older", "oldest", "classic", "short", "shortest", "long", "longest", "worst", "earliest", "random"]
+    static let adjectives: Set<String> = ["old", "older", "oldest", "classic", "short", "shortest", "long", "longest", "worst", "earliest", "random", "started"]
 
     static let otherCredits: Set<String> = ["scored", "produced", "composed", "created", "shot", "edited", "hosted", "narrated"]
 
@@ -354,7 +375,7 @@ enum MediaSearchVocabulary {
     static let anyTitle: Set<String> = ["something", "anything", "stuff", "things", "more"]
     /// Words that can begin the rest of a request after a title.
     static let afterTitle: Set<String> = [
-        "that", "thats", "which", "but", "from", "in", "on", "we", "i", "weve", "ive", "not", "unwatched", "unseen", "made", "released",
+        "that", "thats", "which", "but", "from", "in", "on", "we", "i", "you", "weve", "ive", "youve", "not", "unwatched", "unseen", "started", "made", "released",
         "before", "after", "since", "between", "for", "without", "rated", "only", "missing", ","
     ]
     static let negations: Set<String> = [

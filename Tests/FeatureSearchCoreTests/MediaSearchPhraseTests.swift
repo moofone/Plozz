@@ -256,11 +256,30 @@ final class MediaSearchPhraseTests: XCTestCase {
         }
         for text in ["movies in progress", "movies we're halfway through", "movies I'm halfway through",
                      "shows I'm halfway through", "movies I started watching",
+                     "movies started", "started movies", "shows started", "started comedies",
+                     "movies I started", "movies we started", "movies I've started", "movies we've started",
+                     "movies I have started", "movies we have started", "movies you started", "movies you've started",
+                     "movies that were started", "movies that have been started", "shows that were started",
+                     "movies that I started", "movies that we've started", "movies I already started",
+                     "shows we just started", "movies I haven't finished", "shows we didn't finish",
+                     "partially watched movies", "shows I'm watching", "shows we're watching",
                      "unfinished movies", "continue watching movies"] {
             let phrase = MediaSearchPhrase(text, now: now)
+            XCTAssertTrue(phrase.isRequest, text)
             XCTAssertEqual(phrase.filters.watchState, .inProgress, text)
+            XCTAssertEqual(phrase.filters.ownership, .any, text)
             XCTAssertEqual(phrase.ignored, [], text)
             XCTAssertTrue(phrase.mentions.isEmpty, text)
+        }
+        for text in ["movies I haven't started", "movies we haven't started", "movies not started", "shows we never started"] {
+            let phrase = MediaSearchPhrase(text, now: now)
+            XCTAssertTrue(phrase.isRequest, text)
+            XCTAssertEqual(phrase.filters.watchState, .unwatched, text)
+            XCTAssertEqual(phrase.ignored, [], text)
+            XCTAssertTrue(phrase.mentions.isEmpty, text)
+        }
+        for title in ["How It Started", "Started"] {
+            XCTAssertFalse(MediaSearchPhrase(title, now: now).isRequest, title)
         }
     }
 
