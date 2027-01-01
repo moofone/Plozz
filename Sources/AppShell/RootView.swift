@@ -58,6 +58,7 @@ extension AppState: SiriVideoCatalogSource {
         let profile = profilesModel.activeProfileID, scope = mediaLinkScope
         return DiscoverRuntime.makeSearchCatalog(
             accounts: accountsProviders.resolvedActiveAccounts, identitySources: identityIndex.identitySourcesProvider,
+            indexedAccountIDs: identityIndex.indexedAccountIDsProvider,
             visibility: profileSettings.homeLibraryVisibilityModel.visibility,
             includesDiscovery: !profilesModel.activeProfile.isKids && profileSettings.navigationStyleModel.showsDiscoverInSearch,
             language: Locale.current.identifier,

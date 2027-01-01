@@ -213,7 +213,8 @@ struct FilteredMediaSearch: Sendable {
                                 }
                             }
                             cursor = page.next
-                            if cursor == nil || found.count >= Self.wantedPerKind { break }
+                            let enough = filters.watchState == .any && filters.ownership == .any ? 12 : Self.wantedPerKind
+                            if cursor == nil || found.count >= enough { break }
                         }
                         return (index, found, false, cursor != nil)
                     } catch MediaSearchFilterError.unsupportedFilter {

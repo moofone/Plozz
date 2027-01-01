@@ -52,28 +52,40 @@ struct NavigationRowFocusRequester: UIViewRepresentable {
         private func scheduleFocus() {
             guard pending == nil, let request, window != nil else { return }
             pending = Task { @MainActor [weak self] in
-                await Task.yield()
-                guard !Task.isCancelled, let self, self.request == request else { return }
-                guard let window = self.window else {
-                    self.complete(request, didFocus: false)
-                    return
+                for attempt in 0..<2 {
+                    if attempt == 0 {
+                        await Task.yield()
+                    } else {
+                        try? await Task.sleep(for: .milliseconds(32))
+                    }
+                    guard !Task.isCancelled, let self, self.request == request else { return }
+                    guard let window = self.window else {
+                        self.complete(request, didFocus: false)
+                        return
+                    }
+                    window.layoutIfNeeded()
+                    guard let system = UIFocusSystem.focusSystem(for: window),
+                          let target = NavigationRowFocusRequester.target(for: self, in: window) else {
+                        if attempt == 1 {
+                            HeroFocusDiagnostics.emit("sidebar.native-request no-target token=\(request) bounds=\(self.bounds)")
+                            self.complete(request, didFocus: false)
+                            return
+                        }
+                        continue
+                    }
+                    HeroFocusDiagnostics.emit("sidebar.native-request token=\(request) target=\(String(describing: target)) frame=\(target.frame)")
+                    guard let owner = NavigationRailFocusHostController.containing(self) else {
+                        PlozzLog.app.error("Navigation row has no shared native focus owner")
+                        self.complete(request, didFocus: false)
+                        return
+                    }
+                    let didFocus = owner.requestFocus(to: target, using: system)
+                    HeroFocusDiagnostics.emit("sidebar.native-request result=\(didFocus) focused=\(String(describing: system.focusedItem))")
+                    if didFocus || attempt == 1 {
+                        self.complete(request, didFocus: didFocus)
+                        return
+                    }
                 }
-                window.layoutIfNeeded()
-                guard let system = UIFocusSystem.focusSystem(for: window),
-                      let target = NavigationRowFocusRequester.target(for: self, in: window) else {
-                    HeroFocusDiagnostics.emit("sidebar.native-request no-target token=\(request) bounds=\(self.bounds)")
-                    self.complete(request, didFocus: false)
-                    return
-                }
-                HeroFocusDiagnostics.emit("sidebar.native-request token=\(request) target=\(String(describing: target)) frame=\(target.frame)")
-                guard let owner = NavigationRailFocusHostController.containing(self) else {
-                    PlozzLog.app.error("Navigation row has no shared native focus owner")
-                    self.complete(request, didFocus: false)
-                    return
-                }
-                let didFocus = owner.requestFocus(to: target, using: system)
-                HeroFocusDiagnostics.emit("sidebar.native-request result=\(didFocus) focused=\(String(describing: system.focusedItem))")
-                self.complete(request, didFocus: didFocus)
             }
         }
 

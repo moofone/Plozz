@@ -975,6 +975,149 @@ final class LiveATVDataSearchTests: XCTestCase {
         print("LIVE-ATV A6 tmdbRequests=\(await ctx.pacer.count)")
     }
 
+    // MARK: - Array 7: Filtered search latency & HTTP request budget (warm vs cold index)
+
+    func testArray7_LiveActorSearchLatencyAndRequestBudget() async throws {
+        let env = try Self.loadEnvironment()
+        let device = JellyfinDeviceProfile(deviceID: "plozz-live-atv-search-runner")
+        let bootstrapClient = JellyfinClient(baseURL: env.jellyfinURL, deviceProfile: device, providerKind: .jellyfin)
+        let serverInfo = try await bootstrapClient.publicSystemInfo()
+        let auth = try await bootstrapClient.authenticate(username: env.jellyfinUser, password: env.jellyfinPassword)
+        let sanitizedServer = MediaServer(
+            id: auth.serverID ?? serverInfo.id,
+            name: "Live Jellyfin",
+            baseURL: env.jellyfinURL,
+            provider: .jellyfin,
+            version: serverInfo.version
+        )
+        let session = UserSession(
+            server: sanitizedServer,
+            userID: auth.userID,
+            userName: auth.userName,
+            deviceID: device.deviceID,
+            accessToken: auth.token
+        )
+        let account = Account(id: "live-atv-jellyfin", from: session)
+        let jfCounter = CountingJellyfinHTTP(inner: URLSessionHTTPClient())
+        let jellyfin = JellyfinProvider(session: session, accountID: account.id, http: jfCounter)
+        let resolved = ResolvedAccount(account: account, provider: jellyfin)
+
+        let seer: SeerService? = if let seerrURL = env.seerrURL, let seerrKey = env.seerrKey {
+            SeerService(connectionStore: InMemorySeerConnectionStore(
+                connection: SeerConnection(baseURL: seerrURL, apiKey: seerrKey)
+            ))
+        } else {
+            nil
+        }
+
+        let pacer = PacedTMDbRequests()
+        let http = MetadataDiscoveryHTTPClient(send: { try await pacer.send($0) })
+        let visibility = HomeLibraryVisibility()
+
+        // Warm a real IdentityIndexModel against the household Jellyfin server once.
+        let warmIndex = IdentityIndexModel(
+            activeAccounts: { [resolved] },
+            namespace: { nil },
+            onPublish: {},
+            persistenceStore: InMemoryIdentityIndexStore()
+        )
+        let warmStart = ContinuousClock.now
+        warmIndex.warmIdentityIndex(force: true)
+        let warmDeadline = ContinuousClock.now + .seconds(45)
+        while !warmIndex.identitySnapshot.indexedAccountIDs.contains(account.id), ContinuousClock.now < warmDeadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        // Allow any trailing library chunk publish to settle.
+        try await Task.sleep(for: .milliseconds(500))
+        let warmElapsed = Self.milliseconds(since: warmStart)
+        let warmIdentities = warmIndex.identitySnapshot.identityCount
+        print("LIVE-ATV A7 warmIndex identities=\(warmIdentities) accounts=\(warmIndex.identitySnapshot.indexedAccountIDs.count) warm_ms=\(warmElapsed)")
+        XCTAssertTrue(warmIndex.identitySnapshot.indexedAccountIDs.contains(account.id),
+                      "Warm IdentityIndex should contain the live Jellyfin account")
+
+        let coldIndex = IdentityIndexModel(
+            activeAccounts: { [resolved] },
+            namespace: { nil },
+            onPublish: {},
+            persistenceStore: InMemoryIdentityIndexStore()
+        )
+
+        let queries = [
+            "movies starring william shatner",
+            "movies starring tom hanks",
+            "comedies",
+            "movies like Snatch"
+        ]
+
+        for (mode, indexModel) in [("warm", warmIndex), ("cold", coldIndex)] {
+            let catalog = DiscoverRuntime.makeSearchCatalog(
+                accounts: [resolved],
+                identitySources: indexModel.identitySourcesProvider,
+                indexedAccountIDs: indexModel.indexedAccountIDsProvider,
+                visibility: visibility,
+                includesDiscovery: true,
+                language: "en",
+                pendingWatchMutations: { [] },
+                configurationLoader: { MetadataProviderConfig(tmdb: .directToken(env.tmdbToken)) },
+                http: http,
+                isCurrent: { true }
+            )
+            let seerrCounter = SimpleCallCounter()
+            let seerSearch: (@Sendable (String) async throws -> MediaSearchPage)? = seer.map { service in
+                { query in
+                    await seerrCounter.increment()
+                    return try await service.searchWithPeople(query)
+                }
+            }
+            let vm = SearchViewModel(
+                accounts: [resolved],
+                debounceMilliseconds: 0,
+                identitySources: indexModel.identitySourcesProvider,
+                titleIndex: indexModel.identitySnapshotStore,
+                seerSearch: seerSearch,
+                catalog: catalog
+            )
+
+            for query in queries {
+                if await pacer.wasRefused { return XCTFail("TMDb rate limit reached before \(mode)/\(query)") }
+                await jfCounter.reset()
+                await seerrCounter.reset()
+                let tmdbBefore = await pacer.count
+
+                let start = ContinuousClock.now
+                vm.query = query
+                await vm.search()
+                let elapsedMs = Self.milliseconds(since: start)
+
+                let jf = await jfCounter.snapshot()
+                let seerrCalls = await seerrCounter.value
+                let tmdbCalls = (await pacer.count) - tmdbBefore
+                let sections = vm.state.value ?? []
+                let top = SearchSection.results(in: sections, scope: .topResults)
+                let ownedCount = top.filter(\.locallyValidatedPlayableSource).count
+                let outsideCount = top.filter { !$0.locallyValidatedPlayableSource }.count
+
+                print(
+                    "LIVE-ATV A7 [\(mode)] [\(query)] elapsed_ms=\(elapsedMs) "
+                    + "jf_total=\(jf.total) jf_searchTerm=\(jf.searchTerm) jf_personFilter=\(jf.personFilter) "
+                    + "jf_ids=\(jf.ids) jf_persons=\(jf.persons) jf_studios=\(jf.studios) jf_views=\(jf.views) "
+                    + "jf_other=\(jf.other) seerr=\(seerrCalls) tmdb=\(tmdbCalls) "
+                    + "owned=\(ownedCount) outside=\(outsideCount)"
+                )
+                XCTAssertFalse(top.isEmpty, "A7[\(mode)/\(query)]: expected non-empty results")
+                if query == "movies starring william shatner" {
+                    XCTAssertEqual(vm.interpretation?.filters.people.first?.name, "William Shatner")
+                    XCTAssertEqual(vm.interpretation?.filters.people.first?.role, .cast)
+                }
+            }
+        }
+    }
+
+    private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
+        let d = start.duration(to: .now)
+        return Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
+    }
+
     // MARK: - Setup & household discovery (strictly read-only)
 
     private static func loadEnvironment() throws -> LiveEnvironment {
@@ -1063,6 +1206,7 @@ final class LiveATVDataSearchTests: XCTestCase {
         let catalog = DiscoverRuntime.makeSearchCatalog(
             accounts: [resolved],
             identitySources: index.identitySourcesProvider,
+            indexedAccountIDs: index.indexedAccountIDsProvider,
             visibility: visibility,
             includesDiscovery: true,
             language: "en",
@@ -1217,5 +1361,58 @@ private actor PacedTMDbRequests {
 
     func record(for item: MediaItem) -> Record? {
         item.providerID(.tmdb).flatMap { records["\(item.kind.rawValue):\($0)"] }
+    }
+}
+
+private actor SimpleCallCounter {
+    private(set) var value = 0
+    func increment() { value += 1 }
+    func reset() { value = 0 }
+}
+
+private actor CountingJellyfinHTTP: HTTPClient {
+    struct Counts: Sendable {
+        var total = 0
+        var searchTerm = 0
+        var personFilter = 0
+        var ids = 0
+        var persons = 0
+        var studios = 0
+        var views = 0
+        var other = 0
+    }
+
+    private let inner: HTTPClient
+    private var counts = Counts()
+
+    init(inner: HTTPClient) { self.inner = inner }
+
+    func reset() { counts = Counts() }
+    func snapshot() -> Counts { counts }
+
+    nonisolated func send(_ endpoint: Endpoint, baseURL: URL) async throws -> (Data, HTTPURLResponse) {
+        await record(endpoint)
+        return try await inner.send(endpoint, baseURL: baseURL)
+    }
+
+    private func record(_ endpoint: Endpoint) {
+        counts.total += 1
+        let path = endpoint.path
+        let names = Set(endpoint.queryItems.map(\.name))
+        if path.contains("/Persons") {
+            counts.persons += 1
+        } else if path.contains("/Studios") {
+            counts.studios += 1
+        } else if path.contains("/Views") {
+            counts.views += 1
+        } else if names.contains("searchTerm") {
+            counts.searchTerm += 1
+        } else if names.contains("Person") {
+            counts.personFilter += 1
+        } else if names.contains("Ids") {
+            counts.ids += 1
+        } else {
+            counts.other += 1
+        }
     }
 }

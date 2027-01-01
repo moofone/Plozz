@@ -171,6 +171,24 @@ public struct IdentityIndexSnapshot: Sendable, Equatable {
             return correction ?? spelling
         }
 
+        public func hasExactTitle(
+            matching query: LibrarySearchQuery, accounts accountIDs: [String], scope: LibraryMatchScope
+        ) throws -> Bool {
+            let normalized = MediaItemIdentity.normalizedTitle(query.text)
+            guard !normalized.isEmpty, normalized.utf8.count <= 100 else { return false }
+            try prepare()
+            let prefix = String(normalized.prefix(2))
+            let length = normalized.count
+            for accountID in accountIDs where scope.includesAccount(accountID) {
+                try Task.checkCancellation()
+                guard let rows = indexed?[Bucket(account: accountID, prefix: prefix, length: length)] else { continue }
+                if rows.contains(where: { $0.title == normalized && scope.allows(accountID: accountID, libraryID: $0.libraryID) }) {
+                    return true
+                }
+            }
+            return false
+        }
+
         public func spacedTitle(for query: LibrarySearchQuery, accountID: String, scope: LibraryMatchScope) throws -> String? {
             guard let term = query.compactTitleTerm, scope.includesAccount(accountID) else { return nil }
             try prepare()
@@ -692,6 +710,10 @@ public final class IdentityIndexSnapshotStore: @unchecked Sendable {
 
     public func sourcesProvider() -> @Sendable (MediaItem) -> [MediaSourceRef] {
         { [weak self] item in self?.current.sourceRefs(for: item) ?? [] }
+    }
+
+    public func indexedAccountIDsProvider() -> @Sendable () -> Set<String> {
+        { [weak self] in self?.current.indexedAccountIDs ?? [] }
     }
 }
 

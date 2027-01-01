@@ -28,6 +28,22 @@ public struct MediaSearchPhrase: Equatable, Sendable {
     /// command), without loose names from inside a request.
     public private(set) var literalTitles: [String] = []
 
+    /// Explicit structured filter requests (e.g. "movies starring William Shatner",
+    /// "movies like Snatch", or 4+ word filter sentences with no ambiguous name) don't need
+    /// broad server-wide literal title, credit, studio, IPTV VOD, and Seerr searches to run
+    /// in parallel before showing the filtered answer.
+    public var skipsBroadLiteralSearch: Bool {
+        guard isRequest else { return false }
+        guard !mentions.contains(where: { $0.role == .unspecified && !$0.isExcluded }) else { return false }
+        if mentions.contains(where: {
+            !$0.isExcluded && ($0.role == .cast || $0.role == .director || $0.role == .writer || $0.role == .similar)
+        }) {
+            return true
+        }
+        guard literalTitles.count == 1 else { return false }
+        return titles.first.map { $0.split(whereSeparator: \.isWhitespace).count >= 4 } == true
+    }
+
     /// Limits the answer to what the viewer has, however it was asked.
     mutating func keepOwned() {
         filters.ownership = .owned

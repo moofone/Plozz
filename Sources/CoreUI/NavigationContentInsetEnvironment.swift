@@ -167,7 +167,24 @@ public final class PlozzPinnedSidebarInteraction {
 
     public private(set) var pageHoldsFocus = false
     @ObservationIgnored
-    public var pageBackHandler: (@MainActor (_ panelsOnly: Bool) -> Bool)?
+    private var pageBackOwner: UUID?
+    @ObservationIgnored
+    public var pageBackHandler: (@MainActor (_ panelsOnly: Bool) -> Bool)? {
+        didSet { pageBackOwner = nil }
+    }
+
+    @MainActor
+    public func setPageBackHandler(owner: UUID, _ handler: @escaping @MainActor (_ panelsOnly: Bool) -> Bool) {
+        pageBackHandler = handler
+        pageBackOwner = owner
+    }
+
+    @MainActor
+    public func clearPageBackHandler(owner: UUID) {
+        guard pageBackOwner == owner else { return }
+        pageBackHandler = nil
+        pageBackOwner = nil
+    }
 
     @MainActor
     public func setPageHoldsFocus(_ holds: Bool) {

@@ -93,7 +93,11 @@ public struct DiscoverBrowseView<RowContent: View, PageActions: View, ScrollHead
             if !Task.isCancelled, libraryRefresh == revision { libraryRefresh = nil }
         }
         .onChange(of: isActive) {
-            if !isActive { libraryRefresh = nil }
+            if !isActive {
+                libraryRefresh = nil
+                pendingLoad?.cancel()
+                pendingLoad = nil
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .identityIndexDidUpdate)) { _ in
             if isActive { libraryRefresh = UUID() }

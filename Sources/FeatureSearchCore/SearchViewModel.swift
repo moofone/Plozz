@@ -360,8 +360,27 @@ public final class SearchViewModel {
         async let filteredAnswer: FilteredMediaSearch.Answer? = answer(
             hasTVPhrase ? nil : phrase, refinement: refinement, scope: scope, delay: delay, isCurrent: isCurrent
         )
+        let skipBroadLiteral: Bool
+        if !hasTVPhrase, let phrase, phrase.skipsBroadLiteralSearch {
+            let hasIndexedExact: Bool
+            if let indexedTitles {
+                hasIndexedExact = (try? await indexedTitles.hasExactTitle(
+                    matching: LibrarySearchQuery(requested), accounts: accounts.map(\.account.id), scope: scope
+                )) == true
+            } else {
+                hasIndexedExact = false
+            }
+            skipBroadLiteral = !hasIndexedExact
+        } else {
+            skipBroadLiteral = false
+        }
         let outcomes: [TitleSearchOutcome]
-        if terms.count > 1 {
+        if skipBroadLiteral {
+            outcomes = [TitleSearchOutcome(
+                query: LibrarySearchQuery(requested), sections: [], library: [], discovery: [],
+                hasSourceFailures: false, discoveryFailed: false, libraryError: nil
+            )]
+        } else if terms.count > 1 {
             async let first = searchTitles(terms[0], context: context, onProgress: nil)
             async let second = searchTitles(terms[1], context: context, onProgress: nil)
             outcomes = await [first, second].compactMap { $0 }

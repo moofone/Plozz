@@ -243,7 +243,10 @@ struct NavigationRailView: View {
     }
 
     private func adoptFocus(_ target: RailFocusTarget) {
-        guard isFocusEnabled, isEnabled else { return }
+        guard isFocusEnabled, isEnabled else {
+            onFocusRequestFailed(focusRequestToken)
+            return
+        }
         isReleasingFocus = false
         focusRequestGeneration &+= 1
         pendingFocusTarget = target
@@ -262,7 +265,15 @@ struct NavigationRailView: View {
                 guard requestState.wrappedValue == request else { return }
                 requestState.wrappedValue = nil
                 targetState.wrappedValue = nil
-                if !didFocus { onFailed(shellRequest) }
+                if !didFocus {
+                    onFailed(shellRequest)
+                    return
+                }
+                Task { @MainActor in
+                    await Task.yield()
+                    guard focusRequestToken == shellRequest, pendingFocusRequest == nil, !hasFocus else { return }
+                    onFailed(shellRequest)
+                }
             }
         )
         .allowsHitTesting(false)

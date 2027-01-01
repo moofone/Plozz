@@ -103,4 +103,109 @@ struct SearchFocusRegion: UIViewRepresentable {
 
     func updateUIView(_ view: UIView, context: Context) { handoff.region = view }
 }
+
+/// Gives the SwiftUI result grid (used for custom focus styles like Highlight and Outline) the
+/// same keyboard-collapse behavior as ``SearchResultsGrid`` when moving down into the movies.
+struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
+    let filters: SearchFocusHandoff
+    let results: SearchFocusHandoff
+    let isBrowsingResults: Bool
+    let isHeaderFocused: Bool
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        updateUIViewController(controller, context: context)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.update(
+            filters: filters,
+            results: results,
+            isBrowsingResults: isBrowsingResults,
+            isHeaderFocused: isHeaderFocused
+        )
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.unbind()
+    }
+
+    final class Controller: UIViewController {
+        private weak var boundScrollView: UIScrollView?
+        private var scrollOwners: [UIViewController] = []
+        private var wasBrowsingResults = false
+        private var wasHeaderFocused = false
+
+        func update(
+            filters: SearchFocusHandoff,
+            results: SearchFocusHandoff,
+            isBrowsingResults: Bool,
+            isHeaderFocused: Bool
+        ) {
+            let scrollView = results.scrollView ?? filters.scrollView
+            if let scrollView {
+                bind(scrollView)
+            }
+            if isBrowsingResults, !wasBrowsingResults {
+                collapseKeyboard()
+            } else if isHeaderFocused, !wasHeaderFocused {
+                revealKeyboard()
+            }
+            wasBrowsingResults = isBrowsingResults
+            wasHeaderFocused = isHeaderFocused
+        }
+
+        private func bind(_ scrollView: UIScrollView) {
+            if boundScrollView !== scrollView {
+                unbind()
+                boundScrollView = scrollView
+            }
+            var owner: UIViewController? = self
+            while let current = owner, !(current is UINavigationController), !(current is UITabBarController),
+                  !(current is UISearchContainerViewController) {
+                if current.contentScrollView(for: .top) !== scrollView {
+                    current.setContentScrollView(scrollView, for: .top)
+                }
+                if !scrollOwners.contains(current) { scrollOwners.append(current) }
+                owner = current.parent
+            }
+        }
+
+        private func collapseKeyboard() {
+            guard let scrollView = boundScrollView, scrollView.window != nil else { return }
+            let targetY = max(-scrollView.adjustedContentInset.top, 0)
+            let room = max(0, ceil(scrollView.bounds.height + targetY - scrollView.contentSize.height))
+            if scrollView.contentInset.bottom < room {
+                scrollView.contentInset.bottom = room
+            }
+            guard abs(scrollView.contentOffset.y - targetY) > 1 else { return }
+            let animated = !UIAccessibility.isReduceMotionEnabled
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: animated)
+        }
+
+        private func revealKeyboard() {
+            guard let scrollView = boundScrollView, scrollView.window != nil else { return }
+            let targetY = -scrollView.adjustedContentInset.top
+            guard abs(scrollView.contentOffset.y - targetY) > 1 else { return }
+            let animated = !UIAccessibility.isReduceMotionEnabled
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: animated)
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            unbind()
+        }
+
+        func unbind() {
+            if let scrollView = boundScrollView {
+                for owner in scrollOwners where owner.contentScrollView(for: .top) === scrollView {
+                    owner.setContentScrollView(nil, for: .top)
+                }
+            }
+            scrollOwners.removeAll()
+            boundScrollView = nil
+        }
+    }
+}
 #endif

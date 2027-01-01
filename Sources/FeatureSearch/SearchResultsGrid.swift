@@ -838,6 +838,7 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
 
     /// Focus doesn't scroll to what already shows in full, so this does.
     private func rest() {
+        if rows.isEmpty && collection.numberOfSections > 0 { updateRows() }
         guard let offset = restingOffset else { return }
         let isMoving = collection.isScrollAnimating || collection.isDragging || collection.isDecelerating
         let end = isMoving ? scrollTarget : nil

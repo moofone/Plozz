@@ -124,6 +124,32 @@ final class DiscoverRuntimeTests: XCTestCase {
         }
     }
 
+    func testWarmIndexedAccountSkipsCatalogCandidateSearchesInResolveLibrarySources() async throws {
+        let session = UserSession(server: .init(id: "server", name: "Library", baseURL: URL(string: "https://library.test")!, provider: .jellyfin),
+                                  userID: "viewer", userName: "Viewer", deviceID: "fixture", accessToken: "fixture")
+        let http = CatalogHTTP(kind: .jellyfin)
+        let account = ResolvedAccount(account: .init(id: "active", from: session),
+                                      provider: JellyfinProvider(session: session, http: http))
+        let titles = ["Owned", "Unowned 1", "Unowned 2"].enumerated().map { index, title in
+            MediaItem(id: "public:\(index)", title: title, kind: .movie, providerIDs: ["Tmdb": "\(index + 1)"],
+                      availability: .unknown, locallyValidatedPlayableSource: false)
+        }
+        let resolved = await DiscoverRuntime.resolveLibrarySources(
+            titles,
+            accounts: [account],
+            identitySources: {
+                $0.providerID(.tmdb) == "1" ? [.init(accountID: "active", itemID: "owned", libraryID: "movies")] : []
+            },
+            indexedAccountIDs: { ["active"] },
+            visibility: .init(disabledKeys: ["active:hidden"]),
+            isCurrent: { true }
+        )
+        XCTAssertEqual(resolved.map(TitleClassifier.isNotOwnedForBadge), [false, true, true])
+        XCTAssertEqual(resolved.first?.id, "owned")
+        let searches = await http.searchCount
+        XCTAssertEqual(searches, 0, "A warm indexed account must not fire per-title searchTerm candidate queries for unowned items")
+    }
+
     func testComparedTitleIsTheOwnedCopyFilledFromOneTMDbRequest() async throws {
         let session = UserSession(server: .init(id: "server", name: "Library", baseURL: URL(string: "https://library.test")!, provider: .jellyfin),
                                   userID: "viewer", userName: "Viewer", deviceID: "fixture", accessToken: "fixture")

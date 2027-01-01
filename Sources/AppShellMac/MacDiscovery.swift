@@ -110,6 +110,7 @@ final class MacDiscovery {
         return DiscoverRuntime.makeModel(
             namespace: root.viewer.namespace, accounts: root.customRowAccounts,
             identitySources: root.trackers?.identityIndex.identitySourcesProvider ?? { @Sendable _ in [] },
+            indexedAccountIDs: root.trackers?.identityIndex.indexedAccountIDsProvider ?? { @Sendable in [] },
             visibility: root.home.visibility, seer: seer, language: language, defaults: root.viewer.defaults,
             pendingWatchMutations: { [weak trackers = root.trackers] in await trackers?.discoveryMutations() ?? [] },
             isCurrent: { [weak self] in self?.permits(scope) == true }
@@ -121,6 +122,7 @@ final class MacDiscovery {
         return await DiscoverRuntime.resolveLibrarySources(
             items, accounts: root.customRowAccounts,
             identitySources: root.trackers?.identityIndex.identitySourcesProvider ?? { @Sendable _ in [] },
+            indexedAccountIDs: root.trackers?.identityIndex.indexedAccountIDsProvider ?? { @Sendable in [] },
             visibility: root.home.visibility, isCurrent: { [weak self] in self?.permits(scope) == true }
         )
     }

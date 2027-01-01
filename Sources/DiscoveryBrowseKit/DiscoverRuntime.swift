@@ -12,6 +12,7 @@ public enum DiscoverRuntime {
         namespace: String?,
         accounts: [ResolvedAccount],
         identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
+        indexedAccountIDs: @escaping @Sendable () -> Set<String> = { [] },
         visibility: HomeLibraryVisibility,
         seer: SeerService,
         language: String,
@@ -26,6 +27,7 @@ public enum DiscoverRuntime {
         }
         let resolve: DiscoverBrowseModel.LibraryResolver = { items, lookup in
             await resolveLibrarySources(items, accounts: accounts, identitySources: identitySources,
+                                        indexedAccountIDs: indexedAccountIDs,
                                         visibility: visibility, lookup: lookup, isCurrent: current)
         }
         return DiscoverBrowseModel(
@@ -68,6 +70,7 @@ public enum DiscoverRuntime {
     public static func makeSearchCatalog(
         accounts: [ResolvedAccount],
         identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
+        indexedAccountIDs: @escaping @Sendable () -> Set<String> = { [] },
         visibility: HomeLibraryVisibility,
         includesDiscovery: Bool,
         language: String,
@@ -76,10 +79,13 @@ public enum DiscoverRuntime {
         http: MetadataDiscoveryHTTPClient = .init(),
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) -> MediaSearchCatalog {
+        let cachedTMDb = CachedSearchTMDbProvider(
+            includesDiscovery: includesDiscovery,
+            configurationLoader: configurationLoader,
+            http: http
+        )
         let tmdb: @Sendable () async -> TMDbDiscoveryProvider = {
-            guard includesDiscovery else { return TMDbDiscoveryProvider(access: .disabled) }
-            let access = await Task.detached(priority: .userInitiated) { configurationLoader().tmdb }.value
-            return TMDbDiscoveryProvider(access: access, http: http)
+            await cachedTMDb.provider()
         }
         let discover: @Sendable (MediaSearchFilters, MediaItemKind, MediaSearchDiscoveryPage.Cursor?) async throws -> MediaSearchDiscoveryPage = {
             try await tmdb().search($0, kind: $1, after: $2, language: language)
@@ -89,6 +95,7 @@ public enum DiscoverRuntime {
             discover: includesDiscovery ? discover : nil,
             matchLibrary: { items in
                 let resolved = await resolveLibrarySources(items, accounts: accounts, identitySources: identitySources,
+                                                           indexedAccountIDs: indexedAccountIDs,
                                                            visibility: visibility, isCurrent: isCurrent)
                 try Task.checkCancellation()
                 return resolved
@@ -107,6 +114,7 @@ public enum DiscoverRuntime {
                 else { return nil }
                 // Empty once cancelled or out of date.
                 return await resolveLibrarySources([item], accounts: accounts, identitySources: identitySources,
+                                                   indexedAccountIDs: indexedAccountIDs,
                                                    visibility: visibility, isCurrent: isCurrent).first
             },
             show: { reference, wanted in
@@ -124,6 +132,7 @@ public enum DiscoverRuntime {
     package nonisolated static func resolveLibrarySources(
         _ items: [MediaItem], accounts: [ResolvedAccount],
         identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
+        indexedAccountIDs: @escaping @Sendable () -> Set<String> = { [] },
         visibility: HomeLibraryVisibility, lookup: DiscoverBrowseModel.LibraryLookup = .catalog,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async -> [MediaItem] {
@@ -139,34 +148,46 @@ public enum DiscoverRuntime {
                 && MediaItemIdentity.hasStrongRetargetIdentity(items[$0])
         }
         guard !missing.isEmpty else { return result }
+        let warmAccounts = indexedAccountIDs()
+        let coldAccounts = accounts.filter {
+            !warmAccounts.contains($0.account.id) && $0.provider is any LibraryCatalogCandidateProviding
+        }
+        guard !coldAccounts.isEmpty else { return result }
         // Search suggestions are specific to this viewer and page, not evidence of
         // ownership for the shared identity index.
         let suggestions = IdentityIndex()
         let candidates = missing.map { items[$0] }
         let scope = LibraryMatchScope(accountIDs: accountIDs, disabledKeys: visibility.disabledKeys)
-        for account in accounts {
-            guard let provider = account.provider as? any LibraryCatalogCandidateProviding else { continue }
-            do {
+        await withTaskGroup(of: Void.self) { group in
+            for account in coldAccounts {
+                guard let provider = account.provider as? any LibraryCatalogCandidateProviding else { continue }
+                let disabled = scope.disabledLibraryIDs(for: account.account.id)
                 for kind in [MediaItemKind.movie, .series] {
                     let titles = candidates.filter { $0.kind == kind }
-                    for start in stride(from: 0, to: titles.count, by: 20) {
-                        guard !Task.isCancelled, await isCurrent() else { return [] }
-                        let batch = Array(titles[start..<min(start + 20, titles.count)])
-                        let records = try await provider.libraryCandidates(
-                            for: batch, kind: kind, excludingLibraries: scope.disabledLibraryIDs(for: account.account.id)
-                        )
-                        let eligible = records.filter { item in
-                            item.kind == kind && !item.id.isEmpty && item.locallyValidatedPlayableSource
-                                && (item.libraryID.map { visibility.isEnabled("\(account.account.id):\($0)") } ?? true)
+                    guard !titles.isEmpty else { continue }
+                    group.addTask {
+                        do {
+                            for start in stride(from: 0, to: titles.count, by: 20) {
+                                guard !Task.isCancelled, await isCurrent() else { return }
+                                let batch = Array(titles[start..<min(start + 20, titles.count)])
+                                let records = try await provider.libraryCandidates(
+                                    for: batch, kind: kind, excludingLibraries: disabled
+                                )
+                                let eligible = records.filter { item in
+                                    item.kind == kind && !item.id.isEmpty && item.locallyValidatedPlayableSource
+                                        && (item.libraryID.map { visibility.isEnabled("\(account.account.id):\($0)") } ?? true)
+                                }
+                                await suggestions.ingest(eligible, accountID: account.account.id)
+                            }
+                        } catch {
+                            guard !Task.isCancelled, await isCurrent() else { return }
+                            PlozzLog.app.error("Discover library candidate lookup failed; continuing with verified sources.")
                         }
-                        await suggestions.ingest(eligible, accountID: account.account.id)
                     }
                 }
-            } catch {
-                guard !Task.isCancelled, await isCurrent() else { return [] }
-                PlozzLog.app.error("Discover library candidate lookup failed; continuing with verified sources.")
             }
         }
+        guard !Task.isCancelled, await isCurrent() else { return [] }
         let snapshot = await suggestions.snapshot()
         let recovery = HeroLibraryResolver(accounts: accounts, identitySources: { item in
             snapshot.sourceRefs(for: item)
@@ -193,5 +214,40 @@ public enum DiscoverRuntime {
         } onCancel: {
             configuration.cancel()
         }
+    }
+}
+
+private actor CachedSearchTMDbProvider {
+    private let includesDiscovery: Bool
+    private let configurationLoader: @Sendable () -> MetadataProviderConfig
+    private let http: MetadataDiscoveryHTTPClient
+    private var cached: TMDbDiscoveryProvider?
+
+    init(
+        includesDiscovery: Bool,
+        configurationLoader: @escaping @Sendable () -> MetadataProviderConfig,
+        http: MetadataDiscoveryHTTPClient
+    ) {
+        self.includesDiscovery = includesDiscovery
+        self.configurationLoader = configurationLoader
+        self.http = http
+    }
+
+    func provider() async -> TMDbDiscoveryProvider {
+        guard includesDiscovery, !Task.isCancelled else {
+            return TMDbDiscoveryProvider(access: .disabled, http: http)
+        }
+        if let cached { return cached }
+        let loader = configurationLoader
+        let load = Task.detached(priority: .userInitiated) { loader().tmdb }
+        let access = await withTaskCancellationHandler {
+            await load.value
+        } onCancel: {
+            load.cancel()
+        }
+        guard !Task.isCancelled else { return TMDbDiscoveryProvider(access: .disabled, http: http) }
+        let resolved = TMDbDiscoveryProvider(access: access, http: http)
+        cached = resolved
+        return resolved
     }
 }

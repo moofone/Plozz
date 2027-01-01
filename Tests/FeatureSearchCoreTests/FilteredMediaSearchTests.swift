@@ -285,6 +285,44 @@ final class FilteredMediaSearchTests: XCTestCase {
         XCTAssertEqual(model.interpretation?.filters.people, [person])
     }
 
+    func testStructuredActorAndSimilarRequestsSkipBroadLiteralServerSearch() async {
+        let person = deNiro
+        let joker = joker
+        let literalSearches = Counter()
+        let seerrSearches = Counter()
+        let server = LibraryStub(owned: [libraryCopy("local-heat", heat)])
+        server.search = { _ in
+            literalSearches.add()
+            return []
+        }
+        let vm = SearchViewModel(
+            accounts: [server.account],
+            debounceMilliseconds: 0,
+            seerSearch: { _ in
+                seerrSearches.add()
+                return .init()
+            },
+            catalog: MediaSearchCatalog(
+                resolve: { mentions, filters in
+                    var filters = filters
+                    if mentions.contains(where: { $0.role == .cast }) { filters.people = [person] }
+                    return .init(filters: filters)
+                },
+                discover: { _, _, _ in .init(items: [joker], next: nil) },
+                matchLibrary: { $0 }
+            )
+        )
+        await search(vm, "movies starring robert de niro")
+        XCTAssertEqual(top(vm), ["Heat", "Joker"])
+        XCTAssertEqual(literalSearches.value, 0, "Structured actor requests must not run literal server title search")
+        XCTAssertEqual(seerrSearches.value, 0, "Structured actor requests must not run literal Seerr title search")
+
+        // Short ambiguous phrases like "scary movie" still run literal title search.
+        await search(vm, "scary movie")
+        XCTAssertGreaterThan(literalSearches.value, 0)
+        XCTAssertGreaterThan(seerrSearches.value, 0)
+    }
+
     func testAnUnknownNameNeverBecomesAnUnfilteredList() async {
         let server = LibraryStub(owned: [libraryCopy("local-heat", heat)])
         let model = model([server], discover: [joker]) { mentions, filters in

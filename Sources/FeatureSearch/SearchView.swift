@@ -35,6 +35,7 @@ public struct SearchView: View {
     /// The compared title, beside the results.
     @State private var comparedHasFocus = false
     @State private var toCompared = SearchFocusHandoff()
+    @State private var pageBackOwner = UUID()
     @State private var scene = SearchScene()
     /// The compared title is entered from the results, never on the way out of the keyboard.
     @State private var comparedIsReachable = false
@@ -207,7 +208,17 @@ public struct SearchView: View {
             _, hasFocus in pinnedSidebarInteraction?.setSearchResultsFocused(hasFocus)
         }
         #if os(tvOS)
-        .onExitCommand(perform: picker == nil && ask == nil ? nil : { if ask != nil { closeAsk() } else { closePicker() } })
+        .onChange(of: isActive, initial: true) { _, active in
+            guard let interaction = pinnedSidebarInteraction else { return }
+            if active {
+                interaction.setPageBackHandler(owner: pageBackOwner) { panelsOnly in
+                    handleSearchBack(panelsOnly: panelsOnly)
+                }
+            } else {
+                interaction.clearPageBackHandler(owner: pageBackOwner)
+            }
+        }
+        .onExitCommand(perform: searchExitCommandAction)
         .alert(
             requestFailure.map { Text($0.failureTitle ?? "Request Failed") } ?? Text("Request Failed"),
             isPresented: Binding(get: { requestFailure != nil }, set: { if !$0 { requestFailure = nil } }),
@@ -222,7 +233,12 @@ public struct SearchView: View {
             }
         }
         #endif
-        .onDisappear { pinnedSidebarInteraction?.setSearchResultsFocused(false) }
+        .onDisappear {
+            pinnedSidebarInteraction?.setSearchResultsFocused(false)
+            #if os(tvOS)
+            pinnedSidebarInteraction?.clearPageBackHandler(owner: pageBackOwner)
+            #endif
+        }
         .onReceive(NotificationCenter.default.publisher(for: .mediaItemDidMutate)) { note in
             if let mutation = MediaItemMutation.from(note) {
                 viewModel.applyWatchedState(mutation)
@@ -239,6 +255,43 @@ public struct SearchView: View {
         gridHasFocus
         #endif
     }
+
+    #if os(tvOS)
+    private var searchExitCommandAction: (() -> Void)? {
+        if ask != nil { return closeAsk }
+        if picker != nil { return closePicker }
+        if pinnedSidebarInteraction == nil, !showsBrowser, resultsHaveFocus {
+            return { _ = handleSearchBack(panelsOnly: false) }
+        }
+        return nil
+    }
+
+    /// Back from the filter bar, compared title, or results grid returns to the Search keyboard
+    /// first; only once focus is already at the Search field does Back bubble to the left menu.
+    private func handleSearchBack(panelsOnly: Bool) -> Bool {
+        if ask != nil {
+            closeAsk()
+            return true
+        }
+        if picker != nil {
+            closePicker()
+            return true
+        }
+        guard !panelsOnly, !showsBrowser, resultsHaveFocus else { return false }
+        if comparedHasFocus {
+            toFilters.scrollToTop()
+            setResultsAside()
+            return toCompared.returnFocusToKeyboard()
+        }
+        if gridHasFocus {
+            toResults.scrollToTop()
+            toFilters.scrollToTop()
+            return toResults.returnFocusToKeyboard() || toFilters.returnFocusToKeyboard()
+        }
+        toFilters.scrollToTop()
+        return toFilters.returnFocusToKeyboard()
+    }
+    #endif
 
     private var fieldText: Binding<String> {
         #if os(tvOS)
@@ -752,23 +805,35 @@ public struct SearchView: View {
             .onDisappear { gridHasFocus = false }
         } else {
             ScrollView {
-                VStack(
+                LazyVStack(
                     alignment: .leading,
-                    spacing: isCompared ? max(0, underRow - metrics.sectionTitleSpacing - (cardStyle == .framed ? metrics.cardInset : 0)) : spacing
+                    spacing: isCompared ? max(0, underRow - metrics.sectionTitleSpacing - (cardStyle == .framed ? metrics.cardInset : 0)) : spacing,
+                    pinnedViews: [.sectionHeaders]
                 ) {
-                    header
-                    if let section {
-                        SearchCards(
-                            section: section, columns: columns, captions: captions, style: style, spoilerSettings: spoilerSettings,
-                            onSelectPerson: onSelectPerson, musicCard: musicCard, onSelect: openResult,
-                            onFocusChange: { gridHasFocus = $0 }
-                        )
-                        .background { SearchFocusRegion(handoff: toResults) }
-                        .padding(.horizontal, PlozzTheme.Metrics.screenPadding - outset)
+                    Section {
+                        if let section {
+                            SearchCards(
+                                section: section, columns: columns, captions: captions, style: style, spoilerSettings: spoilerSettings,
+                                onSelectPerson: onSelectPerson, musicCard: musicCard, onSelect: openResult,
+                                onFocusChange: { gridHasFocus = $0 }
+                            )
+                            .background { SearchFocusRegion(handoff: toResults) }
+                            .padding(.horizontal, PlozzTheme.Metrics.screenPadding - outset)
+                        }
+                        footer
+                    } header: {
+                        header
                     }
-                    footer
                 }
                 .padding(.bottom, PlozzTheme.Metrics.screenVerticalPadding)
+            }
+            .background {
+                SearchSwiftUIScrollCollapseBridge(
+                    filters: toFilters,
+                    results: toResults,
+                    isBrowsingResults: gridHasFocus,
+                    isHeaderFocused: headerHasFocus
+                )
             }
             .scrollClipDisabled()
             .scrollsTopNavigation()

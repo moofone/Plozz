@@ -115,6 +115,10 @@ public final class IdentityIndexModel {
         identitySnapshotStore.revisionProvider()
     }
 
+    public var indexedAccountIDsProvider: @Sendable () -> Set<String> {
+        identitySnapshotStore.indexedAccountIDsProvider()
+    }
+
     @ObservationIgnored
     private var identityWarmKey: String?
 

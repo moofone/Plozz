@@ -254,6 +254,14 @@ private struct NavigationRailShellContent<Content: View>: View {
         .onChange(of: isOpeningNavigation) { _, opening in
             HeroFocusDiagnostics.emit("sidebar.shell opening=\(opening) expanded=\(railExpanded) waiting=\(destinationFocus.isWaiting)")
         }
+        .task(id: isOpeningNavigation ? focusRequestToken : 0) {
+            guard isOpeningNavigation else { return }
+            try? await LiveTVTimer.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, isOpeningNavigation, !railExpanded else { return }
+            HeroFocusDiagnostics.emit("sidebar.shell stale-open released token=\(focusRequestToken)")
+            isOpeningNavigation = false
+            railReturnToken &+= 1
+        }
         .onChange(of: destinationFocus.request) { _, request in
             if let request, request.destination != selection {
                 destinationFocus.cancel()

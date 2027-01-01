@@ -163,7 +163,9 @@ struct SearchTab: View {
                 seerRequestAvailability: searchesSeerr ? { @Sendable item in await access.searchAvailability(item) } : nil,
                 seerRequestSeasons: searchesSeerr ? { @Sendable item, seasons in await access.request(item, seasons: seasons) } : nil,
                 catalog: DiscoverRuntime.makeSearchCatalog(
-                    accounts: accounts, identitySources: identitySources, visibility: visibility,
+                    accounts: accounts, identitySources: identitySources,
+                    indexedAccountIDs: searchTitleIndex?.indexedAccountIDsProvider() ?? { [] },
+                    visibility: visibility,
                     includesDiscovery: allowed, language: locale.identifier,
                     pendingWatchMutations: pendingWatchMutations,
                     isCurrent: { isProfileAuthorized() && profilesModel?.activeProfileID == profileID && discoveryScope == scope }
@@ -177,6 +179,7 @@ struct SearchTab: View {
                }) { browsing in
                 DiscoverBrowseView(model: DiscoverRuntime.makeModel(
                     namespace: libraryPreferencesNamespace, accounts: accounts, identitySources: identitySources,
+                    indexedAccountIDs: searchTitleIndex?.indexedAccountIDsProvider() ?? { [] },
                     visibility: visibility, seer: seer, language: locale.identifier,
                     pendingWatchMutations: pendingWatchMutations, isCurrent: access.isCurrent
                 ), isActive: browsing, embeddedInSearch: true) { feed, items, loading, loadMore in
