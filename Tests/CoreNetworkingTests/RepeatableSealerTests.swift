@@ -23,7 +23,7 @@ final class RepeatableSealerTests: XCTestCase {
     }
 
     func testSessionsThatNeverReadTheCacheDoNotStoreResponses() {
-        for session in [URLSession.plozzDefault, .plozzInteractive] {
+        for session in [URLSession.plozzDefault, .plozzInteractive, .plozzPlaybackResolution] {
             XCTAssertEqual(session.configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
             XCTAssertNil(session.configuration.urlCache)
         }

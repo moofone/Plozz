@@ -88,6 +88,9 @@ final class LiveTVChannelHealthTests: XCTestCase {
         XCTAssertThrowsError(try store.save([]))
         XCTAssertThrowsError(try LiveTVChannelHealthStore(directory: directory, defaults: defaults).save([]), "Saving first must also check")
         XCTAssertEqual(defaults.data(forKey: key), original)
+        let unread = LiveTVChannelHealthStore(defaults: defaults)
+        XCTAssertThrowsError(try unread.save([]), "A save that never loaded still checks first.")
+        XCTAssertEqual(defaults.data(forKey: key), original)
     }
 
     func testFailedLoadStopsAPreviouslyReadableStoreFromOverwriting() throws {
