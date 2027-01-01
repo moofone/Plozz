@@ -452,8 +452,6 @@ targets:
         # from MAL_CLIENT_ID build setting (gitignored Config/Secrets.local.xcconfig).
         # Empty by default, which disables MAL sync.
         MALClientID: "$(MAL_CLIENT_ID)"
-        OMDBAPIKey: "$(OMDB_API_KEY)"
-        TMDBBearerToken: "$(TMDB_BEARER_TOKEN)"
         # Simkl client ID for watch tracking. Register at simkl.com/apps.
         # No client secret: Simkl's rules forbid embedding one in code that ships
         # to a device, and the PIN flow Plozz uses never needs it.

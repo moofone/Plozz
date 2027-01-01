@@ -336,6 +336,7 @@ public final class NativeTVLibraryCell: UICollectionViewCell, DetailTransitionFo
     }
 
     /// What a cell shows for an item, also used to fetch it ahead of the cell.
+    @MainActor
     private struct ArtworkRequest {
         let references: [ArtworkReference]
         let maxAspectRatio: CGFloat?

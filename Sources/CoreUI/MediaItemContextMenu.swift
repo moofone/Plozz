@@ -294,8 +294,7 @@ public struct MediaItemContextMenu: ViewModifier {
     @ViewBuilder
     private func resolvedMenu(content: Content) -> some View {
         let actions = hasDetails == false ? [] : availableActions()
-        let titleAction = hasDetails == false ? nil : titleActions?.action(for: item)
-        if !actions.isEmpty || titleAction != nil || hasDetails != nil || removeFromUpcoming != nil {
+        if !actions.isEmpty || hasDetails != nil || removeFromUpcoming != nil {
             #if os(tvOS)
             if nativeControl {
                 content
@@ -326,11 +325,7 @@ public struct MediaItemContextMenu: ViewModifier {
     private func menuItems(_ actions: [MediaItemAction]) -> some View {
         let setApart = actions.filter(\.isSetApartInMenu)
         let main = actions.filter { !$0.isSetApartInMenu }
-        let titleAction = hasDetails == false ? nil : titleActions?.action(for: item)
         menuButtons(for: main)
-        if let titleAction {
-            Button(action: titleAction.perform) { Label(titleAction.title, systemImage: titleAction.symbol) }
-        }
         // A movie's usual menu may offer this already.
         if hasDetails == true, navigator != nil, !actions.contains(.goToMovie) {
             let page: MediaItemAction = item.kind == .series ? .goToSeason : .goToMovie

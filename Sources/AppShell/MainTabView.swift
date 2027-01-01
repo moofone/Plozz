@@ -621,8 +621,8 @@ struct MainTabView: View {
 
     private func openDictatedSearch(_ id: UUID) {
         guard isLiveTVProfileAuthorized(),
-              let term = searchInbox?.take(id: id, for: activeProfile.id),
-              activeNavigationDestinations.contains(.search) else { return }
+              activeNavigationDestinations.contains(.search),
+              let term = searchInbox?.take(id: id, for: activeProfile.id) else { return }
         pendingSearchTerm = term
         pendingPersonRoute = nil
         pendingTitleRoute = nil

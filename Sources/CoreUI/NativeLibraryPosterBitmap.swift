@@ -1161,12 +1161,6 @@ enum NativeLibraryPosterBitmap {
             return plain
         }
 
-        var unmarked: Presentation {
-            var plain = self
-            plain.playback = nil
-            return plain
-        }
-
         var indicators: MediaCardPlaybackIndicators? {
             playback.map {
                 let indicators = MediaCardPlaybackIndicators(

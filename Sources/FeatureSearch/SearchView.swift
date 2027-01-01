@@ -957,7 +957,7 @@ public struct SearchView: View {
     private func focusFirstResultIfSpoken() async {
         guard let spoken = spokenQuery else { return }
         spokenQuery = nil
-        guard spoken == query, !gridHasFocus,
+        guard spoken == query,
               viewModel.state.value?.first?.items.isEmpty == false else { return }
         await moveFocus(with: toResults)
     }

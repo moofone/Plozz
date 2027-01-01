@@ -289,7 +289,7 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
     private func hosted(_ content: some View) -> AnyView {
         let source = environment
         return AnyView(content.transformEnvironment(\.self) { target in
-            target.copyHostedPresentation(from: source)
+            target.copyHostedPresentation(from: source, isEnabled: source.isEnabled)
             target.plozzReducePanelGlass = source.plozzReducePanelGlass
         })
     }

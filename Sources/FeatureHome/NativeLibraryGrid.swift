@@ -206,9 +206,6 @@ final class NativeLibraryGridController: UIViewController {
     private var bindings: [ObjectIdentifier: CellBinding] = [:]
     private var hidesScrollIndicator = false
     private var viewportReport: Task<Void, Never>?
-    private let navigationScrollID = UUID()
-    private weak var navigationScroll: TopNavigationScroll?
-    private let presses = PosterGridPresses()
     private var traversalRecorder: LibraryTraversalRecorder? =
         ProcessInfo.processInfo.environment["PLOZZ_LIBRARY_TRAVERSAL_RECORDING"] == "1" ? .init() : nil
 
@@ -335,8 +332,7 @@ final class NativeLibraryGridController: UIViewController {
             guard !Task.isCancelled, let self else { return }
             self.viewportReport = nil
             guard self.generation == generation, self.viewIfLoaded?.window != nil,
-                  let first = Self.firstVisibleIndex(of: self.total, in: self.layout, showing: self.collection.bounds)
-            else { return }
+                  let first = self.collection.visibleRange?.lowerBound else { return }
             self.model?.reportViewport(firstIndex: first, generation: generation)
         }
     }
@@ -369,7 +365,7 @@ final class NativeLibraryGridController: UIViewController {
         let path = IndexPath(item: index, section: 0)
         if !focusesItem, let start = Self.jumpStart(
             from: collection.contentOffset.y, screen: collection.bounds.height,
-            to: (layout.layoutAttributesForItem(at: path)?.frame.minY).map { $0 - collection.adjustedContentInset.top }
+            to: (collection.layoutAttributesForItem(at: path)?.frame.minY).map { $0 - collection.adjustedContentInset.top }
         ) {
             collection.contentOffset.y = start
         }
@@ -439,9 +435,6 @@ final class NativeLibraryGridController: UIViewController {
 
     func stopObserving() {
         collection.stop()
-        presses.left()
-        navigationScroll?.unregister(source: navigationScrollID)
-        navigationScroll = nil
         viewportReport?.cancel()
         viewportReport = nil
         for binding in bindings.values {
@@ -478,12 +471,6 @@ final class NativeLibraryGridController: UIViewController {
             loaded: next.flatMap { model?.item(at: $0) } != nil,
             uptime: ProcessInfo.processInfo.systemUptime
         )
-        if let path = context.nextFocusedIndexPath {
-            lastFocusedIndex = path
-            presses.moved(in: collection)
-        } else {
-            presses.left()
-        }
     }
 
     var traversalSnapshot: LibraryTraversalSnapshot? {
