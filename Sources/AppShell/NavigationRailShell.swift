@@ -149,7 +149,7 @@ private struct NavigationRailShellContent<Content: View>: View {
                         PinnedSidebarPageButton(
                             parent: NavigationRailView.homeTitle,
                             title: NavigationRailView.searchTitle,
-                            isNavigationExpanded: railExpanded || isOpeningNavigation,
+                            isNavigationExpanded: railExpanded || isOpeningNavigation || pinnedSidebarInteraction.searchGridHasFocus,
                             isFocusEnabled: presentation.isPageButtonEnabled(
                                 hasEnteredContent: hasEnteredSearchContent
                             ) && !chrome.transitionSuppressesFocus,
@@ -239,6 +239,7 @@ private struct NavigationRailShellContent<Content: View>: View {
                 isOpeningNavigation = false
                 hasEnteredSearchContent = false
                 pinnedSidebarInteraction.setSearchResultsFocused(false)
+                pinnedSidebarInteraction.setSearchGridFocused(false)
             }
         }
         .onChange(of: railExpanded, initial: true) { _, expanded in

@@ -36,6 +36,7 @@ public struct SearchView: View {
     @State private var comparedHasFocus = false
     @State private var toCompared = SearchFocusHandoff()
     @State private var pageBackOwner = UUID()
+    @State private var headerKeepsSearchCollapsed = false
     @State private var scene = SearchScene()
     /// The compared title is entered from the results, never on the way out of the keyboard.
     @State private var comparedIsReachable = false
@@ -207,6 +208,15 @@ public struct SearchView: View {
         .onChange(of: (isActive && (showsBrowser ? browseHasFocus : resultsHaveFocus)), initial: true) {
             _, hasFocus in pinnedSidebarInteraction?.setSearchResultsFocused(hasFocus)
         }
+        .onChange(of: (isActive && !showsBrowser && (gridHasFocus || (headerHasFocus && headerKeepsSearchCollapsed))), initial: true) {
+            _, browsing in pinnedSidebarInteraction?.setSearchGridFocused(browsing)
+        }
+        .onChange(of: gridHasFocus) { _, focused in
+            if focused { headerKeepsSearchCollapsed = true }
+        }
+        .onChange(of: resultsHaveFocus) { _, focused in
+            if !focused { headerKeepsSearchCollapsed = false }
+        }
         #if os(tvOS)
         .onChange(of: isActive, initial: true) { _, active in
             guard let interaction = pinnedSidebarInteraction else { return }
@@ -235,6 +245,7 @@ public struct SearchView: View {
         #endif
         .onDisappear {
             pinnedSidebarInteraction?.setSearchResultsFocused(false)
+            pinnedSidebarInteraction?.setSearchGridFocused(false)
             #if os(tvOS)
             pinnedSidebarInteraction?.clearPageBackHandler(owner: pageBackOwner)
             #endif
@@ -266,8 +277,10 @@ public struct SearchView: View {
         return nil
     }
 
-    /// Back from the filter bar, compared title, or results grid returns to the Search keyboard
-    /// first; only once focus is already at the Search field does Back bubble to the left menu.
+    /// Three-step Back flow on Search:
+    /// 1. In movies/results: jumps to the top-left filter while keeping the search input collapsed.
+    /// 2. On the filter bar (or compared title): opens and focuses the top search keyboard.
+    /// 3. On the top search keyboard: returns `false` so the shell opens the left menu.
     private func handleSearchBack(panelsOnly: Bool) -> Bool {
         if ask != nil {
             closeAsk()
@@ -278,6 +291,14 @@ public struct SearchView: View {
             return true
         }
         guard !panelsOnly, !showsBrowser, resultsHaveFocus else { return false }
+        if gridHasFocus, let topLeft = topLeftHeaderFocus {
+            headerKeepsSearchCollapsed = true
+            toFilters.prepareCollapsedFilterFocus?()
+            focusHeader(topLeft)
+            return true
+        }
+        headerKeepsSearchCollapsed = false
+        toFilters.revealSearchHeader?()
         if comparedHasFocus {
             toFilters.scrollToTop()
             setResultsAside()
@@ -290,6 +311,24 @@ public struct SearchView: View {
         }
         toFilters.scrollToTop()
         return toFilters.returnFocusToKeyboard()
+    }
+
+    private var topLeftHeaderFocus: SearchFocusTarget? {
+        if viewModel.missingSeasons != nil { return .filter(.missingFilter) }
+        if viewModel.episodes != nil || viewModel.describedEpisodes != nil { return .filter(.season) }
+        if let understood = viewModel.interpretation {
+            if viewModel.assistant != nil { return .filter(.ask) }
+            if let first = understood.buttons(includesOutsideTitles: viewModel.includesOutsideTitles).first {
+                return .filter(.part(first))
+            }
+            return .filter(.add)
+        }
+        let scopes = SearchSection.scopes(in: viewModel.state.value ?? [])
+        if scopes.count > 1, let first = scopes.first {
+            return .scope(first)
+        }
+        if viewModel.assistant != nil { return .filter(.ask) }
+        return nil
     }
     #endif
 
@@ -874,11 +913,15 @@ public struct SearchView: View {
     }
 
     private func focusFilter(_ filter: SearchFilterFocus) {
+        focusHeader(.filter(filter))
+    }
+
+    private func focusHeader(_ target: SearchFocusTarget) {
         Task {
             await moveFocus(with: toFilters)
             // Arriving in the title row enables its other buttons, which takes an update.
             try? await Task.sleep(for: .milliseconds(50))
-            filterRequest = SearchFocusRequest(serial: (filterRequest?.serial ?? 0) + 1, filter: filter)
+            filterRequest = SearchFocusRequest(serial: (filterRequest?.serial ?? 0) + 1, target: target)
         }
     }
 
@@ -1079,10 +1122,15 @@ public struct SearchView: View {
 }
 
 #if os(tvOS)
-/// A filter for the header to focus. A new number asks again for the same one.
+/// A filter or scope pill for the header to focus. A new number asks again for the same one.
+private enum SearchFocusTarget: Equatable {
+    case filter(SearchFilterFocus)
+    case scope(SearchSection.Kind)
+}
+
 private struct SearchFocusRequest: Equatable {
     let serial: Int
-    let filter: SearchFilterFocus
+    let target: SearchFocusTarget
 }
 
 /// Owns the header's focus state, which has to live in the view tree that hosts the header.
@@ -1096,7 +1144,15 @@ private struct SearchHeaderFocus<Content: View>: View {
     var body: some View {
         content($filter, $scope)
             .onChange(of: request) { _, request in
-                if let request { filter = request.filter }
+                guard let request else { return }
+                switch request.target {
+                case let .filter(target):
+                    scope = nil
+                    filter = target
+                case let .scope(target):
+                    filter = nil
+                    scope = target
+                }
             }
             .onChange(of: filter != nil || scope != nil, initial: true) { _, hasFocus in onFocusPresence(hasFocus) }
             .onDisappear { onFocusPresence(false) }

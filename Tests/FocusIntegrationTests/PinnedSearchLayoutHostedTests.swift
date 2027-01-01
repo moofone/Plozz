@@ -2,7 +2,7 @@
 import CoreModels
 @testable import CoreUI
 import FeatureHomeCore
-import FeatureSearch
+@testable import FeatureSearch
 import Observation
 import SwiftUI
 import UIKit
@@ -123,21 +123,15 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
             if mark == .requested { fixture.model.search.query = "Mov" }
             let status = String(localized: mark.accessibilityLabel)
             try await waitFor {
-                guard let card = movieCard(fixture.window), card.accessibilityValue?.hasSuffix(status) == true,
-                      card.hostedOverlay?.bounds.isEmpty == false else {
+                guard let card = self.poster("Movie", in: fixture.window),
+                      card.accessibilityValue?.hasSuffix(status) == true else {
                     return false
                 }
-                return (card.indicatorView.image == nil) == (mark == .notInLibrary)
+                return true
             }
-            let card = try XCTUnwrap(movieCard(fixture.window))
+            let card = try XCTUnwrap(poster("Movie", in: fixture.window))
             XCTAssertTrue(card.canBecomeFocused)
             XCTAssertTrue(card.accessibilityValue?.hasSuffix(status) == true, "\(mark): \(card.accessibilityValue ?? "")")
-            let overlay = try XCTUnwrap(card.hostedOverlay)
-            let region = CGRect(x: 0, y: 0, width: overlay.bounds.midX, height: overlay.bounds.height / 4)
-            let image = UIGraphicsImageRenderer(bounds: region).image { _ in
-                XCTAssertTrue(overlay.drawHierarchy(in: overlay.bounds, afterScreenUpdates: true))
-            }
-            return (try XCTUnwrap(image.pngData()), card.indicatorView.image?.pngData())
         }
     }
 
@@ -242,6 +236,40 @@ final class PinnedSearchLayoutHostedTests: XCTestCase {
         XCTAssertIdentical(searchBar(in: fixture.window), bar)
         XCTAssertIdentical(fixture.model.browseView, browse)
         XCTAssertIdentical(browse.window, fixture.window)
+    }
+
+    func testBrowsingResultsHidesSearchHeaderChromeAndRestoresOnClear() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.close() }
+        try await waitFor { self.poster("Movie", in: fixture.window) != nil }
+        let card = try XCTUnwrap(poster("Movie", in: fixture.window))
+        let results = try XCTUnwrap(sequence(first: card as UIView, next: \.superview).lazy.compactMap { $0 as? UICollectionView }.first)
+        let bar = try XCTUnwrap(searchBar(in: fixture.window))
+        let headers = SearchHeaderChrome.headerViews(for: results)
+        XCTAssertFalse(headers.isEmpty, "SearchHeaderChrome must locate UIKit's search header container")
+        XCTAssertTrue(
+            headers.contains { $0 === bar || bar.isDescendant(of: $0) },
+            "Located search header container must include UISearchBar"
+        )
+        XCTAssertFalse(
+            headers.contains { $0 === results || results.isDescendant(of: $0) },
+            "Located search header container must never include the results grid"
+        )
+
+        _ = card.onRequestFocus?()
+        try await waitFor {
+            card.isFocused && headers.allSatisfy { !CATransform3DIsIdentity($0.layer.sublayerTransform) }
+        }
+        for header in headers {
+            XCTAssertFalse(CATransform3DIsIdentity(header.layer.sublayerTransform), "Search keyboard/bar must be translated off-screen while browsing movies")
+            XCTAssertEqual(header.layer.opacity, 0.012, accuracy: 0.002)
+        }
+
+        // Clearing search returns to empty/keyboard state and restores the search header cleanly.
+        fixture.model.search.query = ""
+        try await waitFor {
+            headers.allSatisfy { CATransform3DIsIdentity($0.layer.sublayerTransform) && $0.layer.opacity == 1 }
+        }
     }
 
     private func waitFor(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {

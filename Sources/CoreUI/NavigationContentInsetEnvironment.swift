@@ -148,6 +148,7 @@ private struct PlozzPinnedSidebarInteractionKey: EnvironmentKey {
 public final class PlozzPinnedSidebarInteraction {
     public private(set) var heroHasFocus = false
     public private(set) var searchResultsHaveFocus = false
+    public private(set) var searchGridHasFocus = false
     public private(set) var openRequest = 0
     public private(set) var railIsExpanded = false
 
@@ -163,6 +164,12 @@ public final class PlozzPinnedSidebarInteraction {
     public func setSearchResultsFocused(_ focused: Bool) {
         guard searchResultsHaveFocus != focused else { return }
         searchResultsHaveFocus = focused
+    }
+
+    @MainActor
+    public func setSearchGridFocused(_ focused: Bool) {
+        guard searchGridHasFocus != focused else { return }
+        searchGridHasFocus = focused
     }
 
     public private(set) var pageHoldsFocus = false

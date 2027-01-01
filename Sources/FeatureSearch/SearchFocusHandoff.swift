@@ -9,6 +9,10 @@ final class SearchFocusHandoff {
     fileprivate(set) weak var region: UIView?
     /// Views that can't take focus while it moves, so it can't settle on them.
     var aside: () -> [UIView] = { [] }
+    /// Scrolls back to row 0 (keeping the keyboard collapsed) and re-enables the pinned filter row.
+    var prepareCollapsedFilterFocus: (() -> Void)?
+    /// Restores the collapsed search header and scrolls back to the top search input.
+    var revealSearchHeader: (() -> Void)?
 
     func mark(_ region: UIView) { self.region = region }
 
@@ -137,6 +141,7 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
         private var fadedSearchHeaders: [UIView] = []
         private var wasBrowsingResults = false
         private var wasHeaderFocused = false
+        private var keepsCollapsedOnHeader = false
 
         func update(
             filters: SearchFocusHandoff,
@@ -148,12 +153,22 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
             if let scrollView {
                 bind(scrollView)
             }
+            filters.prepareCollapsedFilterFocus = { [weak self] in
+                self?.keepsCollapsedOnHeader = true
+                self?.collapseKeyboard()
+            }
+            filters.revealSearchHeader = { [weak self] in
+                self?.keepsCollapsedOnHeader = false
+                self?.revealKeyboard()
+            }
             if isBrowsingResults, !wasBrowsingResults {
+                keepsCollapsedOnHeader = true
                 collapseKeyboard()
-            } else if isHeaderFocused, !wasHeaderFocused {
+            } else if !isBrowsingResults, !isHeaderFocused, (wasBrowsingResults || wasHeaderFocused) {
+                keepsCollapsedOnHeader = false
                 revealKeyboard()
-            } else if !isBrowsingResults, wasBrowsingResults {
-                setSearchHeaderAlpha(1)
+            } else if isHeaderFocused, !wasHeaderFocused, !keepsCollapsedOnHeader {
+                revealKeyboard()
             }
             wasBrowsingResults = isBrowsingResults
             wasHeaderFocused = isHeaderFocused
@@ -182,14 +197,14 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
             if scrollView.contentInset.bottom < room {
                 scrollView.contentInset.bottom = room
             }
-            setSearchHeaderAlpha(0)
+            setSearchHeaderHidden(true)
             guard abs(scrollView.contentOffset.y - targetY) > 1 else { return }
             let animated = !UIAccessibility.isReduceMotionEnabled
             scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: animated)
         }
 
         private func revealKeyboard() {
-            setSearchHeaderAlpha(1)
+            setSearchHeaderHidden(false)
             guard let scrollView = boundScrollView, scrollView.window != nil else { return }
             let targetY = -scrollView.adjustedContentInset.top
             guard abs(scrollView.contentOffset.y - targetY) > 1 else { return }
@@ -197,29 +212,10 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
             scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: animated)
         }
 
-        private func setSearchHeaderAlpha(_ alpha: CGFloat) {
-            var vc: UIViewController? = self
-            while let current = vc {
-                if let container = current as? UISearchContainerViewController,
-                   let root = container.searchController.view {
-                    fadedSearchHeaders = root.subviews.filter { subview in
-                        subview !== view && !view.isDescendant(of: subview)
-                    }
-                    break
-                }
-                vc = current.parent
-            }
-            let animated = !UIAccessibility.isReduceMotionEnabled
-            let apply = {
-                for header in self.fadedSearchHeaders where abs(header.alpha - alpha) > 0.005 {
-                    header.alpha = alpha
-                }
-            }
-            if animated {
-                UIView.animate(withDuration: 0.18, animations: apply)
-            } else {
-                apply()
-            }
+        private func setSearchHeaderHidden(_ hidden: Bool) {
+            let headers = SearchHeaderChrome.headerViews(for: view)
+            if !headers.isEmpty { fadedSearchHeaders = headers }
+            SearchHeaderChrome.setHidden(hidden, on: fadedSearchHeaders)
         }
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -228,9 +224,7 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
         }
 
         func unbind() {
-            for header in fadedSearchHeaders where header.alpha != 1 {
-                header.alpha = 1
-            }
+            SearchHeaderChrome.setHidden(false, on: fadedSearchHeaders)
             fadedSearchHeaders.removeAll()
             if let scrollView = boundScrollView {
                 for owner in scrollOwners where owner.contentScrollView(for: .top) === scrollView {
@@ -240,6 +234,54 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
             scrollOwners.removeAll()
             boundScrollView = nil
         }
+    }
+}
+
+/// Locates UIKit's search bar + keyboard + divider header branch inside a `.searchable` screen
+/// without touching the results view hierarchy or using private UIKit APIs.
+@MainActor
+enum SearchHeaderChrome {
+    /// Faintest layer opacity that UIKit's focus engine still considers reachable on tvOS.
+    private static let focusableHiddenOpacity: Float = 0.012
+
+    static func headerViews(for resultsView: UIView) -> [UIView] {
+        guard let window = resultsView.window,
+              let bar = findSearchBar(in: window) else { return [] }
+        // Walk up from `bar` until we find the lowest common ancestor of `bar` and `resultsView`.
+        // Every child of that ancestor not containing `resultsView` is part of UIKit's search
+        // header (search bar, keyboard, and divider).
+        var candidate: UIView = bar
+        while let parent = candidate.superview, parent !== window {
+            if resultsView.isDescendant(of: parent) {
+                return parent.subviews.filter { $0 !== resultsView && !resultsView.isDescendant(of: $0) }
+            }
+            candidate = parent
+        }
+        return [bar]
+    }
+
+    /// Visually hides the search bar + keyboard + divider off-screen while keeping them reachable
+    /// when pressing Up from the filter row.
+    static func setHidden(_ hidden: Bool, on headers: [UIView]) {
+        let opacity: Float = hidden ? focusableHiddenOpacity : 1
+        let transform = hidden ? CATransform3DMakeTranslation(0, -20_000, 0) : CATransform3DIdentity
+        for header in headers {
+            if header.alpha != 1 { header.alpha = 1 }
+            if abs(header.layer.opacity - opacity) > 0.001 {
+                header.layer.opacity = opacity
+            }
+            if CATransform3DIsIdentity(header.layer.sublayerTransform) == hidden {
+                header.layer.sublayerTransform = transform
+            }
+        }
+    }
+
+    private static func findSearchBar(in root: UIView) -> UISearchBar? {
+        if let bar = root as? UISearchBar { return bar }
+        for subview in root.subviews {
+            if let found = findSearchBar(in: subview) { return found }
+        }
+        return nil
     }
 }
 #endif

@@ -144,6 +144,9 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
     private var pendingNavigation: MediaItem?
     private var scrollOwners: [UIViewController] = []
     private var fadedSearchHeaders: [UIView] = []
+    /// Stays true after entering the results grid (and when Back jumps from movies to the top-left
+    /// filter) until focus returns Up or Back to the top search input.
+    private var keepsHeaderCollapsed = false
     private let navigationScrollID = UUID()
     private weak var navigationScroll: TopNavigationScroll?
 
@@ -212,6 +215,12 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
         headerHost.rootView = hosted(measured(grid.header) { [weak self] in self?.setHeaderHeight($0) })
         footerHost.rootView = hosted(measured(grid.footer ?? AnyView(EmptyView())) { [weak self] in self?.setFooterHeight($0) })
         grid.filters.aside = { [weak self] in self?.collection.visibleCells ?? [] }
+        grid.filters.prepareCollapsedFilterFocus = { [weak self] in
+            self?.prepareCollapsedFilterFocus()
+        }
+        grid.filters.revealSearchHeader = { [weak self] in
+            self?.revealSearchHeader()
+        }
         grid.results.aside = { [headerPin] in [headerPin] }
         grid.results.mark(region)
         apply()
@@ -649,19 +658,35 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
         super.didUpdateFocus(in: context, with: coordinator)
         let tile = context.nextFocusedItem.flatMap(cell(holding:))
             .flatMap(collection.indexPath(for:)).flatMap(dataSource.itemIdentifier(for:))
+        let inHeader = tile == nil && context.nextFocusedItem.map {
+            !($0 is UICollectionViewCell) && (headerHost.view as any UIFocusEnvironment).contains($0)
+        } == true
         if let tile {
             lastFocused = tile
+            keepsHeaderCollapsed = true
             presses.moved(in: collection)
         } else {
             presses.left()
+            if !inHeader, context.nextFocusedItem != nil {
+                keepsHeaderCollapsed = false
+                restoreSearchHeaderVisibility()
+                let top = -collection.adjustedContentInset.top
+                if abs(collection.contentOffset.y - top) > 0.5 {
+                    let animated = !UIAccessibility.isReduceMotionEnabled
+                    scrollTarget = animated ? top : nil
+                    collection.setContentOffset(CGPoint(x: collection.contentOffset.x, y: top), animated: animated)
+                }
+            }
         }
         if context.nextFocusedItem != nil {
             // After the focus update, whose own scroll this replaces.
             Task { @MainActor [weak self] in self?.rest() }
         }
         let focused = tile != nil
-        guard focused != resultsHaveFocus else { return }
+        let focusChanged = focused != resultsHaveFocus
         resultsHaveFocus = focused
+        updateSearchHeaderVisibility(offset: collection.contentOffset.y, browsing: browsingOffset)
+        guard focusChanged else { return }
         order.update(list.titleIDs, isFocused: focused)
         // Outside the focus update: the owner's state change comes back as `update`.
         Task { @MainActor [weak self] in
@@ -821,13 +846,30 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
         guard let window = view.window, let focused = UIFocusSystem.focusSystem(for: window)?.focusedItem else { return nil }
         if !(focused is UICollectionViewCell), (headerHost.view as any UIFocusEnvironment).contains(focused) {
             show(from: 0)
-            return -collection.adjustedContentInset.top
+            return keepsHeaderCollapsed ? browsingOffset : -collection.adjustedContentInset.top
         }
         guard let cell = self.cell(holding: focused),
               let path = collection.indexPath(for: cell),
               let row = rows.firstIndex(where: { $0.section == path.section && $0.items.contains(path.item) }) else { return nil }
         show(from: firstRow(showing: row, from: firstShownRow))
         return offset(ofRow: firstShownRow)
+    }
+
+    private func prepareCollapsedFilterFocus() {
+        keepsHeaderCollapsed = true
+        show(from: 0)
+        let target = browsingOffset
+        let animated = !UIAccessibility.isReduceMotionEnabled
+        scrollTarget = animated ? target : nil
+        if abs(collection.contentOffset.y - target) > 0.5 {
+            collection.setContentOffset(CGPoint(x: collection.contentOffset.x, y: target), animated: animated)
+        }
+        updateSearchHeaderVisibility(offset: target, browsing: target)
+    }
+
+    private func revealSearchHeader() {
+        keepsHeaderCollapsed = false
+        restoreSearchHeaderVisibility()
     }
 
     /// Never above the top, where a page without a keyboard already starts. Under a breadcrumb the
@@ -853,10 +895,9 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
 
     /// Above the header while browsing. Two rows then fit at the default density.
     private static let browsingMargin: CGFloat = 12
-    /// The lowest the header starts on the screen while browsing, just under the breadcrumb. The
-    /// search page cuts off what is above `NavigationRailSearchRootInset`'s edge, so its buttons
-    /// have to stay below that.
-    private static let browsingTop: CGFloat = 115
+    /// The lowest the header starts on the screen while browsing, leaving 20 pt clearance below
+    /// `NavigationRailSearchRootInset`'s 62 pt clip edge so focused filter pills never clip.
+    private static let browsingTop: CGFloat = 82
 
     /// A row of results with the section title above it, in content coordinates.
     private struct Row {
@@ -936,43 +977,17 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
     }
 
     /// Under the pinned sidebar's top inset, UIKit's search keyboard still peeks into the top of
-    /// the screen at `browsingOffset`. Fade the non-results header views of `UISearchController`
-    /// cleanly away as the grid scrolls to browse mode, and restore them as focus returns up.
+    /// the screen at `browsingOffset`. Hide the search bar + keyboard branch visually via layer
+    /// transform while keeping it focus-reachable when pressing Up from the filter row.
     private func updateSearchHeaderVisibility(offset: CGFloat, browsing: CGFloat) {
-        let restTop = -collection.adjustedContentInset.top
-        let travel = browsing - restTop
-        let alpha: CGFloat
-        if travel > 1 {
-            let progress = max(0, min(1, (offset - restTop) / travel))
-            alpha = 1 - max(0, min(1, (progress - 0.35) / 0.55))
-        } else {
-            alpha = 1
-        }
-        let headers = searchHeaderViews()
+        let shouldHide = keepsHeaderCollapsed || resultsHaveFocus
+        let headers = SearchHeaderChrome.headerViews(for: view)
         if !headers.isEmpty { fadedSearchHeaders = headers }
-        for header in fadedSearchHeaders where abs(header.alpha - alpha) > 0.005 {
-            header.alpha = alpha
-        }
-    }
-
-    private func searchHeaderViews() -> [UIView] {
-        var vc: UIViewController? = self
-        while let current = vc {
-            if let container = current as? UISearchContainerViewController,
-               let root = container.searchController.view {
-                return root.subviews.filter { subview in
-                    subview !== view && !view.isDescendant(of: subview)
-                }
-            }
-            vc = current.parent
-        }
-        return []
+        SearchHeaderChrome.setHidden(shouldHide, on: fadedSearchHeaders)
     }
 
     private func restoreSearchHeaderVisibility() {
-        for header in fadedSearchHeaders where header.alpha != 1 {
-            header.alpha = 1
-        }
+        SearchHeaderChrome.setHidden(false, on: fadedSearchHeaders)
         fadedSearchHeaders.removeAll()
     }
 
