@@ -12,7 +12,7 @@ public struct SeasonRequestState: Sendable, Equatable {
     }
 
     public static func itemKey(for item: MediaItem) -> String {
-        "\(item.stablePresentationID)|\(item.providerIDs["Tmdb"] ?? "")"
+        "\(item.stablePresentationID)|\(item.providerID(.tmdb) ?? "")"
     }
 
     public mutating func reset() {

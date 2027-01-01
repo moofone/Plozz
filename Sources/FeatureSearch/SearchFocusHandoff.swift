@@ -134,6 +134,7 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
     final class Controller: UIViewController {
         private weak var boundScrollView: UIScrollView?
         private var scrollOwners: [UIViewController] = []
+        private var fadedSearchHeaders: [UIView] = []
         private var wasBrowsingResults = false
         private var wasHeaderFocused = false
 
@@ -151,6 +152,8 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
                 collapseKeyboard()
             } else if isHeaderFocused, !wasHeaderFocused {
                 revealKeyboard()
+            } else if !isBrowsingResults, wasBrowsingResults {
+                setSearchHeaderAlpha(1)
             }
             wasBrowsingResults = isBrowsingResults
             wasHeaderFocused = isHeaderFocused
@@ -179,17 +182,44 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
             if scrollView.contentInset.bottom < room {
                 scrollView.contentInset.bottom = room
             }
+            setSearchHeaderAlpha(0)
             guard abs(scrollView.contentOffset.y - targetY) > 1 else { return }
             let animated = !UIAccessibility.isReduceMotionEnabled
             scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: animated)
         }
 
         private func revealKeyboard() {
+            setSearchHeaderAlpha(1)
             guard let scrollView = boundScrollView, scrollView.window != nil else { return }
             let targetY = -scrollView.adjustedContentInset.top
             guard abs(scrollView.contentOffset.y - targetY) > 1 else { return }
             let animated = !UIAccessibility.isReduceMotionEnabled
             scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: animated)
+        }
+
+        private func setSearchHeaderAlpha(_ alpha: CGFloat) {
+            var vc: UIViewController? = self
+            while let current = vc {
+                if let container = current as? UISearchContainerViewController,
+                   let root = container.searchController.view {
+                    fadedSearchHeaders = root.subviews.filter { subview in
+                        subview !== view && !view.isDescendant(of: subview)
+                    }
+                    break
+                }
+                vc = current.parent
+            }
+            let animated = !UIAccessibility.isReduceMotionEnabled
+            let apply = {
+                for header in self.fadedSearchHeaders where abs(header.alpha - alpha) > 0.005 {
+                    header.alpha = alpha
+                }
+            }
+            if animated {
+                UIView.animate(withDuration: 0.18, animations: apply)
+            } else {
+                apply()
+            }
         }
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -198,6 +228,10 @@ struct SearchSwiftUIScrollCollapseBridge: UIViewControllerRepresentable {
         }
 
         func unbind() {
+            for header in fadedSearchHeaders where header.alpha != 1 {
+                header.alpha = 1
+            }
+            fadedSearchHeaders.removeAll()
             if let scrollView = boundScrollView {
                 for owner in scrollOwners where owner.contentScrollView(for: .top) === scrollView {
                     owner.setContentScrollView(nil, for: .top)

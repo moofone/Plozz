@@ -457,9 +457,9 @@ public struct ItemDetailView: View {
         guard seerConnected,
               let item = viewModel.state.value?.item,
               item.kind == .series,
-              item.providerIDs["Tmdb"] != nil
+              let tmdbID = item.requestTMDbID
         else { return "disabled" }
-        return "\(seasonRequestContextID)|\(item.sourceAccountID ?? "_")|\(item.id)|\(item.providerIDs["Tmdb"] ?? "")"
+        return "\(seasonRequestContextID)|\(item.sourceAccountID ?? "_")|\(item.id)|\(tmdbID)"
     }
 
     private var seasonRequestRefreshKey: String {

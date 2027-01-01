@@ -522,7 +522,7 @@ struct PlozziOSHomeHeroCarousel: View {
         return [
             appModel.plozziOSSeasonRequestContextID,
             currentItem.map {
-                "\($0.stablePresentationID)|\($0.providerIDs["Tmdb"] ?? "")"
+                "\($0.stablePresentationID)|\($0.providerID(.tmdb) ?? "")"
             } ?? "_",
             scenePhase == .active ? "active" : "inactive",
             hasActiveRequests ? "in-flight" : "settled"

@@ -1579,7 +1579,7 @@ private struct PlozziOSCanonicalItemDetailView: View {
             appModel.plozziOSSeasonRequestContextID,
             detail.item.sourceAccountID ?? "_",
             detail.item.id,
-            detail.item.providerIDs["Tmdb"] ?? "_"
+            detail.item.providerID(.tmdb) ?? "_"
         ].joined(separator: "|")
     }
 

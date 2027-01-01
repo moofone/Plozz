@@ -136,28 +136,61 @@ extension TMDbDiscoveryProvider {
 
         let hidden = try await titles(byExcludedPeople: filters, kind: .series, language: language)
 
-        var shared: [Int: Record] = [:]
+        var shared: [Int: (record: Record, episodeCount: Int?, allowUnscripted: Bool)] = [:]
         for (index, person) in filters.people.enumerated() {
             let credits = try await credits(of: person.tmdbID, kind: .series, language: language)
-            let records = switch person.role {
+            let entries: [(record: Record, episodeCount: Int?, allowUnscripted: Bool)] = switch person.role {
             case .cast:
-                credits.cast.filter {
-                    genres.contains(TMDbSearchQuery.documentaryGenre)
+                credits.cast.compactMap { credit in
+                    guard !credit.isArchiveFootage else { return nil }
+                    let hosted = credit.isHostedSeries
+                    let regularDocOrReality = credit.isRegularDocumentaryOrReality
+                    let keep = genres.contains(TMDbSearchQuery.documentaryGenre)
                         || anyGenres.contains(TMDbSearchQuery.documentaryGenre)
-                        || !$0.isAsSelf
-                }.map(\.record)
+                        || hosted || regularDocOrReality
+                        || !credit.isAsSelf
+                    guard keep else { return nil }
+                    return (credit.record, credit.episodeCount, hosted || regularDocOrReality)
+                }
             case .director:
-                credits.crew.filter { $0.job == Self.directorJob }.map(\.record)
+                credits.crew.filter { $0.job == Self.directorJob }.map { ($0.record, $0.episodeCount, false) }
             case .writer:
-                credits.crew.filter(\.isWriter).map(\.record)
+                credits.crew.filter(\.isWriter).map { ($0.record, $0.episodeCount, false) }
             }
-            let byID = Dictionary(records.compactMap { record in record.id.map { ($0, record) } }, uniquingKeysWith: { a, _ in a })
-            shared = index == 0 ? byID : shared.filter { byID[$0.key] != nil }
+            var byID: [Int: (record: Record, episodeCount: Int?, allowUnscripted: Bool)] = [:]
+            for entry in entries {
+                guard let id = entry.record.id else { continue }
+                if let existing = byID[id] {
+                    if (entry.episodeCount ?? 0) > (existing.episodeCount ?? 0)
+                        || (entry.allowUnscripted && !existing.allowUnscripted) {
+                        byID[id] = (
+                            entry.record,
+                            max(entry.episodeCount ?? 0, existing.episodeCount ?? 0) > 0
+                                ? max(entry.episodeCount ?? 0, existing.episodeCount ?? 0) : nil,
+                            entry.allowUnscripted || existing.allowUnscripted
+                        )
+                    }
+                } else {
+                    byID[id] = entry
+                }
+            }
+            shared = index == 0 ? byID : shared.compactMapValues { current in
+                guard let other = byID[current.record.id ?? -1] else { return nil }
+                return (
+                    current.record,
+                    min(current.episodeCount ?? other.episodeCount ?? 0, other.episodeCount ?? current.episodeCount ?? 0) > 0
+                        ? min(current.episodeCount ?? other.episodeCount ?? 0, other.episodeCount ?? current.episodeCount ?? 0) : nil,
+                    current.allowUnscripted && other.allowUnscripted
+                )
+            }
         }
 
-        let matches = shared.values.filter { record in
+        let explicitExcluded = try TMDbSearchQuery.excludedGenreIDs(filters, kind: .series)
+        let matches = shared.values.filter { entry in
+            let record = entry.record
             let ids = Set(record.genre_ids ?? [])
-            guard genres.isSubset(of: ids), anyGenres.isEmpty || !anyGenres.isDisjoint(with: ids), ids.isDisjoint(with: excluded) else { return false }
+            let disallowed = entry.allowUnscripted ? explicitExcluded : excluded
+            guard genres.isSubset(of: ids), anyGenres.isEmpty || !anyGenres.isDisjoint(with: ids), ids.isDisjoint(with: disallowed) else { return false }
             guard hidden.isEmpty || record.id.map(hidden.contains) != true else { return false }
             if filters.stars != nil {
                 guard filters.acceptsScore(record.vote_average), (record.vote_count ?? 0) >= TMDbSearchQuery.creditVoteFloor else { return false }
@@ -167,10 +200,18 @@ extension TMDbDiscoveryProvider {
             return record.first_air_date.map { days.contains($0) } == true
         }
         let ordered = matches.sorted { lhs, rhs in
-            let left = Self.sortKey(lhs, order: filters.order), right = Self.sortKey(rhs, order: filters.order)
-            return left == right ? (lhs.id ?? 0) < (rhs.id ?? 0) : left > right
+            let left = Self.seriesSortKey(lhs.record, episodeCount: lhs.episodeCount, order: filters.order)
+            let right = Self.seriesSortKey(rhs.record, episodeCount: rhs.episodeCount, order: filters.order)
+            return left == right ? (lhs.record.id ?? 0) < (rhs.record.id ?? 0) : left > right
         }
-        return MediaSearchDiscoveryPage(items: ordered.compactMap { $0.mediaItem(kind: .series) }, next: nil)
+        return MediaSearchDiscoveryPage(items: ordered.compactMap { $0.record.mediaItem(kind: .series) }, next: nil)
+    }
+
+    private static func seriesSortKey(_ record: Record, episodeCount: Int?, order: MediaSearchFilters.Order) -> Double {
+        if order == .bestKnown, let episodeCount, episodeCount >= 4 {
+            return Double(record.vote_count ?? 0) * Double(min(episodeCount, 40))
+        }
+        return sortKey(record, order: order)
     }
 
     private static func sortKey(_ record: Record, order: MediaSearchFilters.Order) -> Double {
@@ -218,8 +259,12 @@ extension TMDbDiscoveryProvider {
         let character: String?
         let job: String?
         let department: String?
+        let episodeCount: Int?
 
-        private enum CodingKeys: CodingKey { case character, job, department }
+        private enum CodingKeys: String, CodingKey {
+            case character, job, department
+            case episodeCount = "episode_count"
+        }
 
         init(from decoder: Decoder) throws {
             record = try Record(from: decoder)
@@ -227,6 +272,7 @@ extension TMDbDiscoveryProvider {
             character = try container.decodeIfPresent(String.self, forKey: .character)
             job = try container.decodeIfPresent(String.self, forKey: .job)
             department = try container.decodeIfPresent(String.self, forKey: .department)
+            episodeCount = try container.decodeIfPresent(Int.self, forKey: .episodeCount)
         }
 
         private static let writingJobs: Set<String> = ["Writer", "Screenplay", "Story", "Teleplay", "Creator"]
@@ -235,10 +281,37 @@ extension TMDbDiscoveryProvider {
             department == "Writing" || job.map(Self.writingJobs.contains) == true
         }
 
+        private var characterWords: Set<String> {
+            Set((character ?? "").lowercased().split { !$0.isLetter }.map(String.init))
+        }
+
+        var isArchiveFootage: Bool {
+            let words = characterWords
+            return words.contains("archive") && words.contains("footage")
+        }
+
         /// An interview or awards night, not a role. Whole words only: "Harry Selfridge" is a part.
         var isAsSelf: Bool {
-            let words = (character ?? "").lowercased().split { !$0.isLetter }
-            return words.contains { ["self", "himself", "herself", "themselves"].contains($0) }
+            !characterWords.isDisjoint(with: ["self", "himself", "herself", "themselves"])
+        }
+
+        private var isGuestAppearance: Bool {
+            !characterWords.isDisjoint(with: ["guest", "contestant", "panelist"])
+        }
+
+        /// Multi-episode host or narrator credits (e.g. Rescue 911, Cosmos, StarTalk) are real
+        /// shows the person led, unlike one-off awards-show presenter or talk-show guest spots.
+        var isHostedSeries: Bool {
+            guard (episodeCount ?? 0) >= 4, !isGuestAppearance else { return false }
+            return !characterWords.isDisjoint(with: ["host", "narrator", "presenter", "correspondent"])
+        }
+
+        /// Regular cast on a documentary or reality series (excluding talk/news shows).
+        var isRegularDocumentaryOrReality: Bool {
+            guard (episodeCount ?? 0) >= 6, !isGuestAppearance else { return false }
+            let genres = Set(record.genre_ids ?? [])
+            return !genres.isDisjoint(with: [TMDbSearchQuery.documentaryGenre, TMDbSearchQuery.realityGenre])
+                && genres.isDisjoint(with: [TMDbSearchQuery.talkGenre, TMDbSearchQuery.newsGenre])
         }
     }
 }
@@ -257,7 +330,7 @@ struct TMDbSearchQuery {
     static let documentaryGenre = 99
     static let creditVoteFloor = 20
     private static let kidsGenre = 10762, familyGenre = 10751
-    private static let newsGenre = 10763, realityGenre = 10764, talkGenre = 10767
+    static let newsGenre = 10763, realityGenre = 10764, talkGenre = 10767
     static let unscriptedGenres: Set<Int> = [newsGenre, realityGenre, talkGenre, documentaryGenre]
     /// "Making of" featurettes are filed as documentaries and outrank real ones.
     private static let makingOfKeyword = 50244

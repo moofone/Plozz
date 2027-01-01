@@ -7,7 +7,7 @@ public struct SeriesEpisodeContext: Sendable {
     public let isAnime: Bool
 
     public init(series: MediaItem) {
-        seriesTMDbID = series.providerIDs["Tmdb"]
+        seriesTMDbID = series.providerID(.tmdb)
         animeIDs = series.providerIDs.filter { ContentClassifier.isAnimeProviderIDKey($0.key) }
         isAnime = ContentClassifier.isAnime(series)
     }

@@ -143,6 +143,7 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
     private var prefetches: [Tile: Task<Void, Never>] = [:]
     private var pendingNavigation: MediaItem?
     private var scrollOwners: [UIViewController] = []
+    private var fadedSearchHeaders: [UIView] = []
     private let navigationScrollID = UUID()
     private weak var navigationScroll: TopNavigationScroll?
 
@@ -931,6 +932,48 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
             fade(title, top: title.frame.minY, above: top, shown: 1)
         }
         pinRowAbove(first, artwork: artwork, pin: pin, moved: offset - browsing)
+        updateSearchHeaderVisibility(offset: offset, browsing: browsing)
+    }
+
+    /// Under the pinned sidebar's top inset, UIKit's search keyboard still peeks into the top of
+    /// the screen at `browsingOffset`. Fade the non-results header views of `UISearchController`
+    /// cleanly away as the grid scrolls to browse mode, and restore them as focus returns up.
+    private func updateSearchHeaderVisibility(offset: CGFloat, browsing: CGFloat) {
+        let restTop = -collection.adjustedContentInset.top
+        let travel = browsing - restTop
+        let alpha: CGFloat
+        if travel > 1 {
+            let progress = max(0, min(1, (offset - restTop) / travel))
+            alpha = 1 - max(0, min(1, (progress - 0.35) / 0.55))
+        } else {
+            alpha = 1
+        }
+        let headers = searchHeaderViews()
+        if !headers.isEmpty { fadedSearchHeaders = headers }
+        for header in fadedSearchHeaders where abs(header.alpha - alpha) > 0.005 {
+            header.alpha = alpha
+        }
+    }
+
+    private func searchHeaderViews() -> [UIView] {
+        var vc: UIViewController? = self
+        while let current = vc {
+            if let container = current as? UISearchContainerViewController,
+               let root = container.searchController.view {
+                return root.subviews.filter { subview in
+                    subview !== view && !view.isDescendant(of: subview)
+                }
+            }
+            vc = current.parent
+        }
+        return []
+    }
+
+    private func restoreSearchHeaderVisibility() {
+        for header in fadedSearchHeaders where header.alpha != 1 {
+            header.alpha = 1
+        }
+        fadedSearchHeaders.removeAll()
     }
 
     /// Fills room that is there anyway: under the filters, clear of the lifted poster below it.
@@ -1034,6 +1077,7 @@ final class SearchResultsController: UIViewController, UICollectionViewDelegate,
         settling = nil
         navigationScroll?.unregister(source: navigationScrollID)
         navigationScroll = nil
+        restoreSearchHeaderVisibility()
         unbindContentScrollView()
         for task in prefetches.values { task.cancel() }
         prefetches.removeAll()

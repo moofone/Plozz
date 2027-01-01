@@ -334,9 +334,9 @@ private struct NavigationRailShellContent<Content: View>: View {
                             searchResultsHaveFocus: interaction.searchResultsHaveFocus
                         ) && !interaction.heroHasFocus && !suppressesFocus && !interaction.pageHoldsFocus
                     )
+                    // Back opens the menu from the Search keyboard; Left past 'a' does nothing.
                     SearchBoundaryNavigationObserver(
-                        isEnabled: presentation.shouldEnterSearchContent
-                            && !interaction.searchResultsHaveFocus && !suppressesFocus,
+                        isEnabled: false,
                         onOpenNavigation: onOpen
                     )
                 }
@@ -511,7 +511,9 @@ struct NavigationRailPresentation: Equatable {
         )
     }
     func isPageButtonEnabled(hasEnteredContent: Bool) -> Bool {
-        shouldEnterSearchContent && hasEnteredContent
+        // The breadcrumb anchors the glass morph only; Up from the Search keyboard must not
+        // focus it and open the left menu (Back opens the menu from Search).
+        false
     }
     var isRailVisible: Bool { !chromeHidden && (!hidesCollapsedRail || isExpanded || isOpening) }
     var isRailEnabled: Bool { isRailVisible }

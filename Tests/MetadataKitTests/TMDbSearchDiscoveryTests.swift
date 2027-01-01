@@ -246,6 +246,24 @@ final class TMDbSearchDiscoveryTests: XCTestCase {
         XCTAssertEqual(dramas.items.map(\.title), ["Known"])
     }
 
+    func testTelevisionByPersonKeepsHostedSeriesAndRanksRegularRolesAboveOneOffCameos() async throws {
+        let fixture = TMDbTVDBDiscoveryFixture { _, _ in .init(json: """
+        {"cast":[
+          {"id":1,"name":"Rescue 911","character":"Self - Host","genre_ids":[18,99],"vote_count":24,"episode_count":185},
+          {"id":2,"name":"Cosmos","character":"Self - Host","genre_ids":[99],"vote_count":1800,"episode_count":26},
+          {"id":3,"name":"Late Night","character":"Self - Guest","genre_ids":[35,10767],"vote_count":500,"episode_count":13},
+          {"id":4,"name":"Awards","character":"Self - Presenter","genre_ids":[],"vote_count":800,"episode_count":1},
+          {"id":5,"name":"Archive Clip","character":"Captain (archive footage)","genre_ids":[18],"vote_count":1200,"episode_count":1},
+          {"id":6,"name":"Cameo Sitcom","character":"Guest Character","genre_ids":[35],"vote_count":1000,"episode_count":1},
+          {"id":7,"name":"Star Series","character":"Captain","genre_ids":[18],"vote_count":100,"episode_count":40}
+        ],"crew":[]}
+        """) }
+        let page = try await provider(fixture).search(
+            MediaSearchFilters(people: [.init(tmdbID: 1748, name: "William Shatner")], order: .bestKnown), kind: .series, now: now
+        )
+        XCTAssertEqual(page.items.map(\.title), ["Cosmos", "Star Series", "Cameo Sitcom", "Rescue 911"])
+    }
+
     func testAnyGenresUsesPipeOrFiltersAlongsideRequiredGenres() async throws {
         let orOnly = try await query(MediaSearchFilters(anyGenres: [.comedy, .drama]), kind: .movie)
         XCTAssertEqual(orOnly["with_genres"], "18|35")
