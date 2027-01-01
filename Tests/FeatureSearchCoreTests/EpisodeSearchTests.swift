@@ -75,6 +75,19 @@ final class EpisodeSearchTests: XCTestCase {
         XCTAssertTrue(asked.references.contains(.tmdbID(2996)))
     }
 
+    func testZeroTMDbPlaceholderDoesNotTriggerZeroIDLookup() async {
+        var placeholder = owned
+        placeholder.providerIDs = ["Tmdb": "0"]
+        let asked = Asked()
+        let model = model([ShowStub(show: placeholder, seasons: [:])], show: { reference, _ in
+            asked.add(reference)
+            return Self.discovery(67198)
+        })
+        await search(model, "discovery season 2 episode 1")
+        XCTAssertFalse(asked.references.contains(.tmdbID(0)))
+        XCTAssertEqual(model.episodes?.title?.tmdbID, 67198)
+    }
+
     func testAHiddenLibraryStaysHidden() async {
         let model = model([ShowStub(show: owned, seasons: [2: 1...14])], disabled: ["home:shows"])
         await search(model, "discovery season 2 episode 6")

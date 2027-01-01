@@ -5,7 +5,7 @@ struct IPTVCopySupersession {
     private var lowGrade: [(id: String, copy: UInt64)] = []
 
     mutating func add(_ entry: IPTVRecord, isLowGrade: Bool) {
-        guard let tmdb = entry.item.providerIDs["tmdb"].flatMap(UInt32.init), tmdb > 0 else { return }
+        guard let tmdb = entry.item.providerID(.tmdb).flatMap(UInt32.init), tmdb > 0 else { return }
         let name = entry.listingName.flatMap { IPTVTitleParser.parse($0).label } ?? entry.item.tags.joined(separator: "\u{1F}")
         let label = UInt32(truncatingIfNeeded: name.hashValue)
         let copy = UInt64(tmdb) << 32 | UInt64(label)

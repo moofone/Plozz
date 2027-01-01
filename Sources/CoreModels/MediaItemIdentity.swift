@@ -47,9 +47,7 @@ public enum MediaItemIdentity {
             item.providerIDs.providerID($0.namespace) != nil
         }
         if hasStrongExternal { return true }
-        guard let plexGuid = item.providerIDs["PlexGuid"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-        return !plexGuid.isEmpty
+        return item.providerID(.plexGuid) != nil
     }
 
     /// Adding a title key alongside a strong ID can transitively merge unrelated works that
@@ -68,8 +66,7 @@ public enum MediaItemIdentity {
             }
         }
 
-        if let plexGuid = item.providerIDs["PlexGuid"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !plexGuid.isEmpty {
+        if let plexGuid = item.providerID(.plexGuid) {
             if let source = externalSource("plexguid", for: item) {
                 result.append(.external(source: source, value: plexGuid.lowercased()))
             }

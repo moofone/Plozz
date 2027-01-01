@@ -306,9 +306,7 @@ public enum MediaItemMerger {
         // letting a rejected copy back into the group.
         var providerIDs = primary.providerIDs
         for duplicate in duplicates {
-            for (key, value) in duplicate.providerIDs where providerIDs[key] == nil {
-                providerIDs[key] = value
-            }
+            providerIDs.mergeMissingProviderIDs(from: duplicate.providerIDs)
         }
         primary.providerIDs = providerIDs
 
@@ -404,7 +402,7 @@ public enum MediaItemMerger {
         guard item.locallyValidatedPlayableSource else { return nil }
         // A Plex Discover stub uses the global GUID tail as its ID, not a library ratingKey
         // that Plex Media Server can play.
-        if let plexGuid = item.providerIDs["PlexGuid"],
+        if let plexGuid = item.providerID(.plexGuid),
            let guidTail = plexGuid.split(separator: "/").last.map(String.init),
            item.id == guidTail {
             return nil

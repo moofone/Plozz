@@ -1288,7 +1288,7 @@ public final class ItemDetailViewModel {
             copy.metadataProvenance.set(backdrop, for: .detailBackdrop)
         }
         for (key, value) in enrichment.externalIDs
-        where copy.providerIDs[key] == nil {
+        where !copy.providerIDs.hasProviderID(matchingKey: key) {
             copy.providerIDs[key] = value.value
             copy.metadataProvenance.set(
                 value,
@@ -2897,8 +2897,8 @@ public final class ItemDetailViewModel {
     }
 
     private func seriesTMDbID(for item: MediaItem) -> Int? {
-        item.providerID(.tmdb).flatMap(Int.init)
-            ?? item.providerID(.seriesTmdb).flatMap(Int.init)
+        item.positiveIntProviderID(.tmdb)
+            ?? item.positiveIntProviderID(.seriesTmdb)
     }
 
     private func invalidateSourceOperations(preservingSeriesSelection: Bool = false) {

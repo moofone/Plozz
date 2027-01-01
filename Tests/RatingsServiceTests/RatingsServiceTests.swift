@@ -47,6 +47,19 @@ final class OMDbRatingsProviderTests: XCTestCase {
         XCTAssertTrue(stub.sentPaths.isEmpty, "Should not hit the network without an IMDb id")
     }
 
+    func testAcceptsUppercaseIMDbIDAndRejectsMalformedValues() async {
+        let stub = StubHTTPClient()
+        stub.stub(pathSuffix: "/", json: omdbJSON())
+        let provider = OMDbRatingsProvider(apiKey: "KEY", baseURL: omdbBaseURL, http: stub)
+
+        let malformed = await provider.ratings(for: movie(imdbID: "0"))
+        XCTAssertTrue(malformed.isEmpty)
+        XCTAssertTrue(stub.sentPaths.isEmpty)
+
+        let ratings = await provider.ratings(for: movie(imdbID: "TT0111161"))
+        XCTAssertEqual(ratings.first { $0.source == .imdb }?.value, 8.8)
+    }
+
     func testReturnsEmptyOnOMDbErrorResponse() async {
         let stub = StubHTTPClient()
         stub.stub(pathSuffix: "/", json: #"{"Response":"False","Error":"Movie not found!"}"#)
@@ -301,6 +314,21 @@ final class RatingsCacheTests: XCTestCase {
         }
         XCTAssertEqual(key, "id")
         XCTAssertEqual(value as? Int, 154587)
+    }
+
+    func testAniListRejectsZeroAndBlankIDs() {
+        let zero = MediaItem(
+            id: "s-zero", title: "Frieren", kind: .series,
+            genres: ["Anime"], providerIDs: ["AniList": "0", "MyAnimeList": "-1"],
+            allowsTitleBasedMetadataMatching: false
+        )
+        XCTAssertNil(AniListRatingsProvider.lookup(for: zero))
+
+        let blankKeyOnly = MediaItem(
+            id: "s-blank", title: "Not Anime", kind: .series,
+            providerIDs: ["AniList": "   "]
+        )
+        XCTAssertFalse(AniListRatingsProvider.isAnime(blankKeyOnly))
     }
 }
 

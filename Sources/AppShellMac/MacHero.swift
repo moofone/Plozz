@@ -320,7 +320,7 @@ struct MacHero: View {
                                 if let owner = session.library?.source(item.sourceAccountID), owner.supportsFavorites,
                                    item.sourceAccountID != nil || owner.canToggleFavorite(item),
                                    [.movie, .series].contains(item.watchlistSubject.kind),
-                                   owner.universal != nil || owner.provider.kind != .plex || item.providerIDs["PlexGuid"] != nil || item.seriesID != nil {
+                                   owner.universal != nil || owner.provider.kind != .plex || item.providerID(.plexGuid) != nil || item.seriesID != nil {
                                     MacHeroWatchlist(owner: owner, item: item).id(item.stablePresentationID)
                                         .fixedSize()
                                 }

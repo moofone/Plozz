@@ -895,7 +895,7 @@ final class IPTVCatalogReader: Sendable {
 
     func matchedTMDBIDsOffActor(for items: [MediaItem]) throws -> [String: String] {
         let titles = items.filter {
-            ($0.kind == .movie || $0.kind == .series) && $0.providerIDs["tmdb"]?.isEmpty != false
+            ($0.kind == .movie || $0.kind == .series) && $0.providerID(.tmdb) == nil
         }
         guard !titles.isEmpty else { return [:] }
         return try withReadOnlyCatalog(returnNilIfClosed: false) { readOnly in

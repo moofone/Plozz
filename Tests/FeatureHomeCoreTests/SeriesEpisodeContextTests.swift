@@ -51,4 +51,29 @@ final class SeriesEpisodeContextTests: XCTestCase {
 
         XCTAssertEqual(context.stamping(episodes), episodes)
     }
+
+    func testStampingHandlesLowercaseSeriesAndAnimeProviderIDsWithoutDuplicating() {
+        let series = MediaItem(
+            id: "show-iptv",
+            title: "Anime Show",
+            kind: .series,
+            genres: ["Anime"],
+            providerIDs: ["tmdb": "502", "anilist": "777"]
+        )
+        let existingEpisode = MediaItem(
+            id: "ep-1",
+            title: "Episode 1",
+            kind: .episode,
+            providerIDs: ["seriestmdb": "502", "AniList": "777"]
+        )
+        let blankEpisode = MediaItem(id: "ep-2", title: "Episode 2", kind: .episode)
+
+        let stamped = SeriesEpisodeContext(series: series).stamping([existingEpisode, blankEpisode])
+
+        XCTAssertEqual(stamped[0].providerID(.seriesTmdb), "502")
+        XCTAssertNil(stamped[0].providerIDs["SeriesTmdb"], "Must not duplicate existing lowercase seriestmdb")
+        XCTAssertNil(stamped[0].providerIDs["anilist"], "Must not duplicate existing canonical AniList")
+        XCTAssertEqual(stamped[1].providerID(.seriesTmdb), "502")
+        XCTAssertEqual(stamped[1].providerID(.aniList), "777")
+    }
 }

@@ -277,9 +277,7 @@ public final class PersonDetailViewModel {
                 let credit = external[index - owned.count]
                 if winner.posterURL == nil { winner.posterURL = credit.item.posterURL }
                 if first >= owned.count {
-                    for (key, value) in credit.item.providerIDs where winner.providerIDs[key] == nil {
-                        winner.providerIDs[key] = value
-                    }
+                    winner.providerIDs.mergeMissingProviderIDs(from: credit.item.providerIDs)
                 }
             }
             if let credit = externalIndices.lazy.map({ external[$0 - owned.count] }).first(where: {

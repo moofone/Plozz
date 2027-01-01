@@ -177,42 +177,24 @@ public actor TraktScrobbler: TraktScrobbling {
 
     static func traktIDs(from providerIDs: [String: String]) -> TraktIDs {
         var ids = TraktIDs()
-        for (key, rawValue) in providerIDs {
-            let value = rawValue.trimmingCharacters(in: .whitespaces)
-            guard !value.isEmpty else { continue }
-            switch key.lowercased() {
-            case "imdb":
-                if value.hasPrefix("tt") { ids.imdb = value }
-            case "tmdb":
-                ids.tmdb = Int(value)
-            case "tvdb":
-                ids.tvdb = Int(value)
-            case "trakt":
-                ids.trakt = Int(value)
-            default:
-                continue
-            }
+        ids.imdb = providerIDs.canonicalIMDbID(.imdb)
+        ids.tmdb = providerIDs.positiveIntProviderID(.tmdb)
+        ids.tvdb = providerIDs.positiveIntProviderID(.tvdb)
+        for (key, rawValue) in providerIDs where key.lowercased() == "trakt" {
+            let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let id = Int(value), id > 0 { ids.trakt = id; break }
         }
         return ids
     }
 
     static func traktSeriesIDs(from providerIDs: [String: String]) -> TraktIDs {
         var ids = TraktIDs()
-        for (key, rawValue) in providerIDs {
-            let value = rawValue.trimmingCharacters(in: .whitespaces)
-            guard !value.isEmpty else { continue }
-            switch key.lowercased() {
-            case "seriesimdb":
-                if value.hasPrefix("tt") { ids.imdb = value }
-            case "seriestmdb":
-                ids.tmdb = Int(value)
-            case "seriestvdb":
-                ids.tvdb = Int(value)
-            case "seriestrakt":
-                ids.trakt = Int(value)
-            default:
-                continue
-            }
+        ids.imdb = providerIDs.canonicalIMDbID(.seriesImdb)
+        ids.tmdb = providerIDs.positiveIntProviderID(.seriesTmdb)
+        ids.tvdb = providerIDs.positiveIntProviderID(.seriesTvdb)
+        for (key, rawValue) in providerIDs where key.lowercased() == "seriestrakt" {
+            let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let id = Int(value), id > 0 { ids.trakt = id; break }
         }
         return ids
     }

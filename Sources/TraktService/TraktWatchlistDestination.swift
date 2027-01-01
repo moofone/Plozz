@@ -199,17 +199,18 @@ public actor TraktWatchlistDestination:
     ) -> TraktWatchlistIDs {
         switch externalID.namespace {
         case .imdb:
-            guard externalID.value.hasPrefix("tt"),
-                  !externalID.value.dropFirst(2).isEmpty,
-                  externalID.value.dropFirst(2).allSatisfy(\.isNumber)
+            let lower = externalID.value.lowercased()
+            guard lower.hasPrefix("tt"),
+                  !lower.dropFirst(2).isEmpty,
+                  lower.dropFirst(2).allSatisfy(\.isNumber)
             else { return TraktWatchlistIDs() }
-            return TraktWatchlistIDs(imdb: externalID.value)
+            return TraktWatchlistIDs(imdb: lower)
         case .tmdb:
-            return TraktWatchlistIDs(tmdb: Int(externalID.value))
+            return TraktWatchlistIDs(tmdb: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .tvdb:
-            return TraktWatchlistIDs(tvdb: Int(externalID.value))
+            return TraktWatchlistIDs(tvdb: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .trakt:
-            return TraktWatchlistIDs(trakt: Int(externalID.value))
+            return TraktWatchlistIDs(trakt: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .plex, .aniList, .myAnimeList, .aniDB, .wetrakr:
             return TraktWatchlistIDs()
         }

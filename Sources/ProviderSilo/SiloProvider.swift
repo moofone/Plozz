@@ -288,7 +288,7 @@ public final class SiloProvider: MetadataRefreshing, CapabilityReporting, MediaS
                 if summary.kind == .series {
                     var parent = parentSeries[summary.id] ?? summary
                     if parent.logoURL == nil { parent.logoURL = summary.logoURL }
-                    parent.providerIDs.merge(summary.providerIDs) { first, _ in first }
+                    parent.providerIDs.mergeMissingProviderIDs(from: summary.providerIDs)
                     parentSeries[summary.id] = parent
                 }
                 let playableID = dto.play_content_id ?? dto.content_id

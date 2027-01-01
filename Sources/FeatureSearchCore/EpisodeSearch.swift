@@ -63,7 +63,7 @@ struct EpisodeSearch: Sendable {
         var known = try? await knownRead
         try await check()
         // "The Office" is whichever one the viewer has, not the better known.
-        if let owned, let id = owned.providerID(.tmdb).flatMap(Int.init), known?.tmdbID != id {
+        if let owned, let id = owned.positiveIntProviderID(.tmdb), known?.tmdbID != id {
             known = try? await catalog.show(.tmdbID(id), wanted)
             try await check()
         } else if let owned, let show = known, owned.providerID(.tmdb) == nil,
@@ -129,7 +129,7 @@ struct EpisodeSearch: Sendable {
             listed = try await catalog.show(.tmdbID(known.tmdbID), .season(season))?.episodes[season] ?? []
         }
         let owned = await ownedEpisodes(season: season, of: show, roster: .init(seriesTMDbID: known.tmdbID, seasonNumber: season, episodes: listed.compactMap {
-            guard let id = $0.providerID(.tmdb).flatMap(Int.init), let number = $0.episodeNumber else { return nil }
+            guard let id = $0.positiveIntProviderID(.tmdb), let number = $0.episodeNumber else { return nil }
             return .init(id: id, seasonNumber: season, episodeNumber: number, title: $0.title, airDate: $0.releaseDate, stillURL: $0.backdropURL)
         }))
         let episodes = await catalog.applyPendingWatches(Self.merge(owned, into: listed))

@@ -78,7 +78,7 @@ public struct PlexWatchlistDestination:
         var entries: [WatchlistDestinationEntry] = []
         entries.reserveCapacity(items.count)
         for item in items {
-            guard let guid = item.providerIDs["PlexGuid"],
+            guard let guid = item.providerID(.plexGuid),
                   let metadataID = PlexClient.watchlistMetadataID(fromGuid: guid),
                   let binding = WatchlistDestinationBinding(
                     destinationID: id,

@@ -156,7 +156,7 @@ struct MacContinueWatchingTarget {
     var needsWatchlistLookup: Bool {
         guard playable, owner.supportsFavorites else { return false }
         if show != nil { return true }
-        return item.kind == .movie && item.providerIDs["PlexGuid"] != nil && !owner.canToggleFavorite(item)
+        return item.kind == .movie && item.providerID(.plexGuid) != nil && !owner.canToggleFavorite(item)
     }
 
     private func validate() throws {

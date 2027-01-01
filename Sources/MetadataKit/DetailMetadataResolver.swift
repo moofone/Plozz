@@ -114,7 +114,7 @@ public actor DetailMetadataResolver {
                     let batch: [Int: SourcedValue<String>]
                     switch source {
                     case .tmdb:
-                        guard let id = series.providerID(.tmdb).flatMap(Int.init) else { continue }
+                        guard let id = series.positiveIntProviderID(.tmdb) else { continue }
                         batch = try await tmdb.seasonOverviews(seriesID: id, season: season, language: language)
                     case .tvmaze where LanguageMatch.matches(language, "en"):
                         batch = try await TVmazeClient().seasonOverviews(for: query, season: season)

@@ -297,21 +297,22 @@ public actor SimklWatchlistDestination:
     private static func ids(_ externalID: WatchlistExternalID) -> SimklIDs {
         switch externalID.namespace {
         case .imdb:
-            guard externalID.value.hasPrefix("tt"),
-                  !externalID.value.dropFirst(2).isEmpty,
-                  externalID.value.dropFirst(2).allSatisfy(\.isNumber)
+            let lower = externalID.value.lowercased()
+            guard lower.hasPrefix("tt"),
+                  !lower.dropFirst(2).isEmpty,
+                  lower.dropFirst(2).allSatisfy(\.isNumber)
             else { return SimklIDs() }
-            return SimklIDs(imdb: externalID.value)
+            return SimklIDs(imdb: lower)
         case .tmdb:
-            return SimklIDs(tmdb: Int(externalID.value))
+            return SimklIDs(tmdb: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .tvdb:
-            return SimklIDs(tvdb: Int(externalID.value))
+            return SimklIDs(tvdb: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .aniList:
-            return SimklIDs(anilist: Int(externalID.value))
+            return SimklIDs(anilist: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .myAnimeList:
-            return SimklIDs(mal: Int(externalID.value))
+            return SimklIDs(mal: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .aniDB:
-            return SimklIDs(anidb: Int(externalID.value))
+            return SimklIDs(anidb: Int(externalID.value).flatMap { $0 > 0 ? $0 : nil })
         case .trakt, .plex, .wetrakr:
             return SimklIDs()
         }

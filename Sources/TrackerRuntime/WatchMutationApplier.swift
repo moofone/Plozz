@@ -247,9 +247,9 @@ public struct AppShellWatchMutationApplier: WatchMutationAuthorizationEnforcing 
             var recovered = intent
             recovered.seasonNumber = item.seasonNumber
             recovered.episodeNumber = item.episodeNumber
-            let refreshedKeys = Set(item.providerIDs.keys.map { $0.lowercased() })
-            recovered.providerIDs = intent.providerIDs.filter { !refreshedKeys.contains($0.key.lowercased()) }
-                .merging(item.providerIDs) { _, refreshed in refreshed }
+            var mergedIDs = item.providerIDs
+            mergedIDs.mergeMissingProviderIDs(from: intent.providerIDs)
+            recovered.providerIDs = mergedIDs
             if !TraktScrobbler.canIdentify(recovered.makeScrobbleItem()),
                item.kind == .episode, let seriesID = item.seriesID {
                 let series = try await provider.item(id: seriesID)

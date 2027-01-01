@@ -75,7 +75,7 @@ public struct TVmazeClient: TVmazeEnriching {
         struct Summary: Decodable, Sendable { let id: Int; let season, number: Int?; let summary: String? }
         guard series.kind == .series, season > 0 else { return [:] }
         let identity = Self.showIdentity(for: series)
-        var showID = series.providerIDs.providerID(.tvmaze).flatMap(Int.init)
+        var showID = series.providerIDs.positiveIntProviderID(.tvmaze)
         if showID == nil {
             for url in Self.lookupURLs(for: identity) {
                 do {

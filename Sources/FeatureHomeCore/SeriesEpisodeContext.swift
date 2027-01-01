@@ -26,10 +26,10 @@ public struct SeriesEpisodeContext: Sendable {
         guard !isEmpty else { return episodes }
         return episodes.map { episode in
             var copy = episode
-            if let seriesTMDbID, !seriesTMDbID.isEmpty, copy.providerIDs["SeriesTmdb"] == nil {
-                copy.providerIDs["SeriesTmdb"] = seriesTMDbID
+            if let seriesTMDbID, !seriesTMDbID.isEmpty, copy.providerID(.seriesTmdb) == nil {
+                copy.providerIDs[ProviderIDNamespace.seriesTmdb.canonicalKey] = seriesTMDbID
             }
-            for (key, value) in animeIDs where copy.providerIDs[key] == nil {
+            for (key, value) in animeIDs where !copy.providerIDs.hasProviderID(matchingKey: key) {
                 copy.providerIDs[key] = value
             }
             if isAnime, !copy.genres.contains(where: { $0.lowercased().contains("anime") }) {

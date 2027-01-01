@@ -60,7 +60,7 @@ public enum PlaybackSourceSelection {
             selfIDs: Set([item.sourceAccountID.map { "\($0):\(item.id)" }].compactMap { $0 })
         )
 
-        if let guidTail = item.providerIDs["PlexGuid"]?
+        if let guidTail = item.providerID(.plexGuid)?
             .split(separator: "/").last.map(String.init) {
             let playable = unioned.filter { $0.itemID != guidTail }
             if !playable.isEmpty {

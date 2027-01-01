@@ -135,7 +135,12 @@ enum IPTVMapping {
         if let tmdb = value.text("tmdb_id") ?? value.text("tmdb"), Int(tmdb).map({ $0 > 0 }) == true {
             result.item.providerIDs["tmdb"] = tmdb
         }
-        if let imdb = value.text("imdb_id"), imdb.hasPrefix("tt") { result.item.providerIDs["imdb"] = imdb }
+        if let imdb = value.text("imdb_id") {
+            let normalized = imdb.lowercased()
+            if normalized.hasPrefix("tt"), normalized.count > 2, normalized.dropFirst(2).allSatisfy(\.isNumber) {
+                result.item.providerIDs["imdb"] = normalized
+            }
+        }
         if let duration = value.number("duration_secs"), duration > 0 { result.item.runtime = duration }
         else if let text = value.text("duration") {
             let parts = text.split(separator: ":").compactMap { Double($0) }

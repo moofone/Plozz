@@ -16,7 +16,7 @@ struct ShareSeriesReconciler {
         case failed
     }
 
-    private static let strongIDNamespaces = ["Tvdb", "Imdb", "Tmdb"]
+    private static let strongIDNamespaces: [ProviderIDNamespace] = [.tvdb, .imdb, .tmdb]
 
     func reconcileSeriesByStrongID(
         key: String,
@@ -26,8 +26,8 @@ struct ShareSeriesReconciler {
         var mergedCanonicalIDs: [String] = []
         guard connection.db != nil else { return Outcome(ok: false, mergedCanonicalIDs: mergedCanonicalIDs) }
         let myStrong = Self.strongIDNamespaces.compactMap { ns -> (String, String)? in
-            guard let v = ids[ns], !v.isEmpty else { return nil }
-            return (ns.lowercased(), v.lowercased())
+            guard let v = ids.providerID(ns) else { return nil }
+            return (ns.canonicalKey.lowercased(), v.lowercased())
         }
         guard !myStrong.isEmpty else { return Outcome(ok: true, mergedCanonicalIDs: mergedCanonicalIDs) }
         let mySet = Set(myStrong.map { "\($0.0):\($0.1)" })
@@ -39,8 +39,8 @@ struct ShareSeriesReconciler {
                   let json = CatalogConnection.columnText(stmt, 1),
                   let other = CatalogJSON.decode([String: String].self, json) else { return }
             let otherSet = Set(Self.strongIDNamespaces.compactMap { ns -> String? in
-                guard let v = other[ns], !v.isEmpty else { return nil }
-                return "\(ns.lowercased()):\(v.lowercased())"
+                guard let v = other.providerID(ns) else { return nil }
+                return "\(ns.canonicalKey.lowercased()):\(v.lowercased())"
             })
             if !mySet.isDisjoint(with: otherSet) { candidates.append(k) }
         }

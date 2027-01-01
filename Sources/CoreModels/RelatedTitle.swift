@@ -58,9 +58,7 @@ extension RelatedTitle: TitleDedupeSubject {
         let first = group[0]
         var providerIDs = first.providerIDs
         for title in group.dropFirst() {
-            for (key, value) in title.providerIDs where providerIDs[key] == nil {
-                providerIDs[key] = value
-            }
+            providerIDs.mergeMissingProviderIDs(from: title.providerIDs)
         }
         let relation = group.map(\.relation).min {
             $0.relatedStrengthRank < $1.relatedStrengthRank

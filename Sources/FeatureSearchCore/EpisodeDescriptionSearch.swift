@@ -120,7 +120,7 @@ public struct EpisodeDescriptionSearch: Sendable {
             try await check()
         }
 
-        if let owned, let id = owned.providerID(.tmdb).flatMap(Int.init), known?.tmdbID != id {
+        if let owned, let id = owned.positiveIntProviderID(.tmdb), known?.tmdbID != id {
             known = try? await catalog.show(.tmdbID(id), wanted)
             try await check()
         } else if let owned, let show = known, owned.providerID(.tmdb) == nil,
@@ -580,7 +580,7 @@ public struct EpisodeDescriptionSearch: Sendable {
                 seriesTMDbID: known.tmdbID,
                 seasonNumber: number,
                 episodes: listed.compactMap {
-                    guard let id = $0.providerID(.tmdb).flatMap(Int.init), let ep = $0.episodeNumber else { return nil }
+                    guard let id = $0.positiveIntProviderID(.tmdb), let ep = $0.episodeNumber else { return nil }
                     return .init(id: id, seasonNumber: number, episodeNumber: ep, title: $0.title, airDate: $0.releaseDate, stillURL: $0.backdropURL)
                 }
             )

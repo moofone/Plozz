@@ -189,7 +189,7 @@ public struct MissingSeasonsSearch: Sendable {
         try await check()
 
         // Prefer the version the viewer owns when multiple shows share a title (e.g. "The Office").
-        if let owned, let id = owned.providerID(.tmdb).flatMap(Int.init), known?.tmdbID != id {
+        if let owned, let id = owned.positiveIntProviderID(.tmdb), known?.tmdbID != id {
             known = try? await catalog.show(.tmdbID(id), .all)
             try await check()
         } else if let owned, let candidate = known, owned.providerID(.tmdb) == nil,
@@ -452,7 +452,7 @@ public struct MissingSeasonsSearch: Sendable {
         let roster: SeasonEpisodeRoster?
         if let tmdbID {
             let metadata: [SeasonEpisodeMetadata] = catalogEpisodes.compactMap { episode in
-                guard let id = episode.providerID(.tmdb).flatMap(Int.init),
+                guard let id = episode.positiveIntProviderID(.tmdb),
                       let episodeNumber = episode.episodeNumber else { return nil }
                 return SeasonEpisodeMetadata(
                     id: id,
@@ -548,8 +548,8 @@ public struct MissingSeasonsSearch: Sendable {
             item.posterURL = item.posterURL ?? posterURL
             item.seriesPosterURL = item.seriesPosterURL ?? show.posterURL
             item.locallyValidatedPlayableSource = true
-            if let tmdbID, item.providerIDs["SeriesTmdb"] == nil {
-                item.providerIDs["SeriesTmdb"] = String(tmdbID)
+            if let tmdbID, item.providerID(.seriesTmdb) == nil {
+                item.providerIDs[ProviderIDNamespace.seriesTmdb.canonicalKey] = String(tmdbID)
             }
             switch status {
             case .owned:

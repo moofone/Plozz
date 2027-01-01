@@ -99,11 +99,7 @@ public struct TMDbRatingsProvider: ExternalRatingsProviding {
     }
 
     static func tmdbID(from providerIDs: [String: String]) -> String? {
-        for (key, value) in providerIDs where key.lowercased() == "tmdb" {
-            let trimmed = value.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty, Int(trimmed) != nil { return trimmed }
-        }
-        return nil
+        providerIDs.positiveIntProviderID(.tmdb).map(String.init)
     }
 
     static func kind(for item: MediaItem) -> Kind? {

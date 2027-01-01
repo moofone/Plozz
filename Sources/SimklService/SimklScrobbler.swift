@@ -209,53 +209,27 @@ public actor SimklScrobbler: SimklScrobbling {
 
     static func simklIDs(from providerIDs: [String: String]) -> SimklIDs {
         var ids = SimklIDs()
-        for (key, rawValue) in providerIDs {
-            let value = rawValue.trimmingCharacters(in: .whitespaces)
-            guard !value.isEmpty else { continue }
-            switch key.lowercased() {
-            case "imdb":
-                if value.hasPrefix("tt") { ids.imdb = value }
-            case "tmdb":
-                ids.tmdb = Int(value)
-            case "tvdb":
-                ids.tvdb = Int(value)
-            case "simkl":
-                ids.simkl = Int(value)
-            case "mal", "myanimelist":
-                ids.mal = Int(value)
-            case "anilist":
-                ids.anilist = Int(value)
-            case "anidb":
-                ids.anidb = Int(value)
-            default:
-                continue
-            }
+        ids.imdb = providerIDs.canonicalIMDbID(.imdb)
+        ids.tmdb = providerIDs.positiveIntProviderID(.tmdb)
+        ids.tvdb = providerIDs.positiveIntProviderID(.tvdb)
+        ids.mal = providerIDs.positiveIntProviderID(.myAnimeList)
+        ids.anilist = providerIDs.positiveIntProviderID(.aniList)
+        ids.anidb = providerIDs.positiveIntProviderID(.aniDB)
+        for (key, rawValue) in providerIDs where key.lowercased() == "simkl" {
+            let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let id = Int(value), id > 0 { ids.simkl = id; break }
         }
         return ids
     }
 
     static func simklSeriesIDs(from providerIDs: [String: String]) -> SimklIDs {
         var ids = SimklIDs()
-        for (key, rawValue) in providerIDs {
-            let value = rawValue.trimmingCharacters(in: .whitespaces)
-            guard !value.isEmpty else { continue }
-            switch key.lowercased() {
-            case "seriesimdb":
-                if value.hasPrefix("tt") { ids.imdb = value }
-            case "seriestmdb":
-                ids.tmdb = Int(value)
-            case "seriestvdb":
-                ids.tvdb = Int(value)
-            case "seriesmal", "seriesmyanimelist":
-                ids.mal = Int(value)
-            case "seriesanilist":
-                ids.anilist = Int(value)
-            case "seriesanidb", "anidb":
-                ids.anidb = Int(value)
-            default:
-                continue
-            }
-        }
+        ids.imdb = providerIDs.canonicalIMDbID(.seriesImdb)
+        ids.tmdb = providerIDs.positiveIntProviderID(.seriesTmdb)
+        ids.tvdb = providerIDs.positiveIntProviderID(.seriesTvdb)
+        ids.mal = providerIDs.positiveIntProviderID(.seriesMal)
+        ids.anilist = providerIDs.positiveIntProviderID(.seriesAniList)
+        ids.anidb = providerIDs.positiveIntProviderID(.seriesAniDB) ?? providerIDs.positiveIntProviderID(.aniDB)
         return ids
     }
 }

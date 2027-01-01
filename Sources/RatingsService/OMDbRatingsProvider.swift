@@ -49,11 +49,7 @@ public struct OMDbRatingsProvider: ExternalRatingsProviding {
     }
 
     static func imdbID(from item: MediaItem) -> String? {
-        for (key, value) in item.providerIDs where key.lowercased() == "imdb" {
-            let trimmed = value.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("tt"), trimmed.count > 2 { return trimmed }
-        }
-        return nil
+        item.canonicalIMDbID(.imdb)
     }
 
     static func ratings(from response: OMDbResponse) -> [ExternalRating] {

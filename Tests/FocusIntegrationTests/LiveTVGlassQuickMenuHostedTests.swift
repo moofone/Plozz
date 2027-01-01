@@ -163,7 +163,7 @@ private struct QuickMenuFixture: View {
             .focusSection()
             .focusScope(scope)
             .disabled(model.presentation.trapsFocus)
-            LiveTVPrototypeGlassScrim(dimming: model.presentation.dimming, reduceTransparency: false)
+            LiveTVPrototypeGlassScrim(dimming: model.presentation.dimming(), reduceTransparency: false)
             if model.presentation == .quickMenu {
                 LiveTVGlassQuickMenu(
                     entries: [

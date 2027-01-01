@@ -63,6 +63,9 @@ final class MDBListTrackingTests: XCTestCase {
         item = episode
         item.episodeNumberEnd = 4
         XCTAssertNil(MDBListHistoryExportTarget(item: item))
+        var zero = episode
+        zero.providerIDs = ["SeriesTmdb": "0", "Tmdb": "0"]
+        XCTAssertNil(MDBListHistoryExportTarget(item: zero))
     }
 
     func testActivityChangeDuringReadDiscardsMixedHistoryAndRetriesOnce() async throws {

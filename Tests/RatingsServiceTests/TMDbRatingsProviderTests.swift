@@ -46,12 +46,14 @@ final class TMDbRatingsProviderTests: XCTestCase {
         }
     }
 
-    func testNonNumericProviderIDFallsBackToSearch() {
-        let lookup = TMDbRatingsProvider.lookup(
-            for: item(kind: .movie, providerIDs: ["Tmdb": "not-an-id"])
-        )
-        guard case .search = lookup else {
-            return XCTFail("expected search fallback, got \(String(describing: lookup))")
+    func testNonNumericOrZeroProviderIDFallsBackToSearch() {
+        for bad in ["not-an-id", "0", "-7"] {
+            let lookup = TMDbRatingsProvider.lookup(
+                for: item(kind: .movie, providerIDs: ["Tmdb": bad])
+            )
+            guard case .search = lookup else {
+                return XCTFail("expected search fallback for \(bad), got \(String(describing: lookup))")
+            }
         }
     }
 

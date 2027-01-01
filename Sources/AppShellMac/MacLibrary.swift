@@ -594,16 +594,16 @@ final class MacLibrary {
         try Task.checkCancellation()
         guard authorized, generation == savedGeneration else { throw AppError.unauthorized }
         if provider.kind == .plex, plexMembership == nil {
-            plexMembership = Set(items.compactMap { $0.providerIDs["PlexGuid"] })
+            plexMembership = Set(items.compactMap { $0.providerID(.plexGuid) })
         }
         return items
     }
 
     nonisolated static func watchlistCandidate(for item: MediaItem, provider: any MediaProvider) async -> MediaItem? {
         guard !item.locallyValidatedPlayableSource, let plex = provider as? PlexProvider,
-              let guid = item.providerIDs["PlexGuid"], !guid.isEmpty,
+              let guid = item.providerID(.plexGuid), !guid.isEmpty,
               let copy = await plex.libraryItem(matchingAnyOf: [guid]), copy.kind == item.kind,
-              copy.providerIDs["PlexGuid"] == guid else { return nil }
+              copy.providerID(.plexGuid) == guid else { return nil }
         return copy
     }
 
@@ -634,7 +634,7 @@ final class MacLibrary {
         try Task.checkCancellation()
         guard authorized, full.kind == item.kind else { throw AppError.invalidResponse }
         if !item.locallyValidatedPlayableSource, provider.kind == .plex {
-            guard let guid = item.providerIDs["PlexGuid"], guid == full.providerIDs["PlexGuid"] else { throw AppError.invalidResponse }
+            guard let guid = item.providerID(.plexGuid), guid == full.providerID(.plexGuid) else { throw AppError.invalidResponse }
         }
         return full
     }
@@ -680,7 +680,7 @@ final class MacLibrary {
             result.isFavorite = universal.universalWatchlistMembership(item)
             return result
         }
-        guard provider.kind == .plex, let guid = item.providerIDs["PlexGuid"],
+        guard provider.kind == .plex, let guid = item.providerID(.plexGuid),
               [.movie, .series].contains(item.kind) else { return item }
         _ = try await savedItems()
         try Task.checkCancellation()
@@ -706,7 +706,7 @@ final class MacLibrary {
         if item.sourceAccountID == nil && !item.locallyValidatedPlayableSource && !ownsWatchlistSubject(item) { return false }
         if let universal { return universal.authorized && [.movie, .series].contains(item.kind) }
         guard provider.kind == .plex else { return true }
-        guard let guid = item.providerIDs["PlexGuid"], [.movie, .series].contains(item.kind) else { return false }
+        guard let guid = item.providerID(.plexGuid), [.movie, .series].contains(item.kind) else { return false }
         return plexMembership?.contains(guid) == item.isFavorite
     }
 

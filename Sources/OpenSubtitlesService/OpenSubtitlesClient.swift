@@ -78,10 +78,9 @@ public struct OpenSubtitlesClient: Sendable {
             releaseStem = filename.map { ($0 as NSString).deletingPathExtension.lowercased() }
             movieTitles = Set([item.title, item.originalTitle].compactMap { $0 }
                 .map(MediaItemIdentity.normalizedTitle).filter { !$0.isEmpty })
-            let ids = item.providerIDs
-            func imdb(_ key: String) -> String? {
-                guard let raw = ids.first(where: { $0.key.lowercased() == key })?.value,
-                      raw.hasPrefix("tt"), let number = UInt64(raw.dropFirst(2)), number > 0 else { return nil }
+            func imdb(_ namespace: ProviderIDNamespace) -> String? {
+                guard let raw = item.canonicalIMDbID(namespace),
+                      let number = UInt64(raw.dropFirst(2)), number > 0 else { return nil }
                 return String(number)
             }
             var params: [String: String] = [:]
@@ -91,16 +90,16 @@ public struct OpenSubtitlesClient: Sendable {
                     params["season_number"] = String(season)
                     params["episode_number"] = String(episode)
                 }
-                if let id = imdb("imdb") {
+                if let id = imdb(.imdb) {
                     params["imdb_id"] = id
-                } else if let id = imdb("seriesimdb"), params["episode_number"] != nil {
+                } else if let id = imdb(.seriesImdb), params["episode_number"] != nil {
                     params["parent_imdb_id"] = id
                 } else if let series = item.parentTitle, !series.isEmpty, params["episode_number"] != nil {
                     params["query"] = series.lowercased()
                 } else {
                     params["query"] = releaseStem
                 }
-            } else if let id = imdb("imdb") {
+            } else if let id = imdb(.imdb) {
                 params["type"] = "movie"
                 params["imdb_id"] = id
             } else {

@@ -595,7 +595,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
         ) {
             locallyValidatedPlayableSource = persistedValidation
         } else {
-            let guidTail = providerIDs["PlexGuid"]?
+            let guidTail = providerIDs.providerID(.plexGuid)?
                 .split(separator: "/").last.map(String.init)
             let isBareDiscoverID = id.allSatisfy(\.isHexDigit)
                 && id.contains(where: \.isLetter)

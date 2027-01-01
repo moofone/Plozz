@@ -1186,7 +1186,7 @@ public struct JellyfinProvider: CompleteWatchHistoryProviding, DownloadVersionBa
         }
 
         let item = try? await client.presentationItem(userID: session.userID, id: itemID)
-        let tvdbID = item?.ProviderIds?["Tvdb"] ?? item?.ProviderIds?["tvdb"]
+        let tvdbID = item?.ProviderIds?.providerID(.tvdb)
         guard let archiveURL = await themeArchiveResolver(tvdbID) else { return nil }
         return ThemeMusic(
             itemID: itemID,
@@ -1250,10 +1250,11 @@ public struct JellyfinProvider: CompleteWatchHistoryProviding, DownloadVersionBa
             }
             guard let catalogSchedule, let key = remux.StremioId else { continue }
             let parts = key.split(separator: ":", omittingEmptySubsequences: false)
-            guard parts.count == 3, Int(parts[1]) == season, Int(parts[2]) == number,
-                  parts[0].hasPrefix("tt"), parts[0].count > 2,
-                  parts[0].dropFirst(2).allSatisfy({ $0.isASCII && $0.isNumber }) else { continue }
-            let imdb = String(parts[0])
+            guard parts.count == 3, Int(parts[1]) == season, Int(parts[2]) == number else { continue }
+            let imdbCandidate = String(parts[0]).lowercased()
+            guard imdbCandidate.hasPrefix("tt"), imdbCandidate.count > 2,
+                  imdbCandidate.dropFirst(2).allSatisfy({ $0.isASCII && $0.isNumber }) else { continue }
+            let imdb = imdbCandidate
             if schedules[imdb] == nil {
                 let series = MediaItem(id: seriesID, title: dto.SeriesName ?? "", kind: .series, providerIDs: ["Imdb": imdb])
                 schedules[imdb] = await catalogSchedule(series, refresh)

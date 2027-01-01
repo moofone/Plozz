@@ -123,11 +123,16 @@ public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchec
     private let lock = NSLock()
     private var isKnownReadable = false
 
-    public init(defaults: UserDefaults = .standard, namespace: String? = nil) {
+    public init(directory: URL? = nil, defaults: UserDefaults = .standard, namespace: String? = nil) {
         self.defaults = defaults
         let scoped = SettingsKey.scoped(Self.baseKey, namespace: namespace)
         key = scoped
-        fileURL = defaults === UserDefaults.standard ? Self.defaultFileURL(for: scoped) : nil
+        if let directory {
+            let name = LiveTVChannelHealthIdentity.digest([scoped])
+            fileURL = directory.appendingPathComponent("\(name).json")
+        } else {
+            fileURL = defaults === UserDefaults.standard ? Self.defaultFileURL(for: scoped) : nil
+        }
     }
 
     static func defaultFileURL(for key: String, fileManager: FileManager = .default) -> URL {
@@ -142,8 +147,13 @@ public final class LiveTVChannelHealthStore: LiveTVChannelHealthStoring, @unchec
     public func load() throws -> [LiveTVChannelHealthRecord] {
         lock.lock()
         defer { lock.unlock() }
+        isKnownReadable = false
         let records = try loadLocked()
         isKnownReadable = true
+        if let fileURL, FileManager.default.fileExists(atPath: fileURL.path),
+           defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
+        }
         return records
     }
 

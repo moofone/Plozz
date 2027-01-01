@@ -75,8 +75,9 @@ struct WetrakrIDs: Codable, Sendable, Equatable {
             let number = Int(text).flatMap { $0 > 0 ? $0 : nil }
             switch nameWithoutPrefix {
             case "imdb":
-                if text.hasPrefix("tt"), text.count > 2, text.dropFirst(2).allSatisfy(\.isNumber) {
-                    value.imdb = text
+                let lower = text.lowercased()
+                if lower.hasPrefix("tt"), lower.count > 2, lower.dropFirst(2).allSatisfy(\.isNumber) {
+                    value.imdb = lower
                 }
             case "tmdb": value.tmdb = number
             case "tvdb": value.tvdb = number

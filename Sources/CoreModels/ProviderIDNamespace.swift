@@ -83,20 +83,67 @@ public enum ProviderIDNamespace: String, Codable, Hashable, Sendable, CaseIterab
     }
 }
 
+public extension ProviderIDNamespace {
+    static func matching(key raw: String) -> ProviderIDNamespace? {
+        let normalized = normalizeProviderIDKey(raw)
+        return allCases.first { $0.aliases.contains(normalized) }
+    }
+}
+
 public extension Dictionary where Key == String, Value == String {
     func providerID(_ namespace: ProviderIDNamespace) -> String? {
         let aliases = namespace.aliases
         var bestIndex = aliases.endIndex
+        var bestIsCanonical = false
         var result: String?
         for (key, value) in self {
             guard let index = aliases.firstIndex(of: normalizeProviderIDKey(key)),
-                  index < bestIndex,
                   let cleaned = sanitizeProviderIDValue(value) else { continue }
-            if index == aliases.startIndex { return cleaned }
+            let isCanonical = key == namespace.canonicalKey
+            guard index < bestIndex || (index == bestIndex && isCanonical && !bestIsCanonical) else { continue }
             bestIndex = index
+            bestIsCanonical = isCanonical
             result = cleaned
         }
         return result
+    }
+
+    /// Returns a strictly positive integer ID for `namespace`, rejecting `"0"` and negative
+    /// placeholders that media servers and NFO files occasionally emit.
+    func positiveIntProviderID(_ namespace: ProviderIDNamespace) -> Int? {
+        guard let raw = providerID(namespace), let id = Int(raw), id > 0 else { return nil }
+        return id
+    }
+
+    /// Returns a canonical lowercase `"tt<digits>"` IMDb ID for `namespace`, accepting
+    /// uppercase `"TT..."` prefixes and rejecting malformed non-numeric values.
+    func canonicalIMDbID(_ namespace: ProviderIDNamespace = .imdb) -> String? {
+        guard let raw = providerID(namespace)?.lowercased(),
+              raw.hasPrefix("tt"), raw.count > 2,
+              raw.dropFirst(2).allSatisfy(\.isNumber) else { return nil }
+        return raw
+    }
+
+    /// True if any key in the dictionary already represents the same provider ID namespace
+    /// (case- and alias-insensitive) with a non-empty value.
+    func hasProviderID(matchingKey rawKey: String) -> Bool {
+        if let namespace = ProviderIDNamespace.matching(key: rawKey) {
+            return providerID(namespace) != nil
+        }
+        let target = normalizeProviderIDKey(rawKey)
+        return contains { key, value in
+            normalizeProviderIDKey(key) == target && sanitizeProviderIDValue(value) != nil
+        }
+    }
+
+    /// Fills missing provider IDs from `source` without inserting duplicate or conflicting
+    /// case/alias variants of a namespace already present on `self`.
+    mutating func mergeMissingProviderIDs(from source: [String: String]) {
+        for (key, value) in source {
+            guard let cleaned = sanitizeProviderIDValue(value),
+                  !hasProviderID(matchingKey: key) else { continue }
+            self[key] = cleaned
+        }
     }
 
     mutating func removeProviderIDs(
@@ -159,6 +206,14 @@ public extension Dictionary where Key == String, Value == String {
 public extension MediaItem {
     func providerID(_ namespace: ProviderIDNamespace) -> String? {
         providerIDs.providerID(namespace)
+    }
+
+    func positiveIntProviderID(_ namespace: ProviderIDNamespace) -> Int? {
+        providerIDs.positiveIntProviderID(namespace)
+    }
+
+    func canonicalIMDbID(_ namespace: ProviderIDNamespace = .imdb) -> String? {
+        providerIDs.canonicalIMDbID(namespace)
     }
 
     var isLikelyAnime: Bool {

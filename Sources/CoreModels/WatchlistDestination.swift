@@ -204,7 +204,7 @@ public struct WatchlistMutationTarget: Codable, Hashable, Sendable {
         })?.value, let id = WatchlistExternalID(namespace: .trakt, value: value) {
             ids.append(id)
         }
-        if let value = item.providerIDs["PlexGuid"],
+        if let value = item.providerID(.plexGuid),
            let id = WatchlistExternalID(namespace: .plex, value: value) {
             ids.append(id)
         }

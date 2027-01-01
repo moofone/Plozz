@@ -69,6 +69,12 @@ final class TraktScrobblerMappingTests: XCTestCase {
         XCTAssertNil(ids.imdb, "IMDb ids must start with tt")
         XCTAssertNil(ids.tmdb)
         XCTAssertTrue(ids.isEmpty)
+
+        let zeroAndUppercase = TraktScrobbler.traktIDs(from: ["Imdb": "TT0111161", "Tmdb": "0", "Tvdb": "-5", "Trakt": "0"])
+        XCTAssertEqual(zeroAndUppercase.imdb, "tt0111161")
+        XCTAssertNil(zeroAndUppercase.tmdb)
+        XCTAssertNil(zeroAndUppercase.tvdb)
+        XCTAssertNil(zeroAndUppercase.trakt)
     }
 
     func testMovieBodyClampsProgress() {
@@ -295,13 +301,37 @@ final class TraktScrobbleReceiptDiagnosticsTests: XCTestCase {
     }
 
     func testInvalidIMDbCannotInjectRequestOrResponseLogText() async throws {
-        let entry = try await responseLog(
+        XCTAssertNil(
+            TraktScrobbler.scrobbleBody(for: movie(imdb: "ttDO_NOT_LOG_REQUEST_TOKEN"), progress: 50),
+            "Malformed non-numeric IMDb IDs must be rejected before scrobbling"
+        )
+        let wasEnabled = HandoffDiagnostics.isEnabled
+        HandoffDiagnostics.setEnabled(true)
+        defer { HandoffDiagnostics.setEnabled(wasEnabled) }
+        let previousIDs = Set(PlozzLog.recentEntries(limit: 500).map(\.id))
+        let http = RecordingHTTPClient()
+        http.stub(
+            pathSuffix: "/scrobble/pause",
             json: """
             {"action":"pause","progress":50,
              "movie":{"ids":{"trakt":10,"imdb":"ttDO_NOT_LOG_RESPONSE_TOKEN"}}}
             """,
-            item: movie(imdb: "ttDO_NOT_LOG_REQUEST_TOKEN"), progress: 50
+            status: 201
         )
+        let body = TraktScrobbleBody(
+            movie: TraktMovieRef(
+                title: "The Shawshank Redemption",
+                year: 1994,
+                ids: TraktIDs(imdb: "ttDO_NOT_LOG_REQUEST_TOKEN")
+            ),
+            progress: 50
+        )
+        try await TraktClient(config: configured(), http: http).scrobble(
+            action: "pause", body: body, accessToken: "DO_NOT_LOG_TOKEN"
+        )
+        let entry = try XCTUnwrap(PlozzLog.recentEntries(limit: 500).last {
+            !previousIDs.contains($0.id) && $0.message.hasPrefix("TRAKT_SCROBBLE ")
+        })
 
         XCTAssertTrue(entry.message.contains("responseAction=pause"))
         XCTAssertEqual(entry.message.components(separatedBy: "imdb=invalid").count, 3)

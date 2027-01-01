@@ -31,7 +31,11 @@ struct MDBListTrackingIDs: Codable, Hashable, Sendable {
             Set(providers.compactMap { [$0.key: $0.value].providerID(key)?.lowercased() }).count <= 1
         }) else { return nil }
         let values = keys.map { providers.providerID($0)?.lowercased() }
-        let ids = Self(tmdb: values[0].flatMap(Int.init), imdb: values[1], tvdb: values[2].flatMap(Int.init))
+        let ids = Self(
+            tmdb: values[0].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil },
+            imdb: values[1],
+            tvdb: values[2].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
+        )
         guard !ids.externalIDs.isEmpty, ids.externalIDs.count == values.compactMap({ $0 }).count else { return nil }
         return ids
     }

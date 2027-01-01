@@ -1118,7 +1118,7 @@ public struct PlexProvider: DownloadVersionBatchProviding, LibraryCatalogCandida
                 if !item.people.contains(where: { $0.id == person.id }) { item.people.append(person) }
                 if let index = items.firstIndex(where: { $0.id == item.id }) {
                     if !items[index].people.contains(where: { $0.id == person.id }) { items[index].people.append(person) }
-                    items[index].providerIDs.merge(item.providerIDs) { first, _ in first }
+                    items[index].providerIDs.mergeMissingProviderIDs(from: item.providerIDs)
                 } else { items.append(item) }
             }
         }
@@ -2948,7 +2948,7 @@ extension PlexProvider: ResumeStateWriting {
 
 extension PlexProvider: WatchlistProviding {
     public func setWatchlisted(_ on: Bool, item: MediaItem) async throws {
-        guard let metadataID = PlexClient.watchlistMetadataID(fromGuid: item.providerIDs["PlexGuid"]) else {
+        guard let metadataID = PlexClient.watchlistMetadataID(fromGuid: item.providerID(.plexGuid)) else {
             throw AppError.notFound
         }
         try await client.setWatchlisted(on, metadataID: metadataID)

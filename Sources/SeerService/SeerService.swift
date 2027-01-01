@@ -1091,7 +1091,7 @@ public final class SeerService {
             if season.id == 0, season.episodes.isEmpty { return .failed(.notFound) }
             guard let namespace = SeerMapper.episodeIDNamespace(
                 for: season, requestedSeason: seasonNumber, seriesTMDbID: tmdbID,
-                seriesTVDbID: item.providerID(.tvdb).flatMap(Int.init)
+                seriesTVDbID: item.positiveIntProviderID(.tvdb)
             ) else { return .failed(.wrongSeason) }
 
             var seenCoordinates: Set<EpisodeCoordinate> = []

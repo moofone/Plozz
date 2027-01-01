@@ -138,9 +138,11 @@ public struct MediaDeepLink: Hashable, Sendable {
             }
             target = .catalog(namespace: "tmdb", id: String(id), kind: kind, part: part)
         case "imdb":
-            guard path.count == 1, path[0].hasPrefix("tt"), (7...16).contains(path[0].count - 2),
-                  digits(path[0].dropFirst(2)) else { return nil }
-            target = .catalog(namespace: "imdb", id: String(path[0]), kind: nil)
+            guard path.count == 1 else { return nil }
+            let imdb = path[0].lowercased()
+            guard imdb.hasPrefix("tt"), (7...16).contains(imdb.count - 2),
+                  digits(imdb.dropFirst(2)) else { return nil }
+            target = .catalog(namespace: "imdb", id: imdb, kind: nil)
         default: return nil
         }
         return Self(target: target, play: parts.percentEncodedQuery == "play")

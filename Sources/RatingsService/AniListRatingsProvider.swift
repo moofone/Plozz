@@ -70,15 +70,17 @@ public struct AniListRatingsProvider: ExternalRatingsProviding {
         guard isAnime(item) else { return nil }
         guard item.kind != .episode, item.kind != .season else { return nil }
 
+        if let id = item.positiveIntProviderID(.aniList) { return ("id", id) }
         for (key, value) in item.providerIDs {
             let lowered = key.lowercased()
-            let trimmed = value.trimmingCharacters(in: .whitespaces)
-            if lowered.contains("anilist"), let id = Int(trimmed) { return ("id", id) }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if lowered.contains("anilist"), let id = Int(trimmed), id > 0 { return ("id", id) }
         }
+        if let id = item.positiveIntProviderID(.myAnimeList) { return ("idMal", id) }
         for (key, value) in item.providerIDs {
             let lowered = key.lowercased()
-            let trimmed = value.trimmingCharacters(in: .whitespaces)
-            if (lowered.contains("myanimelist") || lowered == "mal"), let id = Int(trimmed) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (lowered.contains("myanimelist") || lowered == "mal"), let id = Int(trimmed), id > 0 {
                 return ("idMal", id)
             }
         }
@@ -89,7 +91,8 @@ public struct AniListRatingsProvider: ExternalRatingsProviding {
 
     static func isAnime(_ item: MediaItem) -> Bool {
         let idKeys = ["anilist", "anidb", "myanimelist", "shoko", "kitsu"]
-        for key in item.providerIDs.keys {
+        for (key, value) in item.providerIDs {
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             let lowered = key.lowercased()
             if lowered == "mal" || idKeys.contains(where: { lowered.contains($0) }) { return true }
         }

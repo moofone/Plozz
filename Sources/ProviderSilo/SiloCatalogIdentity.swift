@@ -17,11 +17,14 @@ struct SiloCatalogIdentity {
         case "imdb": key = "Imdb"
         default: return nil
         }
-        let value = parts[2]
+        let value: String
         if key == "Imdb" {
-            guard value.hasPrefix("tt"), digits(String(value.dropFirst(2))) else { return nil }
+            let lowered = parts[2].lowercased()
+            guard lowered.hasPrefix("tt"), digits(String(lowered.dropFirst(2))) else { return nil }
+            value = lowered
         } else {
-            guard digits(value) else { return nil }
+            guard digits(parts[2]), let numeric = Int(parts[2]), numeric > 0 else { return nil }
+            value = parts[2]
         }
         switch kind {
         case .movie, .series:

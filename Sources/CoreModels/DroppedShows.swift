@@ -39,7 +39,7 @@ public struct DroppedShowIdentity: Codable, Hashable, Sendable, Comparable {
                     result.append(identity)
                 }
             }
-            if let guid = item.providerIDs["PlexGuid"], guid.lowercased().hasPrefix("plex://show/"),
+            if let guid = item.providerID(.plexGuid), guid.lowercased().hasPrefix("plex://show/"),
                let identity = Self(namespace: "plex", value: guid) {
                 result.append(identity)
             }

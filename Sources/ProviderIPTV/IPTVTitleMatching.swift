@@ -54,7 +54,7 @@ extension IPTVClient {
             after = page.last?.item.id ?? after
             for record in page {
                 let item = record.item
-                guard ["tmdb", "tvdb", "imdb"].allSatisfy({ item.providerIDs[$0]?.isEmpty != false }),
+                guard [ProviderIDNamespace.tmdb, .tvdb, .imdb].allSatisfy({ item.providerID($0) == nil }),
                       let name = record.listingName, let query = IPTVTitleParser.matchQuery(
                         name, wordPrefixIsCode: IPTVTitleParser.wordPrefix(name).map { !item.title.hasPrefix($0) } ?? true
                       ) else { continue }
