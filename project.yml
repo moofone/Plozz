@@ -1046,10 +1046,8 @@ targets:
       - path: Tests/PlaybackPresentationSupport/DiscReviewScreenshotTests.swift
       - path: Tests/LiveTVPresentationSupport/IPTVOrganizationInteractionTests.swift
       - path: Tests/LiveTVPresentationSupport/LiveTVCategorySearchInteractionTests.swift
-      - path: Tests/HomeRemoteTests
-      - path: Tests/FocusHost/LibraryScrollBenchmarkPhase.swift/ServerAddressNavigationInteractionTests.swift
-      - path: Tests/HomeRemoteTests
-      - path: Tests/FocusHost/LibraryScrollBenchmarkPhase.swift/PlexHomeOnboardingInteractionTests.swift
+      - path: Tests/HomeRemoteTests/ServerAddressNavigationInteractionTests.swift
+      - path: Tests/HomeRemoteTests/PlexHomeOnboardingInteractionTests.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.thatcube.Plozz.InteractionTests
