@@ -75,25 +75,30 @@ struct LiveTVSmartGuideQuery: EntityStringQuery {
     }
 }
 
-struct SearchLiveTVIntent: ShowInAppSearchResultsIntent {
+// MARK: - Intents
+
+/// "Search Live TV in Plozz": the guide's search with the words already in it, channels and programmes together.
+/// Not a `ShowInAppSearchResultsIntent`: an app should have one, and "Search Plozz for the rookie" belongs to
+/// `SearchPlozzIntent`, which searches movies and shows.
+struct SearchLiveTVIntent: AppIntent {
     static var title: LocalizedStringResource { "Search Live TV" }
     static var description: IntentDescription {
         IntentDescription("Searches the Live TV guide for channels and programs.")
     }
-    static var searchScopes: [StringSearchScope] { [.tv, .general] }
     static let openAppWhenRun = true
 
     @Parameter(title: "Search", requestValueDialog: IntentDialog("What would you like to find?"))
-    var criteria: StringSearchCriteria
+    var query: String
 
     @Parameter(title: "When")
     var when: LiveTVSearchTimeAppEnum?
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        let said = LiveTVSiriSnapshot.searchTerm(criteria.term)
+        // The search reads the time from its words ("smurfs now"), as it does for typed and dictated text.
+        let said = LiveTVSiriSnapshot.searchTerm(query)
         let term = [said, when?.words].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
-        siriLog("search said=\(criteria.term.split(separator: " ").count) words=\(term.split(separator: " ").count) when=\(when?.rawValue ?? "none")")
+        siriLog("search said=\(query.split(separator: " ").count) words=\(term.split(separator: " ").count) when=\(when?.rawValue ?? "none")")
         LiveTVLinkRouter.shared.deliver(.search(term))
         return .result()
     }

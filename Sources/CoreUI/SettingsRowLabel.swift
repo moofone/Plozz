@@ -74,12 +74,13 @@ public struct SettingsRowLabel<Secondary: View, Trailing: View>: View {
         assetIcon: String? = nil,
         title: Text,
         isExperimental: Bool = false,
+        customIcon: AnyView? = nil,
         @ViewBuilder secondary: () -> Secondary = { EmptyView() },
         @ViewBuilder trailing: () -> Trailing = { EmptyView() }
     ) {
         self.icon = icon
         self.assetIcon = assetIcon
-        self.customIcon = nil
+        self.customIcon = customIcon
         self.contentInsets = nil
         self.title = title
         self.isExperimental = isExperimental

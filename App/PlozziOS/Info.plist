@@ -30,7 +30,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleSpokenName</key>
-	<string>Plause</string>
+	<string>Plahz</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -51,21 +51,21 @@
 	<array>
 		<dict>
 			<key>INAlternativeAppName</key>
-			<string>Plause</string>
-			<key>INAlternativeAppNamePronunciationHint</key>
-			<string>plawz</string>
-		</dict>
-		<dict>
-			<key>INAlternativeAppName</key>
-			<string>Plohz</string>
-			<key>INAlternativeAppNamePronunciationHint</key>
-			<string>plohz</string>
-		</dict>
-		<dict>
-			<key>INAlternativeAppName</key>
-			<string>Plahz</string>
+			<string>Ploz</string>
 			<key>INAlternativeAppNamePronunciationHint</key>
 			<string>plahz</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Pluhz</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>pluhz</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Plooz</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>plooz</string>
 		</dict>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>

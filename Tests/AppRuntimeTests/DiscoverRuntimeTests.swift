@@ -124,6 +124,62 @@ final class DiscoverRuntimeTests: XCTestCase {
         }
     }
 
+    func testComparedTitleIsTheOwnedCopyFilledFromOneTMDbRequest() async throws {
+        let session = UserSession(server: .init(id: "server", name: "Library", baseURL: URL(string: "https://library.test")!, provider: .jellyfin),
+                                  userID: "viewer", userName: "Viewer", deviceID: "fixture", accessToken: "fixture")
+        let account = ResolvedAccount(account: .init(id: "active", from: session), provider: JellyfinProvider(
+            session: session, accountID: "active", http: CatalogHTTP(kind: .jellyfin)
+        ))
+        let requests = RequestCounter()
+        func catalog(includesDiscovery: Bool = true, status: Int = 200, tmdbID: Int = 1) -> MediaSearchCatalog {
+            DiscoverRuntime.makeSearchCatalog(
+                accounts: [account], identitySources: { _ in [] }, visibility: .init(disabledKeys: ["active:hidden"]),
+                includesDiscovery: includesDiscovery, language: "en", pendingWatchMutations: { [] },
+                configurationLoader: {
+                    XCTAssertTrue(includesDiscovery, "Discovery is off")
+                    return MetadataProviderConfig(tmdb: .disabled).withUserToken("fixture")
+                },
+                http: MetadataDiscoveryHTTPClient(send: { request in
+                    await requests.add()
+                    let json = #"{"id":\#(tmdbID),"title":"Owned","overview":"A story.","poster_path":"/p.jpg","runtime":90,"vote_count":5,"vote_average":7}"#
+                    return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+                }),
+                isCurrent: { true }
+            )
+        }
+        let title = MediaSearchFilters.Title(tmdbID: 1, name: "Owned", kind: .movie)
+
+        let found = await catalog().title(title)
+        let owned = try XCTUnwrap(found)
+        XCTAssertEqual(owned.id, "owned")
+        XCTAssertTrue(owned.locallyValidatedPlayableSource)
+        XCTAssertEqual(owned.overview, "A story.")
+        XCTAssertEqual(owned.posterURL?.lastPathComponent, "p.jpg")
+        XCTAssertEqual(owned.runtime, 5400)
+        XCTAssertEqual(owned.ratings.map(\.value), [7])
+        var count = await requests.count
+        XCTAssertEqual(count, 1)
+
+        let unowned = await catalog(tmdbID: 3).title(.init(tmdbID: 3, name: "Owned", kind: .movie))
+        XCTAssertEqual(unowned?.id, "tmdb:movie:3")
+        XCTAssertEqual(unowned?.locallyValidatedPlayableSource, false)
+
+        let failed = await catalog(status: 500).title(title)
+        XCTAssertNil(failed)
+        count = await requests.count
+        XCTAssertEqual(count, 3)
+
+        let libraryOnly = await catalog(includesDiscovery: false).title(title)
+        XCTAssertNil(libraryOnly)
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await catalog().title(title)
+        }.value
+        XCTAssertNil(cancelled)
+        count = await requests.count
+        XCTAssertEqual(count, 3)
+    }
+
     func testPublicRequestsReloadUserConfigurationOffMainActor() async throws {
         for token in ["first-test-key", "replacement-test-key"] {
             let result = try await DiscoverRuntime.publicPage(
@@ -205,6 +261,11 @@ private struct PremiereHTTP: HTTPClient {
         }
         return (Data(json.utf8), HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
+}
+
+private actor RequestCounter {
+    private(set) var count = 0
+    func add() { count += 1 }
 }
 
 private actor CatalogHTTP: HTTPClient {

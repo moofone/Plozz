@@ -134,7 +134,9 @@ public struct LiveTVSiriSnapshot: Codable, Equatable, Sendable {
         return []
     }
 
-    public static let appNames: Set<String> = ["plozz", "plause", "plohz", "plahz"]
+    /// The names Siri may hear for the app (the display name, `CFBundleSpokenName` and `INAlternativeAppNames`).
+    public static let appNames: Set<String> = ["plozz", "ploz", "pluhz", "plooz", "plause", "plohz", "plahz"]
+    /// Second words of a side-by-side build's name.
     static let buildNames: Set<String> = ["beta"]
 
     public static func searchTerm(_ said: String) -> String {

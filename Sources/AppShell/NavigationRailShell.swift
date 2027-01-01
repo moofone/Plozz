@@ -147,8 +147,8 @@ private struct NavigationRailShellContent<Content: View>: View {
                 ZStack(alignment: .leading) {
                     if presentation.showsPageButton {
                         PinnedSidebarPageButton(
+                            parent: NavigationRailView.homeTitle,
                             title: NavigationRailView.searchTitle,
-                            symbol: "magnifyingglass",
                             isNavigationExpanded: railExpanded || isOpeningNavigation,
                             isFocusEnabled: presentation.isPageButtonEnabled(
                                 hasEnteredContent: hasEnteredSearchContent
@@ -478,7 +478,11 @@ struct NavigationRailSearchRootInset: ViewModifier {
     @Environment(\.plozzPinnedSidebarActive) private var isPinned
 
     func body(content: Content) -> some View {
-        content.padding(.top, isPinned ? NavigationRailMetrics.searchHeaderHeight : 0)
+        // Search cuts off what scrolls above its frame. While browsing, its filters move up to just
+        // under the page button, so the last of the space is safe area: nothing starts there.
+        content
+            .safeAreaPadding(.top, isPinned ? NavigationRailMetrics.searchFilterRoom : 0)
+            .padding(.top, isPinned ? NavigationRailMetrics.searchHeaderHeight - NavigationRailMetrics.searchFilterRoom : 0)
     }
 }
 

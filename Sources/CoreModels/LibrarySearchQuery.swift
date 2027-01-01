@@ -128,6 +128,11 @@ public struct LibrarySearchQuery: Sendable {
         (item.kind == .movie || item.kind == .series) && rank(item) <= 3
     }
 
+    /// False when only the server knows why it returned the title.
+    package func matchesTitleText(_ item: MediaItem) -> Bool {
+        (item.kind == .movie || item.kind == .series) && rank(item) < Self.backendOnlyRank
+    }
+
     private func rank(_ item: MediaItem) -> Int {
         let title = TitleKey(item.title)
         if title.joined == key.joined { return 0 }

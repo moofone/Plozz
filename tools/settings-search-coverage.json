@@ -5392,6 +5392,22 @@
         "Sources/AppShellMac/MacSyncSettings.swift|MacSyncSettings|body|Button|\"Erase Sync Data…\"": 1,
         "Sources/AppShellMac/MacSyncSettings.swift|MacSyncSettings|body.alert|Button|\"Erase Data\"": 1
       }
+    },
+    {
+      "reason": "AI Service endpoint fields and Save/Test/Remove actions live on the searchable AI Service settings page.",
+      "covered_by": [
+        "ai-address",
+        "ai-key",
+        "ai-model"
+      ],
+      "controls": {
+        "Sources/FeatureSettings/AIEndpointSettingsView.swift|AIEndpointSettingsView|fields|TextField|<dynamic>": 1,
+        "Sources/FeatureSettings/AIEndpointSettingsView.swift|AIEndpointSettingsView|fields|SecureField|\"API Key\"": 1,
+        "Sources/FeatureSettings/AIEndpointSettingsView.swift|AIEndpointSettingsView|fields|TextField|\"Model\"": 1,
+        "Sources/FeatureSettings/AIEndpointSettingsView.swift|AIEndpointSettingsView|actions|Button|\"Save\"": 1,
+        "Sources/FeatureSettings/AIEndpointSettingsView.swift|AIEndpointSettingsView|actions|Button|\"Test\"": 1,
+        "Sources/FeatureSettings/AIEndpointSettingsView.swift|AIEndpointSettingsView|actions|Button|\"Remove\"": 1
+      }
     }
   ]
 }

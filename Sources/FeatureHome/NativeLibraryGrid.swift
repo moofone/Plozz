@@ -86,6 +86,7 @@ final class NativeLibraryHeaderController: UIViewController {
     }
 
     private func positionHeader() {
+        // A screen away is out of sight; following every row from there on would only cost time.
         let offset = min(scrollOffset, HomeHeroLayout.screenHeight)
         let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY - offset)
         if host.view.center != center { host.view.center = center }
@@ -205,6 +206,9 @@ final class NativeLibraryGridController: UIViewController {
     private var bindings: [ObjectIdentifier: CellBinding] = [:]
     private var hidesScrollIndicator = false
     private var viewportReport: Task<Void, Never>?
+    private let navigationScrollID = UUID()
+    private weak var navigationScroll: TopNavigationScroll?
+    private let presses = PosterGridPresses()
     private var traversalRecorder: LibraryTraversalRecorder? =
         ProcessInfo.processInfo.environment["PLOZZ_LIBRARY_TRAVERSAL_RECORDING"] == "1" ? .init() : nil
 
@@ -331,11 +335,30 @@ final class NativeLibraryGridController: UIViewController {
             guard !Task.isCancelled, let self else { return }
             self.viewportReport = nil
             guard self.generation == generation, self.viewIfLoaded?.window != nil,
-                  let first = self.collection.visibleRange?.lowerBound else { return }
+                  let first = Self.firstVisibleIndex(of: self.total, in: self.layout, showing: self.collection.bounds)
+            else { return }
             self.model?.reportViewport(firstIndex: first, generation: generation)
         }
     }
 
+    /// The first poster on screen. Rows are all the same height, so this is arithmetic; asking the
+    /// layout for everything on screen would cost more, on every frame of a scroll.
+    static func firstVisibleIndex(
+        of total: Int, in layout: UICollectionViewFlowLayout, showing bounds: CGRect
+    ) -> Int? {
+        guard total > 0, let first = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame,
+              first.width > 0, first.height > 0 else { return nil }
+        let across = layout.collectionViewContentSize.width - layout.sectionInset.left - layout.sectionInset.right
+        let columns = max(1, Int((across + layout.minimumInteritemSpacing) / (first.width + layout.minimumInteritemSpacing)))
+        let pitch = first.height + layout.minimumLineSpacing
+        // The first row whose bottom edge is still below the top of the screen.
+        let row = bounds.minY < first.maxY ? 0 : Int((bounds.minY - first.maxY) / pitch) + 1
+        guard row * columns < total, first.minY + CGFloat(row) * pitch < bounds.maxY else { return nil }
+        return row * columns
+    }
+
+    /// Where a long jump starts sliding: a screen short of its end, from the side it comes from.
+    /// Sliding the whole way would draw every screen in between, each for about a frame.
     static func jumpStart(from offset: CGFloat, screen: CGFloat, to end: CGFloat?) -> CGFloat? {
         guard let end, screen > 0, abs(end - offset) > screen * 1.5 else { return nil }
         return end > offset ? end - screen : end + screen
@@ -346,7 +369,7 @@ final class NativeLibraryGridController: UIViewController {
         let path = IndexPath(item: index, section: 0)
         if !focusesItem, let start = Self.jumpStart(
             from: collection.contentOffset.y, screen: collection.bounds.height,
-            to: (collection.layoutAttributesForItem(at: path)?.frame.minY).map { $0 - collection.adjustedContentInset.top }
+            to: (layout.layoutAttributesForItem(at: path)?.frame.minY).map { $0 - collection.adjustedContentInset.top }
         ) {
             collection.contentOffset.y = start
         }
@@ -416,6 +439,9 @@ final class NativeLibraryGridController: UIViewController {
 
     func stopObserving() {
         collection.stop()
+        presses.left()
+        navigationScroll?.unregister(source: navigationScrollID)
+        navigationScroll = nil
         viewportReport?.cancel()
         viewportReport = nil
         for binding in bindings.values {
@@ -452,6 +478,12 @@ final class NativeLibraryGridController: UIViewController {
             loaded: next.flatMap { model?.item(at: $0) } != nil,
             uptime: ProcessInfo.processInfo.systemUptime
         )
+        if let path = context.nextFocusedIndexPath {
+            lastFocusedIndex = path
+            presses.moved(in: collection)
+        } else {
+            presses.left()
+        }
     }
 
     var traversalSnapshot: LibraryTraversalSnapshot? {

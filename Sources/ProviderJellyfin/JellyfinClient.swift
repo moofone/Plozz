@@ -1053,7 +1053,8 @@ public struct JellyfinClient: Sendable {
         includeImages: Bool = true,
         filters: LibraryFilters = .all,
         tag: String? = nil,
-        useServerCollections: Bool = false
+        useServerCollections: Bool = false,
+        searchFilters: [URLQueryItem] = []
     ) async throws -> ItemsResponse {
         let titleSort = providerKind == .jellyfin && sort.field == .name && parentID != nil
             && !includeItemTypes.isEmpty && includeItemTypes.allSatisfy { $0 == "Movie" || $0 == "Series" }
@@ -1079,6 +1080,7 @@ public struct JellyfinClient: Sendable {
             queryItems.append(URLQueryItem(name: "IncludeItemTypes", value: includeItemTypes.joined(separator: ",")))
         }
         queryItems += try Self.libraryFilterQuery(filters)
+        queryItems += searchFilters
         if let tag { queryItems.append(URLQueryItem(name: "Tags", value: tag)) }
         if !useServerCollections {
             queryItems.append(collectionGroupingDisabled)

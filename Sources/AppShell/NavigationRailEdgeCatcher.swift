@@ -259,17 +259,39 @@ struct NavigationRailEdgeCatcher: UIViewRepresentable {
 
     }
 
+    /// Unchanged focus does not mean unused input: steppers, text editing and
+    /// presentations own their input independently of the background rail.
+    /// What a class can be. Every sideways press walks to the window, and looking up a
+    /// conformance takes long enough there to notice, so each class is asked once.
+    private struct InputTraits {
+        let mayOwnInput: Bool
+        let isTextInput: Bool
+
+        private static var known: [ObjectIdentifier: InputTraits] = [:]
+
+        static func of(_ environment: any UIFocusEnvironment) -> InputTraits {
+            let key = ObjectIdentifier(type(of: environment))
+            if let traits = known[key] { return traits }
+            let traits = InputTraits(
+                mayOwnInput: environment is any HorizontalNavigationInputOwning,
+                isTextInput: environment is any UITextInput
+            )
+            known[key] = traits
+            return traits
+        }
+    }
     static func permitsNavigationFallback(from item: UIFocusItem?) -> Bool {
         guard let item else { return false }
         var environment: (any UIFocusEnvironment)? = item
         var window: UIWindow?
         while let current = environment {
-            if let owner = current as? any HorizontalNavigationInputOwning,
+            let traits = InputTraits.of(current)
+            if traits.mayOwnInput, let owner = current as? any HorizontalNavigationInputOwning,
                owner.ownsHorizontalNavigationInput { return false }
             if window == nil {
                 window = (current as? UIWindow) ?? (current as? UIView)?.window
             }
-            if let input = current as? any UITextInput {
+            if traits.isTextInput, let input = current as? any UITextInput {
                 guard let selection = input.selectedTextRange, selection.isEmpty,
                       input.compare(selection.start, to: input.beginningOfDocument) == .orderedSame else {
                     return false

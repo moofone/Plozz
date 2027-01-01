@@ -24,6 +24,7 @@ public struct MediaCardPlaybackIndicators: View {
     @Environment(\.plozzSeerConnected) private var seerConnected
     @Environment(\.plozzChromeIsFocused) private var isFocused
     @Environment(\.nativePosterIndicatorLayer) private var nativeIndicatorLayer
+    @Environment(\.plozzSearchPosterBadges) private var isSearchPoster
 
     public init(
         item: MediaItem,
@@ -164,7 +165,7 @@ public struct MediaCardPlaybackIndicators: View {
     }
 
     private var hasTopChrome: Bool {
-        guard rendersStatus, case .library = status else { return false }
+        guard rendersStatus, !isSearchPoster, case .library = status else { return false }
         return true
     }
 
@@ -175,12 +176,20 @@ public struct MediaCardPlaybackIndicators: View {
         )
     }
 
+    private var searchBadge: MediaLibraryMark? {
+        isSearchPoster ? playback.searchBadge(hidesStatus: hidesStatus) : nil
+    }
+
     @ViewBuilder
     private var statusIndicator: some View {
-        switch status {
+        // A title that isn't in the library takes this slot instead of watch state.
+        switch searchBadge.map({ .library($0) }) ?? status {
         case .library(let mark):
             if nativeIndicatorLayer != .background {
-                let layout = metrics.posterLibraryMarkLayout(badgeInset: badgeInset)
+                let diameter = SearchPosterBadge.diameter(scale: metrics.scale)
+                let layout = isSearchPoster
+                    ? (diameter: diameter, inset: SearchPosterBadge.inset(diameter: diameter))
+                    : metrics.posterLibraryMarkLayout(badgeInset: badgeInset)
                 MediaLibraryMarkView(mark: mark, size: layout.diameter)
                     .padding(layout.inset)
             }

@@ -2,6 +2,7 @@ import CoreModels
 import FeatureHomeCore
 import Foundation
 import MetadataKit
+@testable import HomeBrowseKit
 import ProviderJellyfin
 @testable import TestSupportNetworking
 @testable import TestSupportPerformance

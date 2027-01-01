@@ -1998,6 +1998,9 @@ final class NativeLibraryCardHostedTests: XCTestCase {
         window.layoutIfNeeded()
         XCTAssertTrue(system.focusedItem === cell, "Async artwork must update without replacing the focused cell.")
         XCTAssertTrue(lift.superview === cell)
+        // A settled card keeps the artwork the viewer is looking at while new
+        // candidates arrive (see the retention test below); the replacement is
+        // adopted when the cell is reused, not swapped under focus.
         XCTAssertLessThan(
             try pixel(XCTUnwrap(imageView.image), at: CGPoint(x: 100, y: 180))[2], 150,
             "A late candidate must not replace painted artwork on the focused cell."

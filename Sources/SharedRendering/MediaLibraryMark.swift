@@ -74,6 +74,7 @@ public enum MediaLibraryMark: Equatable, Sendable {
 public struct MediaLibraryMarkView: View {
     private let mark: MediaLibraryMark
     private let size: CGFloat
+    @Environment(\.plozzSearchPosterBadges) private var isSearchBadge
 
     private static let secondaryLayer = Color(white: 0.5).opacity(0.7)
 
@@ -83,9 +84,32 @@ public struct MediaLibraryMarkView: View {
     }
 
     public var body: some View {
+        if isSearchBadge {
+            searchBadge
+        } else {
+            posterMark
+        }
+    }
+
+    /// A plain dark disc, matching the badge baked into native search posters.
+    private var searchBadge: some View {
+        Circle()
+            .fill(Color(white: SearchPosterBadge.discWhite))
+            .overlay {
+                Image(systemName: SearchPosterBadge.glyph(for: mark))
+                    .font(.system(size: SearchPosterBadge.glyphSize(diameter: size), weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+            .accessibilityElement()
+            .accessibilityLabel(Text(mark.accessibilityLabel))
+    }
+
+    private var posterMark: some View {
         let symbol = Image(systemName: mark.systemImage).resizable().scaledToFit()
-        Group {
-            if mark == .requested {
+        return Group {
+            if mark == .requested || mark == .requestable {
+                // Both symbols use the same face, including its antialiased rim.
                 Circle().fill(Self.secondaryLayer)
                     .overlay {
                         symbol.symbolRenderingMode(.monochrome)
@@ -104,6 +128,43 @@ public struct MediaLibraryMarkView: View {
 
     public static func size(forCardWidth width: CGFloat) -> CGFloat {
         (width * (MediaWatchIndicatorStyle.badgeSize / MediaWatchIndicatorStyle.posterWidth)).rounded()
+    }
+}
+
+public extension EnvironmentValues {
+    /// Search posters mark what can't be played on a dark disc. Watch state is unchanged.
+    @Entry var plozzSearchPosterBadges = false
+}
+
+/// The search result badge, shared by the baked bitmap and ``MediaLibraryMarkView``.
+public enum SearchPosterBadge {
+    /// At the default density.
+    public static let standardDiameter: CGFloat = 52
+
+    /// Follows the poster it is on, but stays legible on the smallest.
+    public static func diameter(scale: CGFloat) -> CGFloat { max(36, (standardDiameter * scale).rounded()) }
+    public static func inset(diameter: CGFloat) -> CGFloat { (diameter * 12 / standardDiameter).rounded() }
+    public static func glyphSize(diameter: CGFloat) -> CGFloat { (diameter * 27 / standardDiameter).rounded() }
+
+    public static let discWhite = 0.12
+
+    public static func glyph(for mark: MediaLibraryMark) -> String {  // l10n:content — SF Symbol name, not copy
+        mark == .requested ? "clock" : "plus"
+    }
+}
+
+public extension MediaPlaybackIndicatorState {
+    /// A clock once requested, otherwise a plus for anything not in the library, and nothing
+    /// for a title that is.
+    func searchBadge(hidesStatus: Bool) -> MediaLibraryMark? {
+        guard !hidesStatus, MediaPlaybackIndicatorPresentation.showsWatchStatus(for: kind) else { return nil }
+        return libraryMark(seerConnected: true)
+    }
+
+    /// What VoiceOver says for that badge: without Seerr, a plus is no offer to request.
+    func searchBadgeLabel(hidesStatus: Bool, seerConnected: Bool) -> LocalizedStringResource? {
+        guard let badge = searchBadge(hidesStatus: hidesStatus) else { return nil }
+        return (badge == .requestable && !seerConnected ? MediaLibraryMark.notInLibrary : badge).accessibilityLabel
     }
 }
 #endif

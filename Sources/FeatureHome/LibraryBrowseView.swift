@@ -971,12 +971,15 @@ final class ArtworkPrefetchTracker {
     }
 }
 
+/// Owns the SwiftUI grid's focus. In the page itself it would run the whole page again on every
+/// move, in the native grid too.
 private struct LibraryGridFocus<Content: View>: View {
     @ViewBuilder let content: (FocusState<Int?>.Binding) -> Content
     @FocusState private var index: Int?
 
     var body: some View { content($index) }
 }
+/// The alphabet rail plus its scroll-position highlight, isolated into its own view.
 private struct LibraryRailLayer: View {
     let viewModel: LibraryBrowseViewModel
     @Binding var railFocusedLetter: String?
@@ -1034,6 +1037,7 @@ private struct LibraryRailLayer: View {
 }
 
 #if !os(tvOS)
+/// The vertical A-Z fast-scroll rail pinned to the trailing edge of the browse grid.
 private struct LibraryLetterRail: View, Equatable {
     let entries: [LibraryLetterIndexEntry]
     let currentLetter: String?

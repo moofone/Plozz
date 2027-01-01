@@ -50,7 +50,20 @@ extension AppState: SiriVideoCatalogSource {
         guard let scope = mediaLinkScope, let viewer = topShelfViewer else { return nil }
         return .init(profile: profilesModel.activeProfileID, authorization: viewer.homeScope + "|" + scope.authorization,
                      accounts: accountsProviders.resolvedActiveAccounts, disabledLibraries: scope.hiddenLibraries,
-                     index: identityIndex)
+                     index: identityIndex, searchCatalog: siriSearchCatalog)
+    }
+
+    /// The search page's catalog, with the same limits for a child's profile.
+    private var siriSearchCatalog: MediaSearchCatalog {
+        let profile = profilesModel.activeProfileID, scope = mediaLinkScope
+        return DiscoverRuntime.makeSearchCatalog(
+            accounts: accountsProviders.resolvedActiveAccounts, identitySources: identityIndex.identitySourcesProvider,
+            visibility: profileSettings.homeLibraryVisibilityModel.visibility,
+            includesDiscovery: !profilesModel.activeProfile.isKids && profileSettings.navigationStyleModel.showsDiscoverInSearch,
+            language: Locale.current.identifier,
+            pendingWatchMutations: { [weak self] in await self?.pendingWatchMutations() ?? [] },
+            isCurrent: { [weak self] in self?.profilesModel.activeProfileID == profile && self?.mediaLinkScope == scope }
+        )
     }
 }
 
@@ -931,6 +944,7 @@ public struct RootView: View {
                         onProfileUnlocked: { appState.profileFlow.noteUnlocked($0) },
                         onSetSeerrUser: { appState.setSeerrUserForProfile(profileID: $0, user: $1) },
                         metadataSettings: appState.makeMetadataSettingsDependencies(),
+                        aiEndpoint: appState.aiEndpointModel,
                         identitySources: appState.identityIndex.identitySourcesProvider,
                         searchTitleIndex: appState.identityIndex.identitySnapshotStore,
                         identityRevision: appState.identityIndex.identityRevisionProvider,

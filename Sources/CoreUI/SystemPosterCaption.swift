@@ -239,6 +239,7 @@ public final class NativePosterCaptionLine: UIView {
         text: String, font: UIFont, color: UIColor, scrolls: Bool,
         centersShortText: Bool = true, horizontalInset: CGFloat = 0
     ) {
+        // Text that fits looks the same scrolling or not, so gaining focus need not measure it again.
         let changesLayout =
             placeholderWidthFraction != nil || motion == nil
             || label.text != text || label.font != font || (self.scrolls != scrolls && overflows)
@@ -249,6 +250,7 @@ public final class NativePosterCaptionLine: UIView {
         label.isHidden = false
         if label.text != text { label.text = text }
         if label.font != font { label.font = font }
+        // Fading the drawn text is free; drawing it in another shade of the same color is not.
         let shade = color.cgColor.alpha
         let solid = shade < 1 ? color.withAlphaComponent(1) : color
         if label.textColor != solid { label.textColor = solid }

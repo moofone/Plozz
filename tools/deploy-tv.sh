@@ -111,6 +111,9 @@ BUILD_SETTING_OVERRIDES=("SWIFT_OPTIMIZATION_LEVEL=$OPTIMIZATION_LEVEL")
 if [[ -n "${PLOZZ_DEVELOPMENT_TEAM:-}" ]]; then
   BUILD_SETTING_OVERRIDES+=("DEVELOPMENT_TEAM=$PLOZZ_DEVELOPMENT_TEAM" "CODE_SIGN_STYLE=Automatic" "-allowProvisioningUpdates")
 fi
+if [[ -n "${PLOZZ_CLOUD_CONTAINER:-}" ]]; then
+  BUILD_SETTING_OVERRIDES+=("PLOZZ_CLOUD_CONTAINER=$PLOZZ_CLOUD_CONTAINER")
+fi
 
 # --- BUILD PRE-FLIGHT (mandatory, see AGENTS.local.md) -----------------------
 # The host injects `safe.bareRepository=explicit`; without this export SwiftPM's
@@ -175,7 +178,7 @@ if [[ "$BRANDED" == "1" ]]; then
   # A fresh per-branch App ID can't auto-provision the canonical app's User
   # Management + App Group capabilities, so sign the branded build against the
   # stripped entitlements (both degrade gracefully — see the branded plists).
-  export PLOZZ_TV_APP_ENTITLEMENTS="App/Resources/Plozz.branded.entitlements"
+  export PLOZZ_TV_APP_ENTITLEMENTS="${PLOZZ_BRANDED_TV_ENTITLEMENTS:-App/Resources/Plozz.branded.entitlements}"
   export PLOZZ_TV_TOPSHELF_ENTITLEMENTS="TopShelf/TopShelf.branded.entitlements"
   REGEN=1
   echo "▸ Branded build: installing separate app com.thatcube.Plozz.$SLUG (\"Plozz $SLUG\")"

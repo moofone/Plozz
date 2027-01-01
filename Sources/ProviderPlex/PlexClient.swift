@@ -703,7 +703,8 @@ public struct PlexClient: Sendable {
         genreID: String? = nil,
         includeCollections: Bool = false,
         includeStreams: Bool = true,
-        forLibraryChannels: Bool = false
+        forLibraryChannels: Bool = false,
+        searchFilters: [URLQueryItem] = []
     ) async throws -> PlexMediaContainer {
         var query = containerQuery(start: start, size: size)
         if let type {
@@ -712,6 +713,7 @@ public struct PlexClient: Sendable {
         query.append(URLQueryItem(name: "sort", value: try Self.sortQuery(for: sort)))
         query.append(URLQueryItem(name: "includeCollections", value: includeCollections ? "1" : "0"))
         query += try Self.libraryFilterQuery(filters, genreID: genreID)
+        query += searchFilters
         let path = "/library/sections/\(sectionID)/all"
         if forLibraryChannels {
             query.removeAll { $0.name == "includeGuids" }

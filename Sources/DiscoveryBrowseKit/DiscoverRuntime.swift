@@ -63,6 +63,64 @@ public enum DiscoverRuntime {
         }
     }
 
+    /// Without `includesDiscovery` (a kids profile, or Discover turned off in Search) the
+    /// answer stays in the library and no name is looked up online.
+    public static func makeSearchCatalog(
+        accounts: [ResolvedAccount],
+        identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
+        visibility: HomeLibraryVisibility,
+        includesDiscovery: Bool,
+        language: String,
+        pendingWatchMutations: @escaping @Sendable () async -> [WatchMutation],
+        configurationLoader: @escaping @Sendable () -> MetadataProviderConfig = DiscoverRuntime.storedConfiguration,
+        http: MetadataDiscoveryHTTPClient = .init(),
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) -> MediaSearchCatalog {
+        let tmdb: @Sendable () async -> TMDbDiscoveryProvider = {
+            guard includesDiscovery else { return TMDbDiscoveryProvider(access: .disabled) }
+            let access = await Task.detached(priority: .userInitiated) { configurationLoader().tmdb }.value
+            return TMDbDiscoveryProvider(access: access, http: http)
+        }
+        let discover: @Sendable (MediaSearchFilters, MediaItemKind, MediaSearchDiscoveryPage.Cursor?) async throws -> MediaSearchDiscoveryPage = {
+            try await tmdb().search($0, kind: $1, after: $2, language: language)
+        }
+        return MediaSearchCatalog(
+            resolve: { mentions, filters in try await tmdb().resolve(mentions, into: filters) },
+            discover: includesDiscovery ? discover : nil,
+            matchLibrary: { items in
+                let resolved = await resolveLibrarySources(items, accounts: accounts, identitySources: identitySources,
+                                                           visibility: visibility, isCurrent: isCurrent)
+                try Task.checkCancellation()
+                return resolved
+            },
+            applyPendingWatches: { items in
+                let pending = await pendingWatchMutations().sorted { $0.capturedAt < $1.capturedAt }
+                    .compactMap(MediaItemMutation.init(watchMutation:))
+                guard !pending.isEmpty else { return items }
+                return items.map { item in pending.reduce(item) { $1.applied(to: $0) } }
+            },
+            portrait: { person in await tmdb().portrait(of: person) },
+            names: { request in await tmdb().names(request) },
+            title: { title in
+                // A disabled provider throws before sending anything.
+                guard let item = try? await tmdb().title(tmdbID: title.tmdbID, kind: title.kind, language: language)
+                else { return nil }
+                // Empty once cancelled or out of date.
+                return await resolveLibrarySources([item], accounts: accounts, identitySources: identitySources,
+                                                   visibility: visibility, isCurrent: isCurrent).first
+            },
+            show: { reference, wanted in
+                let provider = await tmdb()
+                return provider.isEnabled ? try await provider.show(reference, wanting: wanted, language: language) : nil
+            }
+        )
+    }
+
+    public nonisolated static func storedConfiguration() -> MetadataProviderConfig {
+        let keys = TMDBUserKeyStore(secureStore: KeychainStore(service: "com.plozz.app.household"))
+        return MetadataProviderConfig.resolved().withUserToken(keys.load())
+    }
+
     package nonisolated static func resolveLibrarySources(
         _ items: [MediaItem], accounts: [ResolvedAccount],
         identitySources: @escaping @Sendable (MediaItem) -> [MediaSourceRef],
@@ -121,10 +179,7 @@ public enum DiscoverRuntime {
 
     package static func publicPage(
         _ feed: DiscoverFeed, page: Int, language: String,
-        configurationLoader: @escaping @Sendable () -> MetadataProviderConfig = {
-            let keys = TMDBUserKeyStore(secureStore: KeychainStore(service: "com.plozz.app.household"))
-            return MetadataProviderConfig.resolved().withUserToken(keys.load())
-        },
+        configurationLoader: @escaping @Sendable () -> MetadataProviderConfig = DiscoverRuntime.storedConfiguration,
         browse: @escaping @Sendable (DiscoverFeed, Int, String, MetadataProviderConfig) async throws -> DiscoverPage = {
             try await TMDbDiscoveryProvider(access: $3.tmdb).browse($0, page: $1, language: $2)
         }

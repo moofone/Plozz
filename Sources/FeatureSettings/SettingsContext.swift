@@ -86,6 +86,8 @@ public enum SettingsRoute: Hashable {
     case integrations
     case metadata
     case metadataDiagnostics
+    /// Manage Plozz › AI Service: an OpenAI-style server the user chose.
+    case aiService
     case seerr
     case syncSetup
     case syncTroubleshooting
@@ -130,7 +132,7 @@ extension SettingsRoute {
             if entry.requiresAdultProfile { return .adultProfile }
             return entry.page.requiresParentalAuthorization && isParentalSealed ? .parentalPIN : .allowed
         case .profile, .servers, .server, .parentalPIN, .topShelf, .experimental, .sonos, .searchScreen,
-             .metadata, .metadataDiagnostics, .seerr, .seerUserPicker,
+             .metadata, .metadataDiagnostics, .aiService, .seerr, .seerUserPicker,
              .syncSetup, .syncTroubleshooting:
             return .adultProfile
         case .myLibraries, .plexUser, .serverUser, .parentalPINSetup:

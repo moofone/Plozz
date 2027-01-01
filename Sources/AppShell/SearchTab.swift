@@ -44,6 +44,8 @@ struct SearchTab: View {
     let authenticatedHTTPResolver: any AuthenticatedHTTPResourceResolving
     let networkFileResolver: any MediaTransportNetworkFileResolving
     let seer: SeerService
+    /// The household's AI service, behind "Ask AI" in the filter row.
+    var aiEndpoint: AIEndpointModel? = nil
     let activeSeerrIdentity: SeerRequestIdentity
     let activeSeerrUserName: String?
     let confirmAdminRequest: Bool
@@ -158,7 +160,15 @@ struct SearchTab: View {
                     isProfileAuthorized() && profilesModel?.activeProfileID == profileID && discoveryScope == scope
                 },
                 seerSearch: searchesSeerr ? { @Sendable query in try await access.search(query) } : nil,
-                seerRequestAvailability: searchesSeerr ? { @Sendable item in await access.searchAvailability(item) } : nil
+                seerRequestAvailability: searchesSeerr ? { @Sendable item in await access.searchAvailability(item) } : nil,
+                seerRequestSeasons: searchesSeerr ? { @Sendable item, seasons in await access.request(item, seasons: seasons) } : nil,
+                catalog: DiscoverRuntime.makeSearchCatalog(
+                    accounts: accounts, identitySources: identitySources, visibility: visibility,
+                    includesDiscovery: allowed, language: locale.identifier,
+                    pendingWatchMutations: pendingWatchMutations,
+                    isCurrent: { isProfileAuthorized() && profilesModel?.activeProfileID == profileID && discoveryScope == scope }
+                ),
+                assistant: { MediaSearchAssistant(endpoint: aiEndpoint?.saved, isKids: profilesModel?.activeProfile.isKids != false) }
             ), spoilerSettings: spoilerSettings, isActive: isActiveTab && path.isEmpty, hasBrowse: allowed,
                submittedTerm: $dictatedTerm, onSelectPerson: { hit in
                    path.append(PersonRoute(person: hit.person, sourceAccountID: hit.accountID, searchSources: hit.sources))

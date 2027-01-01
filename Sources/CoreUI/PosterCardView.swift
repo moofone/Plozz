@@ -41,6 +41,7 @@ public struct PosterCardView: View {
     private let spoilerSettings: SpoilerSettings
     private let showsSeriesArtwork: Bool
     private let textlessBackdropStore: TextlessBackdropStore
+    private let captionStyle: PosterCaptionStyle
     private var textlessKey: String?
     private var textlessResolutionIdentity: String?
     private let enablesAsyncArtworkFallback: Bool
@@ -141,6 +142,7 @@ public struct PosterCardView: View {
         focusRequest: UUID? = nil,
         onFocusRequestHandled: (() -> Void)? = nil,
         textlessBackdropStore: TextlessBackdropStore? = nil,
+        captionStyle: PosterCaptionStyle = .standard,
         action: @escaping () -> Void
     ) {
         self.item = item
@@ -149,6 +151,7 @@ public struct PosterCardView: View {
         self.spoilerSettings = spoilerSettings
         self.showsSeriesArtwork = showsSeriesArtwork
         self.textlessBackdropStore = textlessBackdropStore ?? .shared
+        self.captionStyle = captionStyle
         self.enablesAsyncArtworkFallback = enablesAsyncArtworkFallback && artworkPolicy.allowsOnlineFallback
         self.reservesSubtitleSpace = reservesSubtitleSpace
         self.captionSubtitle = captionSubtitle
@@ -605,7 +608,7 @@ public struct PosterCardView: View {
                 #endif
 
             if !captionsHidden {
-                captionBlock(inset: captionHorizontalInset ?? metrics.posterCaptionHorizontalInset, spacing: 2)
+                captionBlock(inset: captionStyle == .leading ? 0 : captionHorizontalInset ?? metrics.posterCaptionHorizontalInset, spacing: 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, metrics.posterCaptionInset)
             }
@@ -701,7 +704,8 @@ public struct PosterCardView: View {
                     reservesSubtitleSpace: reservesSubtitleSpace,
                     isFocused: isFocused,
                     usesPosterTypography: style == .poster,
-                    compactSubtitle: compactCaptionSubtitle
+                    compactSubtitle: compactCaptionSubtitle,
+                    captionStyle: captionStyle
                 )
                 .offset(y: focusStyle.usesSystemEffect || isFocused ? 0 : -captionPush)
             }
@@ -780,6 +784,7 @@ public struct PosterCardView: View {
     }
 
     private var borderlessCaptionInset: CGFloat {
+        if captionStyle == .leading { return 0 }
         if let captionHorizontalInset { return captionHorizontalInset }
         switch style {
         case .poster: return metrics.posterCaptionHorizontalInset
@@ -787,7 +792,10 @@ public struct PosterCardView: View {
         }
     }
 
-    private var captionTitleFontSize: CGFloat { style == .poster ? metrics.posterTitleFontSize : metrics.cardTitleFontSize }
+    private var captionTitleFontSize: CGFloat {
+        if captionStyle == .leading { return PosterCaptionStyle.leadingTitleSize(metrics) }
+        return style == .poster ? metrics.posterTitleFontSize : metrics.cardTitleFontSize
+    }
     private var captionSubtitleFontSize: CGFloat { style == .poster ? metrics.posterSubtitleFontSize : metrics.cardSubtitleFontSize }
 
     @ViewBuilder
@@ -798,6 +806,7 @@ public struct PosterCardView: View {
                 font: .system(size: captionTitleFontSize, weight: .semibold),
                 color: titleColor,
                 inset: inset,
+                fadeWidth: captionStyle == .leading ? 12 : nil,
                 isFocused: isFocused
             )
             subtitleLine(inset: inset)
@@ -812,6 +821,7 @@ public struct PosterCardView: View {
                 font: .system(size: captionSubtitleFontSize),
                 color: subtitleColor,
                 inset: inset,
+                fadeWidth: captionStyle == .leading ? 12 : nil,
                 isFocused: isFocused,
                 compactText: compactCaptionSubtitle
             )

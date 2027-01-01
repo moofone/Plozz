@@ -62,7 +62,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
     case downloads, profiles, sync, metadata, diagnostics, trackers, liveTVSources
     case playerTabs, playbackAdvanced, streamingAdvanced, metadataDiagnostics, detailRatingSources
     case liveTVGuide, liveTVVisibility, profileAppearance, profileSettings, accountLibraries, seerr
-    case releaseNotes, publicMetaDB, experimental, sonos
+    case releaseNotes, publicMetaDB, experimental, sonos, aiService
     case trakt, simkl, wetrakr, anilist, myanimelist, lastfm
     case mdbList = "mdblist"
 
@@ -152,6 +152,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .playbackAdvanced: ["Playback", "Advanced"]
         case .streamingAdvanced: ["Playback", "Streaming quality", "Advanced"]
         case .metadataDiagnostics: ["Metadata Providers", "Diagnostics"]
+        case .aiService: ["AI Service"]
         case .detailRatingSources: SettingsSearchPage.detail.localizedPath(on: platform) + ["Rating sources"]
         case .liveTVGuide: ["Live TV", "Guide preferences"]
         case .liveTVVisibility: ["Live TV", "Channel visibility"]
@@ -185,6 +186,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
         case .profiles, .profileAppearance, .profileSettings: "person.2"
         case .sync: "icloud"
         case .metadata, .metadataDiagnostics: "sparkles.rectangle.stack"
+        case .aiService: "sparkles"
         case .diagnostics: "ladybug"
         case .trackers, .publicMetaDB, .trakt, .simkl, .wetrakr, .mdbList, .anilist, .myanimelist, .lastfm: "link"
         case .seerr: "sparkles.tv"
@@ -196,7 +198,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
 
     public var requiresAdultProfile: Bool {
         switch self {
-        case .downloads, .profiles, .sync, .metadata, .metadataDiagnostics, .topShelf, .seerr, .searchScreen, .mdbList, .experimental, .sonos: true
+        case .downloads, .profiles, .sync, .metadata, .metadataDiagnostics, .aiService, .topShelf, .seerr, .searchScreen, .mdbList, .experimental, .sonos: true
         default: false
         }
     }
@@ -208,7 +210,7 @@ public enum SettingsSearchPage: String, CaseIterable, Sendable {
     public var platform: SettingsSearchEntry.Platform? {
         switch self {
         case .downloads, .streamingAdvanced, .detailRatingSources: .mobile
-        case .topShelf, .lastfm, .experimental, .sonos: .television
+        case .topShelf, .lastfm, .experimental, .sonos, .aiService: .television
         default: nil
         }
     }

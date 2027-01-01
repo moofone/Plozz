@@ -169,6 +169,46 @@ metric in `tools/run-physical-home-rows-first.sh`, set
 `PLOZZ_HOME_EXPECT_HITCHES=1` to reject a silent control. Check that the
 executable name matches the bundle ID suffix.
 
+### Large library scrolling, before and after
+
+`tools/library-scroll-benchmark.py` scrolls the production Library grid over 5,000
+and 150,000 made-up titles and compares builds. It times opening the library and jumping to
+a letter, then scrolls from there, half way into the large one. Each title has its own artwork file and the usual
+mix of watch marks, so posters are decoded and drawn for the first time as they appear.
+The remote test runs on the TV, so the network never sits between presses. It covers
+stillness, slow, normal and quick presses, held presses, quick reversals, sideways
+movement and a 20-second hold; going over new titles is kept apart from going back.
+
+```sh
+tools/library-scroll-benchmark.py build --arm before --source ../before --device UDID --team TEAM
+tools/library-scroll-benchmark.py build --arm after --source . --device UDID --team TEAM
+tools/library-scroll-benchmark.py run --device UDID --install --stall --runs 1 \
+  --source before=../before --source after=. --out .build/scroll-check
+tools/library-scroll-benchmark.py run --device UDID --runs 3 \
+  --source before=../before --source after=. --out .build/scroll
+```
+
+Instruments sends hundreds of megabytes back for every run. Add `--light` on a metered or slow link: about 1 MB a
+run, with frames as the app itself counted them. Compare light runs only with light runs.
+
+Run the `--stall` check first. It blocks the main thread on purpose, so a report without
+dropped frames there means the measurement is broken, not that scrolling is smooth.
+Installing needs the device owner's say-so. The arms are separate apps and take turns
+(before, after, after, before), so neither always gets the warmer TV.
+
+`report.md` gives dropped frames, lost time and the worst delay from Instruments' Hitches
+recording, tied to the app's clock by signposts. It also gives main-thread work per press
+(per row in a hold, where tvOS stops moving focus), which changes before dropped frames do, the speed reached, and memory. A run whose presses
+did not all move focus is listed as incomplete. A `--profile` run is for finding causes,
+not for comparing. Simulator runs only check that the benchmark works.
+
+To measure older code, copy `Tests/FocusHost/LibraryScrollBenchmark*.swift` and
+`Tests/HomeRemoteTests/LibraryScrollBenchmarkTests.swift` into its checkout, with the
+launch flag in `FocusHostApp.swift` and the two `project.yml` lines that mention them.
+Artwork comes from disk and pages from memory after 40 ms, so a slow server, a library that
+grows while several servers are merged, Home and the
+navigation rail are not part of it. Check the real app before calling scrolling smooth.
+
 ### Actual library poster comparisons
 
 For `NativeLibraryPosterRemoteTests`, check the running optimized app's PID

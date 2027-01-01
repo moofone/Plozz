@@ -44,20 +44,24 @@ public struct LibraryMatchScope: Equatable, Sendable {
 
     public func linkedChild(_ child: MediaItem, of parent: MediaItem) -> MediaItem? {
         guard let owner = parent.sourceAccountID, child.sourceAccountID.map({ $0 == owner }) != false,
-              child.locallyValidatedPlayableSource, child.scheduledAirDate == nil else { return nil }
-        let parentID: String?
+              (child.kind == .season || child.locallyValidatedPlayableSource), child.scheduledAirDate == nil else { return nil }
+        let matchedParent: Bool
         switch (parent.kind, child.kind) {
         case (.series, .season), (.series, .episode):
-            parentID = child.seriesID
+            if let seriesID = child.seriesID, seriesID != parent.id { return nil }
+            matchedParent = child.seriesID == parent.id
         case (.season, .episode):
             if let show = parent.seriesID, let other = child.seriesID, show != other { return nil }
             if let season = parent.seasonNumber, let other = child.seasonNumber, season != other { return nil }
-            parentID = child.seasonID
+            let sameSeasonID = child.seasonID == parent.id
+            let sameSeriesAndSeasonNumber = parent.seriesID != nil && child.seriesID == parent.seriesID
+                && parent.seasonNumber != nil && child.seasonNumber == parent.seasonNumber
+            if child.seasonID != nil, !sameSeasonID, !sameSeriesAndSeasonNumber { return nil }
+            matchedParent = sameSeasonID || sameSeriesAndSeasonNumber
         default: return nil
         }
-        if let parentID, parentID != parent.id { return nil }
         if let library = parent.libraryID, let other = child.libraryID, library != other { return nil }
-        let library = child.libraryID ?? (parentID == parent.id ? parent.libraryID : nil)
+        let library = child.libraryID ?? (matchedParent ? parent.libraryID : nil)
         guard allows(accountID: owner, libraryID: library) else { return nil }
         var result = child.taggingSource(owner)
         result.libraryID = library

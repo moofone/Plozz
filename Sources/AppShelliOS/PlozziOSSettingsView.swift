@@ -1496,7 +1496,7 @@ private struct PlozziOSSettingsSearchDestination: View {
             } else {
                 ContentUnavailableView("Setting unavailable", systemImage: "magnifyingglass")
             }
-        case .topShelf, .lastfm, .experimental, .sonos:
+        case .topShelf, .lastfm, .experimental, .sonos, .aiService:
             ContentUnavailableView("Setting unavailable", systemImage: "magnifyingglass")
         case .releaseNotes:
             ReleaseNotesSettingsView(model: .shared)

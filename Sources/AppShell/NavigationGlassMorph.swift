@@ -36,7 +36,8 @@ struct NavigationGlassMorph: View {
         let frame = surface == .button ? geometry.button : geometry.menu
         let radius = surface == .button ? geometry.buttonRadius : geometry.menuRadius
         return NavigationGlassSurfaceView(frame: frame, cornerRadius: radius)
-            .opacity(surface == .none ? 0 : 1)
+            // The page button is a plain breadcrumb: the glass belongs to the menu it opens.
+            .opacity(surface == .menu ? 1 : 0)
             .animation(reduceMotion ? nil : NavigationGlassMorphGeometry.animation, value: surface)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -80,6 +81,7 @@ enum NavigationGlassSurface: Equatable {
     ) -> Self {
         if isExpanded { return .menu }
         guard showsPageButton else { return .none }
+        // Retain the outgoing panel until the new Search breadcrumb is measured.
         return hasButtonFrame ? .button : .menu
     }
 }

@@ -277,8 +277,8 @@ let package = Package(
         // Buffered direct-rendering PCM supports audio-only sync correction without seeking.
         // 8.0.0 keeps Plozz's bounded native subtitle reads and gates MetalFX at tvOS 27.2.
         localASSEngine.map { .package(path: $0, traits: ["DolbyVisionFelCurves", "BitstreamMediaClock"]) } ?? .package(
-            url: "https://github.com/moofone/AetherEngine",
-            revision: "72ce4195dc0bd1ed5d0856ae01c1cfc1f48a6507",
+            name: "AetherEngine",
+            path: "/Users/greg/dev/git/wt/AetherEngine/ae81-atv-20270101",
             traits: ["DolbyVisionFelCurves", "BitstreamMediaClock"]
         ),
         // NOTE: FFmpegBuild (FFmpeg n9.1 media libraries) and LibDovi (Dolby Vision
@@ -408,7 +408,8 @@ let package = Package(
         // a large user base without a "bring your own API key" design.
         .target(
             name: "MetadataKit",
-            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore"]
+            dependencies: ["CoreModels", "CoreNetworking", "CoreSecureStore"],
+            resources: [.process("Resources")]
         ),
 
         // MARK: Providers
@@ -1198,7 +1199,7 @@ let package = Package(
             name: "AppRuntimeTests",
             dependencies: [
                 "CloudSyncRuntime", "SeerService",
-                "AppRuntime", "TrackerRuntime", "CoreModels", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore", "FeatureSearchCore", "HomeBrowseKit",
+                "AppRuntime", "TrackerRuntime", "CoreModels", "CoreNetworking", "DiscoveryBrowseKit", "MetadataKit", "FeatureAuthCore", "CrashReporting", "FeatureHomeCore", "FeatureSearchCore", "HomeBrowseKit", "ProviderJellyfin",
                 .target(name: "FeatureHome", condition: .when(platforms: [.tvOS])),
                 "FeatureSyncCloud", "MediaTransportCore", "ProviderShare", "TestSupportPerformance", "TestSupportNetworking"
             ]
@@ -1315,7 +1316,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FeatureSearchCoreTests",
-            dependencies: ["FeatureSearchCore", "CoreModels"]
+            dependencies: ["FeatureSearchCore", "CoreModels", "CoreNetworking", "MetadataKit"]
         ),
         .testTarget(
             name: "FeatureLiveTVCoreTests",

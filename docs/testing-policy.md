@@ -91,6 +91,13 @@ row or success response doesn't establish delivery. Use the [tracker
 preflight](provider-playback-tests.md#publicmetadb-tracking-acceptance-independent-preflight)
 only for its supported scope. Missing setup blocks the claim.
 
+## Live search phrases
+
+`tools/live-search-phrases.sh` asks TMDb the phrases in `LiveSearchPhraseTests` and checks the
+titles that come back. Ordinary runs skip them. A run sends at most 180 requests, one at a time and
+under three a second, and stops at the first refusal instead of retrying. Run it after changing the
+search words or the TMDb queries, not in CI.
+
 ## Landing and distribution
 
 Select by risk, not a blanket full sweep. Keep architecture, hygiene,

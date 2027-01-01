@@ -199,7 +199,7 @@ public struct SearchSection: Identifiable, Equatable, Sendable {
     }
 
     public struct ResultGroup: Identifiable {
-        public enum ID { case ungrouped, video, music, more, people }
+        public enum ID: Hashable, Sendable { case ungrouped, video, music, more, people }
         public let id: ID
         public let itemRange: Range<Int>
         public let music: ArraySlice<MusicSearchHit>

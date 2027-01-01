@@ -8,6 +8,13 @@ public struct MediaArtworkSource: Sendable {
     public let policy: ArtworkPresentationPolicy
     public let itemIdentity: String
 
+    /// A poster without lettering, for a title whose only backdrops have some.
+    public static func textlessPoster(insteadOfBackdropFor item: MediaItem) async -> URL? {
+        await ArtworkSession.resolveArtwork(background: false) {
+            await ArtworkRouter.shared.textlessPosterURL(insteadOfBackdropFor: item)
+        }
+    }
+
     public static func heroFallback(
         for item: MediaItem, placement: ArtworkPlacement, prefersPortrait: Bool = false,
         language: String = Locale.current.identifier, router: ArtworkRouter = .shared

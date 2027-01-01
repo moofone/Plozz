@@ -3,6 +3,7 @@ import AppIntents
 import AppRuntime
 import CoreModels
 import Foundation
+import MediaIntents
 
 @available(iOS 27.3, tvOS 27.3, *)
 private func representation(_ entry: SiriVideoCatalog.Entry) -> DisplayRepresentation {
@@ -155,10 +156,42 @@ enum PlozzVideoSelection {
     case movie(PlozzMovieEntity)
     case tvShow(PlozzShowEntity)
 
+    var displayTitle: String {
+        switch self {
+        case .movie(let film): film.title
+        case .tvShow(let show): show.title
+        }
+    }
+
+    @MainActor func searchQueryForConfirmation() async throws -> String {
+        switch self {
+        case .movie(let film):
+            try await SiriVideoCatalog.shared.searchQueryForPlayConfirmation(id: film.id, kind: .movie)
+        case .tvShow(let show):
+            try await SiriVideoCatalog.shared.searchQueryForPlayConfirmation(id: show.id, kind: .series)
+        }
+    }
+
     @MainActor func perform(_ action: MediaDeepLink.VideoAction) async throws {
         switch self {
         case .movie(let film): try await SiriVideoCatalog.shared.perform(action, id: film.id, kind: .movie)
         case .tvShow(let show): try await SiriVideoCatalog.shared.perform(action, id: show.id, kind: .series)
+        }
+    }
+}
+
+/// Siri hands over what was asked for as text, and Plozz's search decides what it means. Siri may
+/// ask this of any app with video when none is named.
+@available(iOS 27.3, tvOS 27.3, *)
+struct PlozzVideoSearchQuery: IntentValueQuery {
+    @MainActor func values(for input: VideoSearch) async throws -> [PlozzVideoSelection] {
+        guard case let .searchQuery(words) = input.criteria else { return [] }
+        return try await SiriVideoCatalog.shared.find(words).compactMap { entry in
+            switch entry.item.kind {
+            case .movie: .movie(PlozzMovieEntity(entry))
+            case .series: .tvShow(PlozzShowEntity(entry))
+            default: nil
+            }
         }
     }
 }
@@ -169,8 +202,15 @@ struct PlayPlozzSelection {
     var content: PlozzVideoSelection
     static let supportedModes: IntentModes = .foreground
     func perform() async throws -> some IntentResult {
+        #if os(tvOS)
+        let query = try await content.searchQueryForConfirmation()
+        await MainActor.run { SearchPlozzIntent.inbox.submit(query) }
+        return .result()
+        #else
+        try await requestConfirmation(dialog: "Play “\(content.displayTitle)” in Plozz?")
         try await content.perform(.play)
         return .result()
+        #endif
     }
 }
 

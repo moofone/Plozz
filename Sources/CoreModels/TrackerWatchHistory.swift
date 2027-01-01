@@ -606,9 +606,7 @@ public final class TrackerWatchHistory: @unchecked Sendable {
                 // Only explicit completion establishes zero unwatched episodes.
                 item.unwatchedEpisodeCount = item.isPlayed ? 0 : nil
             }
-            if item.kind == .series, item.hasBeenPlayed, item.librarySortValues == nil {
-                item.librarySortValues = LibrarySortValues()
-            }
+            if item.librarySortValues == nil { item.librarySortValues = LibrarySortValues() }
             item.librarySortValues?.watched = item.isPlayed
             item.librarySortValues?.playCount = item.hasBeenPlayed ? 1 : 0
             item.librarySortValues?.episodeWatchRollup = item.kind == .series && count > 0

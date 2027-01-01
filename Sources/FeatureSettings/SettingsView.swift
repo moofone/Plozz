@@ -134,6 +134,7 @@ public struct SettingsView: View {
     private let onProfileUnlocked: (String) -> Void
     private let onSetSeerrUser: (String, SeerUser?) -> Void
     private let metadataSettings: MetadataSettingsDependencies?
+    private let aiEndpoint: AIEndpointModel?
 
     public init(
         subtitleBehavior: SubtitleBehaviorModel,
@@ -212,6 +213,7 @@ public struct SettingsView: View {
         onIgnorePendingServer: @escaping (String) -> Void = { _ in },
         onSetUpPendingServer: ((SyncedAccountDescriptor) -> Void)? = nil,
         metadataSettings: MetadataSettingsDependencies? = nil,
+        aiEndpoint: AIEndpointModel? = nil,
         navigation: SettingsNavigationModel,
         homeRowAccounts: [ResolvedAccount] = []
     ) {
@@ -291,6 +293,7 @@ public struct SettingsView: View {
         self.onIgnorePendingServer = onIgnorePendingServer
         self.onSetUpPendingServer = onSetUpPendingServer
         self.metadataSettings = metadataSettings
+        self.aiEndpoint = aiEndpoint
         self.navigation = navigation
     }
 
@@ -562,6 +565,13 @@ public struct SettingsView: View {
                     sectionRow("Metadata Providers", icon: "sparkles.rectangle.stack",
                            value: nil,
                            route: .metadata)
+                }
+                if let aiEndpoint {
+                    SettingsSectionButton(
+                        title: Text("AI Service"), icon: SettingsSearchPage.aiService.symbol,
+                        value: aiEndpoint.saved.map { Text(verbatim: $0.model) } ?? Text("Off"),
+                        customIcon: AnyView(PlozzHaloIcon()), route: .aiService
+                    )
                 }
                 sectionRow("Experimental", icon: "flask", route: .experimental)
             }
@@ -849,6 +859,7 @@ public struct SettingsView: View {
         case .sync: authorizedDestination(for: .syncSetup)
         case .metadata: authorizedDestination(for: .metadata)
         case .metadataDiagnostics: authorizedDestination(for: .metadataDiagnostics)
+        case .aiService: authorizedDestination(for: .aiService)
         case .diagnostics: authorizedDestination(for: .help)
         case .releaseNotes: authorizedDestination(for: .releaseNotes)
         case .downloads, .streamingAdvanced, .detailRatingSources:
@@ -1044,6 +1055,8 @@ public struct SettingsView: View {
             if let metadataSettings {
                 MetadataDiagnosticsDetailView(deps: metadataSettings)
             }
+        case .aiService:
+            if let aiEndpoint { AIEndpointSettingsView(model: aiEndpoint) }
         case .seerr:
             SeerDetailView(seer: seer, knownServerHosts: knownServerHosts, profiles: profiles, onSetSeerrUser: onSetSeerrUser)
         case .syncSetup:

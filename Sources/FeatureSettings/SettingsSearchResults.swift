@@ -172,9 +172,22 @@ public struct SettingsSearchResults: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
         } icon: {
-            Image(systemName: entry.page.symbol)
+            pageIcon(entry.page)
         }
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func pageIcon(_ page: SettingsSearchPage) -> some View {
+        #if os(tvOS)
+        if page == .aiService {
+            PlozzHaloIcon()
+        } else {
+            Image(systemName: page.symbol)
+        }
+        #else
+        Image(systemName: page.symbol)
+        #endif
     }
 
     private func title(_ label: SettingsSearchLabel) -> Text {

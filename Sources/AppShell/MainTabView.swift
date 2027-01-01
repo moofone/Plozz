@@ -348,6 +348,7 @@ struct MainTabView: View {
     var onProfileUnlocked: (String) -> Void = { _ in }
     var onSetSeerrUser: (String, SeerUser?) -> Void = { _, _ in }
     var metadataSettings: MetadataSettingsDependencies? = nil
+    var aiEndpoint: AIEndpointModel? = nil
     let identitySources: @Sendable (MediaItem) -> [MediaSourceRef]
     var searchTitleIndex: IdentityIndexSnapshotStore?
     var identityRevision: @Sendable () -> Int = { 0 }
@@ -1007,6 +1008,7 @@ struct MainTabView: View {
                 onIgnorePendingServer: onIgnorePendingServer,
                 onSetUpPendingServer: onSetUpPendingServer,
                 metadataSettings: metadataSettings,
+                aiEndpoint: aiEndpoint,
                 navigation: settingsNavigation,
                 homeRowAccounts: accounts
             )
@@ -1113,6 +1115,7 @@ struct MainTabView: View {
                 authenticatedHTTPResolver: authenticatedHTTPResolver,
                 networkFileResolver: networkFileResolver,
                 seer: seer,
+                aiEndpoint: aiEndpoint,
                 activeSeerrIdentity: seer.requestIdentity,
                 activeSeerrUserName: seer.requestAccountName,
                 confirmAdminRequest: profiles.count > 1

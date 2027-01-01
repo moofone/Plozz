@@ -95,6 +95,14 @@ public extension View {
         ))
     }
 
+    /// For a control that can take focus before its title's details are known. The menu stays
+    /// attached either way, so the control keeps focus as they arrive: empty without them,
+    /// then the usual menu plus the title's own page.
+    func mediaItemContextMenu(for item: MediaItem, hasDetails: Bool) -> some View {
+        modifier(MediaItemContextMenu(item: item, hasDetails: hasDetails))
+    }
+
+    /// Waits for the native menu to dismiss before using this card's navigation origin.
     func mediaItemMenuNavigation(target: Binding<MediaItem?>) -> some View {
         modifier(MediaItemMenuNavigation(target: target))
     }
@@ -241,6 +249,8 @@ public struct MediaItemContextMenu: ViewModifier {
     private let item: MediaItem
     private let nativeControl: Bool
     private let onNativePresentationChanged: ((Bool) -> Void)?
+    /// Set for a control that opens its own title's page from the menu.
+    private var hasDetails: Bool?
     @Environment(\.mediaItemActionHandler) private var handler
     @Environment(\.mediaItemActionContext) private var context
     @Environment(\.removeFromUpcoming) private var removeFromUpcoming
@@ -261,6 +271,11 @@ public struct MediaItemContextMenu: ViewModifier {
         self.onNativePresentationChanged = onNativePresentationChanged
     }
 
+    fileprivate init(item: MediaItem, hasDetails: Bool) {
+        self.init(item: item)
+        self.hasDetails = hasDetails
+    }
+
     public func body(content: Content) -> some View {
         #if os(tvOS)
         if stagedShelf != nil, !nativeControl, handler != nil {
@@ -278,8 +293,9 @@ public struct MediaItemContextMenu: ViewModifier {
 
     @ViewBuilder
     private func resolvedMenu(content: Content) -> some View {
-        let actions = availableActions()
-        if !actions.isEmpty || removeFromUpcoming != nil {
+        let actions = hasDetails == false ? [] : availableActions()
+        let titleAction = hasDetails == false ? nil : titleActions?.action(for: item)
+        if !actions.isEmpty || titleAction != nil || hasDetails != nil || removeFromUpcoming != nil {
             #if os(tvOS)
             if nativeControl {
                 content
@@ -310,7 +326,16 @@ public struct MediaItemContextMenu: ViewModifier {
     private func menuItems(_ actions: [MediaItemAction]) -> some View {
         let setApart = actions.filter(\.isSetApartInMenu)
         let main = actions.filter { !$0.isSetApartInMenu }
+        let titleAction = hasDetails == false ? nil : titleActions?.action(for: item)
         menuButtons(for: main)
+        if let titleAction {
+            Button(action: titleAction.perform) { Label(titleAction.title, systemImage: titleAction.symbol) }
+        }
+        // A movie's usual menu may offer this already.
+        if hasDetails == true, navigator != nil, !actions.contains(.goToMovie) {
+            let page: MediaItemAction = item.kind == .series ? .goToSeason : .goToMovie
+            Button { pendingNavigationTarget = item } label: { Label(page.title, systemImage: page.systemImage) }
+        }
         #if os(iOS)
         if let url = item.metadataProvenance.wetrakrWatchlistURL {
             WetrakrWatchlistLink(url: url)

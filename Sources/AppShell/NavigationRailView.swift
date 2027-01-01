@@ -12,6 +12,8 @@ enum NavigationRailMetrics {
 
     static let contentInset: CGFloat = 64
     static let searchHeaderHeight: CGFloat = 80
+    /// The end of that space, which Search's filters may scroll into.
+    static let searchFilterRoom: CGFloat = 18
     static let pageButtonTopInset: CGFloat = 12
 
     static let expandedWidth: CGFloat = 426
@@ -522,7 +524,7 @@ struct NavigationRailView: View {
 
     // MARK: - Copy
 
-    private static let homeTitle = LocalizedStringResource(
+    static let homeTitle = LocalizedStringResource(
         "navigationRail.home",
         defaultValue: "Home",
         comment: "Navigation rail destination."

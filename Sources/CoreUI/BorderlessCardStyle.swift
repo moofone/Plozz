@@ -77,6 +77,7 @@ public struct BorderlessCardCaption: View {
     private let mediaShareTransport: MediaShareTransportKind?
     private let usesPosterTypography: Bool
     private let compactSubtitle: CompactCardSubtitle?
+    private let captionStyle: PosterCaptionStyle
 
     @Environment(\.plozzMetrics) private var metrics
 
@@ -89,7 +90,8 @@ public struct BorderlessCardCaption: View {
         providerKind: ProviderKind? = nil,
         mediaShareTransport: MediaShareTransportKind? = nil,
         usesPosterTypography: Bool = false,
-        compactSubtitle: CompactCardSubtitle? = nil
+        compactSubtitle: CompactCardSubtitle? = nil,
+        captionStyle: PosterCaptionStyle = .standard
     ) {
         self.title = title
         self.subtitle = subtitle
@@ -100,9 +102,15 @@ public struct BorderlessCardCaption: View {
         self.mediaShareTransport = mediaShareTransport
         self.usesPosterTypography = usesPosterTypography
         self.compactSubtitle = compactSubtitle
+        self.captionStyle = captionStyle
     }
 
-    private var titleFontSize: CGFloat { usesPosterTypography ? metrics.posterTitleFontSize : metrics.cardTitleFontSize }
+    private var titleFontSize: CGFloat {
+        if captionStyle == .leading { return PosterCaptionStyle.leadingTitleSize(metrics) }
+        return usesPosterTypography ? metrics.posterTitleFontSize : metrics.cardTitleFontSize
+    }
+    /// With no inset to fade within, an overflowing line still needs somewhere to fade.
+    private var fadeWidth: CGFloat? { captionStyle == .leading ? 12 : nil }
     private var subtitleFontSize: CGFloat { usesPosterTypography ? metrics.posterSubtitleFontSize : metrics.cardSubtitleFontSize }
 
     public var body: some View {
@@ -126,6 +134,7 @@ public struct BorderlessCardCaption: View {
                     font: .system(size: subtitleFontSize),
                     color: .secondary,
                     inset: horizontalInset,
+                    fadeWidth: fadeWidth,
                     isFocused: isFocused,
                     compactText: compactSubtitle
                 )
@@ -147,7 +156,7 @@ public struct BorderlessCardCaption: View {
             font: .system(size: titleFontSize, weight: .semibold),
             color: .primary,
             inset: inset,
-            fadeWidth: horizontalInset * PlozzTheme.Metrics.marqueeFadeRatio,
+            fadeWidth: fadeWidth ?? horizontalInset * PlozzTheme.Metrics.marqueeFadeRatio,
             isFocused: isFocused
         )
     }

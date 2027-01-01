@@ -115,7 +115,7 @@ extension PlexProvider: MediaLibraryQueryProviding {
         )
     }
 
-    private func libraryGenres(in containerID: String, kind: MediaItemKind) async throws -> [PlexDirectory] {
+    func libraryGenres(in containerID: String, kind: MediaItemKind) async throws -> [PlexDirectory] {
         let key = "\(kind.rawValue):\(containerID)"
         if let saved = await libraryGenreCache.values(for: key) { return saved }
         let values = try await client.libraryFacet(

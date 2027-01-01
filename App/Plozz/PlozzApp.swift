@@ -5,6 +5,7 @@ import AppShell
 import AppRuntime
 import CoreModels
 import CoreUI
+import FeatureLiveTVCore
 import FeatureSettings
 import TopShelfKit
 #if DEBUG
@@ -83,6 +84,8 @@ struct PlozzApp: App {
     }
 }
 
+/// "Search Plozz for new kids movies". The app's only system search, so these words always reach the
+/// movie and show search, which decides what they mean.
 struct SearchPlozzIntent: ShowInAppSearchResultsIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     static let title: LocalizedStringResource = "Search Plozz"
@@ -94,7 +97,8 @@ struct SearchPlozzIntent: ShowInAppSearchResultsIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        Self.inbox.submit(criteria.term)
+        // Siri may leave the app's own name on the front.
+        Self.inbox.submit(LiveTVSiriSnapshot.searchTerm(criteria.term))
         return .result()
     }
 }

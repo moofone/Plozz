@@ -64,6 +64,119 @@ final class IdentityIndexModelTests: XCTestCase {
         XCTAssertEqual(results.map(\.id), [show.id])
     }
 
+    func testSiriRequestPrefersAnExactTitleAndNeverGuessesFromPartOfOne() async throws {
+        final class Source: SiriVideoCatalogSource {
+            var siriVideoSession: SiriVideoCatalog.Session?
+        }
+        let film = MediaItem(id: "1", title: "Scary Movie", kind: .movie, libraryID: "films")
+        let sequel = MediaItem(id: "2", title: "Dune: Part Two", kind: .movie, libraryID: "films")
+        let personNamedFilm = MediaItem(id: "3", title: "Bill Murray", kind: .movie, libraryID: "films")
+        let account = resolved("a", movies: [film, sequel, personNamedFilm])
+        let model = makeModel(accounts: { [account] }).0
+        let source = Source(), catalog = SiriVideoCatalog()
+        catalog.source = source
+        source.siriVideoSession = .init(profile: "A", authorization: "accounts", accounts: [account], disabledLibraries: [], index: model)
+        for (words, expected) in [
+            ("scary movie", ["1"]),
+            ("play scary movie", ["1"]),
+            ("watch dune: part two", ["2"]),
+            ("dune", []),
+            ("comedies", []),
+            ("play comedies with bill murray", [])
+        ] {
+            let found = try await catalog.find(words)
+            XCTAssertEqual(found.map(\.item.id), expected, words)
+        }
+        source.siriVideoSession = nil
+        do {
+            _ = try await catalog.find("scary movie")
+            XCTFail("A locked profile must not answer.")
+        } catch { XCTAssertEqual(error as? AppError, .accessRestricted) }
+    }
+
+    func testSiriPlaySelectionProducesTopHitsConfirmationQueryWithoutAutoPlaying() async throws {
+        final class Source: SiriVideoCatalogSource {
+            var siriVideoSession: SiriVideoCatalog.Session?
+        }
+        let heat = MediaItem(id: "h1", title: "Heat", kind: .movie, libraryID: "films")
+        let scary = MediaItem(id: "s1", title: "Scary Movie", kind: .movie, libraryID: "films")
+        let groundhog = MediaItem(
+            id: "g1", title: "Groundhog Day", kind: .movie, genres: ["Comedy"],
+            providerIDs: ["Tmdb": "137"], libraryID: "films"
+        )
+        let ownedGroundhog = MediaItem(
+            id: "g1", title: "Groundhog Day", kind: .movie, genres: ["Comedy"],
+            providerIDs: ["Tmdb": "137"], locallyValidatedPlayableSource: true,
+            sourceAccountID: "a", libraryID: "films"
+        )
+        let account = resolved("a", movies: [heat, scary, groundhog])
+        let model = makeModel(accounts: { [account] }).0
+        let searchCatalog = MediaSearchCatalog(
+            resolve: { _, filters in
+                var resolvedFilters = filters
+                resolvedFilters.people = [.init(tmdbID: 1532, name: "Bill Murray", role: .cast)]
+                return MediaSearchResolution(filters: resolvedFilters)
+            },
+            discover: { _, kind, _ in
+                guard kind == .movie else { return MediaSearchDiscoveryPage(items: [], next: nil) }
+                return MediaSearchDiscoveryPage(items: [groundhog], next: nil)
+            },
+            matchLibrary: { items in
+                items.map { $0.id == groundhog.id ? ownedGroundhog : $0 }
+            }
+        )
+        let source = Source(), catalog = SiriVideoCatalog()
+        catalog.source = source
+        func session(_ viewer: String) -> SiriVideoCatalog.Session {
+            .init(profile: viewer, authorization: "accounts", accounts: [account],
+                  disabledLibraries: [], index: model, searchCatalog: searchCatalog)
+        }
+        source.siriVideoSession = session("A")
+
+        // Exact title match resolves to the title without enqueueing direct playback.
+        let heatFound = try await catalog.find("Heat")
+        let heatEntry = try XCTUnwrap(heatFound.first)
+        let heatQuery = try await catalog.searchQueryForPlayConfirmation(id: heatEntry.id, kind: .movie)
+        XCTAssertEqual(heatQuery, "Heat")
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+
+        // Command-prefixed exact match strips the command verb via literal title match.
+        let scaryFound = try await catalog.find("play scary movie")
+        let scaryEntry = try XCTUnwrap(scaryFound.first)
+        let scaryQuery = try await catalog.searchQueryForPlayConfirmation(id: scaryEntry.id, kind: .movie)
+        XCTAssertEqual(scaryQuery, "Scary Movie")
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+
+        // Natural-language request keeps the full phrase so Search displays filtered Top Hits.
+        let comedyFound = try await catalog.find("comedies with Bill Murray")
+        let comedyEntry = try XCTUnwrap(comedyFound.first)
+        XCTAssertEqual(comedyEntry.item.id, "g1")
+        let comedyQuery = try await catalog.searchQueryForPlayConfirmation(id: comedyEntry.id, kind: .movie)
+        XCTAssertEqual(comedyQuery, "comedies with Bill Murray")
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+
+        // Profile switch before confirmation rejects access and leaks nothing.
+        _ = try await catalog.find("Heat")
+        source.siriVideoSession = session("B")
+        do {
+            _ = try await catalog.searchQueryForPlayConfirmation(id: heatEntry.id, kind: .movie)
+            XCTFail("A switched profile must not resolve the previous viewer's play confirmation")
+        } catch {
+            XCTAssertEqual(error as? AppError, .accessRestricted)
+        }
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+
+        // Profile lock before confirmation rejects access and leaks nothing.
+        source.siriVideoSession = nil
+        do {
+            _ = try await catalog.searchQueryForPlayConfirmation(id: heatEntry.id, kind: .movie)
+            XCTFail("A locked profile must not resolve a play confirmation")
+        } catch {
+            XCTAssertEqual(error as? AppError, .accessRestricted)
+        }
+        XCTAssertNil(VideoActionInbox.shared.pendingID)
+    }
+
     func testSiriEntitiesAreBoundToViewerCopyAndLiveLibraryScope() async throws {
         final class Source: SiriVideoCatalogSource {
             var siriVideoSession: SiriVideoCatalog.Session?

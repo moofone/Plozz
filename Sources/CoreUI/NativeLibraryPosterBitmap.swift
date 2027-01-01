@@ -31,6 +31,13 @@ enum NativePosterOverlayPlacement {
     case croppedCount, floating
 }
 
+/// The search result badge, drawn into the finished poster.
+struct NativePosterSearchBadge: Sendable {
+    let mark: MediaLibraryMark
+    let diameter: CGFloat
+    let isRightToLeft: Bool
+}
+
 struct NativePosterOverlay {
     let image: UIImage
     let placement: NativePosterOverlayPlacement
@@ -154,12 +161,15 @@ enum NativePosterArtworkBitmap {
             )
         }
 
+        /// Whether anything of the watch state or progress belongs on the poster itself, rather
+        /// than in the layer that floats above it.
         var drawsOnPoster: Bool {
             guard case .playback(let inputs) = inputs else { return true }
             if inputs.rendersBottom, inputs.progressBarEnabled, showsProgressBars,
                MediaPlaybackIndicatorPresentation.showsProgress(for: inputs.playback) { return true }
             switch status {
             case .unwatched, .episodeCount: return true
+            // The mark floats, but the artwork is darkened beneath it.
             case .library: return inputs.rendersScrim
             case .watched, nil: return false
             }
@@ -900,6 +910,7 @@ enum NativePosterArtworkBitmap {
         source: UIImage?, overlay: UIImage?, size: CGSize, scale: CGFloat,
         backgroundColor: UIColor?, clipsToArtwork: Bool, dimming: CGFloat = 0, gradient: CGGradient? = nil,
         aspectFit: Bool = false, extended: Bool = false, roundFittedCover: Bool = false,
+        searchBadge: NativePosterSearchBadge? = nil,
         makeOverlay: (@Sendable () -> UIImage)? = nil
     ) async -> UIImage? {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
@@ -912,7 +923,7 @@ enum NativePosterArtworkBitmap {
                             source: source, overlay: makeOverlay?() ?? overlay, size: size, scale: scale,
                             backgroundColor: backgroundColor, clipsToArtwork: clipsToArtwork,
                             dimming: dimming, gradient: gradient, aspectFit: aspectFit, extended: extended,
-                            roundFittedCover: roundFittedCover
+                            roundFittedCover: roundFittedCover, searchBadge: searchBadge
                         )
                     }
                     continuation.resume(returning: cancelled.withLock { $0 } ? nil : image)
@@ -927,6 +938,7 @@ enum NativePosterArtworkBitmap {
         source: UIImage?, overlay: UIImage?, size: CGSize, scale: CGFloat,
         backgroundColor: UIColor?, clipsToArtwork: Bool, dimming: CGFloat = 0, gradient: CGGradient? = nil,
         aspectFit: Bool = false, extended: Bool = false, roundFittedCover: Bool = false,
+        searchBadge: NativePosterSearchBadge? = nil,
         drawOverlay: (CGContext) -> Void = { _ in }
     ) -> UIImage {
         #if DEBUG
@@ -988,6 +1000,7 @@ enum NativePosterArtworkBitmap {
             context.cgContext.scaleBy(x: 1, y: -1)
             drawOverlay(context.cgContext)
             context.cgContext.restoreGState()
+            if let searchBadge { drawSearchBadge(searchBadge, size: size, in: context) }
             if clipsToArtwork {
                 // Extend the eraser beyond the raster because UIKit treats even a
                 // faint antialiased edge as part of the focus highlight.
@@ -1031,6 +1044,24 @@ enum NativePosterArtworkBitmap {
         }
         context.drawLinearGradient(wash, start: CGPoint(x: 0, y: seam),
                                    end: CGPoint(x: 0, y: size.height), options: [])
+    }
+
+    nonisolated private static func drawSearchBadge(
+        _ badge: NativePosterSearchBadge, size: CGSize, in context: UIGraphicsImageRendererContext
+    ) {
+        let diameter = badge.diameter, inset = SearchPosterBadge.inset(diameter: diameter)
+        let rect = CGRect(
+            x: badge.isRightToLeft ? inset : size.width - inset - diameter, y: inset,
+            width: diameter, height: diameter
+        )
+        UIColor(white: SearchPosterBadge.discWhite, alpha: 1).setFill()
+        context.cgContext.fillEllipse(in: rect)
+
+        let configuration = UIImage.SymbolConfiguration(pointSize: SearchPosterBadge.glyphSize(diameter: diameter), weight: .semibold)
+        if let glyph = UIImage(systemName: SearchPosterBadge.glyph(for: badge.mark), withConfiguration: configuration)?
+            .withTintColor(.white, renderingMode: .alwaysOriginal) {
+            glyph.draw(in: centered(glyph.size, in: rect))
+        }
     }
 }
 
@@ -1119,6 +1150,16 @@ enum NativeLibraryPosterBitmap {
         let contrast: ColorSchemeContrast
         let dynamicTypeSize: DynamicTypeSize
         let legibilityWeight: LegibilityWeight?
+        let isSearchPoster: Bool
+        private(set) var searchBadge: MediaLibraryMark?
+
+        /// The same tile before any marks are drawn on it.
+        var unmarked: Presentation {
+            var plain = self
+            plain.playback = nil
+            plain.searchBadge = nil
+            return plain
+        }
 
         var unmarked: Presentation {
             var plain = self
@@ -1128,13 +1169,15 @@ enum NativeLibraryPosterBitmap {
 
         var indicators: MediaCardPlaybackIndicators? {
             playback.map {
-                MediaCardPlaybackIndicators(
+                let indicators = MediaCardPlaybackIndicators(
                     playback: $0, hidesStatus: hidesStatus,
                     showsProgressBar: showsProgressBars, badgeInset: 8,
                     progressHeight: metrics.progressBarHeight,
                     progressHorizontalInset: 16, progressBottomInset: 16,
                     artworkCornerRadius: PlozzTheme.Metrics.nativePosterArtworkCornerRadius
                 )
+                // Search's own badge takes the place of the library mark, never of watch state.
+                return searchBadge == nil ? indicators : indicators.withoutStatus
             }
         }
 
@@ -1160,6 +1203,17 @@ enum NativeLibraryPosterBitmap {
             contrast = environment.colorSchemeContrast
             dynamicTypeSize = environment.dynamicTypeSize
             legibilityWeight = environment.legibilityWeight
+            isSearchPoster = environment.plozzSearchPosterBadges
+            searchBadge = isSearchPoster ? playback?.searchBadge(hidesStatus: hidesStatus) : nil
+        }
+
+        var badge: NativePosterSearchBadge? {
+            searchBadge.map {
+                NativePosterSearchBadge(
+                    mark: $0, diameter: SearchPosterBadge.diameter(scale: metrics.scale),
+                    isRightToLeft: layoutDirection == .rightToLeft
+                )
+            }
         }
     }
 
@@ -1241,19 +1295,26 @@ enum NativeLibraryPosterBitmap {
             source: source, overlay: overlay, size: key.size, scale: key.scale,
             backgroundColor: key.presentation.symbol == .folder ? nil : .darkGray,
             clipsToArtwork: LegacyTVFocusShape.needsExplicitCorners,
-            aspectFit: key.presentation.preservesArtwork, roundFittedCover: key.presentation.symbol == .folder
+            aspectFit: key.presentation.preservesArtwork, roundFittedCover: key.presentation.symbol == .folder,
+            searchBadge: key.presentation.badge
         )
         NativePosterBitmapCache.store(image, source: source, key: key)
         return image
     }
 
+    /// Draws the poster and its marks on a background thread, so new rows cost the main thread
+    /// nothing. Only folders, titled tiles and one plain tile for the rest render SwiftUI, which
+    /// needs the main actor.
+    /// Concurrent misses for one key may both draw; a cancelled caller stores nothing.
     static func composite(source: UIImage?, key: Key, environment: EnvironmentValues) async -> UIImage? {
         if let cached = cachedImage(source: source, key: key) { return cached }
+        // A cell that scrolled away cancels before its indicator layer is rendered.
         guard !Task.isCancelled else { return nil }
         var source = source, overlay: UIImage?
         let original = source
         var makeOverlay: (@Sendable () -> UIImage)?
         let presentation = key.presentation
+        // Untitled tiles look alike but for their marks, so they all start from one drawing.
         if source == nil, presentation.title == nil, presentation.playback?.kind != .folder {
             let plain = Key(image: nil, presentation: presentation.unmarked, size: key.size, scale: key.scale)
             guard let tile = image(source: nil, key: plain, environment: environment) else { return nil }
@@ -1280,7 +1341,7 @@ enum NativeLibraryPosterBitmap {
             backgroundColor: key.presentation.symbol == .folder ? nil : .darkGray,
             clipsToArtwork: LegacyTVFocusShape.needsExplicitCorners,
             aspectFit: key.presentation.preservesArtwork, roundFittedCover: key.presentation.symbol == .folder,
-            makeOverlay: makeOverlay
+            searchBadge: presentation.badge, makeOverlay: makeOverlay
         ),
               !Task.isCancelled else { return nil }
         if NativePosterBitmapCache.purges == purgesBefore {

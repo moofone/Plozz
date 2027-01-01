@@ -134,6 +134,10 @@ struct FocusHostApp: App {
                 DetailInformationFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--all-search-scopes") {
                 AllSearchScopesFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--search-request-fixture") {
+                SearchRequestFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--ai-endpoint-fixture") {
+                AIEndpointFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--discover-fixture") {
                 DiscoverBrowseFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--profile-pin-transition-fixture") {
@@ -208,6 +212,8 @@ struct FocusHostApp: App {
                 PlexHomeOnboardingFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--library-showcase-fixture") {
                 LibraryShowcaseFixture()
+            } else if ProcessInfo.processInfo.arguments.contains("--library-scroll-benchmark") {
+                LibraryScrollBenchmark()
             } else if ProcessInfo.processInfo.arguments.contains("--library-held-scroll-fixture") {
                 LibraryHeldScrollFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--family-guidance-fixture") {

@@ -261,6 +261,8 @@ public final class AppState {
     public let cacheBudgetSettingsModel = CacheBudgetSettingsModel()
 
     public let tmdbUserKeyModel: TMDBUserKeyModel
+    /// The household's OpenAI-style server, if any.
+    public let aiEndpointModel: AIEndpointModel
 
     public let profilesModel: ProfilesModel
     @ObservationIgnored
@@ -1169,6 +1171,10 @@ public final class AppState {
             store: TMDBUserKeyStore(secureStore: KeychainStore(service: "com.plozz.app.household")),
             validator: { token in await tmdbKeyMediaShare.validateTMDBUserKey(token) },
             onCredentialSuperseded: { token in await tmdbKeyMediaShare.invalidateTMDBCredential(forToken: token) }
+        )
+        self.aiEndpointModel = AIEndpointModel(
+            store: AIEndpointStore(secureStore: KeychainStore(service: "com.plozz.app.household")),
+            check: { await OpenAIChatClient().check($0) }
         )
         LiveTVChannelLogoRuntime.configure()
         self.systemBridge = systemBridge ?? Self.makeDefaultSystemBridge()

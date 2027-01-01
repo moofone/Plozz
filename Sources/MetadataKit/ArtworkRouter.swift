@@ -195,6 +195,14 @@ public actor ArtworkRouter {
         return await artworkURL(for: item, placements: [.poster], language: language)
     }
 
+    /// A poster without lettering, when TMDb supplies this title's backdrop and has none without
+    /// lettering. For screens that would otherwise print the title over itself.
+    public func textlessPosterURL(insteadOfBackdropFor item: MediaItem) async -> URL? {
+        guard item.supportsExternalArtworkLookup,
+              await sourcedArtworkURL(.hero, for: item)?.source == .tmdb, !Task.isCancelled else { return nil }
+        return await tmdb.textlessPosterURL(insteadOfBackdropFor: MetadataQuery(Self.seriesArtworkItem(for: item)))
+    }
+
     public func landscapeCardArtworkURL(
         for item: MediaItem, language: String = Locale.current.identifier
     ) async -> URL? {

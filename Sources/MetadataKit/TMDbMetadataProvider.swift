@@ -296,6 +296,24 @@ public struct TMDbMetadataProvider: ArtworkProvider {
         return URL(string: "\(imageBase)/\(size)\(path)")
     }
 
+    /// The poster without lettering of a title whose every backdrop has some. `nil` when a clean
+    /// backdrop exists, or no clean poster does.
+    func textlessPosterURL(insteadOfBackdropFor query: MetadataQuery) async -> URL? {
+        guard access.isEnabled, query.contentType != .music,
+              let id = await resolveID(for: query),
+              let images = await images(forID: id, isTV: query.isTV),
+              let path = Self.textlessPosterPath(posters: images.posters, backdrops: images.backdrops)
+        else { return nil }
+        return URL(string: "\(imageBase)/w500\(path)")
+    }
+
+    static func textlessPosterPath(posters: [Image]?, backdrops: [Image]?) -> String? {
+        func clean(_ images: [Image]?) -> [Image] {
+            (images ?? []).filter { $0.file_path?.isEmpty == false && ($0.iso_639_1 ?? "").isEmpty }
+        }
+        return clean(backdrops).isEmpty ? bestImagePath(clean(posters), preferNeutral: true) : nil
+    }
+
     static func portraitHeroPath(posters: [Image]?, backdrops: [Image]?) -> String? {
         func bestNeutral(_ images: [Image]?) -> String? {
             images?.filter {
