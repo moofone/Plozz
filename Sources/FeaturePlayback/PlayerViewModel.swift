@@ -750,6 +750,7 @@ public final class PlayerViewModel {
         self.controls.skipGesture.seekWithoutPausing = playbackSettings.seekWithoutPausing
         self.controls.skipGesture.showsControlsOnTap = playbackSettings.showsControlsOnTap
         self.controls.skipGesture.jumpWithoutShowingControls = playbackSettings.jumpWithoutShowingControls
+        self.controls.skipGesture.touchScrubRequiresOpenControls = playbackSettings.touchScrubRequiresOpenControls
         self.controls.upNextCard.leadSeconds = TimeInterval(playbackSettings.upNextLeadSeconds)
         self.liveSubtitles.style = style
         self.controls.subtitleStyle = style
@@ -971,6 +972,7 @@ public final class PlayerViewModel {
         let isHDR = effectiveDynamicRange.bestAvailable?.isHDR ?? false
         liveSubtitles.isHDR = isHDR
         controls.subtitlesRenderHDR = isHDR
+        controls.audioEffects.probedAudioBadges = TrackMenuBuilder.audioBadges(for: facts)
         HandoffDiagnostics.emit(
             "range AUTHORITATIVE value=\(effectiveDynamicRange.authoritativeRange?.rawValue ?? "unknown") "
                 + "generation=\(dynamicRangeLoadGeneration) subtitlesHDR=\(isHDR)"
@@ -1704,6 +1706,7 @@ public final class PlayerViewModel {
         request = nil
         streamingQuality.currentStream = .init()
         controls.infoCard.badges = []
+        controls.audioEffects.probedAudioBadges = []
         phase = .loading
         engineHandoff.cancelWatchdogAndRecovery()
         nextEpisodeCoordinator.cancelPrefetch()
@@ -2999,6 +3002,7 @@ public final class PlayerViewModel {
         streamingQuality.currentStream = .init()
         controls.infoCard.isTranscoding = request.deliveryMode == .transcode
         controls.infoCard.badges = controls.infoCard.isTranscoding ? [] : request.item.technicalBadges
+        controls.audioEffects.probedAudioBadges = []
         controls.infoCard.artworkURLs = [subject.backdropURL, subject.heroBackdropURL, subject.fallbackArtworkURL, subject.posterURL].compactMap { $0 }
         controls.infoCard.artworkItem = subject
         controls.infoCard.runtimeLabel = subject.runtime?.runtimeBadgeText ?? ""

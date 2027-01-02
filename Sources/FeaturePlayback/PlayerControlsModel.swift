@@ -23,6 +23,7 @@ final class PlayerAudioEffects {
     var volumeBoost: PlayerVolumeBoost = .off
     private(set) var spatialBoostPrompt: SpatialBoostPrompt?
     var dialogEnhanceEnabled = false
+    var probedAudioBadges: [MediaBadge] = []
 
     func refreshVolumeBoost(from engine: (any VideoEngine)?) {
         volumeBoost = engine?.volumeBoost ?? .off
@@ -228,6 +229,7 @@ public final class SkipGestureModel {
     public var seekWithoutPausing: Bool = true
     public var showsControlsOnTap = true
     public var jumpWithoutShowingControls = PlaybackSettings.default.jumpWithoutShowingControls
+    public var touchScrubRequiresOpenControls = PlaybackSettings.default.touchScrubRequiresOpenControls
 
     public var hintForward: Bool = true
     public var hintVisible: Bool = false

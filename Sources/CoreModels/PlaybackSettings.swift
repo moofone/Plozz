@@ -136,6 +136,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
     public var seekWithoutPausing: Bool
     public var showsControlsOnTap: Bool
     public var jumpWithoutShowingControls: Bool
+    public var touchScrubRequiresOpenControls: Bool
 
     /// Automatic advance, Up Next visibility and manual episode selection are independent.
     public var autoPlayNextEpisode: Bool
@@ -189,6 +190,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         seekWithoutPausing: Bool = true,
         showsControlsOnTap: Bool = true,
         jumpWithoutShowingControls: Bool = true,
+        touchScrubRequiresOpenControls: Bool = false,
         autoPlayNextEpisode: Bool = true,
         autoPlayNextPlaylistItem: Bool = true,
         showUpNextCard: Bool = true,
@@ -243,6 +245,7 @@ public struct PlaybackSettings: Codable, Equatable, Sendable {
         self.seekWithoutPausing = seekWithoutPausing
         self.showsControlsOnTap = showsControlsOnTap
         self.jumpWithoutShowingControls = jumpWithoutShowingControls
+        self.touchScrubRequiresOpenControls = touchScrubRequiresOpenControls
         self.autoPlayNextEpisode = autoPlayNextEpisode
         self.autoPlayNextPlaylistItem = autoPlayNextPlaylistItem
         self.showUpNextCard = showUpNextCard
@@ -435,6 +438,7 @@ public extension PlaybackSettings {
         case seekWithoutPausing
         case showsControlsOnTap
         case jumpWithoutShowingControls
+        case touchScrubRequiresOpenControls
         case autoPlayNextEpisode
         case autoPlayNextPlaylistItem
         case showUpNextCard
@@ -553,6 +557,8 @@ public extension PlaybackSettings {
             ?? defaults.showsControlsOnTap
         self.jumpWithoutShowingControls = try container.decodeIfPresent(Bool.self, forKey: .jumpWithoutShowingControls)
             ?? defaults.jumpWithoutShowingControls
+        self.touchScrubRequiresOpenControls = try container.decodeIfPresent(Bool.self, forKey: .touchScrubRequiresOpenControls)
+            ?? defaults.touchScrubRequiresOpenControls
         self.autoPlayNextEpisode =
             (try? container.decodeIfPresent(Bool.self, forKey: .autoPlayNextEpisode))
             .flatMap { $0 } ?? defaults.autoPlayNextEpisode
@@ -661,6 +667,7 @@ public extension PlaybackSettings {
         try container.encode(seekWithoutPausing, forKey: .seekWithoutPausing)
         try container.encode(showsControlsOnTap, forKey: .showsControlsOnTap)
         try container.encode(jumpWithoutShowingControls, forKey: .jumpWithoutShowingControls)
+        try container.encode(touchScrubRequiresOpenControls, forKey: .touchScrubRequiresOpenControls)
         try container.encode(autoPlayNextEpisode, forKey: .autoPlayNextEpisode)
         try container.encode(autoPlayNextPlaylistItem, forKey: .autoPlayNextPlaylistItem)
         try container.encode(showUpNextCard, forKey: .showUpNextCard)

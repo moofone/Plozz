@@ -2,6 +2,34 @@
 import CoreGraphics
 import Foundation
 
+/// Policy gating Siri Remote touch-surface / circular clickpad gestures when transport
+/// controls are hidden during playback.
+enum RemoteTouchScrubGate {
+    /// Returns whether an indirect touch pan on the VOD playback surface may enter or advance
+    /// scrubbing. Physical button presses are unaffected.
+    static func allowsSurfacePan(
+        requiresOpenControls: Bool,
+        controlsVisible: Bool,
+        isScrubbing: Bool
+    ) -> Bool {
+        !requiresOpenControls || controlsVisible || isScrubbing
+    }
+
+    /// Returns whether a stationary tap on the touch surface may toggle VOD controls.
+    static func allowsSurfaceTap(
+        showsControlsOnTap: Bool,
+        requiresOpenControls: Bool
+    ) -> Bool {
+        showsControlsOnTap && !requiresOpenControls
+    }
+
+    /// Returns whether touching/brushing the remote surface during Live TV playback (while the
+    /// transport bar is closed) may wake the transport overlay. Physical clicks still open it.
+    static func allowsLiveClosedTouchReveal(requiresOpenControls: Bool) -> Bool {
+        !requiresOpenControls
+    }
+}
+
 struct ScrubGestureInterpreter {
     static let flickBridgeWindow: Duration = .milliseconds(300)
     enum Axis: Equatable { case undecided, horizontal, verticalIgnored }

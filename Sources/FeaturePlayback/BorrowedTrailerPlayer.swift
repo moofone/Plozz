@@ -40,6 +40,7 @@ public final class BorrowedTrailerPlayer: UIViewController {
         model.skipGesture.seekWithoutPausing = settings.seekWithoutPausing
         model.skipGesture.showsControlsOnTap = settings.showsControlsOnTap
         model.skipGesture.jumpWithoutShowingControls = settings.jumpWithoutShowingControls
+        model.skipGesture.touchScrubRequiresOpenControls = settings.touchScrubRequiresOpenControls
         let actions = PlayerActions(
             seek: { engine.seeks.requestSeek(to: $0) },
             togglePlayPause: { engine.togglePlayPause() },

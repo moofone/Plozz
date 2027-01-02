@@ -1115,7 +1115,7 @@ struct PlaybackDetailView: View {
     }
 
     private var scrubbingRows: [SettingsSplitRow] {
-        [
+        var rows: [SettingsSplitRow] = [
             SettingsSplitRow(
                 id: "seek-without-pausing",
                 title: "Seek without pausing"
@@ -1124,6 +1124,23 @@ struct PlaybackDetailView: View {
                     .settingsSearchAnchor("seek-without-pausing")
             }
         ]
+        #if os(tvOS)
+        rows.append(
+            SettingsSplitRow(
+                id: "touch-scrub-requires-open-controls",
+                title: "Require open controls for touch scrubbing"
+            ) {
+                SettingsDescribedControl {
+                    Toggle("Require open controls for touch scrubbing",
+                           isOn: $playback.settings.touchScrubRequiresOpenControls)
+                        .settingsSearchAnchor("touch-scrub-requires-open-controls")
+                } description: {
+                    Text("Ignore touches on the Siri Remote clickpad ring during playback until transport controls are open.")
+                }
+            }
+        )
+        #endif
+        return rows
     }
 
     private var displayFadeGroup: SettingsSplitRow {

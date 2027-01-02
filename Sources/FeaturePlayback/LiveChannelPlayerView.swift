@@ -159,6 +159,8 @@ public struct LiveChannelPlayerView: View {
     @State private var videoHandoff: VideoPresentationHandoff?
     #if os(tvOS)
     @State private var audioGlow = VideoAudioGlowState()
+    @State private var sonos = SonosPlaybackHolder()
+    @Environment(\.sonosVolumeContext) private var sonosContext
     #endif
     @Environment(\.videoCardFocus) private var videoCardFocus
     @State private var engineInitializationFailed = false
@@ -582,7 +584,14 @@ public struct LiveChannelPlayerView: View {
                 } else if hasInteractiveControls {
                     #if os(tvOS)
                     if !controlsVisible, !sourceMatches || model.interruption == nil {
-                        LiveChannelRevealSurface(onReveal: revealControls)
+                        let requiresOpenControls = playbackSettingsModel?.settings.touchScrubRequiresOpenControls
+                            ?? displayTransitionSettings().touchScrubRequiresOpenControls
+                        LiveChannelRevealSurface(
+                            allowsTouchReveal: RemoteTouchScrubGate.allowsLiveClosedTouchReveal(
+                                requiresOpenControls: requiresOpenControls
+                            ),
+                            onReveal: revealControls
+                        )
                             .accessibilityLabel("Show controls")
                             .focused($focusedControl, equals: .surface)
                             .transition(.identity)
@@ -765,6 +774,13 @@ public struct LiveChannelPlayerView: View {
                     value: displayTransition.veil.veilOpacity
                 )
         }
+        #if os(tvOS)
+        .overlay {
+            if isExpanded, let session = sonos.session {
+                SonosToastHost(session: session, transportVisible: controlsVisible)
+            }
+        }
+        #endif
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsVisible)
         .animation(isMultiview && !reduceMotion ? MultiviewMotion.animation : nil, value: model == nil)
         #if os(iOS)
@@ -832,8 +848,33 @@ public struct LiveChannelPlayerView: View {
         }
     }
 
+    #if os(tvOS)
+    private var sonosKind: SonosProfileKind? {
+        isActive && isAuthorized && isExpanded && !isMultiview && sonosContext.isEnabled ? .tvShows : nil
+    }
+
+    private var activeSonosAudioBadges: [MediaBadge] {
+        guard isActive, isAuthorized, isAudible, sourceMatchesCurrentModel, let model else { return [] }
+        return model.selectedAudioBadges
+    }
+    #endif
+
     public var body: some View {
         presentationObservedRoot
+            #if os(tvOS)
+            .sonosPlayback(
+                sonos,
+                kind: sonosKind,
+                namespace: sonosContext.namespace,
+                isKids: !sonosContext.isEnabled,
+                transportVisible: controlsVisible,
+                hostsToast: false
+            )
+            .onChange(of: activeSonosAudioBadges, initial: true) { _, badges in
+                sonos.contentBadges = badges
+            }
+            .sonosActiveAudioBadges(activeSonosAudioBadges)
+            #endif
             #if os(iOS)
             .preference(key: LiveChannelRotationTargetKey.self, value: rotationTarget)
             .playerTouchLevelSession(
@@ -1952,6 +1993,7 @@ enum LiveChannelPlaybackFocusPolicy {
 
 #if os(tvOS)
 private struct LiveChannelRevealSurface: UIViewRepresentable {
+    let allowsTouchReveal: Bool
     let onReveal: () -> Void
 
     func makeUIView(context: Context) -> UIButton {
@@ -1961,17 +2003,22 @@ private struct LiveChannelRevealSurface: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.reveal))
         tap.allowedPressTypes = [UIPress.PressType.upArrow, .downArrow, .leftArrow, .rightArrow]
             .map { NSNumber(value: $0.rawValue) }
-        tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
         view.addGestureRecognizer(tap)
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.reveal))
         pan.allowedPressTypes = []
-        pan.allowedTouchTypes = tap.allowedTouchTypes
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
         view.addGestureRecognizer(pan)
+        context.coordinator.tapRecognizer = tap
+        context.coordinator.panRecognizer = pan
+        context.coordinator.applyTouchReveal(allowsTouchReveal)
         return view
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(onReveal) }
-    func updateUIView(_ uiView: UIButton, context: Context) { context.coordinator.onReveal = onReveal }
+    func updateUIView(_ uiView: UIButton, context: Context) {
+        context.coordinator.onReveal = onReveal
+        context.coordinator.applyTouchReveal(allowsTouchReveal)
+    }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions()
@@ -1979,7 +2026,15 @@ private struct LiveChannelRevealSurface: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject {
         var onReveal: () -> Void
+        weak var tapRecognizer: UITapGestureRecognizer?
+        weak var panRecognizer: UIPanGestureRecognizer?
         init(_ onReveal: @escaping () -> Void) { self.onReveal = onReveal }
+
+        func applyTouchReveal(_ allowsTouch: Bool) {
+            let indirect: [NSNumber] = allowsTouch ? [NSNumber(value: UITouch.TouchType.indirect.rawValue)] : []
+            tapRecognizer?.allowedTouchTypes = indirect
+            panRecognizer?.isEnabled = allowsTouch
+        }
 
         @objc func activate() { onReveal() }
 
@@ -2198,7 +2253,7 @@ private final class LiveChannelPlayerTrackState {
             if engine.currentAudioTrackID != wanted.id { engine.selectAudioTrack(wanted) }
         }
         selectedAudioID = engine.currentAudioTrackID ?? selectedAudioForSource
-            ?? audio.first(where: \.isDefault)?.id
+            ?? audio.first(where: \.isDefault)?.id ?? audio.first?.id
         guard !captions.isEmpty else { return }
         if !didApplySubtitlePreference {
             let chosen = captions.defaultSubtitleSelection(
@@ -2339,6 +2394,15 @@ final class LiveChannelPlayerModel {
     var selectedAudioID: Int? { trackState.selectedAudioID }
     var selectedSubtitleID: Int? { trackState.selectedSubtitleID }
     var subtitles: LiveSubtitleModel { trackState.subtitles }
+
+    var selectedAudioBadges: [MediaBadge] {
+        let track = selectedAudioID.flatMap { id in audioTracks.first { $0.id == id } } ?? audioTracks.first
+        if let track {
+            let badges = TrackMenuBuilder.audioBadges(for: track)
+            if !badges.isEmpty { return badges }
+        }
+        return audioEffects.probedAudioBadges
+    }
 
     private(set) var networkBlock: LiveTVNetworkBlock?
     private let presentation = PlayerPresentationState()
@@ -2878,6 +2942,10 @@ final class LiveChannelPlayerModel {
 
     private func refreshTracks() {
         audioEffects.refreshVolumeBoost(from: engine)
+        let probedBadges = TrackMenuBuilder.audioBadges(for: engine.probedSourceFacts)
+        if audioEffects.probedAudioBadges != probedBadges {
+            audioEffects.probedAudioBadges = probedBadges
+        }
         trackState.refresh(engine: engine, isReady: !isLoading && hasStartedPlayback)
     }
 
@@ -3355,9 +3423,14 @@ final class LiveChannelPlayerModel {
     }
 
     func refreshFromEngine() {
-        if let facts = engine.probedSourceFacts, let range = facts.range {
-            if sourceVideo?.range != range || sourceVideo?.frameRate != facts.videoFrameRate {
+        if let facts = engine.probedSourceFacts {
+            if let range = facts.range,
+               sourceVideo?.range != range || sourceVideo?.frameRate != facts.videoFrameRate {
                 sourceVideo = (range, facts.videoFrameRate)
+            }
+            let probedBadges = TrackMenuBuilder.audioBadges(for: facts)
+            if audioEffects.probedAudioBadges != probedBadges {
+                audioEffects.probedAudioBadges = probedBadges
             }
         }
         var healthyPosition: TimeInterval?
@@ -3595,6 +3668,7 @@ final class LiveChannelPlayerModel {
 
     private func resetProgrammeTracks() {
         audioEffects.refreshVolumeBoost(from: nil)
+        audioEffects.probedAudioBadges = []
         trackState.resetProgramme()
     }
 

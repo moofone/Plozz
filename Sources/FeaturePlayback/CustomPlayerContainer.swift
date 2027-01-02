@@ -1066,6 +1066,11 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
         guard canSeekFromPosition else { return }
         guard focusContext == .surface else { return }
         guard surfacePan?.click.suppressesPan != true else { return }
+        guard RemoteTouchScrubGate.allowsSurfacePan(
+            requiresOpenControls: model.skipGesture.touchScrubRequiresOpenControls,
+            controlsVisible: model.controlsVisible,
+            isScrubbing: model.isScrubbing
+        ) else { return }
         switch gesture.state {
         case .began:
             if model.isScrubbing { cancelScrubCommit() }
@@ -1363,7 +1368,11 @@ final class PlayerInputViewController: UIViewController, UIGestureRecognizerDele
     }
 
     func handleSurfaceTap() {
-        guard focusContext == .surface, !model.isScrubbing, model.skipGesture.showsControlsOnTap else { return }
+        guard focusContext == .surface, !model.isScrubbing,
+              RemoteTouchScrubGate.allowsSurfaceTap(
+                showsControlsOnTap: model.skipGesture.showsControlsOnTap,
+                requiresOpenControls: model.skipGesture.touchScrubRequiresOpenControls
+              ) else { return }
         if !model.controlsVisible {
             model.timelineClock.isEnabled = false
             flashControls()
