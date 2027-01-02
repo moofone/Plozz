@@ -487,22 +487,30 @@ public final class ItemDetailViewModel {
         )
     }
 
-    /// Seerr may see only one library server, so check every known copy before offering a
-    /// season request.
+    /// Seerr may see only one library server, so check every known managed library copy before
+    /// offering a season request. IPTV VOD seasons are often incomplete third-party rips and
+    /// are not managed by Seerr, so they must never hide season requests.
     public func ownedSeasonNumbersAcrossSources() async -> Set<Int> {
-        var numbers = Set(state.value?.children.compactMap { child in
-            (child.kind == .season || child.kind == .episode) && child.locallyValidatedPlayableSource
-                ? child.seasonNumber : nil
-        } ?? [])
+        var numbers: Set<Int> = []
+        if activeProvider?.kind != .iptv {
+            numbers.formUnion(state.value?.children.compactMap { child in
+                (child.kind == .season || child.kind == .episode) && child.locallyValidatedPlayableSource
+                    ? child.seasonNumber : nil
+            } ?? [])
+        }
         let sourceSnapshot = sources
         for source in sourceSnapshot {
+            guard !Task.isCancelled else { break }
             if source.accountID == activeSourceAccountID, source.itemID == activeItemID {
                 continue
             }
-            guard let provider = alternateProviderResolver(source.accountID),
-                  let children = try? await provider.children(of: source.itemID)
+            guard source.providerKind != .iptv,
+                  !unreachableSourceAccountIDs.contains(source.accountID),
+                  let provider = alternateProviderResolver(source.accountID),
+                  provider.kind != .iptv,
+                  let listing = await fetchChildren(provider, of: source.itemID, timeout: .seconds(5))
             else { continue }
-            numbers.formUnion(children.compactMap { child in
+            numbers.formUnion(listing.items.compactMap { child in
                 (child.kind == .season || child.kind == .episode) && child.locallyValidatedPlayableSource
                     ? child.seasonNumber : nil
             })
@@ -514,6 +522,7 @@ public final class ItemDetailViewModel {
     // reference is gone.
     private nonisolated(unsafe) var alternateSourceEnrichmentTask: Task<Void, Never>?
     private nonisolated(unsafe) var crossServerDiscoveryTask: Task<Void, Never>?
+    private nonisolated(unsafe) var postRequestRefreshTask: Task<Void, Never>?
     private nonisolated(unsafe) var snapshotRestoreTask: Task<Void, Never>?
     private nonisolated(unsafe) var serverRatingsTask: Task<Void, Never>?
     private nonisolated(unsafe) var relatedTitlesTask: Task<Void, Never>?
@@ -548,6 +557,8 @@ public final class ItemDetailViewModel {
     @ObservationIgnored private var openingSeasonPrefetchID: String?
     @ObservationIgnored private var lastLoadedSeasonID: String?
     @ObservationIgnored private var activeSeasonID: String?
+    @ObservationIgnored private var userSwitchedSource = false
+    @ObservationIgnored private var didAutoUpgradeFromIPTV = false
     @ObservationIgnored public private(set) var extrasDeferred = false
     private struct DeferredExtrasContext {
         let item: MediaItem
@@ -765,6 +776,7 @@ public final class ItemDetailViewModel {
         enrichmentTask?.cancel()
         streamProbeTask?.cancel()
         crossServerDiscoveryTask?.cancel()
+        postRequestRefreshTask?.cancel()
         alternateSourceEnrichmentTask?.cancel()
         snapshotRestoreTask?.cancel()
         serverRatingsTask?.cancel()
@@ -1780,12 +1792,19 @@ public final class ItemDetailViewModel {
     }
 
     public func suspendEnrichment() {
+        suspendEnrichment(cancellingPostRequestRefresh: true)
+    }
+
+    private func suspendEnrichment(cancellingPostRequestRefresh: Bool) {
         enrichmentSuspendedDuringLoad = true
         enrichmentTask?.cancel(); enrichmentTask = nil
         detailMetadataTask?.cancel(); detailMetadataTask = nil
         episodePrefetchTask?.cancel(); episodePrefetchTask = nil
         streamProbeTask?.cancel(); streamProbeTask = nil
         crossServerDiscoveryTask?.cancel(); crossServerDiscoveryTask = nil
+        if cancellingPostRequestRefresh {
+            postRequestRefreshTask?.cancel(); postRequestRefreshTask = nil
+        }
         alternateSourceEnrichmentTask?.cancel(); alternateSourceEnrichmentTask = nil
         serverRatingsTask?.cancel(); serverRatingsTask = nil
         relatedTitlesTask?.cancel(); relatedTitlesTask = nil
@@ -2353,13 +2372,16 @@ public final class ItemDetailViewModel {
         activeItemID = librarySource.itemID
     }
 
-    public func switchToSource(accountID: String) async {
+    public func switchToSource(accountID: String, userInitiated: Bool = true) async {
         guard accountID != activeSourceAccountID,
               let source = sources.first(where: { $0.accountID == accountID }),
               let provider = alternateProviderResolver(accountID) else { return }
 
+        if userInitiated {
+            userSwitchedSource = true
+        }
         openingResolver = nil
-        suspendEnrichment()
+        suspendEnrichment(cancellingPostRequestRefresh: userInitiated)
 
         if seriesSelection.isConfigured {
             let sourceEpisode = seriesSelection.playTarget ?? (
@@ -3471,7 +3493,11 @@ public final class ItemDetailViewModel {
         return trimmed
     }
 
-    private func applyDiscoveredSources(_ resolution: CrossServerSourceResolution, primary: MediaItem) async {
+    private func applyDiscoveredSources(
+        _ resolution: CrossServerSourceResolution,
+        primary: MediaItem,
+        allowAutoUpgrade: Bool = true
+    ) async {
         var primary = primary
         if let latest = state.value?.item,
            latest.id == primary.id, latest.sourceAccountID == primary.sourceAccountID {
@@ -3524,7 +3550,152 @@ public final class ItemDetailViewModel {
             applyUnifiedWatchState()
             persistSnapshot()
         }
+        if allowAutoUpgrade, await autoUpgradeFromIPTVIfManagedCopyAvailable(in: result, primary: primary) {
+            return
+        }
         startAlternateSourceEnrichment(primaryID: primary.id)
+    }
+
+    /// Runs post-request library refresh in a ViewModel-owned task (cancelled on deinit or
+    /// manual source switch) so SwiftUI `.task(id:)` restarts when `sources` or `activeItemID`
+    /// change cannot self-cancel an in-flight source switch or episode reload.
+    public func scheduleLibraryRefreshAfterSeasonRequestFulfilled(
+        requestedSeasons: Set<Int> = []
+    ) {
+        postRequestRefreshTask?.cancel()
+        postRequestRefreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshLibraryAfterSeasonRequestFulfilled(requestedSeasons: requestedSeasons)
+        }
+    }
+
+    /// Refreshes library sources and episodes after a season request is submitted or fulfilled
+    /// so newly imported Jellyfin/Plex episodes appear automatically without requiring a manual
+    /// source switch or backing out of the page.
+    public func refreshLibraryAfterSeasonRequestFulfilled(
+        requestedSeasons: Set<Int> = []
+    ) async {
+        guard !isDiscoveryItem, !Task.isCancelled,
+              case let .loaded(detail) = state,
+              detail.item.kind == .series else { return }
+
+        let generation = sourceGeneration
+        let itemID = activeItemID
+        let accountID = activeSourceAccountID
+
+        if activeProvider?.kind == .iptv {
+            guard !userSwitchedSource else { return }
+            if let resolver = crossServerSourceResolver {
+                let discovered = await resolver(detail.item)
+                guard !Task.isCancelled,
+                      !userSwitchedSource,
+                      isCurrentSource(generation: generation, itemID: itemID, accountID: accountID) else { return }
+                await applyDiscoveredSources(discovered, primary: detail.item, allowAutoUpgrade: false)
+                if activeProvider?.kind != .iptv { return }
+            }
+            _ = await autoUpgradeFromIPTVIfManagedCopyAvailable(
+                in: sources, primary: detail.item, forceRecheck: true, inlineSwitch: true
+            )
+            return
+        }
+
+        guard let provider = activeProvider else { return }
+        guard let listing = try? await EpisodeChildListing.fetch(from: provider, containerID: detail.item.id),
+              !Task.isCancelled,
+              isCurrentSource(generation: generation, itemID: itemID, accountID: accountID),
+              case var .loaded(current) = state else { return }
+
+        listEvidence.children = listing.evidence
+        current.children = listing.items.map(tagged)
+        current.childrenLoaded = true
+        current.childrenLoadFailed = false
+        publish(current)
+
+        let targetSeasonIDs: [String] = current.children.compactMap { child in
+            guard child.kind == .season else { return nil }
+            if child.id == activeSeasonID { return child.id }
+            if let number = child.seasonNumber, requestedSeasons.contains(number) { return child.id }
+            if requestedSeasons.isEmpty, seasonEpisodes[child.id] != nil { return child.id }
+            return nil
+        }
+        for seasonID in targetSeasonIDs {
+            guard !Task.isCancelled,
+                  isCurrentSource(generation: generation, itemID: itemID, accountID: accountID) else { return }
+            await loadEpisodes(for: seasonID, forceRefresh: true)
+        }
+        persistSnapshot()
+    }
+
+    private func autoUpgradeFromIPTVIfManagedCopyAvailable(
+        in candidates: [MediaSourceRef],
+        primary: MediaItem,
+        forceRecheck: Bool = false,
+        inlineSwitch: Bool = false
+    ) async -> Bool {
+        guard activeProvider?.kind == .iptv,
+              !userSwitchedSource,
+              primary.kind == .series,
+              forceRecheck || !didAutoUpgradeFromIPTV else { return false }
+
+        let managed = candidates.filter { source in
+            guard source.accountID != activeSourceAccountID,
+                  source.providerKind != .iptv,
+                  !unreachableSourceAccountIDs.contains(source.accountID),
+                  let provider = alternateProviderResolver(source.accountID),
+                  provider.kind != .iptv else { return false }
+            return true
+        }
+        var remaining = managed
+        var verifiedTarget: MediaSourceRef?
+        while !remaining.isEmpty {
+            guard !Task.isCancelled, activeProvider?.kind == .iptv, !userSwitchedSource else { return false }
+            let candidate = CrossSourceSelector.bestSelection(
+                from: remaining, capabilities: .detected()
+            )?.source ?? remaining[0]
+            remaining.removeAll { $0.id == candidate.id }
+            guard let provider = alternateProviderResolver(candidate.accountID),
+                  let listing = await fetchChildren(provider, of: candidate.itemID, timeout: .seconds(5))
+            else { continue }
+
+            // Verify playable content before replacing a working IPTV page (so an offline NAS
+            // or empty season placeholder never degrades playback).
+            let playableChildren = listing.items.filter(\.locallyValidatedPlayableSource)
+            var hasPlayableContent = playableChildren.contains { $0.kind == .episode }
+            if !hasPlayableContent {
+                for season in playableChildren.filter({ $0.kind == .season }).prefix(3) {
+                    guard !Task.isCancelled else { return false }
+                    if let epListing = await fetchChildren(provider, of: season.id, timeout: .seconds(5)),
+                       epListing.items.contains(where: { $0.kind == .episode && $0.locallyValidatedPlayableSource }) {
+                        hasPlayableContent = true
+                        break
+                    }
+                }
+            }
+            if hasPlayableContent {
+                verifiedTarget = candidate
+                break
+            }
+        }
+        guard let preferred = verifiedTarget,
+              !Task.isCancelled,
+              activeProvider?.kind == .iptv,
+              !userSwitchedSource else { return false }
+
+        didAutoUpgradeFromIPTV = true
+        if inlineSwitch {
+            await switchToSource(accountID: preferred.accountID, userInitiated: false)
+        } else {
+            // Decouple from crossServerDiscoveryTask because switchToSource -> suspendEnrichment()
+            // cancels crossServerDiscoveryTask, which would otherwise cancel reload() mid-flight.
+            postRequestRefreshTask?.cancel()
+            postRequestRefreshTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.activeProvider?.kind == .iptv, !self.userSwitchedSource else {
+                    return
+                }
+                await self.switchToSource(accountID: preferred.accountID, userInitiated: false)
+            }
+        }
+        return true
     }
 
     private func retainSourceRejections(_ rejected: Set<String>) {

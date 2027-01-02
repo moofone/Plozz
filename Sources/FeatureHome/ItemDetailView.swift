@@ -72,6 +72,8 @@ public struct ItemDetailView: View {
     @State private var seasonRequestAvailabilityFailed = false
     @State private var seasonRequestRetryToken = 0
     @State private var isSeasonRequestInFlight = false
+    @State private var seasonRequestPollCount = 0
+    @State private var lastFulfilledSeasonRefreshKey: String?
     @AppStorage("seerr.adminRequestAcknowledged") private var adminRequestAcknowledged = false
     @Environment(HeroTrailerController.self) private var heroTrailerController
     @Environment(HeroBackgroundSettingsModel.self) private var heroBackground
@@ -155,13 +157,21 @@ public struct ItemDetailView: View {
                     viewModel: viewModel,
                     spoilerSettings: spoilerSettings,
                     onPlay: onPlay,
-                    requestAvailability: seasonRequestAvailability?.markingPresentInLibrary(
-                        detail.children.compactMap { child in
-                            child.kind == .season || child.kind == .episode ? child.seasonNumber : nil
-                        }
-                    ),
+                    requestAvailability: viewModel.currentSourceForDisplay?.providerKind == .iptv
+                        ? seasonRequestAvailability
+                        : seasonRequestAvailability?.markingPresentInLibrary(
+                            detail.children.compactMap { child in
+                                (child.kind == .season || child.kind == .episode)
+                                    && child.locallyValidatedPlayableSource
+                                    ? child.seasonNumber : nil
+                            }
+                        ),
                     requestAvailabilityFailed: seasonRequestAvailabilityFailed,
-                    onRefreshRequests: { seasonRequestRetryToken += 1 },
+                    onRefreshRequests: {
+                        seasonRequestPollCount = 0
+                        lastFulfilledSeasonRefreshKey = nil
+                        seasonRequestRetryToken += 1
+                    },
                     isRequestingSeasons: isSeasonRequestInFlight,
                     onRequestSeasons: onRequestSeasons == nil ? nil : { seasons in
                         requestTapped(detail.item, seasons: seasons)
@@ -442,7 +452,10 @@ public struct ItemDetailView: View {
         Task {
             let result = await onRequestSeasons(item, selected)
             guard seasonRequestScope == scope else { return }
-            if result.status != nil { seasonRequestState.accept(selected) }
+            if result.status != nil {
+                seasonRequestState.accept(selected)
+                seasonRequestPollCount = 0
+            }
             isSeasonRequestInFlight = false
             seasonRequestRetryToken += 1
             if let message = result.confirmation {
@@ -475,21 +488,37 @@ public struct ItemDetailView: View {
             seasonRequestAvailabilityResolved = false
             seasonRequestAvailabilityFailed = false
             isSeasonRequestInFlight = false
+            seasonRequestPollCount = 0
+            lastFulfilledSeasonRefreshKey = nil
             pendingAdminRequest = nil
             showingAdminConfirm = false
         }
         guard scenePhase == .active, !hasChildOnTop else { return }
         repeat {
-            await refreshSeasonRequestAvailability()
+            let currentPoll = seasonRequestPollCount
+            await refreshSeasonRequestAvailability(pollAttempt: currentPoll)
             guard !seasonRequestAvailabilityFailed,
                   seasonRequestAvailability?.seasons.contains(where: \.isInFlight) == true,
+                  let delay = Self.inFlightPollDelay(afterAttempt: currentPoll),
                   !Task.isCancelled else { return }
-            do { try await Task.sleep(for: .seconds(15)) }
+            seasonRequestPollCount = currentPoll + 1
+            do { try await Task.sleep(for: delay) }
             catch { return }
         } while !Task.isCancelled
     }
 
-    private func refreshSeasonRequestAvailability() async {
+    /// Bounded stepped backoff for active in-flight season request polling (~10 min ceiling)
+    /// so a forgotten detail screen can never poll indefinitely.
+    private static func inFlightPollDelay(afterAttempt attempt: Int) -> Duration? {
+        switch attempt {
+        case 0..<8: return .seconds(15)
+        case 8..<16: return .seconds(30)
+        case 16..<20: return .seconds(60)
+        default: return nil
+        }
+    }
+
+    private func refreshSeasonRequestAvailability(pollAttempt: Int = 0) async {
         let scope = seasonRequestScopeKey
         let refreshID = UUID()
         seasonRequestRefreshID = refreshID
@@ -502,6 +531,9 @@ public struct ItemDetailView: View {
             seasonRequestAvailabilityFailed = false
             return
         }
+        let previousSeasons = Dictionary(
+            uniqueKeysWithValues: (seasonRequestAvailability?.canonicalNumberedSeasons ?? []).map { ($0.number, $0) }
+        )
         if seasonRequestAvailability == nil {
             seasonRequestAvailabilityResolved = false
             seasonRequestAvailabilityFailed = false
@@ -521,6 +553,38 @@ public struct ItemDetailView: View {
         seasonRequestState.apply(availability, presentInLibrary: Array(ownedSeasonNumbers))
         seasonRequestAvailabilityResolved = true
         seasonRequestAvailabilityFailed = false
+
+        guard !isDiscoveryItem else { return }
+        let availableSeasons = Set(availability.canonicalNumberedSeasons.compactMap { season -> Int? in
+            season.status == .available || season.status == .partiallyAvailable ? season.number : nil
+        })
+        let newlyAvailable = Set(availability.canonicalNumberedSeasons.compactMap { season -> Int? in
+            guard season.status == .available || season.status == .partiallyAvailable else { return nil }
+            guard let previous = previousSeasons[season.number] else { return nil }
+            return (previous.status != .available && previous.status != .partiallyAvailable) || previous.isInFlight
+                ? season.number : nil
+        })
+        // Only probe the media server during in-flight polling when a request is actively
+        // processing (not while sitting unapproved in an admin queue).
+        let processingSeasons = Set(
+            (seasonRequestAvailability?.canonicalNumberedSeasons ?? [])
+                .filter { $0.isInFlight && !$0.isAwaitingApproval }
+                .map(\.number)
+        )
+        let isViewingIPTVWithManagedAvailability =
+            viewModel.currentSourceForDisplay?.providerKind == .iptv && !availableSeasons.isEmpty
+        let shouldRefreshForInFlightPoll = pollAttempt > 0 && !processingSeasons.isEmpty
+        let refreshTargetSeasons = newlyAvailable
+            .union(isViewingIPTVWithManagedAvailability ? availableSeasons : [])
+            .union(shouldRefreshForInFlightPoll ? processingSeasons : [])
+        guard !refreshTargetSeasons.isEmpty else { return }
+
+        let signature = "\(scope)|\(pollAttempt > 0 ? "poll-\(pollAttempt)" : "avail")|\(refreshTargetSeasons.sorted())"
+        guard lastFulfilledSeasonRefreshKey != signature else { return }
+        lastFulfilledSeasonRefreshKey = signature
+        // Schedule on the ViewModel so changing `sources` or switching from IPTV to Jellyfin
+        // does not cancel reload() when SwiftUI restarts `.task(id: seasonRequestRefreshKey)`.
+        viewModel.scheduleLibraryRefreshAfterSeasonRequestFulfilled(requestedSeasons: refreshTargetSeasons)
     }
 
     /// A series route can initially display the tapped episode as its seed, so item kind alone
